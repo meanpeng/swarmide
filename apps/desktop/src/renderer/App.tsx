@@ -1,0 +1,210 @@
+import { useEffect } from 'react';
+import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import type { KernelClient } from '@swarmide/shared';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Tabs,
+  TabsContent,
+} from '@/components/ui';
+import { cn } from '@/lib/utils';
+import {
+  SwarmProvider,
+  filterVisibleNotices,
+  useSwarmActions,
+  useSwarmSelector,
+  type CenterTab,
+} from './store/SwarmContext';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { TimelineView } from './components/TimelineView';
+import { ActionDock } from './components/ActionDock';
+import { ConnectedQueueBar } from './components/timeline/QueueBar';
+import { ToolInspector } from './components/timeline/ToolInspector';
+import { BoardView } from './components/BoardView';
+import { DiffView } from './components/DiffView';
+import { TerminalDrawer } from './components/TerminalDrawer';
+import { terminalDrawer } from './lib/terminalDrawer';
+import { Composer } from './components/Composer';
+import { RightPanel } from './components/RightPanel';
+import { SeatDrawer } from './components/SeatDrawer';
+import { RolesView } from './components/RolesView';
+import { SettingsView } from './components/SettingsView';
+import { SearchModal } from './components/SearchModal';
+import { ApprovalTrayModal } from './components/ApprovalTrayModal';
+import { MarkdownContent } from './components/MarkdownContent';
+import { ImageViewer } from './components/ImageViewer';
+import { CommandPalette } from './components/CommandPalette';
+import { GlobalKeybindings } from './components/GlobalKeybindings';
+import { FilesView } from './components/FilesView';
+import { FileContextMenu } from './components/FileContextMenu';
+import { InAppFileOpener } from './components/InAppFileOpener';
+
+const TAB_PANEL_CLS =
+  'flex-1 min-h-0 flex flex-col overflow-hidden rounded-none focus-visible:ring-inset focus-visible:ring-offset-0';
+
+function SwarmShell() {
+  const { retryConnection, setCenterTab, dismissNotice, pauseNoticeDismiss, resumeNoticeDismiss } = useSwarmActions();
+  const loading = useSwarmSelector((s) => s.loading);
+  const connectionError = useSwarmSelector((s) => s.connectionError);
+  const primaryNav = useSwarmSelector((s) => s.primaryNav);
+  const centerTab = useSwarmSelector((s) => s.centerTab);
+  const activeTaskId = useSwarmSelector((s) => s.activeTaskId);
+  const rightPanelOpen = useSwarmSelector((s) => s.rightPanelOpen);
+  const notices = useSwarmSelector((s) => s.notices);
+
+  const visibleNotices = filterVisibleNotices(notices, activeTaskId);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`' && activeTaskId) { e.preventDefault(); terminalDrawer.toggle(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeTaskId]);
+
+  if (loading) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-background text-ui text-muted-foreground">
+        正在连接 Tutti 内核…
+      </div>
+    );
+  }
+
+  if (connectionError) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-sidebar p-6">
+        <Card className="w-[460px] max-w-full rounded-2xl shadow-lg">
+          <CardHeader className="pb-1">
+            <div className="flex items-center gap-2.5 text-warning-subtle-foreground">
+              <AlertTriangle className="size-5 shrink-0" />
+              <CardTitle className="text-base">未能连接到 Tutti 内核</CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent className="pb-2">
+            <p className="text-ui leading-relaxed text-muted-foreground">{connectionError}</p>
+          </CardContent>
+          <CardFooter className="justify-end border-t-0 pt-0">
+            <Button size="sm" onClick={() => void retryConnection()}>
+              <RefreshCw className="size-3.5" />
+              重试连接
+            </Button>
+          </CardFooter>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-background text-foreground">
+      <Sidebar />
+
+      {primaryNav === 'roles' ? (
+        <RolesView />
+      ) : primaryNav === 'settings' ? (
+        <SettingsView />
+      ) : (
+        <div className="flex-1 min-w-0 flex overflow-hidden">
+          <Tabs
+            value={centerTab}
+            onValueChange={(next) => setCenterTab(next as CenterTab)}
+            className="flex-1 min-w-0 gap-0 overflow-hidden"
+          >
+            <main className="relative flex-1 min-w-0 flex flex-col bg-background overflow-hidden">
+              <TopBar />
+
+              {visibleNotices.length > 0 && (
+                <div
+                  data-testid="notice-toast-stack"
+                  className="pointer-events-none absolute top-[52px] right-4 z-30 flex flex-col items-end gap-1.5 max-w-[420px]"
+                >
+                  {visibleNotices.map((n) => (
+                    <div
+                      key={n.id}
+                      data-testid={`notice-toast-${n.id}`}
+                      role={n.level === 'error' ? 'alert' : 'status'}
+                      onMouseEnter={() => pauseNoticeDismiss(n.id)}
+                      onMouseLeave={() => resumeNoticeDismiss(n.id)}
+                      className={cn(
+                        'pointer-events-auto rounded-xl border px-3 py-1.5 text-xs shadow-md backdrop-blur-sm flex items-center gap-2',
+                        n.level === 'error'
+                          ? 'bg-destructive/10 border-destructive/25 text-destructive-subtle-foreground'
+                          : n.level === 'warn'
+                            ? 'bg-warning/10 border-warning/25 text-warning-subtle-foreground'
+                            : 'bg-info/10 border-info/25 text-info-subtle-foreground',
+                      )}
+                    >
+                      <div className="min-w-0 leading-snug break-words">
+                        <MarkdownContent content={n.message} inline />
+                      </div>
+                      {n.count && n.count > 1 && (
+                        <Badge
+                          data-testid={`notice-count-${n.id}`}
+                          variant="secondary"
+                          className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
+                        >
+                          ×{n.count}
+                        </Badge>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="关闭通知"
+                        onClick={() => dismissNotice(n.id)}
+                        className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <TabsContent value="chat" className={cn(TAB_PANEL_CLS, !activeTaskId && 'justify-center pb-[12vh]')}>
+                <TimelineView />
+                <ActionDock />
+                <ConnectedQueueBar />
+                <Composer />
+              </TabsContent>
+              <TabsContent value="board" className={TAB_PANEL_CLS}>
+                <BoardView />
+              </TabsContent>
+              <TabsContent value="diff" className={TAB_PANEL_CLS}>
+                <DiffView />
+              </TabsContent>
+              <TabsContent value="files" className={TAB_PANEL_CLS}>
+                <FilesView />
+              </TabsContent>
+              <TerminalDrawer />
+            </main>
+          </Tabs>
+
+          {rightPanelOpen && <RightPanel />}
+        </div>
+      )}
+
+      <SeatDrawer />
+      <ToolInspector />
+      <SearchModal />
+      <CommandPalette />
+      <GlobalKeybindings />
+      <InAppFileOpener />
+      <FileContextMenu />
+      <ApprovalTrayModal />
+      <ImageViewer />
+    </div>
+  );
+}
+
+export function App({ injectedClient }: { injectedClient?: KernelClient } = {}) {
+  return (
+    <SwarmProvider injectedClient={injectedClient}>
+      <SwarmShell />
+    </SwarmProvider>
+  );
+}

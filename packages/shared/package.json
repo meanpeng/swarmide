@@ -1,0 +1,14 @@
+{
+  "name": "@swarmide/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Frozen cross-process contracts: domain types, NormEvent, EngineAdapter, Kernel<->UI RPC, generated Codex protocol types",
+  "exports": {
+    ".": "./src/index.ts",
+    "./codex": "./src/codex-protocol.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

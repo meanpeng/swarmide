@@ -1,0 +1,252 @@
+import type { ContextUsage, Provenance, QuotaSnapshot, QuotaWindow, TokenRate } from '@swarmide/shared';
+
+export interface FormattedContextUsage {
+  headline: string;
+  detail: string;
+  percent: number | null;
+  isEstimated: boolean;
+  isUnknown: boolean;
+}
+
+export interface FormattedTokenRate {
+  text: string;
+  isUnknown: boolean;
+  isEstimated: boolean;
+  basisLabel: string | null;
+}
+
+export interface QuotaPoolSummary {
+  group: string | null;
+  status: QuotaWindow['status'];
+  label: string;
+  usedFraction: number | null;
+  provenance: Provenance;
+}
+
+export type TaskStatusKind = 'running' | 'attention' | 'error' | 'idle' | 'ended';
+export interface TaskStatusInfo { kind: TaskStatusKind; label: string; dotClass: string; }
+export interface SeatStatusLine {
+  kind: 'running' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle';
+  text: string;
+  toneClass: string;
+}
+
+export function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) {
+    const val = n / 1_000_000;
+    return `${val % 1 === 0 ? val.toFixed(0) : val.toFixed(2).replace(/\.?0+$/, '')}M`;
+  }
+  if (n >= 1_000) {
+    const val = n / 1_000;
+    return `${val >= 100 ? val.toFixed(0) : val.toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(Math.round(n));
+}
+
+export function formatContextUsage(ctx: ContextUsage | null): FormattedContextUsage {
+  if (!ctx) return { headline: '—', detail: '首个回合前', percent: null, isEstimated: false, isUnknown: true };
+  const hasUsed = ctx.usedTokens !== null && ctx.usedProvenance !== 'unknown';
+  const hasWindow = ctx.windowTokens !== null && ctx.windowTokens > 0 && ctx.windowProvenance !== 'unknown';
+  const isEstimated = ctx.usedProvenance === 'estimated' || ctx.windowProvenance === 'estimated';
+  if (!hasWindow) {
+    return {
+      headline: '窗口未知',
+      detail: hasUsed ? `${ctx.usedProvenance === 'estimated' ? '≈ ' : ''}${formatTokenCount(ctx.usedTokens!)} / 未知` : '未知',
+      percent: null,
+      isEstimated: ctx.usedProvenance === 'estimated',
+      isUnknown: true,
+    };
+  }
+  if (!hasUsed) {
+    return {
+      headline: '用量未知',
+      detail: `未知 / ${formatTokenCount(ctx.windowTokens!)}`,
+      percent: null,
+      isEstimated: ctx.windowProvenance === 'estimated',
+      isUnknown: true,
+    };
+  }
+  const pct = Math.max(0, Math.min(100, Math.round((ctx.fraction ?? ctx.usedTokens! / ctx.windowTokens!) * 100)));
+  const prefix = isEstimated ? '≈ ' : '';
+  return {
+    headline: `${prefix}已使用 ${pct}%`,
+    detail: `${prefix}${formatTokenCount(ctx.usedTokens!)} / ${formatTokenCount(ctx.windowTokens!)}`,
+    percent: pct,
+    isEstimated,
+    isUnknown: false,
+  };
+}
+
+export function formatTokenRate(rate: TokenRate | null): FormattedTokenRate {
+  if (!rate || rate.basis === 'unknown' || rate.tokensPerSecond === null || rate.provenance === 'unknown') {
+    return { text: '—', isUnknown: true, isEstimated: false, basisLabel: null };
+  }
+  const rounded = Math.max(0, Math.round(rate.tokensPerSecond));
+  const isEstimated = rate.provenance === 'estimated';
+  return {
+    text: `${isEstimated ? '≈ ' : ''}${rounded} Token/s`,
+    isUnknown: false,
+    isEstimated,
+    basisLabel: rate.basis === 'turn_avg' ? '回合均速' : isEstimated ? '实时估算' : '实时',
+  };
+}
+
+export function formatQuotaWindowLabel(win: QuotaWindow): string {
+  if (typeof win.windowMinutes === 'number' && win.windowMinutes > 0) {
+    if (win.windowMinutes % 1440 === 0) return `${win.windowMinutes / 1440} 天窗口`;
+    if (win.windowMinutes % 60 === 0) return `${win.windowMinutes / 60} 小时窗口`;
+    return `${win.windowMinutes} 分钟窗口`;
+  }
+  const lower = win.name.toLowerCase();
+  if (lower === 'five_hour' || lower.includes('5h')) return '5 小时窗口';
+  if (lower === 'seven_day' || lower.includes('weekly') || lower.includes('7d')) return '7 天窗口';
+  if (lower === 'primary') return '主窗口（时长未知）';
+  if (lower === 'secondary') return '次窗口（时长未知）';
+  return `${win.name}（时长未知）`;
+}
+
+export function formatQuotaRemaining(win: QuotaWindow, provenance: Provenance = 'reported'): string {
+  if (provenance === 'unknown' || win.usedFraction === null) return '未知';
+  const remaining = Math.max(0, Math.min(100, Math.round((1 - win.usedFraction) * 100)));
+  return `${provenance === 'estimated' ? '≈ ' : ''}剩余 ${remaining}%`;
+}
+
+export function formatResetTime(resetsAt: number | null): string {
+  if (!resetsAt) return '重置时间未知';
+  const diffMs = resetsAt - Date.now();
+  if (diffMs <= 0) return '即将重置';
+  const mins = Math.round(diffMs / 60_000);
+  if (mins < 60) return `${mins} 分钟后重置`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `${hours} 小时 ${remMins} 分后重置` : `${hours} 小时后重置`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days} 天 ${remHours} 小时后重置` : `${days} 天后重置`;
+}
+
+const UNKNOWN_POOL: QuotaPoolSummary = { group: null, status: 'unknown', label: '额度未知', usedFraction: null, provenance: 'unknown' };
+
+function summarizeSingleSnapshot(snap: QuotaSnapshot): QuotaPoolSummary {
+  if (snap.provenance === 'unknown' || snap.windows.length === 0) return { ...UNKNOWN_POOL, group: snap.group, provenance: snap.provenance };
+  const exhausted = snap.windows.find((w) => w.status === 'exhausted');
+  const prefix = snap.provenance === 'estimated' ? '≈ ' : '';
+  if (exhausted) {
+    return { group: snap.group, status: 'exhausted', label: `${prefix}耗尽 · ${formatResetTime(exhausted.resetsAt)}`, usedFraction: 1, provenance: snap.provenance };
+  }
+  const primary = snap.windows[0];
+  if (!primary || primary.usedFraction === null) return { ...UNKNOWN_POOL, group: snap.group, provenance: snap.provenance };
+  const rem = Math.max(0, Math.min(100, Math.round((1 - primary.usedFraction) * 100)));
+  return {
+    group: snap.group,
+    status: primary.status,
+    label: `${formatQuotaWindowLabel(primary)} ${prefix}剩余 ${rem}%`,
+    usedFraction: primary.usedFraction,
+    provenance: snap.provenance,
+  };
+}
+
+export function summarizeBackendQuotaPools(snapshots: QuotaSnapshot[], backend: QuotaSnapshot['backend']): QuotaPoolSummary[] {
+  const matching = snapshots.filter((s) => s.backend === backend);
+  return matching.length === 0 ? [UNKNOWN_POOL] : matching.map(summarizeSingleSnapshot);
+}
+
+export function summarizeBackendQuota(snapshots: QuotaSnapshot[], backend: QuotaSnapshot['backend'], modelId?: string): QuotaPoolSummary {
+  const matching = snapshots.filter((s) => s.backend === backend);
+  if (matching.length === 0) return UNKNOWN_POOL;
+  if (matching.length === 1) return summarizeSingleSnapshot(matching[0]!);
+
+  if (modelId) {
+    const lower = modelId.toLowerCase();
+    const matchedPool = matching.find((s) => {
+      const g = (s.group ?? '').toLowerCase();
+      if (lower.includes('gemini')) return g.includes('gemini');
+      if (lower.includes('claude') || lower.includes('gpt')) return g.includes('claude') || g.includes('gpt') || g.includes('3p');
+      return false;
+    });
+    if (matchedPool) return summarizeSingleSnapshot(matchedPool);
+  }
+
+  const pools = matching.map(summarizeSingleSnapshot);
+  const allExhausted = pools.every((p) => p.status === 'exhausted');
+  const anyWarning = pools.some((p) => p.status === 'warning' || p.status === 'exhausted');
+  return {
+    group: null,
+    status: allExhausted ? 'exhausted' : anyWarning ? 'warning' : 'allowed',
+    label: pools.map((p) => (p.group ? `${p.group}: ${p.label}` : p.label)).join(' · '),
+    usedFraction: null,
+    provenance: pools.some((p) => p.provenance === 'estimated') ? 'estimated' : 'reported',
+  };
+}
+
+export function formatRelativeTime(ts: number, now: number = Date.now()): string {
+  const diff = now - ts;
+  if (!Number.isFinite(diff) || diff < 60_000) return '刚刚';
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return `${mins} 分钟前`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} 天前`;
+  const months = Math.floor(days / 30);
+  return months < 12 ? `${months} 个月前` : `${Math.floor(months / 12)} 年前`;
+}
+
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  if (total < 60) return `${total} 秒`;
+  const mins = Math.floor(total / 60);
+  if (mins < 60) return `${mins} 分 ${total % 60} 秒`;
+  return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分`;
+}
+
+export function formatClockTime(ts: number, now: number = Date.now()): string {
+  const d = new Date(ts);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const n = new Date(now);
+  const sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  return sameDay ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+export function deriveTaskStatus(input: { isRunning: boolean; pendingCount: number; completed: boolean; hasError?: boolean }): TaskStatusInfo {
+  if (input.hasError) return { kind: 'error', label: '出错', dotClass: 'bg-destructive' };
+  if (input.pendingCount > 0) return { kind: 'attention', label: '等你处理', dotClass: 'bg-warning' };
+  if (input.isRunning) return { kind: 'running', label: '运行中', dotClass: 'bg-success animate-pulse' };
+  if (input.completed) return { kind: 'ended', label: '已结束', dotClass: 'bg-muted-foreground/35' };
+  return { kind: 'idle', label: '空闲', dotClass: 'bg-muted-foreground/35' };
+}
+
+export function deriveSeatStatusLine(input: {
+  runtime: 'idle' | 'queued' | 'running' | 'awaiting_approval' | 'quota_blocked' | 'interrupted' | 'failed';
+  statusReason?: string | null;
+  runningSince?: number | null;
+  now?: number;
+  quotaResetsAt?: number | null;
+}): SeatStatusLine {
+  const now = input.now ?? Date.now();
+  switch (input.runtime) {
+    case 'running':
+      return { kind: 'running', text: input.runningSince ? `运行中 · ${formatElapsed(now - input.runningSince)}` : '运行中', toneClass: 'text-success-subtle-foreground' };
+    case 'queued':
+      return { kind: 'queued', text: input.statusReason ?? '排队等待中', toneClass: 'text-info-subtle-foreground' };
+    case 'awaiting_approval':
+      return { kind: 'awaiting', text: '等你审批', toneClass: 'text-warning-subtle-foreground' };
+    case 'quota_blocked':
+      return {
+        kind: 'quota',
+        text: input.quotaResetsAt && input.quotaResetsAt > now ? `额度受阻（预计 ${formatClockTime(input.quotaResetsAt, now)} 恢复）` : '额度受阻',
+        toneClass: 'text-destructive-subtle-foreground',
+      };
+    case 'failed':
+      return { kind: 'failed', text: '出错', toneClass: 'text-destructive-subtle-foreground' };
+    case 'interrupted':
+      return { kind: 'interrupted', text: '已中断', toneClass: 'text-muted-foreground' };
+    default:
+      return { kind: 'idle', text: '空闲', toneClass: 'text-muted-foreground' };
+  }
+}
+
+export function formatTokenRateForRuntime(rate: TokenRate | null, _isRunning: boolean): FormattedTokenRate | null {
+  const f = formatTokenRate(rate);
+  return f.isUnknown ? null : f;
+}

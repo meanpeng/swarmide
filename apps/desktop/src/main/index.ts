@@ -1,0 +1,309 @@
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess } from 'electron';
+import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AbsPath, DraftAttachment } from '@swarmide/shared';
+import type { DesktopRuntimeInfo } from '../shared/desktopApi';
+import { isTrustedDevOrigin } from '../shared/originTrust';
+import { KernelProcessController, type ManagedChildProcess } from './kernelProcessController';
+import { openFileAtLine } from './openFileAt';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_VERSION = '0.1.0';
+const RENDERER_DIST_DIR = path.resolve(__dirname, '../renderer');
+const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL ?? null;
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+};
+
+// The app is shown as "Tutti", but its data (SQLite, worktrees, attachments, Chromium state) has always
+// lived under "SwarmIDE". Electron derives userData from the product name, so pin it before `ready`
+// or a renamed install would start empty. Dev runs keep whatever --user-data-dir they pass.
+if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'SwarmIDE'));
+}
+
+let mainWindow: BrowserWindow | null = null;
+let portSeq = 0;
+
+interface LiveUtilityHandle extends ManagedChildProcess {
+  readonly proc: UtilityProcess;
+}
+
+export function isTrustedRendererUrl(urlStr: string): boolean {
+  if (!urlStr) return false;
+  try {
+    if (DEV_SERVER_URL && isTrustedDevOrigin(urlStr, DEV_SERVER_URL)) return true;
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'file:') return false;
+    const resolved = path.resolve(fileURLToPath(parsed));
+    const root = RENDERER_DIST_DIR.endsWith(path.sep) ? RENDERER_DIST_DIR : RENDERER_DIST_DIR + path.sep;
+    return resolved.startsWith(root);
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedIpcSender(event: IpcMainInvokeEvent): BrowserWindow {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) throw new Error('Untrusted IPC sender: window not found');
+  const frame = event.senderFrame;
+  if (!frame || frame !== win.webContents.mainFrame || !isTrustedRendererUrl(frame.url)) {
+    throw new Error('Untrusted IPC sender: blocked non-main or untrusted origin');
+  }
+  return win;
+}
+
+function getSwarmDataDir(): string {
+  const userDataDir = app.getPath('userData');
+  return path.basename(userDataDir) === 'SwarmIDE' ? userDataDir : path.join(userDataDir, 'SwarmIDE');
+}
+
+function findKernelEntry(): string | null {
+  const candidates = [
+    process.env.SWARMIDE_KERNEL_ENTRY,
+    app.isPackaged && process.resourcesPath ? path.join(process.resourcesPath, 'kernel/entry-electron.js') : null,
+    path.resolve(__dirname, '../../../../packages/kernel/dist/entry-electron.js'),
+    path.resolve(process.cwd(), '../../packages/kernel/dist/entry-electron.js'),
+    path.resolve(process.cwd(), 'packages/kernel/dist/entry-electron.js'),
+    !app.isPackaged && process.resourcesPath ? path.join(process.resourcesPath, 'kernel/entry-electron.js') : null,
+  ].filter((c): c is string => Boolean(c));
+
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      // keep searching
+    }
+  }
+  return null;
+}
+
+function broadcastRuntimeInfo(info: DesktopRuntimeInfo): void {
+  if (mainWindow && !mainWindow.isDestroyed() && isTrustedRendererUrl(mainWindow.webContents.getURL())) {
+    mainWindow.webContents.send('swarmide:kernel-status', info);
+  }
+}
+
+const kernelController = new KernelProcessController({
+  appVersion: APP_VERSION,
+  platform: process.platform,
+  findEntry: findKernelEntry,
+  isAppQuitting: () => Boolean(app.isQuitting),
+  onStatusChange: broadcastRuntimeInfo,
+  spawn: (entry): LiveUtilityHandle => {
+    const cleanEnv: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!/^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(k)) cleanEnv[k] = v;
+    }
+    const child = utilityProcess.fork(entry, [], {
+      serviceName: 'swarmide-kernel',
+      stdio: 'pipe',
+      env: { ...cleanEnv, SWARMIDE_DATA_DIR: getSwarmDataDir() },
+    });
+    child.stdout?.on('data', (chunk: Buffer) => process.stdout.write(`[kernel] ${chunk.toString()}`));
+    child.stderr?.on('data', (chunk: Buffer) => process.stderr.write(`[kernel:err] ${chunk.toString()}`));
+    return {
+      proc: child,
+      requestShutdown: () => child.postMessage({ type: 'shutdown' }),
+      kill: () => child.kill(),
+      onExit: (l) => { child.once('exit', l); },
+    };
+  },
+});
+
+function attachPortToWindow(win: BrowserWindow): { ok: boolean; error?: string; portToken?: number } {
+  if (!isTrustedRendererUrl(win.webContents.getURL())) {
+    return { ok: false, error: 'Refused to attach kernel port to untrusted URL' };
+  }
+  if (!kernelController.getCurrentProcess()) kernelController.start();
+  const current = kernelController.getCurrentProcess() as LiveUtilityHandle | null;
+  if (!current) {
+    return { ok: false, error: kernelController.getRuntimeInfo().kernelError ?? '内核尚未就绪' };
+  }
+  const portToken = ++portSeq;
+  const { port1, port2 } = new MessageChannelMain();
+  current.proc.postMessage({ type: 'ui-port' }, [port1]);
+  win.webContents.postMessage('swarmide:kernel-port', { portToken }, [port2]);
+  return { ok: true, portToken };
+}
+
+function createMainWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1380,
+    height: 860,
+    minWidth: 1040,
+    minHeight: 680,
+    backgroundColor: '#FFFFFF',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 15, y: 15 },
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isTrustedRendererUrl(targetUrl)) event.preventDefault();
+  });
+  win.once('ready-to-show', () => win.show());
+  win.webContents.on('did-finish-load', () => {
+    if (isTrustedRendererUrl(win.webContents.getURL())) broadcastRuntimeInfo(kernelController.getRuntimeInfo());
+  });
+
+  if (DEV_SERVER_URL) void win.loadURL(DEV_SERVER_URL);
+  else void win.loadFile(path.join(RENDERER_DIST_DIR, 'index.html'));
+  return win;
+}
+
+function handleTrusted<Args extends unknown[], R>(channel: string, fn: (win: BrowserWindow, ...args: Args) => R): void {
+  ipcMain.handle(channel, (event, ...args) => fn(assertTrustedIpcSender(event), ...(args as Args)));
+}
+
+function registerIpcHandlers(): void {
+  handleTrusted('desktop:getRuntimeInfo', () => kernelController.getRuntimeInfo());
+  handleTrusted('desktop:retryKernel', () => kernelController.retry());
+  handleTrusted('desktop:requestKernelPort', (win) => attachPortToWindow(win));
+
+  handleTrusted('desktop:selectDirectory', async (win, defaultPath?: string) => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择项目目录',
+      defaultPath: defaultPath || undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled ? null : res.filePaths[0] ?? null;
+  });
+
+  handleTrusted('desktop:openInFinder', async (_win, targetPath: string) => {
+    if (!targetPath || typeof targetPath !== 'string') return { ok: false, error: '路径无效' };
+    const err = await shell.openPath(targetPath);
+    return err ? { ok: false, error: err } : { ok: true };
+  });
+
+  handleTrusted('desktop:revealInFolder', async (_win, targetPath: unknown) => {
+    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) return { ok: false, error: '路径无效' };
+    if (!fs.existsSync(targetPath)) return { ok: false, error: '路径不存在' };
+    shell.showItemInFolder(targetPath);
+    return { ok: true };
+  });
+
+  handleTrusted('desktop:openFileAt', (_win, targetPath: unknown, line?: unknown) => openFileAtLine(targetPath, line));
+
+  handleTrusted('desktop:openInTerminal', async (_win, targetPath: string) => {
+    if (!targetPath || typeof targetPath !== 'string') return { ok: false, error: '路径无效' };
+    return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      execFile('open', ['-a', 'Terminal', targetPath], (error) =>
+        resolve(error ? { ok: false, error: error.message } : { ok: true }),
+      );
+    });
+  });
+
+  handleTrusted('desktop:notify', (_win, opts: { title: string; body: string }) => {
+    if (Notification.isSupported()) new Notification({ title: opts.title, body: opts.body }).show();
+  });
+
+  handleTrusted('desktop:pickFiles', async (win, opts?: { imagesOnly?: boolean; defaultPath?: string }): Promise<DraftAttachment[]> => {
+    const res = await dialog.showOpenDialog(win, {
+      title: opts?.imagesOnly ? '选择图片' : '添加文件或图片',
+      defaultPath: opts?.defaultPath || undefined,
+      properties: ['openFile', 'multiSelections'],
+      filters: opts?.imagesOnly ? [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] : undefined,
+    });
+    if (res.canceled || res.filePaths.length === 0) return [];
+    return res.filePaths.map((filePath) => {
+      const mimeType = IMAGE_MIME_BY_EXT[path.extname(filePath).toLowerCase()];
+      let sizeBytes: number | undefined;
+      try { sizeBytes = fs.statSync(filePath).size; } catch { /* ignore */ }
+      return {
+        id: `att_${crypto.randomBytes(6).toString('hex')}`,
+        kind: mimeType ? 'image' : 'file',
+        name: path.basename(filePath),
+        path: filePath as AbsPath,
+        mimeType,
+        sizeBytes,
+      };
+    });
+  });
+
+  handleTrusted('desktop:saveClipboardImage', async (_win, opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null> => {
+    if (!opts?.base64 || typeof opts.base64 !== 'string') return null;
+    const ext =
+      opts.mimeType === 'image/jpeg' ? '.jpg'
+      : opts.mimeType === 'image/gif' ? '.gif'
+      : opts.mimeType === 'image/webp' ? '.webp'
+      : '.png';
+    const attDir = path.join(getSwarmDataDir(), 'attachments');
+    fs.mkdirSync(attDir, { recursive: true });
+    const id = `att_${crypto.randomBytes(6).toString('hex')}`;
+    const diskPath = path.join(attDir, `${id}${ext}`) as AbsPath;
+    const buf = Buffer.from(opts.base64, 'base64');
+    if (buf.length === 0 || buf.length > 20 * 1024 * 1024) return null;
+    fs.writeFileSync(diskPath, buf);
+    return {
+      id,
+      kind: 'image',
+      name: opts.name?.trim() || `paste-${Date.now()}${ext}`,
+      path: diskPath,
+      mimeType: opts.mimeType || 'image/png',
+      sizeBytes: buf.length,
+    };
+  });
+
+  handleTrusted('desktop:readImageDataUrl', async (_win, filePath: string): Promise<string | null> => {
+    if (!filePath || typeof filePath !== 'string') return null;
+    const mimeType = IMAGE_MIME_BY_EXT[path.extname(filePath).toLowerCase()];
+    if (!mimeType) return null;
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size > 15 * 1024 * 1024) return null;
+      return `data:${mimeType};base64,${fs.readFileSync(filePath).toString('base64')}`;
+    } catch {
+      return null;
+    }
+  });
+}
+
+declare global {
+  namespace Electron {
+    interface App { isQuitting?: boolean; }
+  }
+}
+
+app.whenReady().then(() => {
+  registerIpcHandlers();
+  kernelController.start();
+  mainWindow = createMainWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
+  });
+});
+
+let kernelStoppedForQuit = false;
+app.on('before-quit', (event) => {
+  if (kernelStoppedForQuit) return;
+  event.preventDefault();
+  if (app.isQuitting) return;
+  app.isQuitting = true;
+  void kernelController.stopForQuit().finally(() => {
+    kernelStoppedForQuit = true;
+    app.quit();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

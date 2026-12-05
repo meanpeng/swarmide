@@ -1,0 +1,32 @@
+{
+  "name": "swarmide",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SwarmIDE: local multi-model agent harness driving claude / codex / agy CLIs",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/shared",
+    "packages/kernel",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspace=@swarmide/kernel && npm run build --workspace=@swarmide/desktop",
+    "test": "npm run test --workspaces --if-present",
+    "verify": "node scripts/verify-workspace.mjs",
+    "dev:desktop": "npm run dev --workspace=@swarmide/desktop",
+    "start": "npm run start --workspace=@swarmide/desktop",
+    "install:mac": "node scripts/install-mac.mjs",
+    "gen:codex": "node scripts/gen-codex-types.mjs",
+    "spike:claude": "node scripts/spike/claude-probe.mjs",
+    "spike:codex": "node scripts/spike/codex-probe.mjs",
+    "spike:agy": "node scripts/spike/agy-probe.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2"
+  }
+}

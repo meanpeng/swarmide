@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Three interlocked rings (Borromean: remove any one and the other two fall apart) in the Claude / Codex / Antigravity colours, on a standard macOS 824px tile. -->
+<defs>
+<linearGradient id="g0" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#FF9A62"/>
+<stop offset="1" stop-color="#E8553A"/>
+</linearGradient>
+<linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#8C8CFF"/>
+<stop offset="1" stop-color="#4B45E0"/>
+</linearGradient>
+<linearGradient id="g2" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#4FE3C4"/>
+<stop offset="1" stop-color="#119E8C"/>
+</linearGradient>
+<linearGradient id="t2" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#FFFFFF"/>
+<stop offset="1" stop-color="#F1F2F6"/>
+</linearGradient>
+<clipPath id="fx0">
+<circle cx="707.9" cy="426.9" r="104"/>
+</clipPath>
+<clipPath id="fx0b">
+<circle cx="707.9" cy="426.9" r="120"/>
+</clipPath>
+<clipPath id="fx1">
+<circle cx="418.3" cy="594.1" r="104"/>
+</clipPath>
+<clipPath id="fx1b">
+<circle cx="418.3" cy="594.1" r="120"/>
+</clipPath>
+</defs>
+<rect x="90" y="104" width="844" height="844" rx="195" fill="#000" fill-opacity="0.025"/>
+<rect x="94" y="105" width="836" height="836" rx="191" fill="#000" fill-opacity="0.035"/>
+<rect x="97" y="105" width="830" height="830" rx="188" fill="#000" fill-opacity="0.05"/>
+<rect x="99" y="103" width="826" height="826" rx="186" fill="#000" fill-opacity="0.07"/>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#t2)"/>
+<g>
+<circle cx="614.2" cy="599.0" r="196" fill="none" stroke="#F8F8FB" stroke-width="90"/>
+<circle cx="614.2" cy="599.0" r="196" fill="none" stroke="url(#g2)" stroke-width="62"/>
+</g>
+<g>
+<circle cx="409.8" cy="599.0" r="196" fill="none" stroke="#F8F8FB" stroke-width="90"/>
+<circle cx="409.8" cy="599.0" r="196" fill="none" stroke="url(#g1)" stroke-width="62"/>
+</g>
+<g>
+<circle cx="512.0" cy="422.0" r="196" fill="none" stroke="#F8F8FB" stroke-width="90"/>
+<circle cx="512.0" cy="422.0" r="196" fill="none" stroke="url(#g0)" stroke-width="62"/>
+</g>
+<g clip-path="url(#fx0)">
+<circle cx="614.2" cy="599.0" r="196" fill="none" stroke="#F8F8FB" stroke-width="90"/>
+</g>
+<g clip-path="url(#fx0b)">
+<circle cx="614.2" cy="599.0" r="196" fill="none" stroke="url(#g2)" stroke-width="62"/>
+</g>
+<g clip-path="url(#fx1)">
+<circle cx="614.2" cy="599.0" r="196" fill="none" stroke="#F8F8FB" stroke-width="90"/>
+</g>
+<g clip-path="url(#fx1b)">
+<circle cx="614.2" cy="599.0" r="196" fill="none" stroke="url(#g2)" stroke-width="62"/>
+</g>
+</svg>

@@ -1,0 +1,42 @@
+# deps / build
+node_modules/
+dist/
+out/
+build/
+*.tsbuildinfo
+
+# electron packaging
+release/
+*.dmg
+*.app
+
+# runtime data (real data lives in ~/Library/Application Support/SwarmIDE)
+*.db
+*.db-wal
+*.db-shm
+*.log
+.swarmide/
+
+# raw (unredacted) spike captures never enter the repo; only scrubbed fixtures do
+scripts/spike/out/
+**/raw-frames/
+
+# env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.ssh/
+
+# local agent state
+.claude/.cc-writes/
+/.codex/
+
+# os / editor
+.DS_Store
+.idea/
+.vscode/

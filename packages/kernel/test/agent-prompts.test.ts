@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Seat, Task } from '@swarmide/shared';
+import { toolsForRole } from '../src/mcp/tools';
+import { buildSystemPrompt } from '../src/orchestrator/prompts';
+
+const task: Task = {
+  id: 'tsk_example' as Task['id'], title: '测试', projectId: null, projectDir: null,
+  status: 'active', contract: null, integrationBranch: null, baseSha: null,
+  leadSeatId: 'seat_example' as Seat['id'], createdAt: 0 as Task['createdAt'], updatedAt: 0 as Task['updatedAt'],
+};
+const seat: Seat = {
+  id: task.leadSeatId, taskId: task.id, handle: '岗位', role: 'lead', access: 'write',
+  charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
+  model: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+  lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null,
+  currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null,
+  createdAt: task.createdAt, dismissedAt: null,
+};
+
+test('fixed seat instructions stay within a UTF-8 budget in both roles with or without lead full access', () => {
+  for (const role of ['lead', 'member'] as const) {
+    for (const fullAccess of [false, true]) {
+      const length = Buffer.byteLength(buildSystemPrompt(task, { ...seat, role }, null, fullAccess));
+      const budget = role === 'lead' ? 2300 : 1900;
+      assert.ok(length <= budget, `${role} (full access=${fullAccess}): ${length} bytes exceeds ${budget}`);
+    }
+  }
+});
+
+test('task contracts, seat charters and experience are included outside the fixed prompt budget', () => {
+  const contract = { doneCriteria: ['验收值'], constraints: ['约束值'], outOfScope: ['排除值'] };
+  const charter = {
+    ...seat.charter,
+    responsibility: '职责值', deliverables: ['交付值'], ownedPaths: ['负责路径'], forbidden: ['禁止路径'],
+  };
+  const prompt = buildSystemPrompt({ ...task, contract }, { ...seat, charter }, '经验条目');
+  for (const fragment of [
+    '职责：职责值', '交付物：交付值', '负责目录/文件：负责路径', '禁止修改：禁止路径',
+    '任务完成标准：验收值', '硬约束：约束值', '明确不做：排除值', '经验条目',
+  ]) {
+    assert.ok(prompt.includes(fragment), `Missing prompt context: ${fragment}`);
+  }
+});
+
+test('the member prompt points to the verdict tool for review criteria', () => {
+  const prompt = buildSystemPrompt(task, { ...seat, role: 'member' });
+  assert.match(prompt, /review_verdict/);
+  assert.doesNotMatch(prompt, /审查分级红线/);
+
+  const verdict = toolsForRole('member').find(({ name }) => name === 'review_verdict');
+  assert.ok(verdict);
+  assert.match(verdict.description, /data loss or corruption.*build or test failures.*stated architecture/);
+  assert.match(verdict.description, /style preferences.*unmerged draft migrations.*in suggestions/);
+});

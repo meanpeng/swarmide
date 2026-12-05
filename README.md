@@ -1,0 +1,25 @@
+# SwarmIDE
+
+Tutti 是 macOS 本地多模型协作应用，调用本机的 `claude`、`codex` 和 `agy` CLI。在一次会话里可以从单聊转入多岗位协作，审查交付后再确认合入。
+
+## 快速启动
+
+需要 macOS 和 Node.js 24 或更新版本。按需安装并配置本地 CLI。
+
+```sh
+npm install
+npm run build
+npm start
+```
+
+如果 npm 跳过 Electron 的安装脚本，先执行 `node node_modules/electron/install.js`。
+
+`npm run install:mac` 将 Tutti 安装到 `/Applications/Tutti.app`。重新安装会中断运行中的会话，请先结束协作任务。应用数据位于 `~/Library/Application Support/SwarmIDE`。
+
+全仓验证运行 `npm run verify`。参阅[架构与设计取舍](docs/ARCHITECTURE.md)和[S0 协议实测](docs/SPIKE_REPORT.md)。
+
+## 日常操作
+
+用 ⌘⇧P 打开命令面板，快捷键可在设置中修改。文件面板可预览项目文件，会话中的项目文件链接可直接打开并定位到行。Diff 中可按行发评论，用 ⌘⇧E 可导出任务。
+
+独立工作树的回合支持[回退与分叉](docs/ARCHITECTURE.md#回合检查点验收)。应用也提供[内置终端与 Git 远端操作](docs/TERMINAL_GIT_REMOTE_ACCEPTANCE.md)。

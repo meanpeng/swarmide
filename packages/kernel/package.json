@@ -1,0 +1,23 @@
+{
+  "name": "@swarmide/kernel",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Headless harness kernel (runs in Electron utilityProcess or plain Node; MUST NOT depend on electron)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "swarmide-kernel": "./dist/entry-stdio.js"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --test --test-concurrency=4 \"dist/packages/kernel/test/**/*.test.js\"",
+    "test:readonly": "node scripts/build.mjs --test-readonly"
+  },
+  "dependencies": {
+    "@swarmide/shared": "0.0.0",
+    "node-pty": "^1.1.0"
+  }
+}
