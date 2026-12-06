@@ -200,32 +200,29 @@ export class RosterSync {
       const parseModelLabel = (raw: string): { canon: string; effort: Effort | null } => {
         const trimmed = raw.trim();
         const paren = /[（(]\s*([a-zA-Z]+)\s*[)）]\s*$/.exec(trimmed);
-        const effortFromParen = paren && VALID_EFFORTS.has(paren[1]!.toLowerCase()) ? (paren[1]!.toLowerCase() as Effort) : null;
+        const eff = paren && VALID_EFFORTS.has(paren[1]!.toLowerCase()) ? (paren[1]!.toLowerCase() as Effort) : null;
         const base = paren ? trimmed.slice(0, paren.index).trim() : trimmed;
-        return { canon: canonicalModelId(base), effort: effortFromParen ?? extractEffortSuffix(base) };
+        return { canon: canonicalModelId(base), effort: eff ?? extractEffortSuffix(base) };
       };
-      const fmtLocal = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-      const fmtUtc = (ms: number) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`; };
+      const fmtDate = (ms: number, utc: boolean) => {
+        const d = new Date(ms), y = utc ? d.getUTCFullYear() : d.getFullYear(), m = (utc ? d.getUTCMonth() : d.getMonth()) + 1, day = utc ? d.getUTCDate() : d.getDate();
+        return `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      };
       const pool = this.store.fieldRecordLegacySources().map((s) => ({
-        seat: sanitizePipe(s.seatHandle),
-        summary: sanitizePipe(s.summary),
-        dates: s.createdAt > 0 ? new Set([fmtLocal(s.createdAt), fmtUtc(s.createdAt)]) : null,
+        seat: sanitizePipe(s.seatHandle), summary: sanitizePipe(s.summary),
+        dates: s.createdAt > 0 ? new Set([fmtDate(s.createdAt, false), fmtDate(s.createdAt, true)]) : null,
         canonModel: s.modelId ? canonicalModelId(s.modelId) : null,
         effort: (s.effort ?? (s.modelId ? extractEffortSuffix(s.modelId) : null)) as Effort | null,
-        taskTitle: s.taskTitle ? sanitizePipe(s.taskTitle) : null,
-        used: false,
+        taskTitle: s.taskTitle ? sanitizePipe(s.taskTitle) : null, used: false,
       }));
       const claimDbLegacy = (line: ParsedFieldRecordLine): boolean => {
         const seat = sanitizePipe(line.seatHandle), sum = sanitizePipe(line.summary), date = sanitizePipe(line.date), task = sanitizePipe(line.task);
         const parsed = parseModelLabel(line.model);
-        const match = pool.find((s) => {
-          if (s.used || s.seat !== seat || s.summary !== sum) return false;
-          if (s.dates && date && !s.dates.has(date)) return false;
-          if (s.taskTitle && task && s.taskTitle !== task) return false;
-          if (s.canonModel && parsed.canon && s.canonModel !== parsed.canon) return false;
-          if (s.effort && parsed.effort && s.effort !== parsed.effort) return false;
-          return true;
-        });
+        const match = pool.find((s) => !s.used && s.seat === seat && s.summary === sum
+          && (!s.dates || !date || s.dates.has(date))
+          && (!s.taskTitle || !task || s.taskTitle === task)
+          && (!s.canonModel || !parsed.canon || s.canonModel === parsed.canon)
+          && (!s.effort || !parsed.effort || s.effort === parsed.effort));
         if (!match) return false;
         match.used = true;
         return true;

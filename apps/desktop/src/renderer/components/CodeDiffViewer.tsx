@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { MarkdownContent } from './MarkdownContent';
 import { highlightCode, useHighlightLanguage } from './highlight';
+import { errorMessage } from './shared';
 
-/** 行内标注（新文件侧行号），如审查阻断项。 */
 export interface DiffLineNote {
   line: number;
   text: string;
@@ -17,7 +17,6 @@ export interface CodeDiffViewerProps {
   diffStyle?: 'unified' | 'split';
   className?: string;
   lineNotes?: DiffLineNote[];
-  /** 提供后，悬停新文件侧的行可点「+」写评论；返回 resolve 表示已发送。 */
   onLineComment?: (c: { line: number; lineText: string; comment: string }) => Promise<void> | void;
 }
 
@@ -29,9 +28,18 @@ interface DiffRow {
   text: string;
 }
 
+interface SplitPair {
+  left?: DiffRow;
+  right?: DiffRow;
+  full?: DiffRow;
+}
+
 const MAX_INITIAL_ROWS = 600;
 const NOTE_EXPAND_PADDING = 40;
 const MAX_MYERS_D = 600;
+
+const mkRow = (kind: DiffRow['kind'], oldLine: number | null, newLine: number | null, prefix: string, text: string): DiffRow =>
+  ({ kind, oldLine, newLine, prefix, text });
 
 function parseUnifiedDiff(raw: string): DiffRow[] {
   let oldLine = 0;
@@ -43,43 +51,41 @@ function parseUnifiedDiff(raw: string): DiffRow[] {
       oldLine = Number(hunk[1]) - 1;
       newLine = Number(hunk[2]) - 1;
       inHunk = true;
-      return { kind: 'hunk', oldLine: null, newLine: null, prefix: '', text: line };
+      return mkRow('hunk', null, null, '', line);
     }
     if (line.startsWith('diff --git ') || (!inHunk && (line.startsWith('---') || line.startsWith('+++')))) {
       inHunk = false;
-      return { kind: 'meta', oldLine: null, newLine: null, prefix: '', text: line };
+      return mkRow('meta', null, null, '', line);
     }
     if (inHunk && line.startsWith('+')) {
-      return { kind: 'add', oldLine: null, newLine: ++newLine, prefix: '+', text: line.slice(1) };
+      return mkRow('add', null, ++newLine, '+', line.slice(1));
     }
     if (inHunk && line.startsWith('-')) {
-      return { kind: 'del', oldLine: ++oldLine, newLine: null, prefix: '-', text: line.slice(1) };
+      return mkRow('del', ++oldLine, null, '-', line.slice(1));
     }
     if (inHunk && line.startsWith(' ')) {
-      return { kind: 'ctx', oldLine: ++oldLine, newLine: ++newLine, prefix: ' ', text: line.slice(1) };
+      return mkRow('ctx', ++oldLine, ++newLine, ' ', line.slice(1));
     }
-    return { kind: 'meta', oldLine: null, newLine: null, prefix: '', text: line };
+    return mkRow('meta', null, null, '', line);
   });
 }
-
-const mkRow = (kind: DiffRow['kind'], oldLine: number | null, newLine: number | null, prefix: string, text: string): DiffRow =>
-  ({ kind, oldLine, newLine, prefix, text });
 
 function diffByAnchors(oldLines: string[], newLines: string[], start: number, endOld: number, endNew: number): DiffRow[] {
   const newPos = new Map<string, number>();
   for (let j = start; j <= endNew; j++) {
-    const line = newLines[j]!;
-    newPos.set(line, newPos.has(line) ? -1 : j);
+    newPos.set(newLines[j]!, newPos.has(newLines[j]!) ? -1 : j);
   }
   const rows: DiffRow[] = [];
-  let oi = start, nj = start;
+  let oi = start;
+  let nj = start;
   for (let i = start; i <= endOld; i++) {
     const matchJ = newPos.get(oldLines[i]!);
     if (matchJ !== undefined && matchJ >= nj) {
       while (oi < i) rows.push(mkRow('del', oi + 1, null, '-', oldLines[oi++]!));
       while (nj < matchJ) rows.push(mkRow('add', null, nj + 1, '+', newLines[nj++]!));
       rows.push(mkRow('ctx', oi + 1, nj + 1, ' ', oldLines[oi]!));
-      oi++; nj++;
+      oi++;
+      nj++;
     }
   }
   while (oi <= endOld) rows.push(mkRow('del', oi + 1, null, '-', oldLines[oi++]!));
@@ -87,7 +93,6 @@ function diffByAnchors(oldLines: string[], newLines: string[], start: number, en
   return rows;
 }
 
-/** Myers O((M+N)*D) shortest-edit-script diff; falls back to unique-line anchor matching if D > MAX_MYERS_D. */
 function diffMiddleMyers(oldLines: string[], newLines: string[], start: number, endOld: number, endNew: number): DiffRow[] {
   const m = endOld - start + 1, n = endNew - start + 1;
   if (m <= 0) return Array.from({ length: Math.max(0, n) }, (_, k) => mkRow('add', null, start + k + 1, '+', newLines[start + k]!));
@@ -124,51 +129,28 @@ function diffMiddleMyers(oldLines: string[], newLines: string[], start: number, 
 }
 
 function buildContentDiff(oldContent: string, newContent: string): DiffRow[] {
-  const oldLines = oldContent.split('\n');
-  const newLines = newContent.split('\n');
-  let start = 0;
+  const oldLines = oldContent.split('\n'), newLines = newContent.split('\n');
+  let start = 0, endOld = oldLines.length - 1, endNew = newLines.length - 1;
   while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) start++;
-  let endOld = oldLines.length - 1;
-  let endNew = newLines.length - 1;
-  while (endOld >= start && endNew >= start && oldLines[endOld] === newLines[endNew]) {
-    endOld--;
-    endNew--;
-  }
+  while (endOld >= start && endNew >= start && oldLines[endOld] === newLines[endNew]) { endOld--; endNew--; }
   const rows: DiffRow[] = [];
-  for (let i = 0; i < start; i++) {
-    rows.push({ kind: 'ctx', oldLine: i + 1, newLine: i + 1, prefix: ' ', text: oldLines[i]! });
-  }
+  for (let i = 0; i < start; i++) rows.push(mkRow('ctx', i + 1, i + 1, ' ', oldLines[i]!));
   rows.push(...diffMiddleMyers(oldLines, newLines, start, endOld, endNew));
-  for (let i = endOld + 1, j = endNew + 1; i < oldLines.length; i++, j++) {
-    rows.push({ kind: 'ctx', oldLine: i + 1, newLine: j + 1, prefix: ' ', text: oldLines[i]! });
-  }
+  for (let i = endOld + 1, j = endNew + 1; i < oldLines.length; i++, j++) rows.push(mkRow('ctx', i + 1, j + 1, ' ', oldLines[i]!));
   return rows;
-}
-
-interface SplitPair {
-  left?: DiffRow;
-  right?: DiffRow;
-  full?: DiffRow;
 }
 
 function toSplitPairs(rows: DiffRow[]): SplitPair[] {
   const pairs: SplitPair[] = [];
-  let i = 0;
-  while (i < rows.length) {
+  for (let i = 0; i < rows.length; ) {
     const r = rows[i]!;
-    if (r.kind === 'meta' || r.kind === 'hunk') {
-      pairs.push({ full: r });
-      i++;
-    } else if (r.kind === 'ctx') {
-      pairs.push({ left: r, right: r });
-      i++;
-    } else {
-      const dels: DiffRow[] = [];
-      const adds: DiffRow[] = [];
+    if (r.kind === 'meta' || r.kind === 'hunk') { pairs.push({ full: r }); i++; }
+    else if (r.kind === 'ctx') { pairs.push({ left: r, right: r }); i++; }
+    else {
+      const dels: DiffRow[] = [], adds: DiffRow[] = [];
       while (i < rows.length && rows[i]!.kind === 'del') dels.push(rows[i++]!);
       while (i < rows.length && rows[i]!.kind === 'add') adds.push(rows[i++]!);
-      const len = Math.max(dels.length, adds.length);
-      for (let k = 0; k < len; k++) pairs.push({ left: dels[k], right: adds[k] });
+      for (let k = 0, len = Math.max(dels.length, adds.length); k < len; k++) pairs.push({ left: dels[k], right: adds[k] });
     }
   }
   return pairs;
@@ -181,24 +163,17 @@ const ROW_CLASS: Record<DiffRow['kind'], string> = {
   add: 'bg-success/10 text-success-subtle-foreground',
   del: 'bg-destructive/10 text-destructive-subtle-foreground',
 };
+const NOTE_RING = 'outline outline-1 -outline-offset-1 outline-warning/60';
 
 function NoteBox({ note, scroll }: { note: DiffLineNote; scroll: boolean }) {
   return (
     <div
       ref={(el) => { if (el && scroll) el.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); }}
       data-testid={`diff-line-note-${note.line}`}
-      className="my-1 mx-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 font-sans text-xs leading-snug text-warning-subtle-foreground whitespace-normal"
+      className="my-1 mx-2 whitespace-normal rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 font-sans text-xs leading-snug text-warning-subtle-foreground"
     >
-      <div className="font-medium">
-        <span>审查阻断 · 第 {note.line} 行：</span>
-        <MarkdownContent content={note.text} inline />
-      </div>
-      {note.detail && (
-        <div className="mt-0.5 text-warning-subtle-foreground/80">
-          <span>复现：</span>
-          <MarkdownContent content={note.detail} inline />
-        </div>
-      )}
+      <div className="font-medium"><span>审查阻断 · 第 {note.line} 行：</span><MarkdownContent content={note.text} inline /></div>
+      {note.detail && <div className="mt-0.5 text-warning-subtle-foreground/80"><span>复现：</span><MarkdownContent content={note.detail} inline /></div>}
     </div>
   );
 }
@@ -213,10 +188,10 @@ function CommentBox({ line, lineText, onSubmit, onCancel }: {
     if (!text.trim() || sending) return;
     setSending(true); setErr(null);
     try { await onSubmit({ line, lineText, comment: text }); onCancel(); }
-    catch (e) { setErr(e instanceof Error ? e.message : String(e)); setSending(false); }
+    catch (e) { setErr(errorMessage(e)); setSending(false); }
   };
   return (
-    <div data-testid={`diff-comment-box-${line}`} className="my-1 mx-2 rounded-md border border-info/30 bg-info/5 p-2 font-sans text-xs whitespace-normal">
+    <div data-testid={`diff-comment-box-${line}`} className="my-1 mx-2 whitespace-normal rounded-md border border-info/30 bg-info/5 p-2 font-sans text-xs">
       <div className="mb-1 text-muted-foreground">评论第 {line} 行，将发送给负责该交付的成员</div>
       <textarea
         autoFocus value={text} onChange={(e) => setText(e.target.value)} aria-label={`第 ${line} 行评论`}
@@ -239,10 +214,7 @@ function CommentBox({ line, lineText, onSubmit, onCancel }: {
 
 function CommentTrigger({ line, onOpen }: { line: number; onOpen: (line: number) => void }) {
   return (
-    <button
-      type="button" aria-label={`评论第 ${line} 行`} data-testid={`diff-comment-btn-${line}`} onClick={() => onOpen(line)}
-      className="absolute left-0 top-0 hidden size-4 items-center justify-center rounded bg-primary text-[11px] leading-none text-primary-foreground group-hover/row:flex"
-    >+</button>
+    <button type="button" aria-label={`评论第 ${line} 行`} data-testid={`diff-comment-btn-${line}`} onClick={() => onOpen(line)} className="absolute left-0 top-0 hidden size-4 items-center justify-center rounded bg-primary text-[11px] leading-none text-primary-foreground group-hover/row:flex">+</button>
   );
 }
 
@@ -251,25 +223,11 @@ function CodeText({ text, lang }: { text: string; lang: string | null }) {
   return html ? <span dangerouslySetInnerHTML={{ __html: html }} /> : <span>{text}</span>;
 }
 
-function SplitCell({
-  row,
-  lineNo,
-  lang,
-  ring = '',
-  dataNewLine,
-}: {
-  row?: DiffRow;
-  lineNo: number | null | undefined;
-  lang: string | null;
-  ring?: string;
-  dataNewLine?: number;
+function SplitCell({ row, lineNo, lang, ring = '', dataNewLine }: {
+  row?: DiffRow; lineNo: number | null | undefined; lang: string | null; ring?: string; dataNewLine?: number;
 }) {
   return (
-    <div
-      data-new-line={dataNewLine}
-      data-diff-kind={row?.kind}
-      className={`flex min-w-0 px-2 whitespace-pre-wrap break-all ${row ? ROW_CLASS[row.kind] : 'bg-secondary/20'} ${ring}`}
-    >
+    <div data-new-line={dataNewLine} data-diff-kind={row?.kind} className={`flex min-w-0 whitespace-pre-wrap break-all px-2 ${row ? ROW_CLASS[row.kind] : 'bg-secondary/20'} ${ring}`}>
       <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">{lineNo ?? ''}</span>
       <span className="w-3 shrink-0 select-none opacity-70">{row?.prefix ?? ''}</span>
       <span className="min-w-0 flex-1">{row && <CodeText text={row.text} lang={lang} />}</span>
@@ -277,19 +235,25 @@ function SplitCell({
   );
 }
 
+function RowExtras({ row, notes, commentLine, onLineComment, onCloseComment }: {
+  row?: DiffRow; notes: DiffLineNote[]; commentLine: number | null;
+  onLineComment?: CodeDiffViewerProps['onLineComment']; onCloseComment: () => void;
+}) {
+  return (
+    <>
+      {onLineComment && row && row.newLine != null && commentLine === row.newLine && (
+        <CommentBox line={row.newLine} lineText={row.text} onSubmit={onLineComment} onCancel={onCloseComment} />
+      )}
+      {notes.map((n, i) => <NoteBox key={i} note={n} scroll />)}
+    </>
+  );
+}
+
 export const CodeDiffViewer = React.memo(function CodeDiffViewer({
-  filePath,
-  unifiedDiff,
-  oldContent,
-  newContent,
-  diffStyle = 'unified',
-  className = '',
-  lineNotes = [],
-  onLineComment,
+  filePath, unifiedDiff, oldContent, newContent, diffStyle = 'unified', className = '', lineNotes = [], onLineComment,
 }: CodeDiffViewerProps) {
   const [expanded, setExpanded] = useState(false);
   const [commentLine, setCommentLine] = useState<number | null>(null);
-  // 文件或补丁内容变化时丢弃评论草稿，避免评论落到另一份文件的同一行号
   const contentKey = `${filePath}\0${unifiedDiff ?? ''}`;
   const [seenKey, setSeenKey] = useState(contentKey);
   if (seenKey !== contentKey) { setSeenKey(contentKey); setCommentLine(null); }
@@ -297,16 +261,14 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
 
   const rows = useMemo(() => {
     if (oldContent !== undefined && newContent !== undefined) return buildContentDiff(oldContent, newContent);
-    if (unifiedDiff) return parseUnifiedDiff(unifiedDiff);
-    return null;
+    return unifiedDiff ? parseUnifiedDiff(unifiedDiff) : null;
   }, [oldContent, newContent, unifiedDiff]);
 
   const notesByLine = useMemo(() => {
     const map = new Map<number, DiffLineNote[]>();
     for (const n of lineNotes) {
       const list = map.get(n.line) ?? [];
-      list.push(n);
-      map.set(n.line, list);
+      list.push(n); map.set(n.line, list);
     }
     return map;
   }, [lineNotes]);
@@ -318,58 +280,35 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
     if (notesByLine.size > 0) {
       for (let i = MAX_INITIAL_ROWS; i < rows.length; i++) {
         const nl = rows[i]!.newLine;
-        if (nl != null && notesByLine.has(nl)) {
-          limit = Math.max(limit, Math.min(rows.length, i + NOTE_EXPAND_PADDING));
-        }
+        if (nl != null && notesByLine.has(nl)) limit = Math.max(limit, Math.min(rows.length, i + NOTE_EXPAND_PADDING));
       }
     }
     return limit >= rows.length ? rows : rows.slice(0, limit);
   }, [rows, expanded, notesByLine]);
 
-  const splitPairs = useMemo(
-    () => (diffStyle === 'split' ? toSplitPairs(visibleRows) : []),
-    [diffStyle, visibleRows],
-  );
+  const splitPairs = useMemo(() => (diffStyle === 'split' ? toSplitPairs(visibleRows) : []), [diffStyle, visibleRows]);
 
   if (!rows) return null;
   const hiddenCount = rows.length - visibleRows.length;
+  const closeComment = () => setCommentLine(null);
 
   return (
-    <div
-      className={`overflow-x-auto font-mono text-xs leading-relaxed py-2 bg-background ${className}`}
-      data-testid="code-diff-viewer"
-    >
+    <div className={`overflow-x-auto bg-background py-2 font-mono text-xs leading-relaxed ${className}`} data-testid="code-diff-viewer">
       {diffStyle === 'split' ? (
         <div className="min-w-full">
           {splitPairs.map((pair, idx) => {
-            if (pair.full) {
-              return (
-                <div key={idx} className={`px-3 py-0.5 whitespace-pre ${ROW_CLASS[pair.full.kind]}`}>
-                  {pair.full.text}
-                </div>
-              );
-            }
+            if (pair.full) return <div key={idx} className={`whitespace-pre px-3 py-0.5 ${ROW_CLASS[pair.full.kind]}`}>{pair.full.text}</div>;
             const rNotes = pair.right?.newLine != null ? notesByLine.get(pair.right.newLine) ?? [] : [];
-            const noteRing = rNotes.length > 0 ? 'outline outline-1 -outline-offset-1 outline-warning/60' : '';
             return (
               <React.Fragment key={idx}>
                 <div className="grid grid-cols-2 divide-x divide-border/60">
                   <SplitCell row={pair.left} lineNo={pair.left?.oldLine} lang={lang} />
                   <div className="group/row relative min-w-0">
-                  {onLineComment && pair.right && pair.right.newLine != null && pair.right.kind !== 'del' && <CommentTrigger line={pair.right.newLine} onOpen={setCommentLine} />}
-                  <SplitCell
-                    row={pair.right}
-                    lineNo={pair.right?.newLine}
-                    lang={lang}
-                    ring={noteRing}
-                    dataNewLine={pair.right?.newLine ?? undefined}
-                  />
+                    {onLineComment && pair.right && pair.right.newLine != null && pair.right.kind !== 'del' && <CommentTrigger line={pair.right.newLine} onOpen={setCommentLine} />}
+                    <SplitCell row={pair.right} lineNo={pair.right?.newLine} lang={lang} ring={rNotes.length ? NOTE_RING : ''} dataNewLine={pair.right?.newLine ?? undefined} />
                   </div>
                 </div>
-                {onLineComment && pair.right && pair.right.newLine != null && commentLine === pair.right.newLine && (
-                  <CommentBox line={pair.right.newLine} lineText={pair.right.text} onSubmit={onLineComment} onCancel={() => setCommentLine(null)} />
-                )}
-                {rNotes.map((n, i) => <NoteBox key={i} note={n} scroll />)}
+                <RowExtras row={pair.right} notes={rNotes} commentLine={commentLine} onLineComment={onLineComment} onCloseComment={closeComment} />
               </React.Fragment>
             );
           })}
@@ -377,43 +316,23 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
       ) : (
         visibleRows.map((row, idx) => {
           const rNotes = row.newLine != null ? notesByLine.get(row.newLine) ?? [] : [];
-          const noteRing = rNotes.length > 0 ? 'outline outline-1 -outline-offset-1 outline-warning/60' : '';
           return (
             <React.Fragment key={idx}>
-              <div
-                data-new-line={row.newLine ?? undefined}
-                data-diff-kind={row.kind}
-                className={`group/row relative flex px-2 whitespace-pre ${ROW_CLASS[row.kind]} ${noteRing}`}
-              >
+              <div data-new-line={row.newLine ?? undefined} data-diff-kind={row.kind} className={`group/row relative flex whitespace-pre px-2 ${ROW_CLASS[row.kind]} ${rNotes.length ? NOTE_RING : ''}`}>
                 {onLineComment && row.newLine != null && row.kind !== 'del' && <CommentTrigger line={row.newLine} onOpen={setCommentLine} />}
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">
-                  {row.oldLine ?? ''}
-                </span>
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">
-                  {row.newLine ?? ''}
-                </span>
+                <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">{row.oldLine ?? ''}</span>
+                <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">{row.newLine ?? ''}</span>
                 <span className="w-3 shrink-0 select-none opacity-70">{row.prefix}</span>
-                <span className="min-w-0 flex-1">
-                  {row.kind === 'meta' || row.kind === 'hunk'
-                    ? row.text
-                    : <CodeText text={row.text} lang={lang} />}
-                </span>
+                <span className="min-w-0 flex-1">{row.kind === 'meta' || row.kind === 'hunk' ? row.text : <CodeText text={row.text} lang={lang} />}</span>
               </div>
-              {onLineComment && row.newLine != null && commentLine === row.newLine && (
-                <CommentBox line={row.newLine} lineText={row.text} onSubmit={onLineComment} onCancel={() => setCommentLine(null)} />
-              )}
-              {rNotes.map((n, i) => <NoteBox key={i} note={n} scroll />)}
+              <RowExtras row={row} notes={rNotes} commentLine={commentLine} onLineComment={onLineComment} onCloseComment={closeComment} />
             </React.Fragment>
           );
         })
       )}
       {hiddenCount > 0 && (
         <div className="px-3 pt-2">
-          <button
-            type="button"
-            onClick={() => setExpanded(true)}
-            className="text-xs font-sans text-info-subtle-foreground hover:underline cursor-pointer"
-          >
+          <button type="button" onClick={() => setExpanded(true)} className="cursor-pointer font-sans text-xs text-info-subtle-foreground hover:underline">
             展开剩余 {hiddenCount} 行（共 {rows.length} 行）
           </button>
         </div>

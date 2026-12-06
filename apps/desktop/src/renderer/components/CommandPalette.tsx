@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Command as CommandIcon } from 'lucide-react';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input } from '@/components/ui';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { COMMAND_DEFS, formatCombo } from '../lib/keybindings';
 import { useBindings } from '../lib/useKeybindings';
 import { useAppCommands } from '../lib/useAppCommands';
+import { isMacPlatform } from './shared';
+import { QuickModal } from './QuickModal';
 
 export interface PaletteItem {
   key: string;
@@ -51,27 +52,27 @@ export function CommandPalette() {
   const { run } = useAppCommands();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
-  const composingRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  const isMac = isMacPlatform();
 
-  useEffect(() => { if (!paletteOpen) { setQuery(''); setActive(0); composingRef.current = false; } }, [paletteOpen]);
+  useEffect(() => { if (!paletteOpen) { setQuery(''); setActive(0); } }, [paletteOpen]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const close = () => setPaletteOpen(false);
-    const cmds: PaletteItem[] = COMMAND_DEFS.filter((d) => d.id !== 'palette.open').map((d) => ({
-      key: `cmd:${d.id}`, group: '命令', title: d.title, hint: bindings[d.id] ? formatCombo(bindings[d.id], isMac) : undefined,
-      run: () => { close(); run(d.id); },
-    }));
-    const taskItems: PaletteItem[] = tasks.filter((t) => t.id !== activeTaskId).map((t) => ({
-      key: `task:${t.id}`, group: '任务', title: t.title || '未命名任务', hint: t.projectDir?.split('/').pop() ?? undefined,
-      run: () => { close(); setPrimaryNav('task'); void selectTask(t.id); },
-    }));
-    const seatItems: PaletteItem[] = (snapshot?.seats ?? []).filter((s) => s.lifecycle === 'active').map((s) => ({
-      key: `seat:${s.id}`, group: '成员', title: `@${s.handle}`, hint: s.role === 'lead' ? '主控' : '成员',
-      run: () => { close(); setPrimaryNav('task'); setCenterTab('chat'); setFocusSeatId(s.id); setDrawerSeatId(s.id); },
-    }));
-    return [...cmds, ...seatItems, ...taskItems];
+    return [
+      ...COMMAND_DEFS.filter((d) => d.id !== 'palette.open').map((d): PaletteItem => ({
+        key: `cmd:${d.id}`, group: '命令', title: d.title, hint: bindings[d.id] ? formatCombo(bindings[d.id], isMac) : undefined,
+        run: () => { close(); run(d.id); },
+      })),
+      ...(snapshot?.seats ?? []).filter((s) => s.lifecycle === 'active').map((s): PaletteItem => ({
+        key: `seat:${s.id}`, group: '成员', title: `@${s.handle}`, hint: s.role === 'lead' ? '主控' : '成员',
+        run: () => { close(); setPrimaryNav('task'); setCenterTab('chat'); setFocusSeatId(s.id); setDrawerSeatId(s.id); },
+      })),
+      ...tasks.filter((t) => t.id !== activeTaskId).map((t): PaletteItem => ({
+        key: `task:${t.id}`, group: '任务', title: t.title || '未命名任务', hint: t.projectDir?.split('/').pop() ?? undefined,
+        run: () => { close(); setPrimaryNav('task'); void selectTask(t.id); },
+      })),
+    ];
   }, [bindings, isMac, tasks, snapshot, activeTaskId, run, setPaletteOpen, setPrimaryNav, selectTask, setCenterTab, setFocusSeatId, setDrawerSeatId]);
 
   const visible = useMemo(() => rankItems(items, query).slice(0, 50), [items, query]);
@@ -81,47 +82,31 @@ export function CommandPalette() {
   }, [active]);
 
   return (
-    <Dialog open={paletteOpen} onOpenChange={setPaletteOpen}>
-      <DialogContent aria-label="命令面板" aria-labelledby={undefined} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-[560px]">
-        <DialogHeader className="sr-only">
-          <DialogTitle>命令面板</DialogTitle>
-          <DialogDescription>搜索并执行命令、切换任务、跳转成员</DialogDescription>
-        </DialogHeader>
-        <div className="flex items-center gap-2.5 border-b border-border px-4 py-3 pr-11">
-          <CommandIcon className="size-4 shrink-0 text-muted-foreground" />
-          <Input
-            autoFocus role="combobox" aria-expanded aria-controls="command-palette-list"
-            aria-activedescendant={visible[active] ? `palette-item-${active}` : undefined}
-            value={query} onChange={(e) => setQuery(e.target.value)}
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; }}
-            onKeyDown={(e) => {
-              if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                if (visible.length > 0) setActive((p) => (p + (e.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length);
-              } else if (e.key === 'Enter' && visible[active]) { e.preventDefault(); visible[active]!.run(); }
-            }}
-            placeholder="输入命令、任务名或成员名…"
-            className="h-auto border-0 bg-transparent px-0 py-0 text-sm shadow-none focus-visible:ring-0"
-          />
-        </div>
-        <div ref={listRef} id="command-palette-list" role="listbox" className="max-h-[380px] overflow-y-auto p-2">
-          {visible.length === 0 ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">没有匹配「{query}」的命令、任务或成员</div>
-          ) : visible.map((it, i) => (
-            <button
-              key={it.key} id={`palette-item-${i}`} data-index={i} role="option" aria-selected={i === active} type="button"
-              onMouseMove={() => setActive(i)} onClick={it.run}
-              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui ${i === active ? 'bg-accent text-accent-foreground' : 'text-foreground'}`}
-            >
-              <span className="w-8 shrink-0 text-2xs text-muted-foreground">{it.group}</span>
-              <span className="min-w-0 flex-1 truncate">{it.title}</span>
-              {it.hint && <span className="shrink-0 font-mono text-2xs text-muted-foreground">{it.hint}</span>}
-            </button>
-          ))}
-        </div>
-      </DialogContent>
-    </Dialog>
+    <QuickModal
+      open={paletteOpen} onOpenChange={setPaletteOpen}
+      title="命令面板" description="搜索并执行命令、切换任务、跳转成员"
+      icon={<CommandIcon className="size-4 shrink-0 text-muted-foreground" />}
+      query={query} onQueryChange={setQuery} placeholder="输入命令、任务名或成员名…"
+      listId="command-palette-list" expanded activeDescendant={visible[active] ? `palette-item-${active}` : undefined}
+      itemCount={visible.length}
+      onStep={(d) => setActive((p) => (p + d + visible.length) % visible.length)}
+      onConfirm={() => visible[active]?.run()}
+    >
+      <div ref={listRef} id="command-palette-list" role="listbox" className="max-h-[380px] overflow-y-auto p-2">
+        {visible.length === 0 ? (
+          <div className="py-10 text-center text-xs text-muted-foreground">没有匹配「{query}」的命令、任务或成员</div>
+        ) : visible.map((it, i) => (
+          <button
+            key={it.key} id={`palette-item-${i}`} data-index={i} role="option" aria-selected={i === active} type="button"
+            onMouseMove={() => setActive(i)} onClick={it.run}
+            className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui ${i === active ? 'bg-accent text-accent-foreground' : 'text-foreground'}`}
+          >
+            <span className="w-8 shrink-0 text-2xs text-muted-foreground">{it.group}</span>
+            <span className="min-w-0 flex-1 truncate">{it.title}</span>
+            {it.hint && <span className="shrink-0 font-mono text-2xs text-muted-foreground">{it.hint}</span>}
+          </button>
+        ))}
+      </div>
+    </QuickModal>
   );
 }

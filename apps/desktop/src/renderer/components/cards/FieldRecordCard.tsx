@@ -6,6 +6,7 @@ import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
+import { CardIconBadge, CardShell, ReceiptDot } from './cardPrimitives';
 
 export function FieldRecordCard({ record, inDock = false }: { record: FieldRecord; inDock?: boolean }) {
   const { confirmFieldRecord } = useSwarmActions();
@@ -19,7 +20,7 @@ export function FieldRecordCard({ record, inDock = false }: { record: FieldRecor
       <ActivityDisclosure
         data-testid="field-record-receipt" open={receiptOpen} onOpenChange={setReceiptOpen}
         icon={<CheckCircle2 className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">已写入人才库</span><span className="mx-1.5 text-muted-foreground/60">·</span>@{record.seatHandle}<span className="mx-1.5 text-muted-foreground/60">·</span><MarkdownContent content={summary} inline interactiveLinks={false} /></>}
+        label={<><span className="text-foreground/85">已写入人才库</span><ReceiptDot />@{record.seatHandle}<ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}
       >
         <div className="text-foreground"><MarkdownContent content={summary} compact preserveLineBreaks /></div>
       </ActivityDisclosure>
@@ -35,10 +36,10 @@ export function FieldRecordCard({ record, inDock = false }: { record: FieldRecor
   ].filter(Boolean) as string[];
 
   return (
-    <div className={inDock ? 'space-y-2' : 'space-y-2.5 rounded-xl border border-border bg-card p-3.5 shadow-xs'}>
+    <CardShell inDock={inDock} dockClass="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-success/10 text-success-subtle-foreground"><BookCheck className="size-3.5" /></span>
+          <CardIconBadge tone="success"><BookCheck className="size-3.5" /></CardIconBadge>
           <span className="shrink-0 text-ui font-semibold text-foreground">实测记录确认</span>
           <span className="inline-flex items-center gap-1 truncate text-xs text-muted-foreground"><SeatAvatar handle={record.seatHandle} size={15} /><span>@{record.seatHandle}</span></span>
         </div>
@@ -50,6 +51,6 @@ export function FieldRecordCard({ record, inDock = false }: { record: FieldRecor
           {busy ? '写入中…' : '确认写入人才库'}
         </Button>
       </div>
-    </div>
+    </CardShell>
   );
 }

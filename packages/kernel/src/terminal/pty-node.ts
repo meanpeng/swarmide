@@ -68,18 +68,15 @@ export function signalGroup(pgid: number, signal: NodeJS.Signals, ownGroup: numb
   try { process.kill(-pgid, signal); } catch { /* gone */ }
 }
 
-/** Process group of this (kernel) process; Node has no getpgrp, so ask ps. */
-export function ownProcessGroup(): Promise<number> {
+function psInt(col: string, pid: number, fallback: number): Promise<number> {
   return new Promise((resolve) => {
-    execFile('/bin/ps', ['-o', 'pgid=', '-p', String(process.pid)], (err, out) => resolve(err ? process.pid : Number(String(out).trim()) || process.pid));
+    execFile('/bin/ps', ['-o', `${col}=`, '-p', String(pid)], (err, out) => resolve(err ? fallback : Number(String(out).trim()) || fallback));
   });
 }
 
-function foregroundGroup(pid: number): Promise<number> {
-  return new Promise((resolve) => {
-    execFile('/bin/ps', ['-o', 'tpgid=', '-p', String(pid)], (err, out) => resolve(err ? 0 : Number(String(out).trim()) || 0));
-  });
-}
+/** Process group of this (kernel) process; Node has no getpgrp, so ask ps. */
+export const ownProcessGroup = (): Promise<number> => psInt('pgid', process.pid, process.pid);
+const foregroundGroup = (pid: number): Promise<number> => psInt('tpgid', pid, 0);
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 

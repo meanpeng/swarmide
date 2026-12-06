@@ -1,14 +1,5 @@
 import type {
-  CommandName,
-  CommandParams,
-  CommandResult,
-  EventName,
-  KernelClient,
-  RpcError,
-  RpcEventFrame,
-  RpcEvents,
-  RpcFrame,
-  RpcResponseFrame,
+  CommandName, CommandParams, CommandResult, EventName, KernelClient, RpcError, RpcEvents, RpcFrame,
 } from '@swarmide/shared';
 import type { SwarmDesktopApi } from '@shared-desktop/desktopApi';
 
@@ -48,27 +39,20 @@ export class MessagePortKernelClient implements KernelClient {
   }
 
   private handleFrame(frame: RpcFrame): void {
-    if (frame.kind === 'res') this.handleResponse(frame);
-    else if (frame.kind === 'evt') this.handleEvent(frame);
-  }
-
-  private handleResponse(frame: RpcResponseFrame): void {
-    const entry = this.pending.get(frame.id);
-    if (!entry) return;
-    this.pending.delete(frame.id);
-    clearTimeout(entry.timer);
-    if (frame.ok) entry.resolve(frame.result);
-    else entry.reject(new KernelRpcError(frame.error));
-  }
-
-  private handleEvent(frame: RpcEventFrame): void {
-    if (this.lastEventSeq > 0 && frame.eventSeq > this.lastEventSeq + 1) {
-      this.onEventGap?.(this.lastEventSeq + 1, frame.eventSeq);
+    if (frame.kind === 'res') {
+      const entry = this.pending.get(frame.id);
+      if (!entry) return;
+      this.pending.delete(frame.id);
+      clearTimeout(entry.timer);
+      if (frame.ok) entry.resolve(frame.result);
+      else entry.reject(new KernelRpcError(frame.error));
+    } else if (frame.kind === 'evt') {
+      if (this.lastEventSeq > 0 && frame.eventSeq > this.lastEventSeq + 1) {
+        this.onEventGap?.(this.lastEventSeq + 1, frame.eventSeq);
+      }
+      if (frame.eventSeq > this.lastEventSeq) this.lastEventSeq = frame.eventSeq;
+      for (const listener of this.listeners.get(frame.event) ?? []) listener(frame.payload as never, frame.eventSeq);
     }
-    if (frame.eventSeq > this.lastEventSeq) this.lastEventSeq = frame.eventSeq;
-    const set = this.listeners.get(frame.event);
-    if (!set) return;
-    for (const listener of set) listener(frame.payload as never, frame.eventSeq);
   }
 
   call<M extends CommandName>(method: M, params: CommandParams<M>): Promise<CommandResult<M>> {
@@ -85,10 +69,7 @@ export class MessagePortKernelClient implements KernelClient {
 
   on<E extends EventName>(event: E, listener: (payload: RpcEvents[E], eventSeq: number) => void): () => void {
     let set = this.listeners.get(event);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(event, set);
-    }
+    if (!set) this.listeners.set(event, (set = new Set()));
     const fn = listener as (payload: never, eventSeq: number) => void;
     set.add(fn);
     return () => { set?.delete(fn); };

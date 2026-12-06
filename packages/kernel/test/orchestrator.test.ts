@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createKernel } from '../src/kernel';
+import { memoryKernel } from './helpers/kernel';
 import { FlowAdapter, flush, hireSeats, makeFakeAdapters } from './helpers/flow';
 
 test('orchestrator: workspace member inheritance, staffing -> two-round review escalation, & blind brainstorm', async () => {
@@ -43,41 +44,39 @@ test('orchestrator: workspace member inheritance, staffing -> two-round review e
   } finally { await k.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('orchestrator: concurrency limits (lead dedicated slot), quota_blocked without fallback & ping-pong circuit breaker', async () => {
+test('orchestrator: concurrency limits (lead dedicated slot), quota_blocked without fallback & ping-pong circuit breaker', async (t) => {
   const adapters = makeFakeAdapters();
   const claude = adapters['claude-code'] as FlowAdapter;
   claude.autoFinish = false;
-  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters, orchestrator: { maxGlobalConcurrent: 1, maxPerBackendConcurrent: 1, pingpongLimit: 3 } });
-  try {
-    const snap = await k.orchestrator.createTask({ title: 'Limits', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
-    const taskId = snap.task.id, lead = snap.seats[0]!;
-    const [m1, m2] = await hireSeats(k.orchestrator, taskId, lead.id, [
-      { handle: '甲', access: 'read', backend: 'claude-code', modelId: 'sonnet' },
-      { handle: '乙', access: 'read', backend: 'claude-code', modelId: 'sonnet' },
-    ]);
+  const k = await memoryKernel(t, adapters, { orchestrator: { maxGlobalConcurrent: 1, maxPerBackendConcurrent: 1, pingpongLimit: 3 } });
+  const snap = await k.orchestrator.createTask({ title: 'Limits', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+  const taskId = snap.task.id, lead = snap.seats[0]!;
+  const [m1, m2] = await hireSeats(k.orchestrator, taskId, lead.id, [
+    { handle: '甲', access: 'read', backend: 'claude-code', modelId: 'sonnet' },
+    { handle: '乙', access: 'read', backend: 'claude-code', modelId: 'sonnet' },
+  ]);
 
-    // Member occupies global=1 / perBackend=1; lead still gets its dedicated slot
-    k.orchestrator.sendMessage({ taskId, text: '@甲 工作', mentions: [{ seatId: m1!.id, handle: '甲', start: 0, end: 2 }], focusSeatId: null, clientMessageId: 'l1' });
-    await flush(30);
-    assert.equal(k.store.getSeat(taskId, m1!.id)!.runtime, 'running');
-    k.orchestrator.sendMessage({ taskId, text: '@乙 排队', mentions: [{ seatId: m2!.id, handle: '乙', start: 0, end: 2 }], focusSeatId: null, clientMessageId: 'l2' });
-    await flush(30);
-    assert.equal(k.store.getSeat(taskId, m2!.id)!.runtime, 'queued');
-    k.orchestrator.sendMessage({ taskId, text: '主控并行', mentions: [], focusSeatId: null, clientMessageId: 'l3' });
-    await flush(30);
-    assert.equal(k.store.getSeat(taskId, lead.id)!.runtime, 'running');
+  // Member occupies global=1 / perBackend=1; lead still gets its dedicated slot
+  k.orchestrator.sendMessage({ taskId, text: '@甲 工作', mentions: [{ seatId: m1!.id, handle: '甲', start: 0, end: 2 }], focusSeatId: null, clientMessageId: 'l1' });
+  await flush(30);
+  assert.equal(k.store.getSeat(taskId, m1!.id)!.runtime, 'running');
+  k.orchestrator.sendMessage({ taskId, text: '@乙 排队', mentions: [{ seatId: m2!.id, handle: '乙', start: 0, end: 2 }], focusSeatId: null, clientMessageId: 'l2' });
+  await flush(30);
+  assert.equal(k.store.getSeat(taskId, m2!.id)!.runtime, 'queued');
+  k.orchestrator.sendMessage({ taskId, text: '主控并行', mentions: [], focusSeatId: null, clientMessageId: 'l3' });
+  await flush(30);
+  assert.equal(k.store.getSeat(taskId, lead.id)!.runtime, 'running');
 
-    // Quota exhaustion blocks seat with gate (no cross-backend fallback)
-    const m1Turn = claude.sent.find((s) => s.input.text.includes('工作'))!;
-    claude.finish(m1Turn.handle, 'quota_exhausted');
-    await flush(30);
-    assert.equal(k.store.getSeat(taskId, m1!.id)!.runtime, 'quota_blocked');
-    assert.ok(k.store.pendingGates(taskId, ['quota_blocked']).length >= 1);
+  // Quota exhaustion blocks seat with gate (no cross-backend fallback)
+  const m1Turn = claude.sent.find((s) => s.input.text.includes('工作'))!;
+  claude.finish(m1Turn.handle, 'quota_exhausted');
+  await flush(30);
+  assert.equal(k.store.getSeat(taskId, m1!.id)!.runtime, 'quota_blocked');
+  assert.ok(k.store.pendingGates(taskId, ['quota_blocked']).length >= 1);
 
-    // Ping-pong circuit breaker pauses task at limit=3
-    for (let i = 0; i < 3; i++) {
-      await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'board_post', { text: `ping ${i}`, to: ['乙'] });
-    }
-    assert.equal(k.store.getTask(taskId)!.status, 'paused');
-  } finally { await k.close(); }
+  // Ping-pong circuit breaker pauses task at limit=3
+  for (let i = 0; i < 3; i++) {
+    await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'board_post', { text: `ping ${i}`, to: ['乙'] });
+  }
+  assert.equal(k.store.getTask(taskId)!.status, 'paused');
 });

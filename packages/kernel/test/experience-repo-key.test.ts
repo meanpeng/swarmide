@@ -35,31 +35,21 @@ test('normalizeGitRemoteUrl: normalizes SSH, HTTPS, HTTP, ports, query/fragment,
     assert.equal(normalizeGitRemoteUrl(url), expected, `should normalize ${url}`);
   }
 
-  // Non-default port is preserved consistently
-  assert.equal(
-    normalizeGitRemoteUrl('ssh://git@gitlab.internal:2222/Team/Sub/App.git'),
-    'repo:gitlab.internal:2222/team/sub/app',
-  );
-  assert.equal(
-    normalizeGitRemoteUrl('https://gitlab.internal:2222/Team/Sub/App/'),
-    'repo:gitlab.internal:2222/team/sub/app',
-  );
-
-  // SCP absolute remote path matches equivalent ssh:// URL
-  assert.equal(
-    normalizeGitRemoteUrl('git@code.example.invalid:/srv/team/repo.git'),
-    'repo:code.example.invalid/srv/team/repo',
-  );
-  assert.equal(
-    normalizeGitRemoteUrl('ssh://git@code.example.invalid/srv/team/repo.git'),
-    'repo:code.example.invalid/srv/team/repo',
-  );
-
-  // Local paths and empty strings return null
-  assert.equal(normalizeGitRemoteUrl(''), null);
-  assert.equal(normalizeGitRemoteUrl('/tmp/local-bare.git'), null);
-  assert.equal(normalizeGitRemoteUrl('file:///tmp/local-bare.git'), null);
-  assert.equal(normalizeGitRemoteUrl('C:\\work\\local-repo'), null);
+  for (const [url, normalized] of [
+    // Non-default ports are preserved across transports.
+    ['ssh://git@gitlab.internal:2222/Team/Sub/App.git', 'repo:gitlab.internal:2222/team/sub/app'],
+    ['https://gitlab.internal:2222/Team/Sub/App/', 'repo:gitlab.internal:2222/team/sub/app'],
+    // SCP absolute paths match the corresponding SSH URL.
+    ['git@code.example.invalid:/srv/team/repo.git', 'repo:code.example.invalid/srv/team/repo'],
+    ['ssh://git@code.example.invalid/srv/team/repo.git', 'repo:code.example.invalid/srv/team/repo'],
+    // Local paths and empty input have no remote key.
+    ['', null],
+    ['/tmp/local-bare.git', null],
+    ['file:///tmp/local-bare.git', null],
+    ['C:\\work\\local-repo', null],
+  ] as const) {
+    assert.equal(normalizeGitRemoteUrl(url), normalized, `should normalize ${url}`);
+  }
 });
 
 test('repo_key: cross-directory experience sharing (list, FTS5, recall, MCP) & non-remote fallback', async () => {

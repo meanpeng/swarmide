@@ -5,6 +5,7 @@ import { Badge, Button, Card } from '@/components/ui';
 import { useShallowSwarm } from '../useShallowSelector';
 import { BackendIcon, SeatAvatar, formatModelShortName } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
+import { CardIconBadge } from './cardPrimitives';
 
 export function BrainstormCard({ payload }: { payload: BrainstormPayload }) {
   const { client, snapshot } = useShallowSwarm((s) => ({ client: s.client, snapshot: s.snapshot }));
@@ -29,7 +30,7 @@ export function BrainstormCard({ payload }: { payload: BrainstormPayload }) {
     <Card className="rounded-xl bg-card p-3.5 shadow-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-info/10 text-info-subtle-foreground"><Columns2 className="size-4" /></span>
+          <CardIconBadge tone="info"><Columns2 className="size-4" /></CardIconBadge>
           <div>
             <div className="text-ui font-semibold text-foreground">头脑风暴方案对比</div>
             <div className="text-xs text-muted-foreground"><MarkdownContent content={payload.topic} inline /></div>
@@ -50,17 +51,13 @@ export function BrainstormCard({ payload }: { payload: BrainstormPayload }) {
                 </div>
                 <div className="text-ui font-semibold leading-snug text-foreground"><MarkdownContent content={item.title} inline /></div>
                 <div className="text-xs text-muted-foreground"><MarkdownContent content={item.summary} compact preserveLineBreaks /></div>
-                {item.pros.length > 0 && (
-                  <div className="space-y-1 pt-0.5">
-                    <div className="text-2xs font-medium text-success-subtle-foreground">优势</div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-foreground">{item.pros.map((pro, i) => <li key={i}><MarkdownContent content={pro} compact preserveLineBreaks /></li>)}</ul>
-                  </div>
-                )}
-                {item.tradeoffs.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-2xs font-medium text-warning-subtle-foreground">权衡</div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">{item.tradeoffs.map((t, i) => <li key={i}><MarkdownContent content={t} compact preserveLineBreaks /></li>)}</ul>
-                  </div>
+                {([['优势', item.pros, 'text-success-subtle-foreground', 'text-foreground'], ['权衡', item.tradeoffs, 'text-warning-subtle-foreground', 'text-muted-foreground']] as const).map(([heading, list, headCls, bodyCls]) =>
+                  list.length > 0 && (
+                    <div key={heading} className="space-y-1">
+                      <div className={`text-2xs font-medium ${headCls}`}>{heading}</div>
+                      <ul className={`list-disc space-y-0.5 pl-4 text-xs ${bodyCls}`}>{list.map((t, i) => <li key={i}><MarkdownContent content={t} compact preserveLineBreaks /></li>)}</ul>
+                    </div>
+                  ),
                 )}
               </div>
               <div className="flex justify-end pt-1">

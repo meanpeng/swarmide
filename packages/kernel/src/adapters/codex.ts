@@ -11,7 +11,7 @@ import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
 import { CodexHome } from './codex-home';
 import type { ApprovalRaw } from './approval-raw';
-import { AdapterBase, AdapterError, type AdapterDeps, type KernelAdapter } from './types';
+import { AdapterBase, AdapterError, parsePlanEntries, type AdapterDeps, type KernelAdapter } from './types';
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
 
@@ -87,7 +87,6 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
   private readonly servers = new Map<string, CodexServer>();
   private readonly sessions = new Map<EngineSessionId, CodexSession>();
   private readonly byThread = new Map<string, CodexSession>();
-  private version = 'unknown';
   private lastQuota: QuotaSnapshot | null = null;
   private readonly keepMcp: string[];
   private readonly home: CodexHome | undefined;
@@ -109,7 +108,7 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
     const proc = this.deps.spawn(this.requireBin(), ['app-server', '--listen', 'stdio://'], { cwd, env });
     const peer = new JsonRpcPeer(proc);
     const srv: CodexServer = { key, proc, peer, ready: Promise.resolve(), userMcpServers: null, sessions: new Set(), unsubscribing: new Map() };
-    if (proc.pid) this.deps.pids.add({ pid: proc.pid, backend: this.backend, marker: 'app-server', startedAt: this.deps.now() });
+    this.trackPid(proc.pid, 'app-server');
     peer.notifications.on((n) => this.onNotification(srv, n));
     peer.requests.on((r) => this.onServerRequest(srv, r));
     proc.onExit((info) => this.onServerExit(srv, info));
@@ -137,7 +136,7 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
   }
 
   private onServerExit(srv: CodexServer, info: { code: number | null; signal: string | null; error: string | null }): void {
-    if (srv.proc.pid) this.deps.pids.remove(srv.proc.pid);
+    this.untrackPid(srv.proc.pid);
     if (this.servers.get(srv.key) === srv) this.servers.delete(srv.key);
     for (const sid of srv.sessions) {
       const s = this.sessions.get(sid);
@@ -202,11 +201,7 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
     } finally { clearTimeout(timer); unsub(); unwatch(); }
   }
 
-  private get(handle: SessionHandle): CodexSession {
-    const s = this.sessions.get(handle.sessionId);
-    if (!s) throw new AdapterError('unknown_session', `no codex session ${handle.sessionId}`);
-    return s;
-  }
+  private get(handle: SessionHandle): CodexSession { return this.requireSession(this.sessions, handle); }
 
   private input(input: UserTurnInput): v2.UserInput[] {
     return [
@@ -332,7 +327,7 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
       }));
       return { backend: this.backend, models, fetchedAt: this.deps.now(), error: null };
     } catch (err) {
-      return { backend: this.backend, models: [], fetchedAt: this.deps.now(), error: (err as Error).message };
+      return this.modelListError(err);
     }
   }
 
@@ -410,10 +405,7 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
       case 'item/started': return this.onItem(s, turnId, p.item, false);
       case 'item/completed': return this.onItem(s, turnId, p.item, true);
       case 'turn/plan/updated':
-        this.emitEv(sid, turnId, {
-          type: 'plan',
-          entries: (Array.isArray(p.plan) ? p.plan : []).map((e: any) => ({ content: String(e.step ?? e.content ?? ''), status: e.status === 'completed' ? 'completed' : e.status === 'inProgress' || e.status === 'in_progress' ? 'in_progress' : 'pending' })),
-        });
+        this.emitEv(sid, turnId, { type: 'plan', entries: parsePlanEntries(p.plan, { stepFirst: true, camelInProgress: true }) });
         return;
       case 'thread/tokenUsage/updated': return this.onTokenUsage(s, turnId, p.tokenUsage);
       case 'turn/completed': return this.onTurnCompleted(s, p.turn ?? {});

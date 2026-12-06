@@ -3,11 +3,11 @@ import { ShieldAlert } from 'lucide-react';
 import type { ApprovalRequest } from '@swarmide/shared';
 import { Button } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
+import { errorMessage } from '../shared';
 import { ApprovalCard } from './ApprovalCard';
 
-export function needsIndividualConfirmation(a: ApprovalRequest): boolean {
-  return a.hardGate || a.sandboxEscape === true || a.networkEgress === true;
-}
+export const needsIndividualConfirmation = (a: ApprovalRequest): boolean =>
+  a.hardGate || a.sandboxEscape === true || a.networkEgress === true;
 
 export function ApprovalGroups({ approvals, compact = false }: { approvals: ApprovalRequest[]; compact?: boolean }) {
   const { getSeatHandle, respondApprovalBatch } = useSwarmActions();
@@ -30,14 +30,11 @@ export function ApprovalGroups({ approvals, compact = false }: { approvals: Appr
   const allowAll = async (key: string, list: ApprovalRequest[]) => {
     setBusyKey(key);
     try {
-      const results = await respondApprovalBatch(list.map((a) => a.id));
-      const failed = results.filter((r) => !r.ok);
-      setNotes((prev) => ({ ...prev, [key]: failed.length > 0 ? `${failed.length} 条未能批量放行，请逐条处理` : '' }));
+      const failed = (await respondApprovalBatch(list.map((a) => a.id))).filter((r) => !r.ok).length;
+      setNotes((prev) => ({ ...prev, [key]: failed > 0 ? `${failed} 条未能批量放行，请逐条处理` : '' }));
     } catch (err) {
-      setNotes((prev) => ({ ...prev, [key]: err instanceof Error ? err.message : String(err) }));
-    } finally {
-      setBusyKey(null);
-    }
+      setNotes((prev) => ({ ...prev, [key]: errorMessage(err) }));
+    } finally { setBusyKey(null); }
   };
 
   return (
@@ -58,11 +55,7 @@ export function ApprovalGroups({ approvals, compact = false }: { approvals: Appr
             {list.length >= 2 && (
               <div className="flex items-center justify-between gap-2 px-1">
                 <span className="text-xs font-medium text-muted-foreground">@{handle} · {list.length} 条待确认</span>
-                <Button
-                  type="button" variant="outline" size="sm" disabled={busyKey === key}
-                  onClick={() => void allowAll(key, list)}
-                  title="只放行这几条，不记住；硬门禁、沙箱外执行与网络请求不在其中"
-                >
+                <Button type="button" variant="outline" size="sm" disabled={busyKey === key} onClick={() => void allowAll(key, list)} title="只放行这几条，不记住；硬门禁、沙箱外执行与网络请求不在其中">
                   {busyKey === key ? '处理中…' : `@${handle} 全部允许一次（${list.length}）`}
                 </Button>
               </div>

@@ -1,40 +1,20 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AskUserGatePayload, BoardSeq, RpcFrame, TaskId } from '@swarmide/shared';
-import { RpcDispatcher } from '../../../../../packages/kernel/src/rpc/dispatcher';
-import { makeEnv } from '../../../../../packages/kernel/test/helpers/flow';
-import type { SwarmDesktopApi } from '../../shared/desktopApi';
+import type { AskUserGatePayload, BoardSeq, TaskId } from '@swarmide/shared';
 import { App } from '../App';
-import { MessagePortKernelClient } from '../kernel/messagePortClient';
+import { connectRealKernel } from '../test/componentTestHelpers';
 
 beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
 afterEach(() => { vi.useRealTimers(); });
 
-/** 真实内核 + RPC 分发器 + 桌面客户端，记录所有发出的请求帧。 */
-function connect() {
-  const env = makeEnv();
-  const frames: RpcFrame[] = [];
-  let receive: (frame: RpcFrame) => void = () => {};
-  const rpc = new RpcDispatcher(env.orch);
-  const connection = rpc.attach((frame) => receive(structuredClone(frame)));
-  const desktopApi = {
-    onKernelFrame(listener) { receive = listener; return () => { receive = () => {}; }; },
-    sendKernelFrame(frame) { frames.push(frame); void connection.handleFrame(structuredClone(frame)); },
-  } satisfies Pick<SwarmDesktopApi, 'onKernelFrame' | 'sendKernelFrame'>;
-  const client = new MessagePortKernelClient({ desktopApi: desktopApi as SwarmDesktopApi });
-  const requests = (method: string) => frames.filter((f) => f.kind === 'req' && f.method === method);
-  const dispose = async () => { client.dispose(); connection.detach(); await env.cleanup(); };
-  return { env, client, requests, dispose };
-}
-
-const gateOf = (env: ReturnType<typeof makeEnv>, taskId: TaskId, seq: number) => env.store.getEvent(taskId, seq as BoardSeq)!.payload as AskUserGatePayload;
+const gateOf = (env: ReturnType<typeof connectRealKernel>['env'], taskId: TaskId, seq: number) =>
+  env.store.getEvent(taskId, seq as BoardSeq)!.payload as AskUserGatePayload;
 const askReceiptNotices = () => screen.queryAllByTestId('system-notice').filter((n) => /回答了|自动采纳|关闭提问/.test(n.textContent ?? ''));
 
 it('full access: first interaction pauses the real countdown once; answers merge into one receipt; an untouched ask times out into a receipt', async () => {
-  // 内核在构造时捕获 Date.now，需先装假时钟（随真实时间推进）再建内核，超时阶段才能快进。
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
-  const { env, client, requests, dispose } = connect();
+  const { env, client, requests, dispose } = connectRealKernel();
   try {
     const { task } = await env.orch.createTask({ projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'full_access' });
     const taskId = task.id;
@@ -65,7 +45,6 @@ it('full access: first interaction pauses the real countdown once; answers merge
       await waitFor(() => expect(gateOf(env, taskId, seq).resolvedBy).toBe('user'));
       expect(requests('gate/pauseAskUserTimeout')).toHaveLength(1);
 
-      // 同一次提问只保留一条折叠回执：答案中的「失败」不会被系统通知当成警告条展开。
       const receiptSeq = gateOf(env, taskId, seq).receiptSeq!;
       await waitFor(() => expect(document.getElementById(`board-seq-${receiptSeq}`)).not.toBeNull());
       const row = document.getElementById(`board-seq-${seq}`)!;
@@ -75,7 +54,6 @@ it('full access: first interaction pauses the real countdown once; answers merge
       expect(askReceiptNotices()).toHaveLength(0);
       expect(screen.queryByTestId('ask-user-panel')).toBeNull();
 
-      // 无人操作：内核超时按推荐执行，面板消失，时间线出现单条超时回执。
       let timedSeq = 0;
       await act(async () => {
         ({ seq: timedSeq } = await env.orch.handleMcpTool(lead, 'ask_user', { question: '默认分支？', options: ['main', '(Recommended) develop'], timeoutSeconds: 30 }) as { seq: number });
@@ -98,7 +76,7 @@ it('full access: first interaction pauses the real countdown once; answers merge
 });
 
 it('shows a compact receipt row when the original question is outside the loaded page', async () => {
-  const { env, client, dispose } = connect();
+  const { env, client, dispose } = connectRealKernel();
   try {
     const { task } = await env.orch.createTask({ projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
     const taskId = task.id;

@@ -1,8 +1,11 @@
 import type { BackendKind, BoardSeq, EpochMs, SeatId } from './core';
 import type { FieldRecord, ReviewBlocker } from './domain';
-import type { ReviewEscalationDecision, StaffingRow } from './rpc';
+import type { MergePreviewResult, ReviewEscalationDecision, StaffingRow } from './rpc';
 import { ASK_USER_RESOLVED_BY, askUserTitle, normalizeAskUserQuestions, parseAskUserAnswers, type AskUserQuestion, type AskUserQuestionAnswer, type AskUserResolvedBy } from './ask-user';
-import type { FieldRecordBatchGatePayload, ProfileUpdateProposalPayload } from './talent';
+import {
+  FIELD_RECORD_CONFOUNDERS, PROFILE_CLAIM_KINDS, ROLE_CATEGORIES,
+  type FieldRecordBatchGatePayload, type ProfileUpdateProposalPayload,
+} from './talent';
 
 export interface DecisionOwner {
   decisionOwner?: 'lead';
@@ -52,16 +55,9 @@ export interface ReviewEscalationPayload extends DecisionOwner {
   suggestions: string[];
 }
 
-export interface MergeGatePayload {
+export interface MergeGatePayload extends Pick<MergePreviewResult, 'targetBranch' | 'targetHead' | 'candidateSha' | 'diffStat' | 'checks' | 'mainDirty' | 'mainDirtyOverlap'> {
   type: 'merge_preview';
   status: 'ready' | 'stale' | 'merged' | 'conflict';
-  targetBranch: string;
-  targetHead: string;
-  candidateSha: string;
-  diffStat: string;
-  checks: { name: string; ok: boolean | null }[];
-  mainDirty?: boolean;
-  mainDirtyOverlap?: string[];
   mergedSha?: string | null;
 }
 
@@ -138,7 +134,14 @@ const rec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' 
 const str = (v: unknown): v is string => typeof v === 'string';
 const optStr = (v: unknown): v is string | undefined => v === undefined || str(v);
 const strArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(str);
-const numNull = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
+const finNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const numNull = (v: unknown): v is number | null => v === null || finNum(v);
+const strNull = (v: unknown): v is string | null => v === null || str(v);
+const optStrNull = (v: unknown): boolean => v === undefined || strNull(v);
+const optNumNull = (v: unknown): boolean => v === undefined || numNull(v);
+const inSet = (v: unknown, set: ReadonlySet<string>): v is string => str(v) && set.has(v);
+const optEnum = (v: unknown, set: ReadonlySet<string>, nullable = true): boolean =>
+  v === undefined || (nullable && v === null) || inSet(v, set);
 
 const validRow = (v: unknown): v is StaffingRow =>
   rec(v) && str(v.handle) && rec(v.charter) && str(v.charter.responsibility) && rec(v.model) &&
@@ -150,49 +153,41 @@ const validBrainstorm = (v: unknown): v is BrainstormProposalItem =>
 const validBlocker = (v: unknown): v is ReviewBlocker =>
   rec(v) && str(v.file) && str(v.repro) && str(v.why) && (v.line === undefined || numNull(v.line));
 
-const strNull = (v: unknown): v is string | null => v === null || str(v);
-const optStrNull = (v: unknown): boolean => v === undefined || strNull(v);
-const optNumNull = (v: unknown): boolean => v === undefined || numNull(v);
-const CLAIM_KINDS = new Set(['strengths', 'weaknesses', 'cautions', 'observations']);
+const CLAIM_KINDS = new Set<string>(PROFILE_CLAIM_KINDS);
 const CLAIM_STATUSES = new Set(['observation', 'stable', 'archived', 'stale']);
 const RECORD_STATUSES = new Set(['draft', 'confirmed', 'ignored', 'revoked']);
 const BACKENDS = new Set(['claude-code', 'codex', 'antigravity']);
 const EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-const ROLE_CATS = new Set(['impl', 'review', 'design', 'verify', 'debug', 'lead']);
+const ROLE_CATS = new Set<string>(ROLE_CATEGORIES);
 const EVALUATORS = new Set(['lead', 'user']);
 const ATTR_QUALS = new Set(['clean', 'mixed_switch', 'legacy']);
-const CONFOUNDERS = new Set(['spec_change', 'env_infra', 'quota_limit', 'merge_conflict']);
+const CONFOUNDERS = new Set<string>(FIELD_RECORD_CONFOUNDERS);
+const METRIC_V2_KEYS = [
+  'deliveries', 'mixedDeliveries', 'firstPassDeliveries', 'qualityReworkRounds', 'integrationConflictRounds',
+  'blockersAutoDemoted', 'blockersArbitrated', 'blockersWaived', 'verdictsGiven', 'brainstormDrafts', 'reportsDone', 'activeWorkMinutes',
+] as const;
 
 const validFieldRecord = (r: unknown): r is FieldRecord => {
   const m = rec(r) ? r.metrics : null;
   if (!(
     rec(r) && str(r.id) && str(r.candidateId) && strNull(r.taskId) && str(r.seatHandle) && str(r.summary) &&
-    typeof r.confirmedByUser === 'boolean' && typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) &&
-    rec(m) &&
+    typeof r.confirmedByUser === 'boolean' && finNum(r.createdAt) && rec(m) &&
     numNull(m.reviewRounds) && numNull(m.blockersRaised) && numNull(m.blockersUpheld) && numNull(m.wallMinutes) && numNull(m.outputTokens)
   )) return false;
-  // Validate optional extended FieldRecordMetricsV2 fields when present.
-  for (const k of ['deliveries', 'mixedDeliveries', 'firstPassDeliveries', 'qualityReworkRounds', 'integrationConflictRounds', 'blockersAutoDemoted', 'blockersArbitrated', 'blockersWaived', 'verdictsGiven', 'brainstormDrafts', 'reportsDone', 'activeWorkMinutes']) {
-    if (!optNumNull(m[k])) return false;
-  }
-  // Validate optional extended FieldRecord fields when present so UI consumers can trust the parsed type.
-  if (r.status !== undefined && (!str(r.status) || !RECORD_STATUSES.has(r.status))) return false;
-  if (!optStrNull(r.profileKey) || !optStrNull(r.modelId) || !optStrNull(r.seatId) || !optStrNull(r.segmentId) || !optStrNull(r.taskLabel)) return false;
-  if (r.effort !== undefined && r.effort !== null && (!str(r.effort) || !EFFORTS.has(r.effort))) return false;
-  if (r.backend !== undefined && r.backend !== null && (!str(r.backend) || !BACKENDS.has(r.backend))) return false;
-  if (r.roleCategory !== undefined && r.roleCategory !== null && (!str(r.roleCategory) || !ROLE_CATS.has(r.roleCategory))) return false;
-  if (r.evaluator !== undefined && r.evaluator !== null && (!str(r.evaluator) || !EVALUATORS.has(r.evaluator))) return false;
-  if (r.attributionQuality !== undefined && (!str(r.attributionQuality) || !ATTR_QUALS.has(r.attributionQuality))) return false;
-  if (r.confounders !== undefined && (!strArr(r.confounders) || !r.confounders.every((c) => CONFOUNDERS.has(c)))) return false;
-  if (!optNumNull(r.batchSeq) || !optNumNull(r.decidedAt) || !optNumNull(r.revokedAt)) return false;
-  return true;
+  return METRIC_V2_KEYS.every((k) => optNumNull(m[k])) &&
+    optEnum(r.status, RECORD_STATUSES, false) &&
+    optStrNull(r.profileKey) && optStrNull(r.modelId) && optStrNull(r.seatId) && optStrNull(r.segmentId) && optStrNull(r.taskLabel) &&
+    optEnum(r.effort, EFFORTS) && optEnum(r.backend, BACKENDS) && optEnum(r.roleCategory, ROLE_CATS) &&
+    optEnum(r.evaluator, EVALUATORS) && optEnum(r.attributionQuality, ATTR_QUALS, false) &&
+    (r.confounders === undefined || (strArr(r.confounders) && r.confounders.every((c) => CONFOUNDERS.has(c)))) &&
+    optNumNull(r.batchSeq) && optNumNull(r.decidedAt) && optNumNull(r.revokedAt);
 };
 
 const validProfileOp = (v: unknown): boolean => {
   if (!rec(v) || !str(v.op)) return false;
   switch (v.op) {
-    case 'add': return str(v.kind) && CLAIM_KINDS.has(v.kind) && str(v.text) && strArr(v.evidenceRecordIds) && (v.promote === undefined || typeof v.promote === 'boolean');
-    case 'update': return str(v.claimId) && (v.text === undefined || str(v.text)) && (v.evidenceRecordIds === undefined || strArr(v.evidenceRecordIds));
+    case 'add': return inSet(v.kind, CLAIM_KINDS) && str(v.text) && strArr(v.evidenceRecordIds) && (v.promote === undefined || typeof v.promote === 'boolean');
+    case 'update': return str(v.claimId) && optStr(v.text) && (v.evidenceRecordIds === undefined || strArr(v.evidenceRecordIds));
     case 'promote': return str(v.claimId) && (v.evidenceRecordIds === undefined || strArr(v.evidenceRecordIds));
     case 'archive': return str(v.claimId);
     default: return false;
@@ -200,10 +195,10 @@ const validProfileOp = (v: unknown): boolean => {
 };
 
 const validProfileDiff = (v: unknown): boolean =>
-  rec(v) && str(v.op) && (v.op === 'add' || v.op === 'update' || v.op === 'promote' || v.op === 'archive') &&
-  str(v.kind) && CLAIM_KINDS.has(v.kind) && strNull(v.before) && strNull(v.after) &&
-  (v.statusBefore === null || (str(v.statusBefore) && CLAIM_STATUSES.has(v.statusBefore))) &&
-  (v.statusAfter === null || (str(v.statusAfter) && CLAIM_STATUSES.has(v.statusAfter)));
+  rec(v) && (v.op === 'add' || v.op === 'update' || v.op === 'promote' || v.op === 'archive') &&
+  inSet(v.kind, CLAIM_KINDS) && strNull(v.before) && strNull(v.after) &&
+  optEnum(v.statusBefore, CLAIM_STATUSES) && v.statusBefore !== undefined &&
+  optEnum(v.statusAfter, CLAIM_STATUSES) && v.statusAfter !== undefined;
 
 export function parseGatePayload(payload: unknown): GatePayload | null {
   if (!rec(payload)) return null;
@@ -217,7 +212,7 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
         ? (payload as unknown as BrainstormPayload) : null;
     case 'review_escalation':
       return str(payload.assignmentId) && str(payload.authorHandle) && str(payload.checkerHandle) &&
-        typeof payload.round === 'number' && Number.isFinite(payload.round) && str(payload.reviewedSha) &&
+        finNum(payload.round) && str(payload.reviewedSha) &&
         optStr(payload.resolution) && Array.isArray(payload.blockers) && payload.blockers.every(validBlocker) && strArr(payload.suggestions)
         ? (payload as unknown as ReviewEscalationPayload) : null;
     case 'merge_preview':
@@ -225,7 +220,7 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
         Array.isArray(payload.checks) && payload.checks.every((c) => rec(c) && str(c.name) && (c.ok === null || typeof c.ok === 'boolean')) &&
         (payload.mainDirty === undefined || typeof payload.mainDirty === 'boolean') &&
         (payload.mainDirtyOverlap === undefined || strArr(payload.mainDirtyOverlap)) &&
-        (payload.mergedSha === undefined || payload.mergedSha === null || str(payload.mergedSha))
+        optStrNull(payload.mergedSha)
         ? (payload as unknown as MergeGatePayload) : null;
     case 'field_record':
       return validFieldRecord(payload.record) ? (payload as unknown as FieldRecordGatePayload) : null;
@@ -246,7 +241,7 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
         !optStr(payload.resolution) || (payload.status !== 'pending' && payload.status !== 'resolved')) return null;
       return {
         ...(payload as unknown as QuotaBlockedGatePayload),
-        resetsAt: typeof payload.resetsAt === 'number' && Number.isFinite(payload.resetsAt) ? payload.resetsAt : null,
+        resetsAt: finNum(payload.resetsAt) ? payload.resetsAt : null,
         reason: str(payload.reason) ? payload.reason : '',
       };
     case 'ask_user': {
@@ -254,46 +249,38 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
       const question = str(payload.question) && payload.question.trim() ? payload.question : questions[0] ? askUserTitle(questions) : null;
       if (question === null || !questions.length) return null;
       const topOptions = Array.isArray(payload.options) ? payload.options.filter((i): i is string => str(i) && i.trim().length > 0) : [];
-      const options = topOptions.length ? topOptions : questions[0]!.options;
       const answer = str(payload.answer) && payload.answer.trim() ? payload.answer : undefined;
       const selectedOption = str(payload.selectedOption) ? payload.selectedOption : payload.selectedOption === null ? null : undefined;
-      const selectedOptions = str(payload.selectedOption)
-        ? [payload.selectedOption]
-        : Array.isArray(payload.selectedOptions) ? payload.selectedOptions.filter(str) : undefined;
       const decidedAt = typeof payload.decidedAt === 'number' ? payload.decidedAt : typeof payload.answeredAt === 'number' ? payload.answeredAt : undefined;
-      const receiptSeq = typeof payload.receiptSeq === 'number'
-        ? (payload.receiptSeq as BoardSeq) : typeof payload.answerSeq === 'number' ? (payload.answerSeq as BoardSeq) : undefined;
+      const receiptSeq = (typeof payload.receiptSeq === 'number' ? payload.receiptSeq : typeof payload.answerSeq === 'number' ? payload.answerSeq : undefined) as BoardSeq | undefined;
       const seatHandle = str(payload.askerHandle) ? payload.askerHandle : str(payload.seatHandle) ? payload.seatHandle : undefined;
-      const askerSeatId = str(payload.askerSeatId) ? (payload.askerSeatId as SeatId) : undefined;
       const resolvedBy = (ASK_USER_RESOLVED_BY as readonly unknown[]).includes(payload.resolvedBy) ? (payload.resolvedBy as AskUserResolvedBy) : undefined;
-      const answers = parseAskUserAnswers(payload.answers);
-      const autoResolveAt = typeof payload.autoResolveAt === 'number' && Number.isFinite(payload.autoResolveAt) ? payload.autoResolveAt
-        : payload.autoResolveAt === null ? null : undefined;
-      const timeoutSeconds = typeof payload.timeoutSeconds === 'number' && Number.isFinite(payload.timeoutSeconds) ? payload.timeoutSeconds : undefined;
-      return {
+      const out: AskUserGatePayload = {
         type: 'ask_user',
-        ...(payload.decisionOwner === 'lead' ? { decisionOwner: 'lead' as const } : {}),
         status: payload.status === 'resolved' || answer !== undefined || resolvedBy !== undefined ? 'resolved' : 'pending',
         question,
-        options,
+        options: topOptions.length ? topOptions : questions[0]!.options,
         questions,
-        ...(askerSeatId !== undefined ? { askerSeatId } : {}),
-        ...(seatHandle !== undefined ? { askerHandle: seatHandle } : {}),
         multiSelect: Boolean(payload.multiSelect) || questions[0]!.multiSelect === true,
         answer,
-        ...(selectedOption !== undefined ? { selectedOption } : {}),
-        selectedOptions,
-        ...(answers !== undefined ? { answers } : {}),
-        ...(resolvedBy !== undefined ? { resolvedBy } : {}),
-        ...(autoResolveAt !== undefined ? { autoResolveAt } : {}),
-        ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
-        ...(payload.timeoutPaused === true ? { timeoutPaused: true } : {}),
-        ...(decidedAt !== undefined ? { decidedAt } : {}),
-        ...(receiptSeq !== undefined ? { receiptSeq } : {}),
+        selectedOptions: str(payload.selectedOption) ? [payload.selectedOption] : Array.isArray(payload.selectedOptions) ? payload.selectedOptions.filter(str) : undefined,
         answeredAt: decidedAt,
         answerSeq: receiptSeq,
         seatHandle,
       };
+      if (payload.decisionOwner === 'lead') out.decisionOwner = 'lead';
+      if (str(payload.askerSeatId)) out.askerSeatId = payload.askerSeatId as SeatId;
+      if (seatHandle !== undefined) out.askerHandle = seatHandle;
+      if (selectedOption !== undefined) out.selectedOption = selectedOption;
+      const answers = parseAskUserAnswers(payload.answers);
+      if (answers !== undefined) out.answers = answers;
+      if (resolvedBy !== undefined) out.resolvedBy = resolvedBy;
+      if (finNum(payload.autoResolveAt) || payload.autoResolveAt === null) out.autoResolveAt = payload.autoResolveAt;
+      if (finNum(payload.timeoutSeconds)) out.timeoutSeconds = payload.timeoutSeconds;
+      if (payload.timeoutPaused === true) out.timeoutPaused = true;
+      if (decidedAt !== undefined) out.decidedAt = decidedAt;
+      if (receiptSeq !== undefined) out.receiptSeq = receiptSeq;
+      return out;
     }
     default:
       return null;

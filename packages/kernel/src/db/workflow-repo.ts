@@ -41,14 +41,12 @@ export class WorkflowRepo {
   }
 
   updateAssignment(taskId: TaskId, id: AssignmentId, patch: Partial<Pick<Assignment, 'state' | 'reviewRound' | 'deliverySha' | 'dependsOn' | 'autoIntegrate' | 'checkResult'>>, now: number): void {
-    const sets = ['updated_at = ?'], vals: unknown[] = [now];
-    if (patch.state !== undefined) { sets.push('state = ?'); vals.push(patch.state); }
-    if (patch.reviewRound !== undefined) { sets.push('review_round = ?'); vals.push(patch.reviewRound); }
-    if (patch.deliverySha !== undefined) { sets.push('delivery_sha = ?'); vals.push(patch.deliverySha); }
-    if (patch.dependsOn !== undefined) { sets.push('depends_on_json = ?'); vals.push(j(patch.dependsOn)); }
-    if (patch.autoIntegrate !== undefined) { sets.push('auto_integrate = ?'); vals.push(patch.autoIntegrate ? 1 : 0); }
-    if (patch.checkResult !== undefined) { sets.push('check_result_json = ?'); vals.push(j(patch.checkResult)); }
-    this.db.run(`UPDATE assignments SET ${sets.join(', ')} WHERE task_id = ? AND id = ?`, ...vals, taskId, id);
+    this.db.patch('assignments', {
+      updated_at: now, state: patch.state, review_round: patch.reviewRound, delivery_sha: patch.deliverySha,
+      depends_on_json: patch.dependsOn !== undefined ? j(patch.dependsOn) : undefined,
+      auto_integrate: patch.autoIntegrate !== undefined ? (patch.autoIntegrate ? 1 : 0) : undefined,
+      check_result_json: patch.checkResult !== undefined ? j(patch.checkResult) : undefined,
+    }, 'task_id = ? AND id = ?', taskId, id);
   }
 
   setAssignmentCheckers(taskId: TaskId, id: AssignmentId, checkers: SeatId[]): void {

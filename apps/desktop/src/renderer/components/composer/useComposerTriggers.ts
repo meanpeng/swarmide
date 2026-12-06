@@ -41,7 +41,7 @@ export function useComposerTriggers({
   const scopedCandidates = useMemo(() => {
     if (switchingTask) return [];
     if (!activeTaskId) return draftMentionCandidates;
-    const seatById = snapshot && snapshot.task.id === activeTaskId ? new Map(snapshot.seats.map((s) => [s.id, s])) : null;
+    const seatById = snapshot?.task.id === activeTaskId ? new Map(snapshot.seats.map((s) => [s.id, s])) : null;
     return mentionCandidates.filter((c) => {
       if (c.taskId !== activeTaskId) return false;
       const seat = seatById?.get(c.seatId);
@@ -70,8 +70,7 @@ export function useComposerTriggers({
   selectedIndexRef.current = selectedIndex;
 
   useEffect(() => {
-    if (!fileTrigger.open || !client || !effectiveProjectDir) return;
-    if (loadedFilesDirRef.current === effectiveProjectDir && workspaceFiles.length > 0) return;
+    if (!fileTrigger.open || !client || !effectiveProjectDir || (loadedFilesDirRef.current === effectiveProjectDir && workspaceFiles.length > 0)) return;
     let cancelled = false;
     setFilesLoading(true);
     void client.call('workspace/files', { projectDir: effectiveProjectDir, limit: 1500 })
@@ -94,37 +93,30 @@ export function useComposerTriggers({
     return () => { cancelled = true; };
   }, [slashTrigger.open, client, effectiveProjectDir, effectiveModel.backend]);
 
-  const closeAllTriggers = useCallback(() => {
-    setMentionTrigger(CLOSED_TRIGGER); setFileTrigger(CLOSED_TRIGGER); setSlashTrigger(CLOSED_TRIGGER);
+  const setActiveTrigger = useCallback((kind: 'mention' | 'file' | 'slash' | null, state: TriggerState = CLOSED_TRIGGER) => {
+    setMentionTrigger(kind === 'mention' ? state : CLOSED_TRIGGER);
+    setFileTrigger(kind === 'file' ? state : CLOSED_TRIGGER);
+    setSlashTrigger(kind === 'slash' ? state : CLOSED_TRIGGER);
+    if (kind) setSelectedIndex(0);
   }, []);
+  const closeAllTriggers = useCallback(() => setActiveTrigger(null), [setActiveTrigger]);
   const closeMentionTrigger = useCallback(() => setMentionTrigger(CLOSED_TRIGGER), []);
 
   const syncTriggersFromSelection = useCallback((ed: Editor) => {
     const { selection } = ed.state;
     if (!selection.empty) { closeAllTriggers(); return; }
-    const $from = selection.$from;
-    const blockStart = $from.start();
+    const $from = selection.$from, blockStart = $from.start();
     const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\uFFFC');
-
     if ($from.index(0) === 0 && ed.state.doc.childCount === 1) {
       const m = matchSlashTrigger(textBefore);
-      if (m) {
-        setSlashTrigger({ open: true, query: m.query, from: blockStart + m.slashIndex, to: selection.from });
-        setMentionTrigger(CLOSED_TRIGGER); setFileTrigger(CLOSED_TRIGGER); setSelectedIndex(0); return;
-      }
+      if (m) { setActiveTrigger('slash', { open: true, query: m.query, from: blockStart + m.slashIndex, to: selection.from }); return; }
     }
     const mm = matchMentionTrigger(textBefore);
-    if (mm) {
-      setMentionTrigger({ open: true, query: mm.query, from: blockStart + mm.atIndex, to: selection.from });
-      setFileTrigger(CLOSED_TRIGGER); setSlashTrigger(CLOSED_TRIGGER); setSelectedIndex(0); return;
-    }
+    if (mm) { setActiveTrigger('mention', { open: true, query: mm.query, from: blockStart + mm.atIndex, to: selection.from }); return; }
     const fm = matchFileTrigger(textBefore);
-    if (fm) {
-      setFileTrigger({ open: true, query: fm.query, from: blockStart + fm.hashIndex, to: selection.from });
-      setMentionTrigger(CLOSED_TRIGGER); setSlashTrigger(CLOSED_TRIGGER); setSelectedIndex(0); return;
-    }
+    if (fm) { setActiveTrigger('file', { open: true, query: fm.query, from: blockStart + fm.hashIndex, to: selection.from }); return; }
     closeAllTriggers();
-  }, [closeAllTriggers]);
+  }, [closeAllTriggers, setActiveTrigger]);
 
   const insertCandidate = useCallback((ed: Editor, candidate: MentionCandidate) => {
     const t = mentionTriggerRef.current;
@@ -139,20 +131,13 @@ export function useComposerTriggers({
     const t = fileTriggerRef.current;
     ed.chain().focus().deleteRange({ from: t.from, to: t.to }).run();
     const name = entry.path.split('/').pop() ?? entry.path;
-    appendAttachments([{
-      id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      kind: IMAGE_EXT_RE.test(name) ? 'image' : 'file',
-      name, path: entry.absPath, relativePath: entry.path,
-    }]);
+    appendAttachments([{ id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, kind: IMAGE_EXT_RE.test(name) ? 'image' : 'file', name, path: entry.absPath, relativePath: entry.path }]);
     setFileTrigger(CLOSED_TRIGGER);
   }, [appendAttachments]);
 
   const executeSlashCommand = useCallback(async (ed: Editor, cmd: SlashCommandItem) => {
     setSlashTrigger(CLOSED_TRIGGER);
-    if (cmd.action !== 'ui') {
-      ed.chain().focus().clearContent().insertContent(cmd.promptTemplate ?? `/${cmd.name} `).run();
-      return;
-    }
+    if (cmd.action !== 'ui') { ed.chain().focus().clearContent().insertContent(cmd.promptTemplate ?? `/${cmd.name} `).run(); return; }
     ed.commands.clearContent(true);
     onClearDraft();
     if (cmd.name === 'new') startDraftTask();
@@ -162,8 +147,7 @@ export function useComposerTriggers({
     else if (cmd.name === 'clear') { if (activeSeat) await resetSeatSession(activeSeat.id); else pushNotice('info', '当前处于空白草稿页，无需清空会话', null); }
   }, [activeSeat, compactSeat, onClearDraft, pushNotice, resetSeatSession, setCenterTab, startDraftTask, task]);
 
-  const executeSlashRef = useRef(executeSlashCommand);
-  executeSlashRef.current = executeSlashCommand;
+  const executeSlashRef = useRef(executeSlashCommand); executeSlashRef.current = executeSlashCommand;
 
   const handlePopupKeyDown = useCallback((event: KeyboardEvent, editor: Editor | null): boolean => {
     const active = refs.current.mentionPopupOpen

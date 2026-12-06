@@ -4,7 +4,7 @@ import {
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { gitExec } from '../worktree/git';
-import type { OrchestratorContext } from './context';
+import { SHA_RE, type OrchestratorContext } from './context';
 import { isProjectCheckName } from './project-scripts';
 import { isSafeReviewCheckFilter, runReviewCheck, type ExtendedReviewCheckResult } from './review-check-runner';
 
@@ -27,7 +27,7 @@ export class ReviewChecks {
 
   async request(taskId: TaskId, checker: Seat, args: Record<string, unknown>) {
     const { store } = this.ctx;
-    if (typeof args.assignmentId !== 'string' || !args.assignmentId || !Number.isSafeInteger(args.round) || typeof args.reviewedSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args.reviewedSha))
+    if (typeof args.assignmentId !== 'string' || !args.assignmentId || !Number.isSafeInteger(args.round) || typeof args.reviewedSha !== 'string' || !SHA_RE.test(args.reviewedSha))
       throw new KernelError('bad_request', '请按 Git 提审记录提供 assignmentId、round 和完整 reviewedSha');
     const assignment = store.getAssignment(taskId, args.assignmentId as AssignmentId);
     if (!assignment || assignment.seatId === checker.id || !assignment.checkerSeatIds.includes(checker.id)) throw new KernelError('bad_request', '只有本轮指定审查人可以复跑检查');

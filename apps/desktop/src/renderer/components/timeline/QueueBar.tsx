@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Clock, Paperclip, Pencil, SendHorizontal, Trash2, X } from 'lucide-react';
-import type { CommandResult, DraftMention, MentionRejection, QueuedMessageId, QueueSendNowResult } from '@swarmide/shared';
+import type { CommandResult, DraftMention, QueuedMessageId, QueueSendNowResult } from '@swarmide/shared';
 import { resolveBackendFollowUpCapability } from '../ModelPicker';
 import { Badge, Button, Input } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
 import { MarkdownContent } from '../MarkdownContent';
+import { formatMentionRejections } from '../shared';
 import type { QueuedMessageItem } from './types';
 
 export interface QueueBarProps {
@@ -32,14 +33,6 @@ export function reconcileEditedMentions(nextText: string, prevMentions: DraftMen
   return next;
 }
 
-const REJECTION_TEXT: Record<string, string> = {
-  dismissed: '已解雇',
-  not_in_task: '非本任务职位',
-  not_active: '尚未激活',
-};
-const formatRejections = (list: MentionRejection[]) =>
-  list.map((r) => `@${r.handle}（${REJECTION_TEXT[r.reason] ?? '未知职位'}）`).join('、');
-
 export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onDelete, onSendNow }: QueueBarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -62,7 +55,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
     void withBusy(item.id, async () => {
       setEditError(null);
       const res = await onEdit(item, trimmed, reconcileEditedMentions(trimmed, item.mentions ?? []));
-      if (res && res.ok === false) { setEditError(formatRejections(res.rejections)); return; }
+      if (res && res.ok === false) { setEditError(formatMentionRejections(res.rejections)); return; }
       setEditingId(null);
     });
   };
@@ -141,7 +134,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                     )}
                   </div>
                   {isEditing && editError && <div className="pl-1 text-2xs text-destructive-subtle-foreground">更新被拒：{editError}</div>}
-                  {!isEditing && hasRejections && <div className="pl-6 text-2xs text-destructive-subtle-foreground">无法投递：{formatRejections(item.rejections)}，请编辑或删除。</div>}
+                  {!isEditing && hasRejections && <div className="pl-6 text-2xs text-destructive-subtle-foreground">无法投递：{formatMentionRejections(item.rejections)}，请编辑或删除。</div>}
                 </li>
               );
             })}

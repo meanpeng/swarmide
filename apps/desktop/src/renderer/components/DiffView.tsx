@@ -16,11 +16,9 @@ import { CodeDiffViewer, type DiffLineNote } from './CodeDiffViewer';
 import { buildLineCommentMessage } from '../lib/lineComment';
 import { MarkdownContent } from './MarkdownContent';
 import { SeatAvatar } from '../lib/avatars';
-import {
-  DELIVERY_COLUMNS, DELIVERY_STATUS_BADGE_VARIANT, DELIVERY_STATUS_LABEL,
-  groupDeliveries, openBlockerCount, useDeliveries,
-} from '../lib/deliveryView';
+import { DELIVERY_COLUMNS, DELIVERY_STATUS_BADGE_VARIANT, DELIVERY_STATUS_LABEL, groupDeliveries, openBlockerCount, useDeliveries } from '../lib/deliveryView';
 import { formatRelativeTime } from '../lib/metricsFormat';
+import { errorMessage, useCopyFeedback } from './shared';
 import { summarizeDiffStatBadge } from './timeline/MemberWorkCard';
 
 interface RenderableDiffFile {
@@ -46,6 +44,16 @@ function matchDiffFile(files: { path: string }[], blockerFile: string): string |
   return (files.find((f) => f.path === b) ?? files.find((f) => b.endsWith(`/${f.path}`) || f.path.endsWith(`/${b}`)))?.path ?? null;
 }
 
+function DiffCountStat({ additions, deletions }: { additions: number | null; deletions: number | null }) {
+  if (additions === null || deletions === null) return null;
+  return (
+    <span className="shrink-0 font-mono text-2xs tabular-nums">
+      <span className="text-success-subtle-foreground">+{additions}</span>{' '}
+      <span className="text-destructive-subtle-foreground">-{deletions}</span>
+    </span>
+  );
+}
+
 export function DiffView() {
   const { pushNotice, clearDeliveryFocus } = useSwarmActions();
   const { client, snapshot, capturedDiffsByTask, deliveryFocus } = useShallowSwarm((s) => ({
@@ -67,7 +75,7 @@ export function DiffView() {
   const [committing, setCommitting] = useState(false);
   const [confirmRevertPath, setConfirmRevertPath] = useState<string | null>(null);
   const [revertingPath, setRevertingPath] = useState<string | null>(null);
-  const [copiedPatch, setCopiedPatch] = useState(false);
+  const [copiedPatch, copyPatch] = useCopyFeedback(1600);
   const [deliveryDiff, setDeliveryDiff] = useState<{ key: string; result: DeliveryDiffResult | null; error: string | null } | null>(null);
 
   const loadGitStatus = useCallback(async () => {
@@ -115,7 +123,7 @@ export function DiffView() {
     setDeliveryDiff((prev) => (prev?.key === diffKey ? prev : { key: diffKey, result: null, error: null }));
     client.call('delivery/diff', { taskId, assignmentId: activeDelivery.assignmentId }).then(
       (result) => { if (!cancelled) setDeliveryDiff({ key: diffKey, result, error: null }); },
-      (err) => { if (!cancelled) setDeliveryDiff({ key: diffKey, result: null, error: err instanceof Error ? err.message : String(err) }); },
+      (err) => { if (!cancelled) setDeliveryDiff({ key: diffKey, result: null, error: errorMessage(err) }); },
     );
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -132,13 +140,12 @@ export function DiffView() {
     for (const f of gitByPath.values()) {
       if (!byPath.has(f.path)) byPath.set(f.path, { path: f.path, status: f.status, fromGit: true, additions: f.additions, deletions: f.deletions, unifiedDiff: f.unifiedDiff });
     }
-    return Array.from(byPath.values());
+    return [...byPath.values()];
   }, [taskId, gitStatus, capturedDiffsByTask]);
 
   const deliveryFiles = useMemo<RenderableDiffFile[]>(() => {
     const r = deliveryDiff?.key === diffKey ? deliveryDiff?.result : null;
-    if (!r || !r.ok) return [];
-    return r.files.map((f) => ({ path: f.path, status: f.status, fromGit: false, additions: f.additions, deletions: f.deletions, unifiedDiff: f.unifiedDiff }));
+    return r?.ok ? r.files.map((f) => ({ path: f.path, status: f.status, fromGit: false, additions: f.additions, deletions: f.deletions, unifiedDiff: f.unifiedDiff })) : [];
   }, [deliveryDiff, diffKey]);
 
   if (!snapshot) return <div className="flex flex-1 items-center justify-center text-ui text-muted-foreground">暂无任务变更</div>;
@@ -148,10 +155,8 @@ export function DiffView() {
   const activeFile = files.find((f) => f.path === selectedPath) ?? files[0] ?? null;
   const gitFileCount = gitStatus?.isGitRepo ? gitStatus.files.length : 0;
   const currentDiff = deliveryDiff?.key === diffKey ? deliveryDiff : null;
-  const lineNotes: DiffLineNote[] =
-    focusedBlocker && focusedBlocker.line !== null && activeFile && matchDiffFile([activeFile], focusedBlocker.file)
-      ? [{ line: focusedBlocker.line, text: focusedBlocker.why, detail: focusedBlocker.repro }]
-      : [];
+  const lineNotes: DiffLineNote[] = focusedBlocker && focusedBlocker.line !== null && activeFile && matchDiffFile([activeFile], focusedBlocker.file)
+    ? [{ line: focusedBlocker.line, text: focusedBlocker.why, detail: focusedBlocker.repro }] : [];
 
   const selectEntry = (next: Selection) => {
     setSelection(next); setSelectedPath(null); setFocusedBlocker(null);
@@ -186,9 +191,8 @@ export function DiffView() {
       setCommitMessage('');
       pushNotice('info', `已提交到 ${res.branch ?? '当前分支'}：${res.summary}`, taskId);
       await loadGitStatus();
-    } catch (err) {
-      pushNotice('error', `提交失败：${err instanceof Error ? err.message : String(err)}`, taskId);
-    } finally { setCommitting(false); }
+    } catch (err) { pushNotice('error', `提交失败：${errorMessage(err)}`, taskId); }
+    finally { setCommitting(false); }
   };
 
   const handleRevert = async (relPath: string) => {
@@ -199,20 +203,14 @@ export function DiffView() {
       await client.call('git/revert', { projectDir, path: relPath });
       pushNotice('info', `已还原文件变更：${relPath}`, taskId);
       await loadGitStatus();
-    } catch (err) {
-      pushNotice('error', `还原失败：${err instanceof Error ? err.message : String(err)}`, taskId);
-    } finally { setRevertingPath(null); }
-  };
-
-  const handleCopyPatch = async () => {
-    if (!activeFile?.unifiedDiff) return;
-    try { await navigator.clipboard.writeText(activeFile.unifiedDiff); setCopiedPatch(true); setTimeout(() => setCopiedPatch(false), 1600); } catch { /* noop */ }
+    } catch (err) { pushNotice('error', `还原失败：${errorMessage(err)}`, taskId); }
+    finally { setRevertingPath(null); }
   };
 
   const acceptedCount = deliveries.filter((d) => d.status === 'accepted').length;
   const mergedCount = deliveries.filter((d) => d.status === 'merged').length;
   const worktreeHeadKey = snapshot.worktrees.map((w) => `${w.seatId ?? '_integration'}:${w.headSha ?? ''}:${w.dirty ? 1 : 0}`).sort().join('|');
-  const showMergePreview = acceptedCount > 0 || mergedCount > 0 || snapshot.worktrees.length > 0;
+  const openBlockers = activeDelivery ? openBlockerCount(activeDelivery) : 0;
 
   return (
     <div className="flex-1 overflow-y-auto bg-background px-6 py-5">
@@ -241,31 +239,29 @@ export function DiffView() {
 
         <div className="flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-border bg-card @3xl:flex-row">
           <div data-testid="delivery-list" className="max-h-[240px] w-full shrink-0 space-y-2 overflow-y-auto border-b border-border bg-muted/30 p-2 @3xl:max-h-[640px] @3xl:w-[240px] @3xl:border-r @3xl:border-b-0 @5xl:w-[272px]">
-            {deliveriesLoaded && deliveries.length === 0 && (
+            {deliveriesLoaded && !deliveries.length && (
               <div className="px-2 py-2 text-xs leading-relaxed text-muted-foreground">还没有成员交付。主控派活、成员提审后，这里会按状态列出每一项交付。</div>
             )}
-            {DELIVERY_COLUMNS.map((col) =>
-              grouped[col.id].length === 0 ? null : (
-                <div key={col.id} data-testid={`delivery-group-${col.id}`} className="space-y-0.5">
-                  <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">{col.label} ({grouped[col.id].length})</div>
-                  {grouped[col.id].map((d) => {
-                    const selected = effectiveSelection?.kind === 'delivery' && effectiveSelection.assignmentId === d.assignmentId;
-                    return (
-                      <button key={d.assignmentId} type="button" data-testid={`delivery-item-${d.assignmentId}`} aria-pressed={selected} onClick={() => selectEntry({ kind: 'delivery', assignmentId: d.assignmentId })} className={`w-full cursor-pointer rounded-md border px-2.5 py-1.5 text-left transition-colors ${selected ? 'border-border bg-background text-foreground shadow-xs' : 'border-transparent text-foreground/80 hover:bg-accent'}`}>
-                        <div className="line-clamp-2 text-ui font-medium leading-snug"><MarkdownContent content={d.title} inline interactiveLinks={false} /></div>
-                        <div className="mt-1 flex items-center gap-1 text-2xs text-muted-foreground">
-                          <SeatAvatar handle={d.authorHandle} size={14} />
-                          <span className="max-w-[70px] truncate">{d.authorHandle}</span>
-                          {d.checkerHandles[0] && <><ArrowRight className="size-3 shrink-0 text-muted-foreground/70" /><span className="max-w-[70px] truncate">{d.checkerHandles[0]}</span></>}
-                          {d.reviewRound > 0 && <span className="ml-auto shrink-0 tabular-nums">第 {d.reviewRound} 轮</span>}
-                          {openBlockerCount(d) > 0 && <Badge variant="warning" className="shrink-0 px-1.5 py-0">阻断 {openBlockerCount(d)}</Badge>}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              ),
-            )}
+            {DELIVERY_COLUMNS.map((col) => !grouped[col.id].length ? null : (
+              <div key={col.id} data-testid={`delivery-group-${col.id}`} className="space-y-0.5">
+                <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">{col.label} ({grouped[col.id].length})</div>
+                {grouped[col.id].map((d) => {
+                  const selected = effectiveSelection?.kind === 'delivery' && effectiveSelection.assignmentId === d.assignmentId;
+                  return (
+                    <button key={d.assignmentId} type="button" data-testid={`delivery-item-${d.assignmentId}`} aria-pressed={selected} onClick={() => selectEntry({ kind: 'delivery', assignmentId: d.assignmentId })} className={`w-full cursor-pointer rounded-md border px-2.5 py-1.5 text-left transition-colors ${selected ? 'border-border bg-background text-foreground shadow-xs' : 'border-transparent text-foreground/80 hover:bg-accent'}`}>
+                      <div className="line-clamp-2 text-ui font-medium leading-snug"><MarkdownContent content={d.title} inline interactiveLinks={false} /></div>
+                      <div className="mt-1 flex items-center gap-1 text-2xs text-muted-foreground">
+                        <SeatAvatar handle={d.authorHandle} size={14} />
+                        <span className="max-w-[70px] truncate">{d.authorHandle}</span>
+                        {d.checkerHandles[0] && <><ArrowRight className="size-3 shrink-0 text-muted-foreground/70" /><span className="max-w-[70px] truncate">{d.checkerHandles[0]}</span></>}
+                        {d.reviewRound > 0 && <span className="ml-auto shrink-0 tabular-nums">第 {d.reviewRound} 轮</span>}
+                        {openBlockerCount(d) > 0 && <Badge variant="warning" className="shrink-0 px-1.5 py-0">阻断 {openBlockerCount(d)}</Badge>}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
             <div className="space-y-0.5 border-t border-border pt-2">
               <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">工作区</div>
               <button type="button" data-testid="delivery-item-workspace" aria-pressed={isWorkspace} onClick={() => selectEntry({ kind: 'workspace' })} className={`w-full cursor-pointer rounded-md border px-2.5 py-1.5 text-left transition-colors ${isWorkspace ? 'border-border bg-background text-foreground shadow-xs' : 'border-transparent text-foreground/80 hover:bg-accent'}`}>
@@ -297,10 +293,10 @@ export function DiffView() {
                   <span>{formatRelativeTime(activeDelivery.updatedAt)}更新</span>
                 </div>
 
-                {activeDelivery.blockers.length > 0 && (openBlockerCount(activeDelivery) > 0 || settledBlockersOpen) && (
-                  <div data-testid="delivery-blockers" className={openBlockerCount(activeDelivery) > 0 ? 'rounded-md border border-warning/30 bg-warning/8 px-3 py-2' : 'rounded-md border border-border bg-muted/30 px-3 py-2'}>
-                    <div className={`text-xs font-medium ${openBlockerCount(activeDelivery) > 0 ? 'text-warning-subtle-foreground' : 'text-muted-foreground'}`}>
-                      最近一次审查（第 {activeDelivery.latestVerdict?.round ?? activeDelivery.reviewRound} 轮 · {activeDelivery.latestVerdict?.checkerHandle ?? '审查人'}）退回，阻断项 {activeDelivery.blockers.length} 条{openBlockerCount(activeDelivery) === 0 && '（验收时已放行）'}
+                {activeDelivery.blockers.length > 0 && (openBlockers > 0 || settledBlockersOpen) && (
+                  <div data-testid="delivery-blockers" className={openBlockers > 0 ? 'rounded-md border border-warning/30 bg-warning/8 px-3 py-2' : 'rounded-md border border-border bg-muted/30 px-3 py-2'}>
+                    <div className={`text-xs font-medium ${openBlockers > 0 ? 'text-warning-subtle-foreground' : 'text-muted-foreground'}`}>
+                      最近一次审查（第 {activeDelivery.latestVerdict?.round ?? activeDelivery.reviewRound} 轮 · {activeDelivery.latestVerdict?.checkerHandle ?? '审查人'}）退回，阻断项 {activeDelivery.blockers.length} 条{openBlockers === 0 && '（验收时已放行）'}
                     </div>
                     <ul className="mt-1.5 space-y-1">
                       {activeDelivery.blockers.map((b, i) => (
@@ -319,12 +315,12 @@ export function DiffView() {
                     )}
                   </div>
                 )}
-                {activeDelivery.blockers.length > 0 && openBlockerCount(activeDelivery) === 0 && !settledBlockersOpen && (
+                {activeDelivery.blockers.length > 0 && openBlockers === 0 && !settledBlockersOpen && (
                   <button type="button" data-testid="delivery-settled-blockers-toggle" onClick={() => setSettledBlockersOpen(true)} className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                     第 {activeDelivery.latestVerdict?.round ?? activeDelivery.reviewRound} 轮审查曾提出 {activeDelivery.blockers.length} 条阻断，验收时已放行 · 查看
                   </button>
                 )}
-                {activeDelivery.blockers.length === 0 && activeDelivery.latestVerdict?.verdict === 'approve' && (
+                {!activeDelivery.blockers.length && activeDelivery.latestVerdict?.verdict === 'approve' && (
                   <div className="text-xs text-success-subtle-foreground">
                     {activeDelivery.latestVerdict.checkerHandle} 在第 {activeDelivery.latestVerdict.round} 轮审查通过
                     {activeDelivery.latestVerdict.suggestions.length > 0 ? `，另有 ${activeDelivery.latestVerdict.suggestions.length} 条建议` : ''}
@@ -344,7 +340,7 @@ export function DiffView() {
             {activeDelivery && currentDiff?.result?.ok && currentDiff.result.truncated && (
               <div className="mx-4 mt-3 rounded-md bg-warning/10 px-3 py-1.5 text-xs text-warning-subtle-foreground">部分文件太大，只列出文件名，未展开补丁。</div>
             )}
-            {activeDelivery && currentDiff?.result?.ok && currentDiff.result.files.length === 0 && (
+            {activeDelivery && currentDiff?.result?.ok && !currentDiff.result.files.length && (
               <div className="px-4 py-10 text-center text-ui text-muted-foreground">这项交付相对基线没有文件变化。</div>
             )}
 
@@ -356,11 +352,9 @@ export function DiffView() {
               <div data-testid="git-commit-bar" className="m-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
                 <GitCommitHorizontal className="size-4 shrink-0 text-muted-foreground" />
                 <Input
-                  value={commitMessage}
-                  onChange={(e) => setCommitMessage(e.target.value)}
+                  value={commitMessage} onChange={(e) => setCommitMessage(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void handleCommit(); } }}
-                  placeholder={`输入提交说明（将暂存并提交当前 ${gitFileCount} 个变更文件，⌘Enter 提交）…`}
-                  className="min-w-[220px] flex-1"
+                  placeholder={`输入提交说明（将暂存并提交当前 ${gitFileCount} 个变更文件，⌘Enter 提交）…`} className="min-w-[220px] flex-1"
                 />
                 <Button type="button" size="sm" data-testid="git-commit-btn" onClick={() => void handleCommit()} disabled={committing || !commitMessage.trim()}>
                   {committing ? '提交中…' : '提交变更'}
@@ -369,7 +363,7 @@ export function DiffView() {
             )}
 
             {!effectiveSelection && <div data-testid="diff-selection-loading" className="flex flex-1 items-center justify-center px-6 text-ui text-muted-foreground">正在读取交付与工作区改动…</div>}
-            {isWorkspace && files.length === 0 && <div className="m-4 rounded-xl border border-dashed border-border py-14 text-center text-ui text-muted-foreground">当前工作区干净，尚无未提交或已捕获的代码变更 Diff</div>}
+            {isWorkspace && !files.length && <div className="m-4 rounded-xl border border-dashed border-border py-14 text-center text-ui text-muted-foreground">当前工作区干净，尚无未提交或已捕获的代码变更 Diff</div>}
 
             {files.length > 0 && (
               <div className="flex min-h-0 flex-1 flex-col @5xl:flex-row">
@@ -387,12 +381,7 @@ export function DiffView() {
                             {badge && <Badge variant={badge.variant} className="size-4 shrink-0 rounded-sm px-0 py-0 text-2xs font-semibold">{badge.label}</Badge>}
                             <span className="truncate font-mono text-xs font-medium">{fileName}</span>
                           </span>
-                          {f.additions !== null && f.deletions !== null && (
-                            <span className="shrink-0 font-mono text-2xs tabular-nums">
-                              <span className="text-success-subtle-foreground">+{f.additions}</span>{' '}
-                              <span className="text-destructive-subtle-foreground">-{f.deletions}</span>
-                            </span>
-                          )}
+                          <DiffCountStat additions={f.additions} deletions={f.deletions} />
                         </div>
                         {dirName && <div className="mt-0.5 truncate pl-5.5 font-mono text-2xs text-muted-foreground">{dirName}</div>}
                       </button>
@@ -407,16 +396,11 @@ export function DiffView() {
                         <div className="flex min-w-0 items-center gap-2">
                           <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="truncate font-mono text-xs font-medium text-foreground">{activeFile.path}</span>
-                          {activeFile.additions !== null && activeFile.deletions !== null && (
-                            <span className="shrink-0 font-mono text-2xs">
-                              <span className="text-success-subtle-foreground">+{activeFile.additions}</span>{' '}
-                              <span className="text-destructive-subtle-foreground">-{activeFile.deletions}</span>
-                            </span>
-                          )}
+                          <DiffCountStat additions={activeFile.additions} deletions={activeFile.deletions} />
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {activeFile.unifiedDiff && (
-                            <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyPatch()} className="h-6 px-2 text-2xs">
+                            <Button type="button" variant="outline" size="sm" onClick={() => copyPatch(activeFile.unifiedDiff!)} className="h-6 px-2 text-2xs">
                               {copiedPatch ? <><Check className="size-3 text-success-subtle-foreground" />已复制</> : <><Copy className="size-3" />复制补丁</>}
                             </Button>
                           )}
@@ -445,11 +429,9 @@ export function DiffView() {
           </div>
         </div>
 
-        {showMergePreview && (
+        {(acceptedCount > 0 || mergedCount > 0 || snapshot.worktrees.length > 0) && (
           <MergePreviewCard
-            key={snapshot.task.id}
-            taskId={snapshot.task.id}
-            autoRefresh={deliveriesLoaded}
+            key={snapshot.task.id} taskId={snapshot.task.id} autoRefresh={deliveriesLoaded}
             refreshKey={`${acceptedCount}:${mergedCount}:${worktreeHeadKey}:${(snapshot?.task.contract?.integrationChecks ?? []).join(',')}`}
             hideWhenEmpty={acceptedCount === 0 && mergedCount === 0}
           />

@@ -1,34 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent } from '@swarmide/shared';
+import type { SeatId, TurnId } from '@swarmide/shared';
 import { TurnChangeSummary } from './TurnChangeSummary';
+import { makeBoardEvent, makeToolStep } from '../../test/componentTestHelpers';
 
-const ev = {
-  taskId: 't',
-  seq: 1,
-  kind: 'agent_message',
-  from: { kind: 'seat', seatId: 's' },
-  to: [],
-  body: '',
-  refs: [],
-  fromSnapshot: null,
+const ev = makeBoardEvent({
+  kind: 'agent_message', from: { kind: 'seat', seatId: 's' as SeatId }, turnId: 'turn-1' as TurnId, createdAt: 0,
   payload: {
-    steps: [
-      {
-        kind: 'tool',
-        toolCallId: 'e1',
-        name: 'Edit',
-        toolKind: 'edit',
-        title: 'Edit /r/a.ts',
-        status: 'completed',
-        input: { file_path: '/r/a.ts', old_string: 'x', new_string: 'y\nz' },
-      },
-    ],
+    steps: [makeToolStep({ toolCallId: 'e1', name: 'Edit', toolKind: 'edit', title: 'Edit /r/a.ts', input: { file_path: '/r/a.ts', old_string: 'x', new_string: 'y\nz' } })],
   },
-  turnId: 'turn-1',
-  createdAt: 0,
-} as unknown as BoardEvent;
+});
 
 describe('TurnChangeSummary', () => {
   it('starts folded to one line and lists the files only when clicked', async () => {

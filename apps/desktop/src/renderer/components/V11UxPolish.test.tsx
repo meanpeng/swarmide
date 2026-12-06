@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { BackendModelList, BoardEvent, BoardSeq, CommandParams, CommandResult, ModelRef, TaskId, TurnId } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, createTempDir, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
+import { bootStandardApp } from '../test/componentTestHelpers';
 import { ModelPicker } from './ModelPicker';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -11,13 +12,8 @@ const asSeq = (n: number) => n as BoardSeq;
 
 describe('V1.1 UX & Polish regression suite', () => {
   it('zero-modal draft mode lazily creates task on send and routes inherited workspace seat mentions', async () => {
-    const h = createKernelTestHarness();
-    const wsDir = createTempDir('swarmide-ui-v11-');
-    await seedStandardWorkspace(h, { projectDir: wsDir, withoutPendingItems: true });
-    const callSpy = vi.spyOn(h.client, 'call');
-    const user = userEvent.setup();
-    render(<App injectedClient={h.client} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    const { h, client, user } = await bootStandardApp({ projectDir: createTempDir('swarmide-ui-v11-'), withoutPendingItems: true });
+    const callSpy = vi.spyOn(client, 'call');
 
     await user.click(screen.getByTestId('new-task-btn'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

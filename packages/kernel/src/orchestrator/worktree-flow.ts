@@ -1,7 +1,7 @@
 import type { AbsPath, EngineSessionId, Seat, SeatId, TaskId, WorktreeCleanupReport } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import type { SyncResult } from '../worktree/manager';
-import type { OrchestratorContext } from './context';
+import { emitSeat, emitTask, requireSeat, type OrchestratorContext } from './context';
 
 export class WorktreeFlow {
   private readonly inflight = new Map<string, Promise<Seat>>();
@@ -44,8 +44,7 @@ export class WorktreeFlow {
 
   private async provision(taskId: TaskId, seatId: SeatId): Promise<Seat> {
     const { ctx } = this;
-    const seat = ctx.store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found`);
+    const seat = requireSeat(ctx.store, taskId, seatId);
     if (!this.needsWorktree(seat)) return seat;
     const prevInt = ctx.store.worktree(taskId, null);
     try {
@@ -55,7 +54,7 @@ export class WorktreeFlow {
         throw new KernelError('conflict', `岗位 @${seat.handle} 已解雇`);
       }
       const curInt = ctx.store.worktree(taskId, null);
-      if (!prevInt && curInt) { ctx.emit('worktree/updated', { worktree: curInt }); ctx.emit('task/updated', { task: ctx.store.getTask(taskId)! }); }
+      if (!prevInt && curInt) { ctx.emit('worktree/updated', { worktree: curInt }); emitTask(ctx, taskId); }
       if (wt) ctx.emit('worktree/updated', { worktree: wt });
       const fresh = ctx.store.getSeat(taskId, seatId)!;
       ctx.emit('seat/updated', { seat: fresh });
@@ -64,7 +63,7 @@ export class WorktreeFlow {
       if (ctx.store.getSeat(taskId, seatId)?.lifecycle === 'dismissed') throw err instanceof KernelError ? err : new KernelError('conflict', `岗位 @${seat.handle} 已解雇`);
       const reason = err instanceof Error ? err.message : String(err);
       ctx.store.updateSeat(taskId, seatId, { lifecycle: 'failed_provisioning', runtime: 'idle', statusReason: `工作树初始化失败：${reason}` });
-      ctx.emit('seat/updated', { seat: ctx.store.getSeat(taskId, seatId)! });
+      emitSeat(ctx, taskId, seatId);
       ctx.emit('kernel/notice', { level: 'error', message: `岗位 @${seat.handle} 工作树初始化失败：${reason}`, taskId });
       throw err instanceof KernelError ? err : new KernelError('conflict', `岗位 @${seat.handle} 工作树初始化失败：${reason}`);
     }
@@ -106,7 +105,7 @@ export class WorktreeFlow {
         if (cwd && removed.has(cwd)) await closeSession(seat);
         else ctx.emit('seat/updated', { seat });
       }
-      ctx.emit('task/updated', { task: ctx.store.getTask(taskId)! });
+      emitTask(ctx, taskId);
     }
     if (report.retained.length > 0) {
       const lines = report.retained.map((r) => `${r.branch}${r.path ? `（${r.path}）` : ''}：${r.reason}`);

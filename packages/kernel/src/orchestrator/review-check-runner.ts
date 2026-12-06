@@ -116,45 +116,64 @@ function withSandboxNotice(result: ExtendedReviewCheckResult, logs: string): Ext
   return { ...result, ...limit, output };
 }
 
-function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, script: string, filterTokens: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
-  const npmArgs = filterTokens.length > 0 ? ['run', script, '--', ...filterTokens] : ['run', script];
-  const command = filterTokens.length > 0 ? `npm run ${script} -- ${filterTokens.join(' ')}` : `npm run ${script}`;
+export interface CapturedProcessResult {
+  exitCode: number | null;
+  logs: string;
+  timedOut: boolean;
+  ready: boolean;
+  startupError: string | null;
+}
+
+export function spawnCapturedProcess(
+  bin: string,
+  args: string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; outputBytes: number; signal: AbortSignal; readyMarker?: string },
+): Promise<CapturedProcessResult> {
   return new Promise((resolve) => {
-    const child = spawn(SANDBOX, ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, ...npmArgs], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const marker = opts.readyMarker;
     let output: Buffer<ArrayBufferLike> = Buffer.alloc(0), prefix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-    let ready = false, timedOut = false, startupError: string | null = null;
-    const capture = (data: Buffer) => { output = Buffer.concat([output, data]).subarray(-OUTPUT_BYTES); };
+    let ready = !marker, timedOut = false, startupError: string | null = null;
+    const capture = (data: Buffer) => { output = Buffer.concat([output, data]).subarray(-opts.outputBytes); };
     child.stdout.on('data', (data: Buffer) => {
-      if (ready || prefix.length >= READY.length) return capture(data);
+      if (!marker || ready || prefix.length >= marker.length) return capture(data);
       prefix = Buffer.concat([prefix, data]);
-      if (prefix.length < READY.length) return;
-      ready = prefix.subarray(0, READY.length).toString() === READY;
-      capture(ready ? prefix.subarray(READY.length) : prefix);
+      if (prefix.length < marker.length) return;
+      ready = prefix.subarray(0, marker.length).toString() === marker;
+      capture(ready ? prefix.subarray(marker.length) : prefix);
     });
     child.stderr.on('data', capture);
     const stop = () => killGroup(child.pid, 'SIGKILL');
-    const timer = setTimeout(() => { timedOut = true; stop(); }, CHECK_TIMEOUT_MS);
-    signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) stop();
+    const timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
+    opts.signal.addEventListener('abort', stop, { once: true });
+    if (opts.signal.aborted) stop();
     child.on('error', (error) => { startupError = error.message; });
     child.on('exit', stop);
     child.on('close', (exitCode) => {
       clearTimeout(timer);
-      signal.removeEventListener('abort', stop);
-      const logs = excerpt(output.toString('utf8'));
-      if (timedOut) resolve({ command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') });
-      else if (!ready || signal.aborted || exitCode === null || exitCode === 126 || exitCode === 127 || (exitCode !== 0 && missingTool(logs))) {
-        const base: ExtendedReviewCheckResult = {
-          command, status: 'unavailable', exitCode: ready ? exitCode : null,
-          output: [signal.aborted ? '检查已取消。' : startupError ?? '沙箱或检查命令未能正常运行。', logs].filter(Boolean).join('\n'),
-        };
-        resolve(signal.aborted ? base : withSandboxNotice(base, logs));
-      } else {
-        const base: ExtendedReviewCheckResult = { command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs };
-        resolve(withSandboxNotice(base, logs));
-      }
+      opts.signal.removeEventListener('abort', stop);
+      resolve({ exitCode, logs: excerpt(output.toString('utf8')), timedOut, ready, startupError });
     });
   });
+}
+
+async function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, script: string, filterTokens: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
+  const npmArgs = filterTokens.length > 0 ? ['run', script, '--', ...filterTokens] : ['run', script];
+  const command = filterTokens.length > 0 ? `npm run ${script} -- ${filterTokens.join(' ')}` : `npm run ${script}`;
+  const { exitCode, logs, timedOut, ready, startupError } = await spawnCapturedProcess(
+    SANDBOX,
+    ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, ...npmArgs],
+    { cwd, env, timeoutMs: CHECK_TIMEOUT_MS, outputBytes: OUTPUT_BYTES, signal, readyMarker: READY },
+  );
+  if (timedOut) return { command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') };
+  if (!ready || signal.aborted || exitCode === null || exitCode === 126 || exitCode === 127 || (exitCode !== 0 && missingTool(logs))) {
+    const base: ExtendedReviewCheckResult = {
+      command, status: 'unavailable', exitCode: ready ? exitCode : null,
+      output: [signal.aborted ? '检查已取消。' : startupError ?? '沙箱或检查命令未能正常运行。', logs].filter(Boolean).join('\n'),
+    };
+    return signal.aborted ? base : withSandboxNotice(base, logs);
+  }
+  return withSandboxNotice({ command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs }, logs);
 }
 
 /** Remove a temp tree bypassing Electron's ASAR fs interceptor (which can deadlock on node_modules/.../*.asar). */

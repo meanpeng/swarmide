@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
@@ -13,7 +13,6 @@ import {
 } from '@swarmide/shared';
 import type { DesktopRuntimeInfo, SwarmDesktopApi } from '@shared-desktop/desktopApi';
 import { App } from '../App';
-import { SwarmProvider } from '../store/SwarmContext';
 import { Composer } from './Composer';
 import { StaffingCard } from './cards/StaffingCard';
 import {
@@ -23,37 +22,26 @@ import {
   wrapKernelClient,
 } from '../test/kernelTestHarness';
 import { expandActionDock } from './actionDockTestUtils';
+import { bootStandardApp, createDeferred, makeBoardEvent, makeStaffingRow, renderWithSwarm } from '../test/componentTestHelpers';
 
 const asSeq = (n: number) => n as BoardSeq;
-const emptyCharter = (responsibility: string) => ({
-  responsibility, deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [],
-});
-
-function createDeferred<T>() {
-  let resolve!: (v: T) => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
 
 describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
   it('B02: switching tasks on DiffView clears previous merge preview and prevents cross-task merge/apply', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
-    const { client: wrapper, calls } = wrapKernelClient(h.client, async (method, params, fallback) => {
-      if (method === 'merge/preview') {
-        const tid = (params as CommandParams<'merge/preview'>).taskId;
-        return {
-          targetBranch: 'main', targetHead: '88dc6ec',
-          candidateSha: tid === seed.taskUiId ? 'c4f92a1' : '99aa11b',
-          diffStat: '1 file changed, 2 insertions(+)', checks: [],
-        } as CommandResult<typeof method>;
-      }
-      return fallback();
+    const { seed, calls, user } = await bootStandardApp({
+      withoutPendingItems: true,
+      overrideCall: async (method, params, fallback, { seed: s }) => {
+        if (method === 'merge/preview') {
+          const tid = (params as CommandParams<'merge/preview'>).taskId;
+          return {
+            targetBranch: 'main', targetHead: '88dc6ec',
+            candidateSha: tid === s.taskUiId ? 'c4f92a1' : '99aa11b',
+            diffStat: '1 file changed, 2 insertions(+)', checks: [],
+          } as CommandResult<typeof method>;
+        }
+        return fallback();
+      },
     });
-    const user = userEvent.setup();
-    render(<App injectedClient={wrapper} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
 
     await user.click(screen.getByRole('tab', { name: 'Diff' }));
     await waitFor(() => expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent('c4f92a1'));
@@ -67,24 +55,17 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
   });
 
   it('B03: switching tasks closes @ popup immediately and dismissing a seat removes it immediately', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const delayedB = createDeferred<CommandResult<'task/get'>>();
     const delayedRefresh = createDeferred<CommandResult<'composer/mentionCandidates'>>();
     let candCalls = 0;
-    const { client: wrapper } = wrapKernelClient(h.client, async (method, params, fallback) => {
-      if (method === 'task/get' && (params as CommandParams<'task/get'>).taskId === seed.taskSoloId) {
-        return (await delayedB.promise) as CommandResult<typeof method>;
-      }
-      if (method === 'composer/mentionCandidates' && ++candCalls >= 2) {
-        return (await delayedRefresh.promise) as CommandResult<typeof method>;
-      }
-      return fallback();
+    const { h, seed, user } = await bootStandardApp({
+      withoutPendingItems: true,
+      overrideCall: async (method, params, fallback, { seed: s }) => {
+        if (method === 'task/get' && (params as CommandParams<'task/get'>).taskId === s.taskSoloId) return (await delayedB.promise) as CommandResult<typeof method>;
+        if (method === 'composer/mentionCandidates' && ++candCalls >= 2) return (await delayedRefresh.promise) as CommandResult<typeof method>;
+        return fallback();
+      },
     });
-
-    const user = userEvent.setup();
-    render(<App injectedClient={wrapper} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
 
     await user.click(screen.getByTestId('composer-add-btn'));
     await user.click(screen.getByRole('menuitem', { name: /提及职位/ }));
@@ -110,10 +91,9 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
     );
 
     const user = userEvent.setup();
-    const { unmount } = render(
-      <SwarmProvider injectedClient={w1}>
-        <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '第一条消息' }] }] }} />
-      </SwarmProvider>,
+    const { unmount } = renderWithSwarm(
+      w1,
+      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '第一条消息' }] }] }} />,
     );
     await waitFor(() => expect(screen.getByTestId('composer-editor')).toHaveTextContent('第一条消息'));
     await user.click(screen.getByTestId('composer-send-btn'));
@@ -163,12 +143,10 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
     render(<App injectedClient={wrapper} />);
     await entered.promise;
     emit('board/appended', {
-      event: {
-        taskId: seed.taskUiId, seq: asSeq(99), kind: 'agent_message',
-        from: { kind: 'seat', seatId: seed.leadId }, to: [], body: '并发刷新期间抵达的实时消息B06',
-        refs: [], fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-        payload: null, turnId: null, createdAt: Date.now(),
-      },
+      event: makeBoardEvent({
+        taskId: seed.taskUiId, seq: 99, kind: 'agent_message', from: { kind: 'seat', seatId: seed.leadId },
+        body: '并发刷新期间抵达的实时消息B06', fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, createdAt: Date.now(),
+      }),
     }, 999);
     candDeferred.resolve(await h.client.call('composer/mentionCandidates', { taskId: seed.taskUiId }));
     expect(await screen.findByText('并发刷新期间抵达的实时消息B06')).toBeInTheDocument();
@@ -182,10 +160,8 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
       kernelEntryPath: '/fake/entry-electron.js', appVersion: '0.1.0', platform: 'darwin',
     };
     const fakeDesktop: SwarmDesktopApi = {
-      getRuntimeInfo: async () => okInfo,
-      retryKernel: async () => okInfo,
-      requestKernelPort: async () => ({ ok: true }),
-      sendKernelFrame: () => {},
+      getRuntimeInfo: async () => okInfo, retryKernel: async () => okInfo,
+      requestKernelPort: async () => ({ ok: true }), sendKernelFrame: () => {},
       onKernelFrame: (cb) => { frameListeners.add(cb); return () => frameListeners.delete(cb); },
       onKernelStatus: (cb) => { statusListeners.add(cb); return () => statusListeners.delete(cb); },
       selectDirectory: async () => null, openInFinder: async () => ({ ok: true }),
@@ -223,12 +199,12 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
     const payload: StaffingProposalPayload = {
       type: 'staffing_proposal', status: 'pending', rationale: '测试权限守卫',
       rows: [
-        { handle: '高危执行者', charter: emptyCharter('执行脚本'), model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, permission: 'full_access', access: 'write', checks: [], candidateId: null },
-        { handle: '只读调研员', charter: emptyCharter('只读调研'), model: { backend: 'antigravity', modelId: 'gemini-4-hydrogen-medium', effort: 'medium' }, permission: 'auto_edit', access: 'read', checks: [], candidateId: null },
+        makeStaffingRow('高危执行者', { permission: 'full_access', access: 'write' }),
+        makeStaffingRow('只读调研员', { model: { backend: 'antigravity', modelId: 'gemini-4-hydrogen-medium', effort: 'medium' }, permission: 'auto_edit', access: 'read' }),
       ],
     };
 
-    render(<SwarmProvider injectedClient={wrapper}><StaffingCard taskId={seed.taskUiId} proposalSeq={seed.staffingSeq} payload={payload} /></SwarmProvider>);
+    renderWithSwarm(wrapper, <StaffingCard taskId={seed.taskUiId} proposalSeq={seed.staffingSeq} payload={payload} />);
     await screen.findByText('招聘计划审批');
     expect(screen.queryByText(/本职位只读由宿主拒绝审批保证/)).not.toBeInTheDocument();
     expect(screen.getByText(/该职位请求「完全放行」/)).toBeInTheDocument();
@@ -245,8 +221,7 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
     expect(screen.getByRole('dialog', { name: '确认批准完全放行职位' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认风险并批准开工' }));
     await waitFor(() => expect(capturedRows).toHaveLength(1));
-    const rows = capturedRows[0] as { access: string; permission: string }[];
-    expect(rows[1]).toMatchObject({ access: 'read', permission: 'read_only' });
+    expect((capturedRows[0] as { access: string; permission: string }[])[1]).toMatchObject({ access: 'read', permission: 'read_only' });
   });
 
   it('B10: SettingsView renders readOnlyEnforcement="none" honestly as 无只读保障', async () => {
@@ -297,13 +272,7 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
   });
 
   it('B12: Real kernel diff event renders in DiffView and unifiedDiff: null does not wipe existing patch', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
-    const { client: wrapper, emit } = wrapKernelClient(h.client);
-    const user = userEvent.setup();
-    render(<App injectedClient={wrapper} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
-
+    const { seed, emit, user } = await bootStandardApp({ withoutPendingItems: true });
     emit('engine/event', {
       taskId: seed.taskUiId, seatId: seed.backendId,
       event: { type: 'diff', sessionId: 'sess-t1-backend' as never, backend: 'codex', turnId: null, at: Date.now(), toolCallId: 'tc-1', path: 'src/x.ts', unifiedDiff: '@@ -1,1 +1,2 @@\n+export const keepMe = 1;\n' },
@@ -322,10 +291,12 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
   });
 
   it('B13 & B14: 0% context bar width stays 0% and malformed gate payloads safely fall back', async () => {
-    expect(parseGatePayload({ type: 'staffing_proposal' })).toBeNull();
-    expect(parseGatePayload({ type: 'brainstorm', topic: 'x' })).toBeNull();
-    expect(parseGatePayload({ type: 'review_escalation', round: 2 })).toBeNull();
-    expect(parseGatePayload({ type: 'field_record', record: { id: 'fr', seatHandle: 'a', summary: 's', confirmedByUser: false, metrics: {} } })).toBeNull();
+    for (const raw of [
+      { type: 'staffing_proposal' },
+      { type: 'brainstorm', topic: 'x' },
+      { type: 'review_escalation', round: 2 },
+      { type: 'field_record', record: { id: 'fr', seatHandle: 'a', summary: 's', confirmedByUser: false, metrics: {} } },
+    ]) expect(parseGatePayload(raw)).toBeNull();
 
     const h = createKernelTestHarness();
     await seedStandardWorkspace(h, { withoutPendingItems: true });
@@ -342,11 +313,10 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
       }
       if (m === 'board/page') {
         const page = (await fb()) as BoardEvent[];
-        return [...page, {
-          taskId: (params as CommandParams<'board/page'>).taskId, seq: asSeq(999), kind: 'gate',
-          from: { kind: 'kernel' }, to: [], body: '畸形历史载荷回退文本', refs: [], fromSnapshot: null,
-          payload: { type: 'staffing_proposal' }, turnId: null, createdAt: Date.now(),
-        }] as CommandResult<typeof m>;
+        return [...page, makeBoardEvent({
+          taskId: (params as CommandParams<'board/page'>).taskId, seq: 999, kind: 'gate',
+          body: '畸形历史载荷回退文本', payload: { type: 'staffing_proposal' }, createdAt: Date.now(),
+        })] as CommandResult<typeof m>;
       }
       return fb();
     });
@@ -357,12 +327,7 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
   });
 
   it('Round 3 Task Isolation: creating a new task clears Task A liveStreams without leaking', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { projectDir: createTempDir('swarmide-iso-'), withoutPendingItems: true });
-    const { client: wrapper, emit } = wrapKernelClient(h.client);
-    const user = userEvent.setup();
-    render(<App injectedClient={wrapper} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    const { seed, emit, user } = await bootStandardApp({ projectDir: createTempDir('swarmide-iso-'), withoutPendingItems: true });
 
     emit('engine/event', {
       taskId: seed.taskUiId, seatId: seed.leadId,

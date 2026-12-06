@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, GitMerge, RefreshCw, XCircle } from 'lucide-react';
 import type { MergeGatePayload, MergePreviewResult, ReviewCheckResult, TaskId, WorktreeCleanupReport } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button, Card } from '@/components/ui';
+import { errorMessage } from '../shared';
 import { useShallowSwarm } from '../useShallowSelector';
+import { CardIconBadge, FeedbackLine } from './cardPrimitives';
 
 interface BoundMergePreview extends MergePreviewResult { taskId: TaskId; }
 const CHECK_STATUS: Record<ReviewCheckResult['status'], string> = { passed: '通过', failed: '失败', unavailable: '未能执行', timed_out: '超时' };
@@ -29,6 +31,8 @@ export function MergePreviewCard({
   const startingCheck = useRef<TaskId | null>(null);
   const statusRef = useRef(status); statusRef.current = status;
 
+  const isLatestReq = (taskId: TaskId, seq: number) => currentTaskIdRef.current === taskId && previewReqSeqRef.current === seq;
+
   useEffect(() => {
     previewReqSeqRef.current += 1;
     setPreview(currentTaskId && initialPayload ? { taskId: currentTaskId, ...initialPayload } : null);
@@ -39,21 +43,19 @@ export function MergePreviewCard({
 
   const loadPreview = async (auto = false) => {
     if (!client || !currentTaskId) return;
-    const reqTaskId = currentTaskId;
-    const reqSeq = ++previewReqSeqRef.current;
-    const isLatest = () => currentTaskIdRef.current === reqTaskId && previewReqSeqRef.current === reqSeq;
+    const reqTaskId = currentTaskId, reqSeq = ++previewReqSeqRef.current;
     setBusy(true); setError(null); setSoftNote(null);
     try {
       const res = await client.call('merge/preview', { taskId: reqTaskId });
-      if (!isLatest()) return;
+      if (!isLatestReq(reqTaskId, reqSeq)) return;
       setPreview({ taskId: reqTaskId, ...res });
       if (statusRef.current !== 'merged') setStatus('ready');
     } catch (err) {
-      if (isLatest()) {
-        const msg = err instanceof Error ? err.message : String(err);
+      if (isLatestReq(reqTaskId, reqSeq)) {
+        const msg = errorMessage(err);
         if (auto) setSoftNote(msg); else setError(msg);
       }
-    } finally { if (isLatest()) setBusy(false); }
+    } finally { if (isLatestReq(reqTaskId, reqSeq)) setBusy(false); }
   };
 
   const autoLoadRef = useRef(loadPreview); autoLoadRef.current = loadPreview;
@@ -76,28 +78,27 @@ export function MergePreviewCard({
       await client.call('merge/check', { taskId, expectedTargetHead: preview.targetHead, expectedCandidateSha: preview.candidateSha });
       if (currentTaskIdRef.current === taskId) await autoLoadRef.current(false);
     } catch (err) {
-      if (currentTaskIdRef.current === taskId) { setError(err instanceof Error ? err.message : String(err)); setBusy(false); }
+      if (currentTaskIdRef.current === taskId) { setError(errorMessage(err)); setBusy(false); }
     } finally { if (startingCheck.current === taskId) startingCheck.current = null; }
   };
 
   const applyMerge = async () => {
     if (!client || !currentTaskId || !preview || preview.taskId !== currentTaskId || busy || preview.mainDirtyOverlap?.length || (preview.verification && preview.verification.status !== 'passed') || !preview.diffStat.trim()) return;
-    const reqTaskId = currentTaskId;
-    const applySeq = ++previewReqSeqRef.current;
+    const reqTaskId = currentTaskId, applySeq = ++previewReqSeqRef.current;
     applyingRef.current = true; setBusy(true); setError(null);
     try {
       const res = await client.call('merge/apply', { taskId: reqTaskId, expectedTargetHead: preview.targetHead, expectedCandidateSha: preview.candidateSha });
-      if (currentTaskIdRef.current !== reqTaskId || previewReqSeqRef.current !== applySeq) return;
+      if (!isLatestReq(reqTaskId, applySeq)) return;
       setStatus(res.status); setMergedSha(res.mergedSha); setRetained(res.cleanup?.retained ?? []);
       if (res.status === 'stale' || res.status === 'conflict') {
         const refreshed = await client.call('merge/preview', { taskId: reqTaskId });
-        if (currentTaskIdRef.current === reqTaskId && previewReqSeqRef.current === applySeq) setPreview({ taskId: reqTaskId, ...refreshed });
+        if (isLatestReq(reqTaskId, applySeq)) setPreview({ taskId: reqTaskId, ...refreshed });
       }
     } catch (err) {
-      if (currentTaskIdRef.current === reqTaskId && previewReqSeqRef.current === applySeq) setError(err instanceof Error ? err.message : String(err));
+      if (isLatestReq(reqTaskId, applySeq)) setError(errorMessage(err));
     } finally {
       applyingRef.current = false;
-      if (currentTaskIdRef.current === reqTaskId && previewReqSeqRef.current === applySeq) setBusy(false);
+      if (isLatestReq(reqTaskId, applySeq)) setBusy(false);
     }
   };
 
@@ -113,7 +114,7 @@ export function MergePreviewCard({
     <Card className="rounded-xl bg-card p-3.5 shadow-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-success/10 text-success-subtle-foreground"><GitMerge className="size-4" /></span>
+          <CardIconBadge tone="success"><GitMerge className="size-4" /></CardIconBadge>
           <div>
             <div className="text-ui font-semibold text-foreground">合入预览与确认</div>
             <div className="text-xs text-muted-foreground">仅合入本地目标分支，不会自动推送到远端</div>
@@ -143,7 +144,7 @@ export function MergePreviewCard({
           </AlertDescription>
         </Alert>
       )}
-      {error && <p role="alert" className="text-xs text-destructive-subtle-foreground">{error}</p>}
+      <FeedbackLine text={error} size="xs" />
 
       {boundPreview ? (
         <div className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3 text-xs">
@@ -174,7 +175,7 @@ export function MergePreviewCard({
                   </Button>
                 )}
               </div>
-              {verification.results.length === 0 ? (
+              {!verification.results.length ? (
                 <div className="text-muted-foreground">{verification.scripts.map((s) => `npm run ${s}`).join('、')}</div>
               ) : verification.results.map((r) => (
                 <details key={r.command} className="rounded border border-border px-2 py-1">

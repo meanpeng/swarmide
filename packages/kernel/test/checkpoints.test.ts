@@ -3,14 +3,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { test } from 'node:test';
-import type { AgentMessagePayload, AssignmentId, BoardEvent, BoardSeq, CreatedTaskSnapshot } from '@swarmide/shared';
+import { test, type TestContext } from 'node:test';
+import type { AgentMessagePayload, AssignmentId, BoardEvent, BoardSeq, CreatedTaskSnapshot, TaskId } from '@swarmide/shared';
 import { createKernel } from '../src/kernel';
 import { isToolAllowedForRole } from '../src/mcp/tools';
 import { sha256 } from '../src/util/ids';
 import { checkpointRef } from '../src/worktree/checkpoints';
 import { gitExec, gitOrThrow } from '../src/worktree/git';
-import { hireSeats, makeFakeAdapters } from './helpers/flow';
+import { type FlowAdapter, hireSeats, makeFakeAdapters } from './helpers/flow';
 
 const git = (dir: string, ...args: string[]) => gitOrThrow(dir, args);
 const put = (dir: string, name: string, value: string) => fs.writeFile(path.join(dir, name), value);
@@ -27,7 +27,25 @@ async function until<T>(probe: () => T | undefined, label: string): Promise<T> {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-async function fixture(t: { after(fn: () => Promise<void>): void }, persistent = false) {
+async function sendLead(
+  kernel: Awaited<ReturnType<typeof createKernel>>,
+  adapter: FlowAdapter,
+  taskId: TaskId,
+  clientMessageId: string,
+  text: string,
+  label: string,
+) {
+  await kernel.rpc.call('composer/send', { taskId, clientMessageId, text, mentions: [], focusSeatId: null });
+  return until(() => adapter.sent.find((entry) => entry.input.text.includes(text)), label);
+}
+
+function createCheckpointTask(kernel: Awaited<ReturnType<typeof createKernel>>, title: string, projectDir: string) {
+  return kernel.rpc.call('task/create', {
+    title, projectDir, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+  });
+}
+
+async function fixture(t: TestContext, persistent = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'swarmide-turn-checkpoint-test-'));
   const repo = path.join(root, 'repo');
   await fs.mkdir(repo);
@@ -55,9 +73,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, persistent =
     await kernel.close();
     await fs.rm(root, { recursive: true, force: true });
   });
-  const task = await kernel.rpc.call('task/create', {
-    title: 'Checkpoint test', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
-  });
+  const task = await createCheckpointTask(kernel, 'Checkpoint test', repo);
   const taskId = task.task.id;
   const [seat] = await hireSeats(kernel.orchestrator, taskId, task.task.leadSeatId, [
     { handle: 'writer', access: 'write', backend: 'codex', modelId: 'codex' },
@@ -221,8 +237,7 @@ test('forking either checkpoint creates a new isolated task with historical file
   const writerWt = await kernel.worktrees.createSeatWorktree(after.task.id, inheritedWriter);
   assert.equal(await get(writerWt!.path, 'tracked.txt'), 'fork after');
 
-  await kernel.rpc.call('composer/send', { taskId: after.task.id, clientMessageId: 'fork-input', text: 'follow-up', mentions: [], focusSeatId: null });
-  const sent = await until(() => adapters['claude-code'].sent.find((entry) => entry.input.text.includes('follow-up')), 'fork lead turn');
+  const sent = await sendLead(kernel, adapters['claude-code'], after.task.id, 'fork-input', 'follow-up', 'fork lead turn');
   assert.equal(adapters['claude-code'].opened.find((entry) => entry.handle.sessionId === sent.handle.sessionId)?.opts.cwd, afterWt.path);
   assert.match(sent.input.text, /source prompt[\s\S]*source reply/);
   await put(afterWt.path, 'fork-follow-up.txt', 'lead change');
@@ -261,14 +276,11 @@ test('forking either checkpoint creates a new isolated task with historical file
 
 test('normal lead checkpoints pin repository HEAD before integration exists and fork with lead history', async (t) => {
   const { kernel, repo, adapters, checkMain } = await fixture(t);
-  const create = await kernel.rpc.call('task/create', {
-    title: 'Fresh task', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
-  });
+  const create = await createCheckpointTask(kernel, 'Fresh task', repo);
   const lead = adapters['claude-code'];
   const taskId = create.task.id;
   const baseline = (await git(repo, 'rev-parse', 'HEAD')).trim();
-  await kernel.rpc.call('composer/send', { taskId, clientMessageId: 'lead-source', text: 'historical lead prompt', mentions: [], focusSeatId: null });
-  const sent = await until(() => lead.sent.find((e) => e.input.text.includes('historical lead prompt')), 'ordinary lead');
+  const sent = await sendLead(kernel, lead, taskId, 'lead-source', 'historical lead prompt', 'ordinary lead');
   assert.equal(lead.opened.at(-1)?.opts.cwd, repo);
   assert.equal(kernel.store.worktree(taskId, null), null);
   lead.text(sent.handle, 'historical lead answer');
@@ -295,10 +307,7 @@ test('normal lead checkpoints pin repository HEAD before integration exists and 
   assert.equal(fork.worktrees[0]?.baseSha, baseline);
   await assert.rejects(get(fork.worktrees[0]!.path, 'new-head.txt'), { code: 'ENOENT' });
   assert.equal(await get(fork.worktrees[0]!.path, 'tracked.txt'), 'initial');
-  await kernel.rpc.call('composer/send', {
-    taskId: fork.task.id, clientMessageId: 'lead-fork', text: 'fork continuation', mentions: [], focusSeatId: null,
-  });
-  const continuation = await until(() => lead.sent.find((e) => e.input.text.includes('fork continuation')), 'fork lead');
+  const continuation = await sendLead(kernel, lead, fork.task.id, 'lead-fork', 'fork continuation', 'fork lead');
   assert.match(continuation.input.text, /historical lead prompt[\s\S]*historical lead answer/);
   lead.finish(continuation.handle);
   const forkEvent = await until(() => kernel.store.page(fork.task.id, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'fork lead checkpoint');
@@ -315,10 +324,7 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
   await finish(earlier.handle, 'retained member reply');
   await put(integration.path, 'tracked.txt', 'integration checkpoint');
   await put(wt.path, 'tracked.txt', 'member checkpoint');
-  await kernel.rpc.call('composer/send', {
-    taskId, clientMessageId: 'selected-lead', text: 'lead prompt to rewind', mentions: [], focusSeatId: null,
-  });
-  const selected = await until(() => lead.sent.find((e) => e.input.text.includes('lead prompt to rewind')), 'selected lead');
+  const selected = await sendLead(kernel, lead, taskId, 'selected-lead', 'lead prompt to rewind', 'selected lead');
   lead.text(selected.handle, 'lead reply to rewind');
   lead.finish(selected.handle);
   const event = await until(() => kernel.store.page(taskId, undefined, 20).find((e) => e.body === 'lead reply to rewind'), 'selected task checkpoint');
@@ -393,10 +399,7 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
   assert.doesNotMatch(memberContinuation.input.text, /running member after checkpoint|obsolete queue|obsolete steer/);
   assert.equal(adapters.codex.opened.at(-1)?.opts.resumeNativeId, null);
   await finish(memberContinuation.handle);
-  await kernel.rpc.call('composer/send', {
-    taskId, clientMessageId: 'lead-continue', text: 'continued lead', mentions: [], focusSeatId: null,
-  });
-  const leadContinuation = await until(() => lead.sent.find((e) => e.input.text.includes('continued lead')), 'continued lead');
+  const leadContinuation = await sendLead(kernel, lead, taskId, 'lead-continue', 'continued lead', 'continued lead');
   assert.doesNotMatch(leadContinuation.input.text, /lead prompt to rewind|lead reply to rewind|post-checkpoint decision/);
   assert.equal(lead.opened.at(-1)?.opts.resumeNativeId, null);
   lead.finish(leadContinuation.handle);
@@ -480,10 +483,7 @@ test('restore_files is blocked after merge/apply while keep_changes and historic
   assert.equal((await kernel.rpc.call('checkpoint/get', target)).rollbackImpact?.mergedIntoTarget, true);
   const fork = await kernel.rpc.call('checkpoint/fork', { ...target, phase: 'before' });
   await assert.rejects(get(fork.worktrees[0]!.path, 'merged-file.txt'), { code: 'ENOENT' });
-  await kernel.rpc.call('composer/send', {
-    taskId, clientMessageId: 'continue-merged', text: 'continue after merge', mentions: [], focusSeatId: null,
-  });
-  const next = await until(() => lead.sent.find((e) => e.input.text.includes('continue after merge')), 'lead after merge');
+  const next = await sendLead(kernel, lead, taskId, 'continue-merged', 'continue after merge', 'lead after merge');
   assert.match(next.input.text, /会话已从历史检查点回退/);
   lead.finish(next.handle);
   await checkMain();
@@ -519,15 +519,10 @@ test('a task checkpoint in a non-Git project retains dialogue and leaves project
   const projectDir = path.join(path.dirname(repo), 'non-git');
   await fs.mkdir(projectDir);
   await put(projectDir, 'notes.txt', 'user notes');
-  const created = await kernel.rpc.call('task/create', {
-    title: 'Non-Git', projectDir, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
-  });
+  const created = await createCheckpointTask(kernel, 'Non-Git', projectDir);
   const taskId = created.task.id;
   const lead = adapters['claude-code'];
-  await kernel.rpc.call('composer/send', {
-    taskId, clientMessageId: 'non-git-source', text: 'non-git prompt', mentions: [], focusSeatId: null,
-  });
-  const turn = await until(() => lead.sent.find((e) => e.input.text.includes('non-git prompt')), 'non-Git lead');
+  const turn = await sendLead(kernel, lead, taskId, 'non-git-source', 'non-git prompt', 'non-Git lead');
   lead.text(turn.handle, 'non-git answer');
   lead.finish(turn.handle);
   const event = await until(() => kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'non-Git checkpoint');
@@ -541,10 +536,7 @@ test('a task checkpoint in a non-Git project retains dialogue and leaves project
   assert.equal(await get(projectDir, 'notes.txt'), 'more user notes');
   const fork = await kernel.rpc.call('checkpoint/fork', { ...target, phase: 'after' });
   assert.deepEqual(fork.worktrees, []);
-  await kernel.rpc.call('composer/send', {
-    taskId: fork.task.id, clientMessageId: 'non-git-fork', text: 'non-git follow-up', mentions: [], focusSeatId: null,
-  });
-  const continued = await until(() => lead.sent.find((e) => e.input.text.includes('non-git follow-up')), 'non-Git fork lead');
+  const continued = await sendLead(kernel, lead, fork.task.id, 'non-git-fork', 'non-git follow-up', 'non-Git fork lead');
   assert.match(continued.input.text, /non-git prompt[\s\S]*non-git answer/);
   lead.finish(continued.handle);
 
@@ -571,10 +563,7 @@ test('a conflict restoring one task worktree compensates earlier restores withou
   await put(integration.path, 'tracked.txt', 'integration snapshot');
   await put(wt.path, 'formerly-staged.txt', 'historical');
   await git(wt.path, 'add', 'formerly-staged.txt');
-  await kernel.rpc.call('composer/send', {
-    taskId, clientMessageId: 'cascade-conflict', text: 'conflict checkpoint', mentions: [], focusSeatId: null,
-  });
-  const turn = await until(() => lead.sent.find((e) => e.input.text.includes('conflict checkpoint')), 'conflict checkpoint lead');
+  const turn = await sendLead(kernel, lead, taskId, 'cascade-conflict', 'conflict checkpoint', 'conflict checkpoint lead');
   lead.text(turn.handle, 'conflict selected reply');
   lead.finish(turn.handle);
   const event = await until(() => kernel.store.page(taskId, undefined, 10)

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, FolderGit2, GitBranch, GitCommitHorizontal, Loader2, Minimize2, Pencil, RotateCcw, Shield, Square, X } from 'lucide-react';
-import { BACKEND_LABEL, type PermissionProfile } from '@swarmide/shared';
+import { BACKEND_LABEL } from '@swarmide/shared';
 import { Badge, Button, Progress, Separator, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui';
 import { getSeatSession, useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
-import { BackendIcon, SeatAvatar, formatEffortLabel, formatModelShortName, formatRuntimeLabel } from '../lib/avatars';
+import { BackendIcon, SeatAvatar, formatEffortLabel, formatModelShortName, formatPermissionLabel, formatRuntimeLabel } from '../lib/avatars';
 import { formatContextUsage } from '../lib/metricsFormat';
 import { MarkdownContent } from './MarkdownContent';
 import { ModelPicker } from './ModelPicker';
@@ -12,13 +12,10 @@ import { SeatRecoveryBanner, isRecoverableSeatFailure } from './cards/SeatRecove
 import { SandboxBadge } from './SandboxBadge';
 import { TaskAllowlistSection } from './TaskAllowlistSection';
 import { SeatExperienceSection } from './experience/SeatExperienceSection';
-
-const PERMISSION_LABEL: Record<PermissionProfile, string> = { read_only: '只读模式', ask: '每次确认', auto_edit: '自动编辑', full_access: '完全放行' };
+import { errorMessage } from './shared';
 
 export function SeatDrawer() {
-  const {
-    setDrawerSeatId, setFocusSeatId, stageSeatModel, setSeatModel, retrySeat, renameSeat, interruptSeat, compactSeat, resetSeatSession,
-  } = useSwarmActions();
+  const { setDrawerSeatId, setFocusSeatId, stageSeatModel, setSeatModel, retrySeat, renameSeat, interruptSeat, compactSeat, resetSeatSession } = useSwarmActions();
   const { snapshot, contextResetEvents, modelLists, pendingSeatModels, drawerSeatId } = useShallowSwarm((s) => ({
     snapshot: s.snapshot, contextResetEvents: s.contextResetEvents, modelLists: s.modelLists,
     pendingSeatModels: s.pendingSeatModels, drawerSeatId: s.drawerSeatId,
@@ -44,8 +41,7 @@ export function SeatDrawer() {
     prevDrawerSeatIdRef.current = drawerSeatId;
     setRenaming(false); setRenameError(null);
     if (wasOpen && !drawerSeatId) {
-      const target = returnFocusElRef.current;
-      returnFocusElRef.current = null;
+      const target = returnFocusElRef.current; returnFocusElRef.current = null;
       if (target?.isConnected) target.focus();
     }
   }, [drawerSeatId]);
@@ -58,12 +54,13 @@ export function SeatDrawer() {
   const rt = formatRuntimeLabel(seat.runtime);
   const contextPct = session?.context?.fraction != null ? Math.min(100, Math.round(session.context.fraction * 100)) : 0;
   const isRunning = seat.runtime === 'running';
+  const displayedModel = pendingSeatModels[seat.id] ?? seat.model;
 
   const runContextAction = async (kind: 'compact' | 'reset') => {
     if (contextBusy) return;
     setContextBusy(kind); setContextError(null);
     try { await (kind === 'compact' ? compactSeat(seat.id) : resetSeatSession(seat.id)); }
-    catch (err) { setContextError(err instanceof Error ? err.message : String(err)); }
+    catch (err) { setContextError(errorMessage(err)); }
     finally { setContextBusy(null); }
   };
 
@@ -74,7 +71,7 @@ export function SeatDrawer() {
     if (trimmed === seat.handle) { setRenaming(false); setRenameError(null); return; }
     setRenameBusy(true); setRenameError(null);
     try { await renameSeat(seat.id, trimmed); setRenaming(false); }
-    catch (err) { setRenameError(err instanceof Error ? err.message : String(err)); }
+    catch (err) { setRenameError(errorMessage(err)); }
     finally { setRenameBusy(false); }
   };
 
@@ -150,16 +147,16 @@ export function SeatDrawer() {
                   {pendingSeatModels[seat.id] && <span className="text-2xs text-info-subtle-foreground">待切换 · 发送新消息时生效</span>}
                 </div>
                 {modelLists.length > 0 && !isRunning ? (
-                  <ModelPicker value={pendingSeatModels[seat.id] ?? seat.model} modelLists={modelLists} open={modelPickerOpen} onOpenChange={setModelPickerOpen} onChange={(m) => { setModelPickerOpen(false); stageSeatModel(seat.id, m); }} />
+                  <ModelPicker value={displayedModel} modelLists={modelLists} open={modelPickerOpen} onOpenChange={setModelPickerOpen} onChange={(m) => { setModelPickerOpen(false); stageSeatModel(seat.id, m); }} />
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"><BackendIcon backend={(pendingSeatModels[seat.id] ?? seat.model).backend} size={12} />{formatModelShortName((pendingSeatModels[seat.id] ?? seat.model).modelId)}</span>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"><BackendIcon backend={displayedModel.backend} size={12} />{formatModelShortName(displayedModel.modelId)}</span>
                 )}
               </div>
               <Separator />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Shield className="size-3.5" />权限策略</span>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={seat.permission === 'full_access' ? 'destructive' : 'secondary'}>{seat.access === 'read' ? '只读岗' : '写入岗'} · {PERMISSION_LABEL[seat.permission]}</Badge>
+                  <Badge variant={seat.permission === 'full_access' ? 'destructive' : 'secondary'}>{seat.access === 'read' ? '只读岗' : '写入岗'} · {formatPermissionLabel(seat.permission)}</Badge>
                   <SandboxBadge backend={seat.model.backend} permission={seat.permission} />
                 </div>
               </div>

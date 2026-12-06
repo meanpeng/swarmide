@@ -1,56 +1,57 @@
-import React, { cloneElement, isValidElement, memo, useMemo, useState } from 'react';
+import React, { cloneElement, isValidElement, memo, useMemo } from 'react';
 import {
-  Block,
-  Streamdown,
-  defaultRehypePlugins,
-  defaultRemarkPlugins,
-  type Components,
-  type StreamdownProps,
-  useIsCodeFenceIncomplete,
+  Block, Streamdown, defaultRehypePlugins, defaultRemarkPlugins,
+  type Components, type StreamdownProps, useIsCodeFenceIncomplete,
 } from 'streamdown';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { formatLocalFileTitle, parseLocalFileLink } from '../lib/localFileLink';
+import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
 import { MarkdownImage } from './MarkdownImage';
 import { SeatMention } from './SeatMention';
-import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
 import { highlightCode, useHighlightLanguage } from './highlight';
+import { useCopyFeedback } from './shared';
 
-export function normalizeStreamingMarkdown(raw: string, streaming: boolean): string {
-  if (!streaming) return raw;
-  const fences = raw.match(/^\s*```/gm);
-  return fences && fences.length % 2 === 1 ? `${raw}\n\`\`\`` : raw;
+const LINK_CLS = 'cursor-pointer text-info-subtle-foreground underline decoration-info/40 underline-offset-2 hover:text-info';
+
+export function LocalFileAnchor({ href, localHref, interactive = true, allowUnknownScheme = true, children }: {
+  href?: string; localHref?: string; interactive?: boolean; allowUnknownScheme?: boolean; children: React.ReactNode;
+}) {
+  const local = parseLocalFileLink(localHref ?? href);
+  if (!interactive) {
+    return <span title={local ? formatLocalFileTitle(local) : undefined} className="text-info-subtle-foreground underline decoration-info/40 underline-offset-2">{children}</span>;
+  }
+  if (local) {
+    return (
+      <a
+        href="#local-file" title={formatLocalFileTitle(local)} data-testid="markdown-file-link"
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); openLocalFile(local.path, local.line); }}
+        onContextMenu={(e) => showFileContextMenu(e, { path: local.path, line: local.line })}
+        className={LINK_CLS}
+      >{children}</a>
+    );
+  }
+  if (!allowUnknownScheme && (!href || !/^https?:\/\//i.test(href))) return <>{children}</>;
+  return <a href={href} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="text-info-subtle-foreground underline decoration-info/40 underline-offset-2 hover:text-info">{children}</a>;
 }
 
-const CodeBlock = memo(function CodeBlock({
-  language, code, compact = false,
-}: { language: string | null; code: string; compact?: boolean }) {
-  const [copied, setCopied] = useState(false);
+const CodeBlock = memo(function CodeBlock({ language, code, compact = false }: {
+  language: string | null; code: string; compact?: boolean;
+}) {
+  const [copied, copy] = useCopyFeedback(1600, { optimistic: true });
   const isIncomplete = useIsCodeFenceIncomplete();
   const readyLang = useHighlightLanguage(language ?? undefined);
-  const highlightedHtml = useMemo(
-    () => (isIncomplete || !readyLang ? null : highlightCode(code, readyLang)),
-    [code, readyLang, isIncomplete],
-  );
-
-  const handleCopy = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      void navigator.clipboard?.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch { /* headless fallback */ }
-  };
+  const highlightedHtml = useMemo(() => (isIncomplete || !readyLang ? null : highlightCode(code, readyLang)), [code, readyLang, isIncomplete]);
 
   return (
     <div data-testid="markdown-code-block" className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-hidden border border-border bg-secondary/40`}>
       <div className={`flex items-center justify-between border-b border-border bg-muted/70 ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'} text-2xs text-muted-foreground`}>
         <span className="font-mono uppercase tracking-wide">{language || 'code'}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={handleCopy} className="h-5 gap-1 rounded-sm px-1.5 text-2xs text-muted-foreground hover:text-foreground">
+        <Button type="button" variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); copy(code); }} className="h-5 gap-1 rounded-sm px-1.5 text-2xs text-muted-foreground hover:text-foreground">
           {copied ? <><Check className="size-3 text-success-subtle-foreground" /><span className="text-success-subtle-foreground">已复制</span></> : <><Copy className="size-3" /><span>复制</span></>}
         </Button>
       </div>
-      <pre className={`overflow-x-auto ${compact ? 'p-2.5' : 'p-3.5'} text-xs leading-relaxed font-mono text-foreground m-0`}>
+      <pre className={`m-0 overflow-x-auto ${compact ? 'p-2.5' : 'p-3.5'} font-mono text-xs leading-relaxed text-foreground`}>
         {highlightedHtml ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlightedHtml }} /> : <code>{code}</code>}
       </pre>
     </div>
@@ -61,8 +62,7 @@ function renderTextWithMentions(text: string, interactive: boolean): React.React
   if (!text.includes('@')) return text;
   const regex = /(@[\u4e00-\u9fa5A-Za-z0-9_-]+)/g;
   const nodes: React.ReactNode[] = [];
-  let lastIndex = 0, key = 0;
-  let match: RegExpExecArray | null;
+  let lastIndex = 0, key = 0, match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
     const start = match.index;
     if (start > 0 && /[A-Za-z0-9._-]/.test(text[start - 1] ?? '')) continue;
@@ -70,7 +70,7 @@ function renderTextWithMentions(text: string, interactive: boolean): React.React
     nodes.push(<SeatMention key={key++} token={match[0]} interactive={interactive} />);
     lastIndex = start + match[0].length;
   }
-  if (nodes.length === 0) return text;
+  if (!nodes.length) return text;
   if (lastIndex < text.length) nodes.push(<React.Fragment key={key++}>{text.slice(lastIndex)}</React.Fragment>);
   return nodes;
 }
@@ -80,31 +80,11 @@ const createDecorator = (interactive: boolean) => (children: React.ReactNode): R
 
 const LOCAL_IMAGE_PLACEHOLDER = 'https://swarmide.invalid/local-image';
 
-function createLinkComponent(interactiveLinks: boolean): NonNullable<Components['a']> {
-  return function MarkdownLink(props) {
-    const { href, children } = props;
+const createLinkComponent = (interactiveLinks: boolean): NonNullable<Components['a']> =>
+  function MarkdownLink(props) {
     const localHref = (props as Record<string, unknown>)['data-local-href'];
-    const local = parseLocalFileLink(typeof localHref === 'string' ? localHref : href);
-    if (!interactiveLinks) {
-      return <span title={local ? formatLocalFileTitle(local) : undefined} className="text-info-subtle-foreground underline decoration-info/40 underline-offset-2">{children}</span>;
-    }
-    if (local) {
-      return (
-        <a
-          href="#local-file"
-          title={formatLocalFileTitle(local)}
-          data-testid="markdown-file-link"
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); openLocalFile(local.path, local.line); }}
-          onContextMenu={(e) => showFileContextMenu(e, { path: local.path, line: local.line })}
-          className="cursor-pointer text-info-subtle-foreground underline decoration-info/40 underline-offset-2 hover:text-info"
-        >
-          {children}
-        </a>
-      );
-    }
-    return <a href={href} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="text-info-subtle-foreground underline decoration-info/40 underline-offset-2 hover:text-info">{children}</a>;
+    return <LocalFileAnchor href={props.href} localHref={typeof localHref === 'string' ? localHref : undefined} interactive={interactiveLinks}>{props.children}</LocalFileAnchor>;
   };
-}
 
 function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Components {
   const decorate = createDecorator(interactiveLinks);
@@ -117,8 +97,8 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
     strong: ({ children }) => <strong className={compact ? 'font-semibold' : 'font-semibold text-foreground'}>{decorate(children)}</strong>,
     em: ({ children }) => <em className="italic">{decorate(children)}</em>,
     del: ({ children }) => <del className="line-through opacity-75">{decorate(children)}</del>,
-    ul: ({ children }) => <ul className={compact ? 'my-1 list-disc pl-4 space-y-0.5' : 'my-2 list-disc pl-5 space-y-1'}>{children}</ul>,
-    ol: ({ children }) => <ol className={compact ? 'my-1 list-decimal pl-4 space-y-0.5' : 'my-2 list-decimal pl-5 space-y-1'}>{children}</ol>,
+    ul: ({ children }) => <ul className={compact ? 'my-1 list-disc space-y-0.5 pl-4' : 'my-2 list-disc space-y-1 pl-5'}>{children}</ul>,
+    ol: ({ children }) => <ol className={compact ? 'my-1 list-decimal space-y-0.5 pl-4' : 'my-2 list-decimal space-y-1 pl-5'}>{children}</ol>,
     li: ({ children }) => <li className={compact ? 'leading-[1.55]' : 'leading-[1.68]'}>{decorate(children)}</li>,
     blockquote: ({ children }) => <blockquote className={compact ? 'my-1.5 border-l-2 border-border pl-2.5 text-muted-foreground' : 'my-2.5 border-l-2 border-border pl-3.5 text-muted-foreground'}>{children}</blockquote>,
     hr: () => <hr className={compact ? 'my-2 border-t border-border' : 'my-4 border-t border-border'} />,
@@ -128,15 +108,11 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
       const src = typeof props.src === 'string' && props.src !== LOCAL_IMAGE_PLACEHOLDER ? props.src : null;
       return <MarkdownImage src={src} alt={typeof props.alt === 'string' ? props.alt : ''} localPath={typeof localSrc === 'string' ? localSrc : null} />;
     },
-    table: ({ children }) => (
-      <div className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-x-auto border border-border`}>
-        <table className="w-full border-collapse text-left text-xs">{children}</table>
-      </div>
-    ),
-    thead: ({ children }) => <thead className="bg-secondary/60 border-b border-border text-muted-foreground">{children}</thead>,
+    table: ({ children }) => <div className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-x-auto border border-border`}><table className="w-full border-collapse text-left text-xs">{children}</table></div>,
+    thead: ({ children }) => <thead className="border-b border-border bg-secondary/60 text-muted-foreground">{children}</thead>,
     tbody: ({ children }) => <tbody>{children}</tbody>,
     tr: ({ children }) => <tr>{children}</tr>,
-    th: ({ children }) => <th className={`${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'} font-semibold whitespace-nowrap`}>{decorate(children)}</th>,
+    th: ({ children }) => <th className={`${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'} whitespace-nowrap font-semibold`}>{decorate(children)}</th>,
     td: ({ children }) => <td className={`border-t border-border ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2 text-foreground'} align-top`}>{decorate(children)}</td>,
     pre: ({ children }) => (isValidElement(children) ? cloneElement(children as React.ReactElement<Record<string, unknown>>, { 'data-block': 'true' }) : <>{children}</>),
     code: (props) => {
@@ -173,7 +149,7 @@ interface AstLike { type: string; tagName?: string; value?: string; properties?:
 const SOFT_BREAK_PARENTS = new Set(['paragraph', 'heading', 'emphasis', 'strong', 'delete', 'link', 'tableCell']);
 function remarkSoftBreaks() {
   const walk = (node: AstLike): void => {
-    if (node.type === 'list' || node.type === 'listItem' || !Array.isArray(node.children) || node.children.length === 0) return;
+    if (node.type === 'list' || node.type === 'listItem' || !Array.isArray(node.children) || !node.children.length) return;
     const expand = SOFT_BREAK_PARENTS.has(node.type);
     const next: AstLike[] = [];
     let mutated = false;
@@ -195,13 +171,9 @@ function remarkSoftBreaks() {
 type RemarkPlugins = NonNullable<StreamdownProps['remarkPlugins']>;
 const defaultRemarkList: RemarkPlugins = Object.values(defaultRemarkPlugins) as RemarkPlugins;
 const remarkWithBreaks: RemarkPlugins = [...defaultRemarkList, remarkSoftBreaks] as RemarkPlugins;
-
 const IMAGE_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+const textOf = (node: AstLike): string => (node.type === 'text' ? node.value ?? '' : (node.children ?? []).map(textOf).join(''));
 
-const textOf = (node: AstLike): string =>
-  node.type === 'text' ? node.value ?? '' : (node.children ?? []).map(textOf).join('');
-
-/** imageLinks：把指向本机图片文件的链接 `[name](/abs/x.png)` 直接渲染成缩略图（行内模式保持为文字链接）。 */
 function createRehypeLocalRefs(imageLinks: boolean) {
   const walk = (node: AstLike): void => {
     if (node.type === 'element' && node.properties) {
@@ -209,21 +181,13 @@ function createRehypeLocalRefs(imageLinks: boolean) {
       if (node.tagName === 'a' && typeof href === 'string') {
         const local = parseLocalFileLink(href);
         if (local && imageLinks && IMAGE_FILE_RE.test(local.path)) {
-          node.tagName = 'img';
-          node.properties = { src: LOCAL_IMAGE_PLACEHOLDER, dataLocalSrc: local.path, alt: textOf(node).trim() };
-          node.children = [];
+          node.tagName = 'img'; node.properties = { src: LOCAL_IMAGE_PLACEHOLDER, dataLocalSrc: local.path, alt: textOf(node).trim() }; node.children = [];
           return;
         }
-        if (local && /^file:/i.test(href)) {
-          node.properties.dataLocalHref = href;
-          node.properties.href = '#local-file';
-        }
+        if (local && /^file:/i.test(href)) { node.properties.dataLocalHref = href; node.properties.href = '#local-file'; }
       } else if (node.tagName === 'img' && typeof node.properties.src === 'string') {
         const local = parseLocalFileLink(node.properties.src);
-        if (local) {
-          node.properties.dataLocalSrc = local.path;
-          node.properties.src = LOCAL_IMAGE_PLACEHOLDER;
-        }
+        if (local) { node.properties.dataLocalSrc = local.path; node.properties.src = LOCAL_IMAGE_PLACEHOLDER; }
       }
     }
     node.children?.forEach(walk);
@@ -234,11 +198,10 @@ function createRehypeLocalRefs(imageLinks: boolean) {
 const INLINE_DROP = new Set(['hr', 'select', 'textarea', 'iframe', 'video', 'audio', 'object', 'embed', 'script', 'style']);
 const INLINE_UNWRAP = new Set(['pre', 'thead', 'tbody', 'tfoot']);
 const INLINE_PASS = new Set(['span', 'strong', 'em', 'del', 'sub', 'sup', 'mark', 'kbd', 'small', 'code']);
+const HEADING_INLINE: [string, string[]] = ['strong', ['font-semibold', 'mr-1', 'last:mr-0']];
 const INLINE_MAP: Record<string, [string, string[]]> = {
   b: ['strong', []], i: ['em', []], s: ['del', []],
-  h1: ['strong', ['font-semibold', 'mr-1', 'last:mr-0']], h2: ['strong', ['font-semibold', 'mr-1', 'last:mr-0']],
-  h3: ['strong', ['font-semibold', 'mr-1', 'last:mr-0']], h4: ['strong', ['font-semibold', 'mr-1', 'last:mr-0']],
-  h5: ['strong', ['font-semibold', 'mr-1', 'last:mr-0']], h6: ['strong', ['font-semibold', 'mr-1', 'last:mr-0']],
+  h1: HEADING_INLINE, h2: HEADING_INLINE, h3: HEADING_INLINE, h4: HEADING_INLINE, h5: HEADING_INLINE, h6: HEADING_INLINE,
   p: ['span', ['mr-1', 'last:mr-0']],
   li: ['span', ['inline', "before:content-['·_']", 'first:before:content-none', 'mr-1', 'last:mr-0']],
   blockquote: ['span', ['italic', 'opacity-85', 'mr-1', 'last:mr-0']],
@@ -266,9 +229,7 @@ function createRehypeInlinePhrasing(interactiveLinks: boolean) {
     if (INLINE_DROP.has(tag)) return [];
     const children = (node.children ?? []).flatMap(transform);
     if (tag === 'a') {
-      if (interactiveLinks) {
-        return [{ type: 'element', tagName: 'a', properties: { href: props.href, ...(typeof props.dataLocalHref === 'string' ? { dataLocalHref: props.dataLocalHref } : {}) }, children }];
-      }
+      if (interactiveLinks) return [{ type: 'element', tagName: 'a', properties: { href: props.href, ...(typeof props.dataLocalHref === 'string' ? { dataLocalHref: props.dataLocalHref } : {}) }, children }];
       const local = parseLocalFileLink(typeof props.dataLocalHref === 'string' ? props.dataLocalHref : typeof props.href === 'string' ? props.href : undefined);
       return [{ type: 'element', tagName: 'span', properties: { className: ['text-info-subtle-foreground', 'underline', 'decoration-info/40', 'underline-offset-2'], ...(local ? { title: formatLocalFileTitle(local) } : {}) }, children }];
     }
@@ -301,21 +262,14 @@ export const MarkdownContent = memo(function MarkdownContent({
   content: string; streaming?: boolean; compact?: boolean; inline?: boolean;
   preserveLineBreaks?: boolean; interactiveLinks?: boolean; className?: string;
 }) {
-  const components = inline
-    ? COMP_INLINE[interactiveLinks ? 0 : 1]
-    : COMP_BLOCK[(compact ? 2 : 0) + (interactiveLinks ? 0 : 1)];
+  const components = inline ? COMP_INLINE[interactiveLinks ? 0 : 1] : COMP_BLOCK[(compact ? 2 : 0) + (interactiveLinks ? 0 : 1)];
 
   if (inline) {
     return (
       <span data-testid="swarm-markdown" className={`swarm-markdown swarm-markdown-inline break-words ${className}`}>
         <Block
-          content={content}
-          shouldParseIncompleteMarkdown={streaming}
-          shouldNormalizeHtmlIndentation={false}
-          index={0}
-          isIncomplete={false}
-          components={components}
-          remarkPlugins={defaultRemarkList}
+          content={content} shouldParseIncompleteMarkdown={streaming} shouldNormalizeHtmlIndentation={false}
+          index={0} isIncomplete={false} components={components} remarkPlugins={defaultRemarkList}
           rehypePlugins={interactiveLinks ? inlineInteractiveRehype : inlineStaticRehype}
         />
       </span>
@@ -325,18 +279,10 @@ export const MarkdownContent = memo(function MarkdownContent({
   return (
     <div data-testid="swarm-markdown" className={`swarm-markdown ${compact ? '' : 'text-sm text-foreground'} break-words ${className}`}>
       <Streamdown
-        mode={streaming ? 'streaming' : 'static'}
-        isAnimating={streaming}
-        parseIncompleteMarkdown={streaming}
-        controls={false}
-        linkSafety={{ enabled: false }}
-        className={compact ? 'space-y-1.5' : undefined}
-        components={components}
-        remarkPlugins={preserveLineBreaks ? remarkWithBreaks : undefined}
-        rehypePlugins={rehypePlugins}
-      >
-        {content}
-      </Streamdown>
+        mode={streaming ? 'streaming' : 'static'} isAnimating={streaming} parseIncompleteMarkdown={streaming}
+        controls={false} linkSafety={{ enabled: false }} className={compact ? 'space-y-1.5' : undefined}
+        components={components} remarkPlugins={preserveLineBreaks ? remarkWithBreaks : undefined} rehypePlugins={rehypePlugins}
+      >{content}</Streamdown>
     </div>
   );
 });

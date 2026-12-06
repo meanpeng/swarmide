@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 import { parseLocalFileLink } from './localFileLink';
+import { createExternalStore } from './utils';
 
 export interface ViewerImage {
   src: string | null;
@@ -12,49 +13,44 @@ export interface ViewerState {
   index: number;
 }
 
-let state: ViewerState | null = null;
-const listeners = new Set<() => void>();
-const emit = () => { for (const l of listeners) l(); };
+export type ImageLoadState = { status: 'loading' } | { status: 'ready'; src: string } | { status: 'failed' };
+
+const viewerStore = createExternalStore<ViewerState | null>(null);
 
 export function openImageViewer(next: ViewerState): void {
-  if (next.images.length === 0) return;
-  state = { images: next.images, index: Math.max(0, Math.min(next.index, next.images.length - 1)) };
-  emit();
+  if (!next.images.length) return;
+  viewerStore.set({
+    images: next.images,
+    index: Math.max(0, Math.min(next.index, next.images.length - 1)),
+  });
 }
 
-export function closeImageViewer(): void {
-  state = null;
-  emit();
-}
+export const closeImageViewer = (): void => viewerStore.set(null);
 
 export function stepImageViewer(delta: number): void {
-  if (!state || state.images.length < 2) return;
-  const n = state.images.length;
-  state = { ...state, index: (state.index + delta + n) % n };
-  emit();
+  const cur = viewerStore.get();
+  if (!cur || cur.images.length < 2) return;
+  const n = cur.images.length;
+  viewerStore.set({ ...cur, index: (cur.index + delta + n) % n });
 }
 
-export function useImageViewerState(): ViewerState | null {
-  return useSyncExternalStore(
-    (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
-    () => state,
-  );
-}
+export const useImageViewerState = viewerStore.use;
 
 const dataUrlCache = new Map<string, string>();
 const failedPaths = new Set<string>();
 
-export const cacheImageDataUrl = (filePath: string, dataUrl: string): void => { dataUrlCache.set(filePath, dataUrl); };
-export const localImagePath = (src: string | undefined | null): string | null => (src ? parseLocalFileLink(src)?.path ?? null : null);
+export const cacheImageDataUrl = (filePath: string, dataUrl: string): void => {
+  dataUrlCache.set(filePath, dataUrl);
+};
 
-export type ImageLoadState = { status: 'loading' } | { status: 'ready'; src: string } | { status: 'failed' };
+export const localImagePath = (src: string | undefined | null): string | null =>
+  (src ? parseLocalFileLink(src)?.path ?? null : null);
 
 function resolveSync(src: string | null, path: string | null): ImageLoadState {
   if (src) return { status: 'ready', src };
   if (!path) return { status: 'failed' };
   const cached = dataUrlCache.get(path);
-  if (cached) return { status: 'ready', src: cached };
-  return failedPaths.has(path) ? { status: 'failed' } : { status: 'loading' };
+  return cached ? { status: 'ready', src: cached } : failedPaths.has(path) ? { status: 'failed' } : { status: 'loading' };
 }
 
 export function useResolvedImage(src: string | null, path: string | null): ImageLoadState {
@@ -70,8 +66,8 @@ export function useResolvedImage(src: string | null, path: string | null): Image
       return;
     }
     let cancelled = false;
-    void read(path)
-      .then((url) => {
+    void read(path).then(
+      (url) => {
         if (cancelled) return;
         if (url) {
           dataUrlCache.set(path, url);
@@ -80,8 +76,11 @@ export function useResolvedImage(src: string | null, path: string | null): Image
           failedPaths.add(path);
           setResult({ status: 'failed' });
         }
-      })
-      .catch(() => { if (!cancelled) setResult({ status: 'failed' }); });
+      },
+      () => {
+        if (!cancelled) setResult({ status: 'failed' });
+      },
+    );
     return () => { cancelled = true; };
   }, [src, path]);
 

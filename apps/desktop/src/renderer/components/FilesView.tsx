@@ -7,6 +7,7 @@ import { useShallowSwarm } from './useShallowSelector';
 import { MarkdownContent } from './MarkdownContent';
 import { BlockLocalImagesContext } from './MarkdownImage';
 import { highlightCode, useHighlightLanguage } from './highlight';
+import { errorMessage } from './shared';
 import {
   ancestorDirs, clampTreeWidth, flattenTree, getRememberedExpanded, joinRel, loadFileTreeMemory,
   rememberExpanded, saveFileTreeMemory, type FileTreeMemory,
@@ -18,11 +19,9 @@ const LINE_HEIGHT = 20;
 const CODE_PAD_Y = 12;
 const EXPAND_ALL_MAX_DIRS = 200;
 
-/** 搜索模式（过滤框非空）使用的扁平匹配；仅在输入关键词时才向内核取扁平列表。 */
 export function filterFiles(files: WorkspaceFileEntry[], query: string, max = 300): WorkspaceFileEntry[] {
   const q = query.trim().toLowerCase();
-  const hit = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
-  return hit.slice(0, max);
+  return (q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files).slice(0, max);
 }
 
 function CodePreview({ path, content, line }: { path: string; content: string; line?: number }) {
@@ -33,8 +32,7 @@ function CodePreview({ path, content, line }: { path: string; content: string; l
   const target = line && line >= 1 && line <= lineCount ? line : undefined;
   useEffect(() => {
     const el = ref.current;
-    if (!el || !target) return;
-    el.scrollTop = Math.max(0, CODE_PAD_Y + (target - 1) * LINE_HEIGHT - el.clientHeight / 2);
+    if (el && target) el.scrollTop = Math.max(0, CODE_PAD_Y + (target - 1) * LINE_HEIGHT - el.clientHeight / 2);
   }, [target, content]);
   const style = { lineHeight: `${LINE_HEIGHT}px` };
   return (
@@ -61,8 +59,6 @@ function PreviewBody({ preview, showSource, line }: { preview: WorkspaceFilePrev
   return <CodePreview path={preview.path} content={content} line={line} />;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
 export function FilesView() {
   const { pushNotice, clearFileOpenRequest } = useSwarmActions();
   const { client, snapshot, fileOpenRequest } = useShallowSwarm((s) => ({ client: s.client, snapshot: s.snapshot, fileOpenRequest: s.fileOpenRequest }));
@@ -76,19 +72,15 @@ export function FilesView() {
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [treeError, setTreeError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-
   const [query, setQuery] = useState('');
   const [allFiles, setAllFiles] = useState<WorkspaceFileEntry[] | null>(null);
-
   const [selected, setSelected] = useState<string | null>(null);
   const [targetLine, setTargetLine] = useState<number | undefined>(undefined);
   const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
-  // 会话链接请求：id 随每次请求递增，使「同一路径再次点击」也能重新定位；仅对其 path 当前选中时有效
   const [link, setLink] = useState<{ id: number; path: string; abs: string; line?: number } | null>(null);
   const fallbackDoneRef = useRef(0);
-  // 项目/刷新代际：旧代际的异步响应一律丢弃；collapseGen：折叠全部后，在途的展开操作不得再提交
   const epochRef = useRef(0);
   const collapseGenRef = useRef(0);
   const loadedRef = useRef(children);
@@ -105,17 +97,15 @@ export function FilesView() {
       setTruncatedDirs((s) => { const n = new Set(s); if (res.truncated) n.add(dir); else n.delete(dir); return n; });
       return res.entries;
     } catch (e) {
-      if (epoch === epochRef.current && dir === '') setTreeError(errMsg(e));
+      if (epoch === epochRef.current && dir === '') setTreeError(errorMessage(e));
       return null;
     } finally {
       if (epoch === epochRef.current) setLoadingDirs((s) => { const n = new Set(s); n.delete(dir); return n; });
     }
   }, [client, projectDir]);
 
-  // 项目 / 刷新：重建树，按记忆逐层恢复展开（父目录先于子目录，失效路径丢弃）
   useEffect(() => {
-    const epoch = ++epochRef.current;
-    const cgen = collapseGenRef.current;
+    const epoch = ++epochRef.current, cgen = collapseGenRef.current;
     setChildren(new Map()); setTruncatedDirs(new Set()); setExpanded(new Set()); setTreeError(null); setLoadingDirs(new Set());
     setSelected(null); setPreview(null); setError(null); setQuery(''); setAllFiles(null); setTargetLine(undefined); setLink(null);
     if (!client || !projectDir) return;
@@ -123,18 +113,14 @@ export function FilesView() {
     void (async () => {
       const root = await loadDir('');
       if (cancelled || !root) return;
-      const restored = new Set<string>();
-      const known = new Map<string, WorkspaceDirEntry[]>([['', root]]);
+      const restored = new Set<string>(), known = new Map<string, WorkspaceDirEntry[]>([['', root]]);
       for (const p of getRememberedExpanded(memoryRef.current, projectDir)) {
         if (cancelled) return;
-        const parent = p.slice(0, Math.max(0, p.lastIndexOf('/')));
-        const name = p.slice(p.lastIndexOf('/') + 1);
+        const parent = p.slice(0, Math.max(0, p.lastIndexOf('/'))), name = p.slice(p.lastIndexOf('/') + 1);
         if (!known.get(parent)?.some((e) => e.kind === 'dir' && e.name === name)) continue;
         const entries = await loadDir(p);
-        if (!entries) continue;
-        known.set(p, entries); restored.add(p);
+        if (entries) { known.set(p, entries); restored.add(p); }
       }
-      // 恢复期间用户点了「折叠全部」则放弃恢复，避免与已清空的记忆不一致
       if (!cancelled && epoch === epochRef.current && cgen === collapseGenRef.current) setExpanded(restored);
     })();
     return () => { cancelled = true; epochRef.current++; };
@@ -147,8 +133,7 @@ export function FilesView() {
   }, [projectDir]);
 
   const toggleDir = useCallback(async (dir: string) => {
-    const open = expanded.has(dir);
-    const epoch = epochRef.current, cgen = collapseGenRef.current;
+    const open = expanded.has(dir), epoch = epochRef.current, cgen = collapseGenRef.current;
     if (!open && !loadedRef.current.has(dir)) await loadDir(dir);
     if (epoch !== epochRef.current || cgen !== collapseGenRef.current) return;
     setExpanded((prev) => { const n = new Set(prev); if (open) n.delete(dir); else n.add(dir); persistExpanded(n); return n; });
@@ -158,9 +143,7 @@ export function FilesView() {
   const expandAll = async () => {
     const epoch = epochRef.current, cgen = collapseGenRef.current;
     const stale = () => epoch !== epochRef.current || cgen !== collapseGenRef.current;
-    const queue: string[] = [''];
-    const open = new Set<string>(expanded);
-    const seen = new Map<string, WorkspaceDirEntry[]>(loadedRef.current);
+    const queue = [''], open = new Set<string>(expanded), seen = new Map<string, WorkspaceDirEntry[]>(loadedRef.current);
     let loads = 0;
     while (queue.length > 0) {
       const dir = queue.shift()!;
@@ -180,14 +163,12 @@ export function FilesView() {
   };
 
   const revealPath = useCallback(async (rel: string) => {
-    const dirs = ancestorDirs(rel);
-    const epoch = epochRef.current, cgen = collapseGenRef.current;
-    for (const d of dirs) if (!loadedRef.current.has(d)) { if (!(await loadDir(d))) break; }
+    const dirs = ancestorDirs(rel), epoch = epochRef.current, cgen = collapseGenRef.current;
+    for (const d of dirs) if (!loadedRef.current.has(d) && !(await loadDir(d))) break;
     if (epoch !== epochRef.current || cgen !== collapseGenRef.current) return;
     setExpanded((prev) => { const n = new Set(prev); dirs.forEach((d) => n.add(d)); persistExpanded(n); return n; });
   }, [loadDir, persistExpanded]);
 
-  // 会话里点本地文件链接：消费请求 → 选中并定位
   const reqNonce = fileOpenRequest?.nonce;
   useEffect(() => {
     const req = fileOpenRequest;
@@ -217,12 +198,11 @@ export function FilesView() {
         setPreview(r);
         if (r.kind === 'binary' || r.kind === 'too_large') void fallback(r.kind === 'binary' ? '该文件是二进制，无法在面板预览' : '该文件过大，无法在面板预览');
       },
-      (e) => { if (!cancelled) { setPreview(null); setError(errMsg(e)); void fallback('无法在面板预览'); } },
+      (e) => { if (!cancelled) { setPreview(null); setError(errorMessage(e)); void fallback('无法在面板预览'); } },
     );
     return () => { cancelled = true; };
   }, [client, projectDir, selected, link, pushNotice]);
 
-  // 搜索模式：首次输入关键词时才取扁平列表
   useEffect(() => {
     if (!query.trim() || allFiles || !client || !projectDir) return;
     let cancelled = false;
@@ -248,6 +228,7 @@ export function FilesView() {
 
   if (!projectDir) return <div className="flex flex-1 items-center justify-center text-ui text-muted-foreground">该任务没有关联项目目录，无法浏览文件</div>;
   const searching = query.trim().length > 0;
+  const selectFile = (path: string) => { setLink(null); setSelected(path); setTargetLine(undefined); };
 
   return (
     <div className="flex min-h-0 flex-1" data-testid="files-view">
@@ -262,11 +243,9 @@ export function FilesView() {
           {searching ? (
             <>
               {matches.map((f) => (
-                <button key={f.path} type="button" title={f.path} onClick={() => { setLink(null); setSelected(f.path); setTargetLine(undefined); void revealPath(f.path); }}
-                  onContextMenu={(e) => showFileContextMenu(e, { path: absOf(f.path) })}
-                  className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'}`}>{f.path}</button>
+                <button key={f.path} type="button" title={f.path} onClick={() => { selectFile(f.path); void revealPath(f.path); }} onContextMenu={(e) => showFileContextMenu(e, { path: absOf(f.path) })} className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'}`}>{f.path}</button>
               ))}
-              {allFiles && matches.length === 0 && <div className="py-8 text-center text-xs text-muted-foreground">没有匹配的文件</div>}
+              {allFiles && !matches.length && <div className="py-8 text-center text-xs text-muted-foreground">没有匹配的文件</div>}
             </>
           ) : (
             <>
@@ -277,7 +256,7 @@ export function FilesView() {
                   <div
                     key={r.path} role="treeitem" aria-expanded={isDir ? r.expanded : undefined} aria-selected={selected === r.path}
                     data-testid={`tree-node-${r.path}`} title={r.path} style={{ paddingLeft: 6 + r.depth * 14 }}
-                    onClick={() => { if (isDir) void toggleDir(r.path); else { setLink(null); setSelected(r.path); setTargetLine(undefined); } }}
+                    onClick={() => (isDir ? void toggleDir(r.path) : selectFile(r.path))}
                     onContextMenu={(e) => showFileContextMenu(e, { path: absOf(r.path), isDir })}
                     className={`flex cursor-pointer items-center gap-1 rounded py-1 pr-2 text-xs ${selected === r.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'}`}
                   >
@@ -288,14 +267,13 @@ export function FilesView() {
                   </div>
                 );
               })}
-              {!treeError && rows.length === 0 && loadingDirs.size === 0 && <div className="py-8 text-center text-xs text-muted-foreground">目录为空</div>}
+              {!treeError && !rows.length && !loadingDirs.size && <div className="py-8 text-center text-xs text-muted-foreground">目录为空</div>}
               {truncatedDirs.size > 0 && <div className="px-2 py-2 text-2xs text-muted-foreground">部分目录条目过多，仅显示前一部分</div>}
             </>
           )}
         </div>
       </div>
-      <div role="separator" aria-orientation="vertical" aria-label="调整文件树宽度" data-testid="files-resize-handle" onPointerDown={startResize}
-        className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-border" />
+      <div role="separator" aria-orientation="vertical" aria-label="调整文件树宽度" data-testid="files-resize-handle" onPointerDown={startResize} className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-border" />
       <div className="flex min-w-0 flex-1 flex-col">
         {selected && (
           <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/20 px-3.5 py-2">

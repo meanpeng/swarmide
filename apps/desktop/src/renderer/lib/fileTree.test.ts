@@ -9,17 +9,12 @@ import {
 const mem = () => { const m = new Map<string, string>(); return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) }; };
 
 describe('toProjectRelative', () => {
-  it('maps inside paths and rejects outside / traversal / relative ones', () => {
-    expect(toProjectRelative('/p/app', '/p/app/src/a.ts')).toBe('src/a.ts');
-    expect(toProjectRelative('/p/app/', '/p/app//src/./a.ts')).toBe('src/a.ts');
-    expect(toProjectRelative('/p/app', '/p/app/src/../b.ts')).toBe('b.ts');
-    expect(toProjectRelative('/p/app', '/p/app')).toBeNull();
-    expect(toProjectRelative('/p/app', '/p/app2/a.ts')).toBeNull();
-    expect(toProjectRelative('/p/app', '/p/app/../other/a.ts')).toBeNull();
-    expect(toProjectRelative('/p/app', 'src/a.ts')).toBeNull();
-    expect(toProjectRelative(null, '/p/app/a.ts')).toBeNull();
-    expect(toProjectRelative('/p/app', '/p/app/a\0b')).toBeNull();
-  });
+  it.each<[string | null, string, string | null]>([
+    ['/p/app', '/p/app/src/a.ts', 'src/a.ts'], ['/p/app/', '/p/app//src/./a.ts', 'src/a.ts'],
+    ['/p/app', '/p/app/src/../b.ts', 'b.ts'], ['/p/app', '/p/app', null],
+    ['/p/app', '/p/app2/a.ts', null], ['/p/app', '/p/app/../other/a.ts', null],
+    ['/p/app', 'src/a.ts', null], [null, '/p/app/a.ts', null], ['/p/app', '/p/app/a\0b', null],
+  ])('toProjectRelative(%j, %j) -> %j', (root, abs, expected) => { expect(toProjectRelative(root, abs)).toBe(expected); });
 });
 
 describe('flattenTree / ancestorDirs', () => {
@@ -29,13 +24,12 @@ describe('flattenTree / ancestorDirs', () => {
     ['src', [E('lib', 'dir'), E('x.ts', 'file')]],
     ['src/lib', [E('y.ts', 'file')]],
   ]);
-  it('only descends into expanded dirs and tracks depth', () => {
+
+  it('only descends into expanded loaded dirs, tracks depth, and computes ancestors', () => {
     expect(flattenTree(children, new Set()).map((r) => r.path)).toEqual(['src', 'docs', 'a.md']);
     const rows = flattenTree(children, new Set(['src', 'src/lib']));
     expect(rows.map((r) => `${r.depth}:${r.path}`)).toEqual(['0:src', '1:src/lib', '2:src/lib/y.ts', '1:src/x.ts', '0:docs', '0:a.md']);
     expect(rows.find((r) => r.path === 'docs')!.loaded).toBe(false);
-  });
-  it('expanded but not yet loaded dirs render no children; ancestors are computed', () => {
     expect(flattenTree(children, new Set(['docs'])).map((r) => r.path)).toEqual(['src', 'docs', 'a.md']);
     expect(ancestorDirs('a/b/c.ts')).toEqual(['a', 'a/b']);
     expect(ancestorDirs('c.ts')).toEqual([]);
@@ -43,15 +37,13 @@ describe('flattenTree / ancestorDirs', () => {
 });
 
 describe('expansion memory', () => {
-  it('prefers shallow paths when over the per-project cap', () => {
-    const many = [...Array.from({ length: 150 }, (_, i) => `deep/a/b/c${i}`), 'z', 'a', 'src/lib'];
-    const kept = pruneExpanded(many);
+  it('prefers shallow paths when over cap and keeps most recent projects LRU-ordered', () => {
+    const kept = pruneExpanded([...Array.from({ length: 150 }, (_, i) => `deep/a/b/c${i}`), 'z', 'a', 'src/lib']);
     expect(kept).toHaveLength(MAX_PATHS_PER_PROJECT);
     expect(kept.slice(0, 3)).toEqual(['a', 'z', 'src/lib']);
-    expect(kept.includes('deep/a/b/c99')).toBe(false); // 深层且字典序靠后的被淘汰
+    expect(kept.includes('deep/a/b/c99')).toBe(false);
     expect(kept.includes('src/lib')).toBe(true);
-  });
-  it('keeps the most recent projects only and moves a re-saved project to the front', () => {
+
     let m = emptyMemory();
     for (let i = 0; i < MAX_REMEMBERED_PROJECTS + 5; i++) m = rememberExpanded(m, `/p/${i}`, ['src']);
     expect(m.projects).toHaveLength(MAX_REMEMBERED_PROJECTS);
@@ -60,6 +52,7 @@ describe('expansion memory', () => {
     m = rememberExpanded(m, '/p/10', ['x', 'x/y']);
     expect(m.projects[0]).toEqual({ dir: '/p/10', expanded: ['x', 'x/y'] });
   });
+
   it('round-trips through storage, clamps width and ignores junk', () => {
     const s = mem();
     saveFileTreeMemory({ width: 9999, projects: [{ dir: '/p', expanded: ['src'] }] }, s);

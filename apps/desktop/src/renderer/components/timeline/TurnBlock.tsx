@@ -4,6 +4,7 @@ import { isRunningToolStatus, type AgentMessagePayload, type BoardEvent, type Tu
 import { Badge } from '@/components/ui';
 import { formatElapsed } from '../../lib/metricsFormat';
 import { MarkdownContent } from '../MarkdownContent';
+import { useIntervalNow } from '../shared';
 import { ActivityButton, ActivityDetails } from './ActivityRow';
 import { SystemNotice } from './SystemNotice';
 import { isAutoApprovalSummary, type TurnPart } from './mainline';
@@ -83,16 +84,6 @@ function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): Segmen
   return segments;
 }
 
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [active]);
-  return now;
-}
-
 function RowList({ rows, streaming, toolTimings, onInspectTool, renderEvent }: {
   rows: Row[]; streaming: boolean; toolTimings?: Record<string, ToolTiming>;
   onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void; renderEvent: (ev: BoardEvent) => ReactNode;
@@ -125,7 +116,7 @@ function ProcessFold({ fold, running, steered, turnStartedAt, forceOpen, toolTim
 }) {
   const [open, setOpen] = useState(forceOpen);
   useEffect(() => { if (forceOpen) setOpen(true); }, [forceOpen]);
-  const now = useNow(running);
+  const now = useIntervalNow(running);
 
   const work = fold.rows.flatMap((r) => (r.kind === 'step' ? [r.step] : []));
   const collab = fold.rows.filter((r) => r.kind === 'event' && !r.notice && !isAutoApprovalSummary(r.ev)).length;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Folder, GitBranch, UserMinus, X } from 'lucide-react';
 import { type BoardEvent, type EngineSession, type QuotaSnapshot, type Seat, type SeatAssignmentBrief } from '@swarmide/shared';
 import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Progress } from '@/components/ui';
@@ -11,6 +11,7 @@ import { MarkdownContent } from './MarkdownContent';
 import { WrapUpReceiptCard } from './WrapUpReceiptCard';
 import { IdleSeatsGroup } from './IdleSeatsGroup';
 import { partitionMemberSeats } from './taskWrapUp';
+import { useIntervalNow } from './shared';
 
 const CONTEXT_UNKNOWN_HINT = '该后端没有上报上下文窗口大小，所以算不出占用比例；已用量（如有）仍会照实显示。不影响正常使用。';
 const COMPACT_DISABLED_HINT = '首个回合结束后才有可压缩的上下文';
@@ -31,14 +32,7 @@ function SessionMetrics({ session, running }: { session: EngineSession | null; r
 }
 
 function SeatStatusText({ seat, runningSince, quotaResetsAt }: { seat: Seat; runningSince: number | null; quotaResetsAt: number | null }) {
-  const active = seat.runtime === 'running' && runningSince !== null;
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
+  const now = useIntervalNow(seat.runtime === 'running' && runningSince !== null);
   const line = deriveSeatStatusLine({ runtime: seat.runtime, statusReason: seat.statusReason, runningSince, now, quotaResetsAt });
   return <span data-testid={`seat-status-${seat.id}`} className={cn('text-xs font-medium tabular-nums truncate', line.toneClass)}>{line.text}</span>;
 }
@@ -78,15 +72,7 @@ function findQuotaResetAt(quotas: QuotaSnapshot[], seat: Seat): number | null {
   return times.length > 0 ? Math.min(...times) : null;
 }
 
-function MemberDoingLine({
-  seat,
-  boardEvents,
-  assignment,
-}: {
-  seat: Seat;
-  boardEvents: BoardEvent[];
-  assignment: SeatAssignmentBrief | null;
-}) {
+function MemberDoingLine({ seat, boardEvents, assignment }: { seat: Seat; boardEvents: BoardEvent[]; assignment: SeatAssignmentBrief | null }) {
   const stream = useSeatLiveStream(seat.runtime === 'running' ? seat.id : null);
   const doing = deriveSeatDoing(seat, stream, boardEvents, assignment);
   if (!doing) return null;

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import type { AssignmentId, SeatId, StaffingRow } from '@swarmide/shared';
 import { emptyCharter } from '../src/db/store';
 import { KernelError } from '../src/errors';
@@ -18,7 +18,7 @@ import { resolveMirrorDir } from '../src/experience/mirror';
 import { seatMirrorFilename } from '../src/experience/similarity';
 import { createKernel } from '../src/kernel';
 import { gitOrThrow } from '../src/worktree/git';
-import { board, FlowAdapter, makeEnv, newTask } from './helpers/flow';
+import { board, makeEnv, makeFakeAdapters, newTask } from './helpers/flow';
 
 function mkTmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -47,185 +47,136 @@ function makeRow(handle: string, access: 'read' | 'write' = 'read', checks: stri
   };
 }
 
-test('worktree cleanup whitelists regenerable gitignored build artifacts (dist/coverage/tsbuildinfo) but still protects .env and scratch/', async () => {
-  const repoDir = mkTmpDir('swarm-fix-wt-repo-');
-  const wtRoot = mkTmpDir('swarm-fix-wt-root-');
-  const prevRoot = process.env.SWARMIDE_WORKTREE_ROOT;
-  process.env.SWARMIDE_WORKTREE_ROOT = wtRoot;
-  const env = makeEnv();
-  try {
-    await initGitRepo(repoDir);
-    const created = await env.orch.createTask({
-      title: 'wt-cleanup',
-      projectDir: repoDir,
-      lead: { backend: 'antigravity', modelId: 'm', effort: null },
-      permission: 'auto_edit',
-    });
-    const taskId = created.task.id;
-    const leadId = created.task.leadSeatId;
-    const prop = env.orch.proposeStaffing(taskId, leadId, 'hire', [makeRow('界面开发', 'write')]);
-    const { seats } = await env.orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-    const dev = seats.find((s) => s.handle === '界面开发')!;
-
-    // Trigger lazy worktree creation
-    const wt = await env.worktrees.createSeatWorktree(taskId, dev);
-    assert.ok(wt);
-
-    // Populate regenerable ignored build artifacts: dist, apps/desktop/dist, coverage, tsconfig.tsbuildinfo
-    fs.mkdirSync(path.join(wt.path, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(wt.path, 'dist', 'bundle.js'), 'console.log(1);');
-    fs.mkdirSync(path.join(wt.path, 'apps', 'desktop', 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(wt.path, 'apps', 'desktop', 'dist', 'index.js'), 'export {};');
-    fs.mkdirSync(path.join(wt.path, 'coverage'), { recursive: true });
-    fs.writeFileSync(path.join(wt.path, 'coverage', 'lcov.info'), '');
-    fs.writeFileSync(path.join(wt.path, 'tsconfig.tsbuildinfo'), '{}');
-
-    // Genuine user draft (.env) still blocks removal
-    fs.writeFileSync(path.join(wt.path, '.env'), 'SECRET=1\n');
-    await assert.rejects(
-      env.worktrees.removeSeatWorktree(taskId, dev.id, { discardUnmergedWork: false }),
-      (err: unknown) => err instanceof KernelError && err.code === 'conflict' && err.message.includes('.env'),
-    );
-
-    // Once .env is removed, only build artifacts remain -> dismiss/remove succeeds cleanly!
-    fs.rmSync(path.join(wt.path, '.env'));
-    const removed = await env.worktrees.removeSeatWorktree(taskId, dev.id, { discardUnmergedWork: false });
-    assert.equal(removed, true);
-    assert.equal(fs.existsSync(wt.path), false);
-  } finally {
-    env.cleanup();
-    if (prevRoot === undefined) delete process.env.SWARMIDE_WORKTREE_ROOT;
-    else process.env.SWARMIDE_WORKTREE_ROOT = prevRoot;
+async function gitTask(t: TestContext, prefix: string, handles: string[]) {
+  const repoDir = mkTmpDir(prefix);
+  const worktreeRoot = mkTmpDir(prefix + 'worktrees-');
+  const env = makeEnv({ worktreeRoot });
+  t.after(async () => {
+    await env.cleanup();
     fs.rmSync(repoDir, { recursive: true, force: true });
-    fs.rmSync(wtRoot, { recursive: true, force: true });
-  }
+    fs.rmSync(worktreeRoot, { recursive: true, force: true });
+  });
+  await initGitRepo(repoDir);
+  const { task } = await env.orch.createTask({
+    title: 'wt-cleanup', projectDir: repoDir,
+    lead: { backend: 'antigravity', modelId: 'm', effort: null }, permission: 'auto_edit',
+  });
+  const { id: taskId, leadSeatId: leadId } = task;
+  const prop = env.orch.proposeStaffing(taskId, leadId, 'hire', handles.map((handle) => makeRow(handle, 'write')));
+  const { seats } = await env.orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
+  return { env, repoDir, taskId, leadId, seats };
+}
+
+test('worktree cleanup whitelists regenerable gitignored build artifacts (dist/coverage/tsbuildinfo) but still protects .env and scratch/', async (t) => {
+  const { env, taskId, seats } = await gitTask(t, 'swarm-fix-wt-repo-', ['界面开发']);
+  const dev = seats.find((s) => s.handle === '界面开发')!;
+
+  // Trigger lazy worktree creation
+  const wt = await env.worktrees.createSeatWorktree(taskId, dev);
+  assert.ok(wt);
+
+  // Populate regenerable ignored build artifacts: dist, apps/desktop/dist, coverage, tsconfig.tsbuildinfo
+  fs.mkdirSync(path.join(wt.path, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(wt.path, 'dist', 'bundle.js'), 'console.log(1);');
+  fs.mkdirSync(path.join(wt.path, 'apps', 'desktop', 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(wt.path, 'apps', 'desktop', 'dist', 'index.js'), 'export {};');
+  fs.mkdirSync(path.join(wt.path, 'coverage'), { recursive: true });
+  fs.writeFileSync(path.join(wt.path, 'coverage', 'lcov.info'), '');
+  fs.writeFileSync(path.join(wt.path, 'tsconfig.tsbuildinfo'), '{}');
+
+  // Genuine user draft (.env) still blocks removal
+  fs.writeFileSync(path.join(wt.path, '.env'), 'SECRET=1\n');
+  await assert.rejects(
+    env.worktrees.removeSeatWorktree(taskId, dev.id, { discardUnmergedWork: false }),
+    (err: unknown) => err instanceof KernelError && err.code === 'conflict' && err.message.includes('.env'),
+  );
+
+  // Once .env is removed, only build artifacts remain -> dismiss/remove succeeds cleanly!
+  fs.rmSync(path.join(wt.path, '.env'));
+  const removed = await env.worktrees.removeSeatWorktree(taskId, dev.id, { discardUnmergedWork: false });
+  assert.equal(removed, true);
+  assert.equal(fs.existsSync(wt.path), false);
 });
 
-test('sync_worktree with stashDirty atomically syncs non-overlapping dirty/untracked edits and rolls back cleanly on conflict', async () => {
-  const repoDir = mkTmpDir('swarm-fix-sync-repo-');
-  const wtRoot = mkTmpDir('swarm-fix-sync-root-');
-  const prevRoot = process.env.SWARMIDE_WORKTREE_ROOT;
-  process.env.SWARMIDE_WORKTREE_ROOT = wtRoot;
-  const env = makeEnv();
-  try {
-    await initGitRepo(repoDir);
-    const created = await env.orch.createTask({
-      title: 'wt-cleanup',
-      projectDir: repoDir,
-      lead: { backend: 'antigravity', modelId: 'm', effort: null },
-      permission: 'auto_edit',
-    });
-    const taskId = created.task.id;
-    const leadId = created.task.leadSeatId;
-    const prop = env.orch.proposeStaffing(taskId, leadId, 'hire', [makeRow('内核开发', 'write'), makeRow('界面开发', 'write')]);
-    const { seats } = await env.orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-    const kernelDev = seats.find((s) => s.handle === '内核开发')!;
-    const uiDev = seats.find((s) => s.handle === '界面开发')!;
+test('sync_worktree with stashDirty atomically syncs non-overlapping dirty/untracked edits and rolls back cleanly on conflict', async (t) => {
+  const { env, taskId, leadId, seats } = await gitTask(t, 'swarm-fix-sync-repo-', ['内核开发', '界面开发']);
+  const kernelDev = seats.find((s) => s.handle === '内核开发')!;
+  const uiDev = seats.find((s) => s.handle === '界面开发')!;
 
-    const kernelWt = (await env.worktrees.createSeatWorktree(taskId, kernelDev))!;
-    const uiWt = (await env.worktrees.createSeatWorktree(taskId, uiDev))!;
+  const kernelWt = (await env.worktrees.createSeatWorktree(taskId, kernelDev))!;
+  const uiWt = (await env.worktrees.createSeatWorktree(taskId, uiDev))!;
 
-    // Kernel dev commits a new contract file and integrates it into _integration
-    fs.writeFileSync(path.join(kernelWt.path, 'contract.ts'), 'export const VERSION = 2;\n');
-    await env.worktrees.commitSeatWork(taskId, kernelDev, 'add contract v2');
-    const integrated = await env.worktrees.integrateSeatBranch(taskId, kernelDev.id);
-    assert.equal(integrated.status, 'merged');
+  // Kernel dev commits a new contract file and integrates it into _integration
+  fs.writeFileSync(path.join(kernelWt.path, 'contract.ts'), 'export const VERSION = 2;\n');
+  await env.worktrees.commitSeatWork(taskId, kernelDev, 'add contract v2');
+  const integrated = await env.worktrees.integrateSeatBranch(taskId, kernelDev.id);
+  assert.equal(integrated.status, 'merged');
 
-    // UI dev has uncommitted + untracked local work in unrelated files
-    fs.writeFileSync(path.join(uiWt.path, 'README.md'), '# ui local draft\n');
-    fs.writeFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'export const Draft = () => null;\n');
+  // UI dev has uncommitted + untracked local work in unrelated files
+  fs.writeFileSync(path.join(uiWt.path, 'README.md'), '# ui local draft\n');
+  fs.writeFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'export const Draft = () => null;\n');
 
-    // Default sync (stashDirty=false) skips dirty worktree
-    const skipped = (await env.orch.handleMcpTool(
-      { taskId, seatId: leadId, role: 'lead' },
-      'sync_worktree',
-      { seatHandle: '界面开发' },
-    )) as { results: Array<{ status: string }> };
-    assert.equal(skipped.results[0]!.status, 'skipped');
+  // Default sync (stashDirty=false) skips dirty worktree
+  const skipped = (await env.orch.handleMcpTool(
+    { taskId, seatId: leadId, role: 'lead' },
+    'sync_worktree',
+    { seatHandle: '界面开发' },
+  )) as { results: Array<{ status: string }> };
+  assert.equal(skipped.results[0]!.status, 'skipped');
 
-    // With stashDirty=true, sync succeeds atomically and preserves local dirty + untracked edits!
-    const synced = (await env.orch.handleMcpTool(
-      { taskId, seatId: leadId, role: 'lead' },
-      'sync_worktree',
-      { seatHandle: '界面开发', stashDirty: true },
-    )) as { results: Array<{ status: string; stashed?: boolean }> };
-    assert.ok(synced.results[0]!.status === 'fast_forward' || synced.results[0]!.status === 'merged');
-    assert.equal(synced.results[0]!.stashed, true);
-    assert.equal(fs.readFileSync(path.join(uiWt.path, 'contract.ts'), 'utf8'), 'export const VERSION = 2;\n');
-    assert.equal(fs.readFileSync(path.join(uiWt.path, 'README.md'), 'utf8'), '# ui local draft\n');
-    assert.equal(fs.readFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'utf8'), 'export const Draft = () => null;\n');
+  // With stashDirty=true, sync succeeds atomically and preserves local dirty + untracked edits!
+  const synced = (await env.orch.handleMcpTool(
+    { taskId, seatId: leadId, role: 'lead' },
+    'sync_worktree',
+    { seatHandle: '界面开发', stashDirty: true },
+  )) as { results: Array<{ status: string; stashed?: boolean }> };
+  assert.ok(synced.results[0]!.status === 'fast_forward' || synced.results[0]!.status === 'merged');
+  assert.equal(synced.results[0]!.stashed, true);
+  assert.equal(fs.readFileSync(path.join(uiWt.path, 'contract.ts'), 'utf8'), 'export const VERSION = 2;\n');
+  assert.equal(fs.readFileSync(path.join(uiWt.path, 'README.md'), 'utf8'), '# ui local draft\n');
+  assert.equal(fs.readFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'utf8'), 'export const Draft = () => null;\n');
 
-    // Now test conflict rollback: kernel dev edits shared.txt and integrates; UI dev has conflicting dirty edit to shared.txt
-    fs.writeFileSync(path.join(kernelWt.path, 'shared.txt'), 'from-kernel\n');
-    await env.worktrees.commitSeatWork(taskId, kernelDev, 'kernel updates shared');
-    await env.worktrees.integrateSeatBranch(taskId, kernelDev.id);
+  // Now test conflict rollback: kernel dev edits shared.txt and integrates; UI dev has conflicting dirty edit to shared.txt
+  fs.writeFileSync(path.join(kernelWt.path, 'shared.txt'), 'from-kernel\n');
+  await env.worktrees.commitSeatWork(taskId, kernelDev, 'kernel updates shared');
+  await env.worktrees.integrateSeatBranch(taskId, kernelDev.id);
 
-    const headBeforeConflict = (await gitOrThrow(uiWt.path, ['rev-parse', 'HEAD'])).trim();
-    fs.writeFileSync(path.join(uiWt.path, 'shared.txt'), 'from-ui-dirty\n');
+  const headBeforeConflict = (await gitOrThrow(uiWt.path, ['rev-parse', 'HEAD'])).trim();
+  fs.writeFileSync(path.join(uiWt.path, 'shared.txt'), 'from-ui-dirty\n');
 
-    const conflicted = (await env.orch.handleMcpTool(
-      { taskId, seatId: leadId, role: 'lead' },
-      'sync_worktree',
-      { seatHandle: '界面开发', stashDirty: true },
-    )) as { results: Array<{ status: string; head: string | null }> };
-    assert.equal(conflicted.results[0]!.status, 'conflict');
-    assert.equal((await gitOrThrow(uiWt.path, ['rev-parse', 'HEAD'])).trim(), headBeforeConflict);
-    // Author's dirty edits and untracked file remain completely intact!
-    assert.equal(fs.readFileSync(path.join(uiWt.path, 'shared.txt'), 'utf8'), 'from-ui-dirty\n');
-    assert.equal(fs.readFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'utf8'), 'export const Draft = () => null;\n');
-  } finally {
-    env.cleanup();
-    if (prevRoot === undefined) delete process.env.SWARMIDE_WORKTREE_ROOT;
-    else process.env.SWARMIDE_WORKTREE_ROOT = prevRoot;
-    fs.rmSync(repoDir, { recursive: true, force: true });
-    fs.rmSync(wtRoot, { recursive: true, force: true });
-  }
+  const conflicted = (await env.orch.handleMcpTool(
+    { taskId, seatId: leadId, role: 'lead' },
+    'sync_worktree',
+    { seatHandle: '界面开发', stashDirty: true },
+  )) as { results: Array<{ status: string; head: string | null }> };
+  assert.equal(conflicted.results[0]!.status, 'conflict');
+  assert.equal((await gitOrThrow(uiWt.path, ['rev-parse', 'HEAD'])).trim(), headBeforeConflict);
+  // Author's dirty edits and untracked file remain completely intact!
+  assert.equal(fs.readFileSync(path.join(uiWt.path, 'shared.txt'), 'utf8'), 'from-ui-dirty\n');
+  assert.equal(fs.readFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'utf8'), 'export const Draft = () => null;\n');
 });
 
-test('mergeApply succeeds when main working tree has non-overlapping staged changes and preserves them', async () => {
-  const repoDir = mkTmpDir('swarm-fix-merge-repo-');
-  const wtRoot = mkTmpDir('swarm-fix-merge-root-');
-  const prevRoot = process.env.SWARMIDE_WORKTREE_ROOT;
-  process.env.SWARMIDE_WORKTREE_ROOT = wtRoot;
-  const env = makeEnv();
-  try {
-    await initGitRepo(repoDir);
-    const created = await env.orch.createTask({
-      title: 'wt-cleanup',
-      projectDir: repoDir,
-      lead: { backend: 'antigravity', modelId: 'm', effort: null },
-      permission: 'auto_edit',
-    });
-    const taskId = created.task.id;
-    const leadId = created.task.leadSeatId;
-    const prop = env.orch.proposeStaffing(taskId, leadId, 'hire', [makeRow('开发', 'write')]);
-    const { seats } = await env.orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-    const dev = seats.find((s) => s.handle === '开发')!;
+test('mergeApply succeeds when main working tree has non-overlapping staged changes and preserves them', async (t) => {
+  const { env, repoDir, taskId, seats } = await gitTask(t, 'swarm-fix-merge-repo-', ['开发']);
+  const dev = seats.find((s) => s.handle === '开发')!;
 
-    const wt = (await env.worktrees.createSeatWorktree(taskId, dev))!;
-    fs.writeFileSync(path.join(wt.path, 'feature.ts'), 'export const ok = true;\n');
-    await env.worktrees.commitSeatWork(taskId, dev, 'add feature');
-    await env.worktrees.integrateSeatBranch(taskId, dev.id);
+  const wt = (await env.worktrees.createSeatWorktree(taskId, dev))!;
+  fs.writeFileSync(path.join(wt.path, 'feature.ts'), 'export const ok = true;\n');
+  await env.worktrees.commitSeatWork(taskId, dev, 'add feature');
+  await env.worktrees.integrateSeatBranch(taskId, dev.id);
 
-    // User has unrelated staged change in main working tree
-    fs.writeFileSync(path.join(repoDir, 'user-parallel.txt'), 'parallel work\n');
-    await gitOrThrow(repoDir, ['add', 'user-parallel.txt']);
+  // User has unrelated staged change in main working tree
+  fs.writeFileSync(path.join(repoDir, 'user-parallel.txt'), 'parallel work\n');
+  await gitOrThrow(repoDir, ['add', 'user-parallel.txt']);
 
-    const preview = await env.worktrees.mergePreview(taskId);
-    assert.equal(preview.mainDirty, true);
-    assert.deepEqual(preview.mainDirtyOverlap, []);
+  const preview = await env.worktrees.mergePreview(taskId);
+  assert.equal(preview.mainDirty, true);
+  assert.deepEqual(preview.mainDirtyOverlap, []);
 
-    const applied = await env.worktrees.mergeApply(taskId, preview.targetHead, preview.candidateSha);
-    assert.equal(applied.status, 'merged');
-    assert.equal(fs.readFileSync(path.join(repoDir, 'feature.ts'), 'utf8'), 'export const ok = true;\n');
-    assert.equal(fs.readFileSync(path.join(repoDir, 'user-parallel.txt'), 'utf8'), 'parallel work\n');
-  } finally {
-    env.cleanup();
-    if (prevRoot === undefined) delete process.env.SWARMIDE_WORKTREE_ROOT;
-    else process.env.SWARMIDE_WORKTREE_ROOT = prevRoot;
-    fs.rmSync(repoDir, { recursive: true, force: true });
-    fs.rmSync(wtRoot, { recursive: true, force: true });
-  }
+  const applied = await env.worktrees.mergeApply(taskId, preview.targetHead, preview.candidateSha);
+  assert.equal(applied.status, 'merged');
+  assert.equal(fs.readFileSync(path.join(repoDir, 'feature.ts'), 'utf8'), 'export const ok = true;\n');
+  assert.equal(fs.readFileSync(path.join(repoDir, 'user-parallel.txt'), 'utf8'), 'parallel work\n');
 });
 
 test('arbitrate_review demotes premise-violating blockers, accepts delivery, and auto-resolves pending review_escalation', async () => {
@@ -318,11 +269,7 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
     dataDir,
     dbPath: path.join(dataDir, 'kernel.sqlite'),
     rosterPath: path.join(dataDir, 'roster.md'),
-    adapters: {
-      'claude-code': new FlowAdapter('claude-code', 'native'),
-      codex: new FlowAdapter('codex', 'native'),
-      antigravity: new FlowAdapter('antigravity', 'native'),
-    },
+    adapters: makeFakeAdapters(false),
   });
   try {
     await initGitRepo(repoDir);

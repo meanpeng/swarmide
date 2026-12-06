@@ -293,6 +293,15 @@ export interface RpcCommands {
   'workspace/readFile': { params: { projectDir: AbsPath; path: string }; result: WorkspaceFilePreview };
   /** 文件面板目录树：只读列出项目内单层目录（path 为空 = 项目根），逐层懒加载，不受 workspace/files 扁平上限约束。 */
   'workspace/listDir': { params: { projectDir: AbsPath; path: string }; result: WorkspaceDirListing };
+  'checkpoint/get': { params: TurnCheckpointTarget; result: TurnCheckpointInfo };
+  'checkpoint/rollback': {
+    params: TurnCheckpointTarget & { mode: CheckpointRollbackMode; confirmed: true };
+    result: { receiptSeq: BoardSeq };
+  };
+  'checkpoint/fork': {
+    params: TurnCheckpointTarget & { phase: CheckpointPhase };
+    result: CreatedTaskSnapshot;
+  };
 }
 
 export interface WorkspaceDirEntry { name: string; kind: 'dir' | 'file'; sizeBytes?: number }
@@ -517,16 +526,4 @@ export interface TaskCheckpointRollbackImpact {
   leadUsesProjectDir?: boolean;
   mergedIntoTarget: boolean;
   restoreBlockedReason: string | null;
-}
-
-export interface RpcCommands {
-  'checkpoint/get': { params: TurnCheckpointTarget; result: TurnCheckpointInfo };
-  'checkpoint/rollback': {
-    params: TurnCheckpointTarget & { mode: CheckpointRollbackMode; confirmed: true };
-    result: { receiptSeq: BoardSeq };
-  };
-  'checkpoint/fork': {
-    params: TurnCheckpointTarget & { phase: CheckpointPhase };
-    result: CreatedTaskSnapshot;
-  };
 }

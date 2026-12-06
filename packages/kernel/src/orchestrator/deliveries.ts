@@ -7,8 +7,8 @@ import {
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import { gitExec } from '../worktree/git';
+import { requireTask, SHA_RE } from './context';
 
-const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_FILE_PATCH_BYTES = 200_000;
 const MAX_TOTAL_PATCH_BYTES = 1_500_000;
 const OPEN_STATES = new Set<Assignment['state']>(['briefed', 'working', 'in_review', 'changes_requested', 'escalated']);
@@ -27,7 +27,7 @@ export class DeliveryReader {
   }
 
   async list(taskId: TaskId): Promise<DeliverySummary[]> {
-    if (!this.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(this.store, taskId);
     const assignments = this.store.assignmentsOf(taskId).filter((a) => a.state !== 'cancelled');
     const handle = (id: SeatId) => this.store.getSeat(taskId, id)?.handle ?? '已离岗成员';
     const out: DeliverySummary[] = [];

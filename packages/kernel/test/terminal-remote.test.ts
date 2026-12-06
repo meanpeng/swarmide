@@ -3,14 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import type { AbsPath, RpcEvents, TaskId } from '@swarmide/shared';
-import { createKernel } from '../src/kernel';
+import { memoryKernel } from './helpers/kernel';
 import { ownProcessGroup, signalGroup } from '../src/terminal/pty-node';
 import { TerminalManager, type PtyProcess, type PtySpawner } from '../src/terminal/manager';
 import { gitOrThrow, type GitResult } from '../src/worktree/git';
 import { ghChecks, ghPrCreate, gitPush, redact, remoteOwner, type GhRunner } from '../src/worktree/remote';
-import { makeFakeAdapters } from './helpers/flow';
 
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const taskA = 'task_a' as TaskId;
@@ -157,8 +156,9 @@ test('terminal close/shutdown kills the whole shell session, including jobs that
   }
 });
 
-async function repoWithRemote() {
+async function repoWithRemote(t: TestContext) {
   const base = tmp('git-remote-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const bare = path.join(base, 'bare.git'), work = path.join(base, 'work');
   fs.mkdirSync(work);
   await gitOrThrow(base, ['init', '--bare', '-b', 'main', bare]);
@@ -171,8 +171,8 @@ async function repoWithRemote() {
   return { base, bare, work: work as AbsPath };
 }
 
-test('git push: sets upstream first time, plain push afterwards, refuses missing remote / detached HEAD', async () => {
-  const { bare, work } = await repoWithRemote();
+test('git push: sets upstream first time, plain push afterwards, refuses missing remote / detached HEAD', async (t) => {
+  const { bare, work } = await repoWithRemote(t);
   await assert.rejects(gitPush(work), /没有名为 origin/);
   await gitOrThrow(work, ['remote', 'add', 'origin', bare]);
   await assert.rejects(gitPush(work, '--evil'), /非法远端名/);
@@ -189,8 +189,8 @@ test('git push: sets upstream first time, plain push afterwards, refuses missing
   await assert.rejects(gitPush(work), /游离 HEAD/);
 });
 
-test('git push never force-pushes: diverged remote is rejected', async () => {
-  const { bare, work, base } = await repoWithRemote();
+test('git push never force-pushes: diverged remote is rejected', async (t) => {
+  const { bare, work, base } = await repoWithRemote(t);
   await gitOrThrow(work, ['remote', 'add', 'origin', bare]);
   await gitPush(work);
   const other = path.join(base, 'other');
@@ -209,7 +209,7 @@ test('git push never force-pushes: diverged remote is rejected', async () => {
 
 const res = (over: Partial<GitResult>): GitResult => ({ code: 0, stdout: '', stderr: '', ...over });
 
-test('gh pr create: explicit REST coordinates from the real push target and the real PR base (fork / mismatch / same repo / ambiguity)', async () => {
+test('gh pr create: explicit REST coordinates from the real push target and the real PR base (fork / mismatch / same repo / ambiguity)', async (t) => {
   const posts: string[][] = [];
   let baseRepo = 'o/r';
   let defaultBranch = 'trunk';
@@ -223,7 +223,7 @@ test('gh pr create: explicit REST coordinates from the real push target and the 
   assert.equal(redact('fatal: https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r'), 'fatal: https://***@github.com/o/r');
   assert.equal(remoteOwner('https://github.com/up/stream.git'), 'up');
   assert.equal(remoteOwner('/tmp/bare.git'), null);
-  const { work } = await repoWithRemote();
+  const { work } = await repoWithRemote(t);
   await assert.rejects(ghPrCreate(work, { title: 't' }, ok), /还没有推送/);
   await gitOrThrow(work, ['remote', 'add', 'origin', 'git@github.com:me/fork.git']);
   await gitOrThrow(work, ['remote', 'add', 'upstream', 'https://github.com/up/stream.git']);
@@ -290,8 +290,8 @@ test('gh pr create: explicit REST coordinates from the real push target and the 
   await assert.rejects(ghPrCreate(work, { title: 't', base: 'main' }, ok), /无法识别远端 origin/);
 });
 
-test('gh pr checks: parses JSON even on non-zero exit, summarizes buckets, maps no-PR / missing gh', async () => {
-  const { work } = await repoWithRemote();
+test('gh pr checks: parses JSON even on non-zero exit, summarizes buckets, maps no-PR / missing gh', async (t) => {
+  const { work } = await repoWithRemote(t);
   const json = JSON.stringify([
     { name: 'build', state: 'SUCCESS', bucket: 'pass', workflow: 'CI', link: 'https://github.com/o/r/actions/runs/1' },
     { name: 'lint', state: 'FAILURE', bucket: 'fail', workflow: '', link: 'javascript:alert(1)' },
@@ -305,42 +305,42 @@ test('gh pr checks: parses JSON even on non-zero exit, summarizes buckets, maps 
     assert.equal(r.items[1]!.link, null, 'non-http links are dropped');
     assert.equal(r.items[1]!.workflow, null);
   }
-  const noPr = await ghChecks(work, async () => res({ code: 1, stderr: 'no pull requests found for branch "x"' }));
-  assert.deepEqual(noPr.ok ? null : noPr.reason, 'no_pr');
-  const missing = await ghChecks(work, async () => res({ code: 1, enoent: true }));
-  assert.deepEqual(missing.ok ? null : missing.reason, 'gh_missing');
-  const unauth = await ghChecks(work, async () => res({ code: 4, stderr: 'gh: To get started with GitHub CLI, please run:  gh auth login' }));
-  assert.deepEqual(unauth.ok ? null : unauth.reason, 'not_authenticated');
+  for (const [response, reason] of [
+    [{ code: 1, stderr: 'no pull requests found for branch "x"' }, 'no_pr'],
+    [{ code: 1, enoent: true }, 'gh_missing'],
+    [{ code: 4, stderr: 'gh: To get started with GitHub CLI, please run:  gh auth login' }, 'not_authenticated'],
+  ] as const) {
+    const checked = await ghChecks(work, async () => res(response));
+    assert.deepEqual(checked.ok ? null : checked.reason, reason);
+  }
 });
 
-test('kernel RPC: terminal/open resolves cwd, rejects unbound/archived tasks; archive and shutdown kill terminals', async () => {
+test('kernel RPC: terminal/open resolves cwd, rejects unbound/archived tasks; archive and shutdown kill terminals', async (context) => {
   const dir = fs.realpathSync(tmp('term-task-'));
-  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters: makeFakeAdapters() });
-  try {
-    const lead = { backend: 'claude-code' as const, modelId: 'sonnet', effort: null };
-    const snap = await k.orchestrator.createTask({ title: 'T', projectDir: dir as AbsPath, lead, permission: 'auto_edit' });
-    const { spawner, ptys } = fakeSpawner();
-    (k.orchestrator as unknown as { terminals: TerminalManager }).terminals = new TerminalManager(() => {}, spawner);
-    const t = k.orchestrator.openTerminal({ taskId: snap.task.id });
-    assert.equal(t.cwd, dir);
-    assert.equal(k.orchestrator.terminals.list(snap.task.id).length, 1);
-    assert.throws(() => k.orchestrator.openTerminal({ taskId: snap.task.id, seatId: 'nope' as never }), /成员不存在/);
-    const bare = await k.orchestrator.createTask({ title: 'chat', projectDir: null, lead, permission: 'auto_edit' });
-    assert.throws(() => k.orchestrator.openTerminal({ taskId: bare.task.id }), /没有绑定项目目录/);
-    await k.orchestrator.archiveTask(snap.task.id);
-    assert.equal(ptys[0]!.killed, true, 'archive stops the task terminals');
-    assert.equal(k.orchestrator.terminals.list(snap.task.id).length, 0);
-    assert.throws(() => k.orchestrator.openTerminal({ taskId: snap.task.id }), /已归档/);
-    const live = k.orchestrator.openTerminal({ taskId: bare.task.id === snap.task.id ? snap.task.id : (await k.orchestrator.createTask({ title: 'T2', projectDir: dir as AbsPath, lead, permission: 'auto_edit' })).task.id });
-    assert.ok(live.id);
-    await k.orchestrator.shutdown();
-    assert.equal(ptys[1]!.killed, true);
-  } finally { await k.close(); }
+  const k = await memoryKernel(context);
+  const lead = { backend: 'claude-code' as const, modelId: 'sonnet', effort: null };
+  const snap = await k.orchestrator.createTask({ title: 'T', projectDir: dir as AbsPath, lead, permission: 'auto_edit' });
+  const { spawner, ptys } = fakeSpawner();
+  (k.orchestrator as unknown as { terminals: TerminalManager }).terminals = new TerminalManager(() => {}, spawner);
+  const t = k.orchestrator.openTerminal({ taskId: snap.task.id });
+  assert.equal(t.cwd, dir);
+  assert.equal(k.orchestrator.terminals.list(snap.task.id).length, 1);
+  assert.throws(() => k.orchestrator.openTerminal({ taskId: snap.task.id, seatId: 'nope' as never }), /成员不存在/);
+  const bare = await k.orchestrator.createTask({ title: 'chat', projectDir: null, lead, permission: 'auto_edit' });
+  assert.throws(() => k.orchestrator.openTerminal({ taskId: bare.task.id }), /没有绑定项目目录/);
+  await k.orchestrator.archiveTask(snap.task.id);
+  assert.equal(ptys[0]!.killed, true, 'archive stops the task terminals');
+  assert.equal(k.orchestrator.terminals.list(snap.task.id).length, 0);
+  assert.throws(() => k.orchestrator.openTerminal({ taskId: snap.task.id }), /已归档/);
+  const live = k.orchestrator.openTerminal({ taskId: bare.task.id === snap.task.id ? snap.task.id : (await k.orchestrator.createTask({ title: 'T2', projectDir: dir as AbsPath, lead, permission: 'auto_edit' })).task.id });
+  assert.ok(live.id);
+  await k.orchestrator.shutdown();
+  assert.equal(ptys[1]!.killed, true);
 });
 
 
-test('git push cannot be turned into a force push by remote.<name>.push config', async () => {
-  const { bare, work, base } = await repoWithRemote();
+test('git push cannot be turned into a force push by remote.<name>.push config', async (t) => {
+  const { bare, work, base } = await repoWithRemote(t);
   await gitOrThrow(work, ['remote', 'add', 'origin', bare]);
   await gitPush(work);
   const other = path.join(base, 'other');
@@ -362,8 +362,8 @@ test('git push cannot be turned into a force push by remote.<name>.push config',
 });
 
 
-test('git push works when a tag shares the branch name (full ref, no --short ambiguity)', async () => {
-  const { bare, work } = await repoWithRemote();
+test('git push works when a tag shares the branch name (full ref, no --short ambiguity)', async (t) => {
+  const { bare, work } = await repoWithRemote(t);
   await gitOrThrow(work, ['remote', 'add', 'origin', bare]);
   await gitOrThrow(work, ['tag', 'main']);
   const r = await gitPush(work);
@@ -375,7 +375,7 @@ test('git push works when a tag shares the branch name (full ref, no --short amb
   assert.equal((await gitPush(work)).setUpstream, false);
 });
 
-test('gh pr create: Enterprise hosts, failed default lookups and push URLs (fork pushurl) are handled explicitly', async () => {
+test('gh pr create: Enterprise hosts, failed default lookups and push URLs (fork pushurl) are handled explicitly', async (t) => {
   const calls: string[][] = [];
   let setDefault: GitResult = res({ stdout: 'team/app\n' });
   const gh: GhRunner = async (_c, args) => {
@@ -384,7 +384,7 @@ test('gh pr create: Enterprise hosts, failed default lookups and push URLs (fork
     if (args[0] === 'api' && args[1] !== '-X') return res({ stdout: 'main\n' });
     return res({ stdout: 'https://ghe.corp.com/team/app/pull/3\n' });
   };
-  const { work } = await repoWithRemote();
+  const { work } = await repoWithRemote(t);
   await gitOrThrow(work, ['remote', 'add', 'origin', 'git@ghe.corp.com:team/app.git']);
   await gitOrThrow(work, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
 

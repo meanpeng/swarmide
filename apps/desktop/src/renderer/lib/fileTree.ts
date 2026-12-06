@@ -1,30 +1,27 @@
 import type { WorkspaceDirEntry } from '@swarmide/shared';
+import { safeLocalStorage } from './utils';
 
-/** 绝对路径 → 项目内相对路径（POSIX 分隔）。不在项目目录内（含 `..` 越出）返回 null。 */
-export function toProjectRelative(projectDir: string | null | undefined, absPath: string): string | null {
-  if (!projectDir || !absPath || absPath.includes('\0')) return null;
-  const root = normalizeAbs(projectDir);
-  const target = normalizeAbs(absPath);
-  if (!root || !target || !target.startsWith(`${root}/`)) return null;
-  return target.slice(root.length + 1);
-}
-
-/** 折叠 `.`、`..` 与重复分隔符；非绝对路径返回 null；`..` 越过根返回 null。 */
 function normalizeAbs(p: string): string | null {
   const unified = p.replace(/\\/g, '/');
   if (!unified.startsWith('/')) return null;
   const out: string[] = [];
   for (const seg of unified.split('/')) {
     if (!seg || seg === '.') continue;
-    if (seg === '..') { if (out.length === 0) return null; out.pop(); } else out.push(seg);
+    if (seg === '..') { if (!out.length) return null; out.pop(); } else out.push(seg);
   }
   return `/${out.join('/')}`;
+}
+
+export function toProjectRelative(projectDir: string | null | undefined, absPath: string): string | null {
+  if (!projectDir || !absPath || absPath.includes('\0')) return null;
+  const root = normalizeAbs(projectDir);
+  const target = normalizeAbs(absPath);
+  return root && target && target.startsWith(`${root}/`) ? target.slice(root.length + 1) : null;
 }
 
 export const joinRel = (dir: string, name: string): string => (dir ? `${dir}/${name}` : name);
 export const parentOf = (rel: string): string => rel.slice(0, Math.max(0, rel.lastIndexOf('/')));
 
-/** `a/b/c.ts` → ['a', 'a/b']（不含自身与根）。 */
 export function ancestorDirs(rel: string): string[] {
   const parts = rel.split('/').slice(0, -1);
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
@@ -32,7 +29,6 @@ export function ancestorDirs(rel: string): string[] {
 
 export interface TreeRow { path: string; name: string; kind: 'dir' | 'file'; depth: number; expanded: boolean; loaded: boolean }
 
-/** 把「已加载的各层目录」按展开状态拍平成可渲染行；未展开目录的子项不出现。 */
 export function flattenTree(children: ReadonlyMap<string, WorkspaceDirEntry[]>, expanded: ReadonlySet<string>): TreeRow[] {
   const rows: TreeRow[] = [];
   const walk = (dir: string, depth: number) => {
@@ -47,7 +43,6 @@ export function flattenTree(children: ReadonlyMap<string, WorkspaceDirEntry[]>, 
   return rows;
 }
 
-// ---- 展开状态 / 宽度记忆 ----
 export const FILE_TREE_STORAGE_KEY = 'tutti.fileTree.v1';
 export const MAX_REMEMBERED_PROJECTS = 20;
 export const MAX_PATHS_PER_PROJECT = 100;
@@ -58,18 +53,15 @@ export const DEFAULT_TREE_WIDTH = 280;
 export interface FileTreeMemory { width: number; projects: { dir: string; expanded: string[] }[] }
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
-export const clampTreeWidth = (w: number): number => (Number.isFinite(w) ? Math.min(MAX_TREE_WIDTH, Math.max(MIN_TREE_WIDTH, Math.round(w))) : DEFAULT_TREE_WIDTH);
+export const clampTreeWidth = (w: number): number =>
+  (Number.isFinite(w) ? Math.min(MAX_TREE_WIDTH, Math.max(MIN_TREE_WIDTH, Math.round(w))) : DEFAULT_TREE_WIDTH);
 
-const depthOf = (p: string) => p.split('/').length;
+export const pruneExpanded = (paths: Iterable<string>, max = MAX_PATHS_PER_PROJECT): string[] =>
+  [...new Set(paths)].sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b)).slice(0, max);
 
-/** 超过上限时优先保留靠近根的路径（深度小者优先，同深度按字典序），保证结果确定。 */
-export function pruneExpanded(paths: Iterable<string>, max = MAX_PATHS_PER_PROJECT): string[] {
-  return [...new Set(paths)].sort((a, b) => depthOf(a) - depthOf(b) || a.localeCompare(b)).slice(0, max);
-}
+export const emptyMemory = (): FileTreeMemory => ({ width: DEFAULT_TREE_WIDTH, projects: [] });
 
-export function emptyMemory(): FileTreeMemory { return { width: DEFAULT_TREE_WIDTH, projects: [] }; }
-
-export function loadFileTreeMemory(storage: StorageLike | undefined = safeStorage()): FileTreeMemory {
+export function loadFileTreeMemory(storage: StorageLike | undefined = safeLocalStorage()): FileTreeMemory {
   if (!storage) return emptyMemory();
   try {
     const raw: unknown = JSON.parse(storage.getItem(FILE_TREE_STORAGE_KEY) ?? 'null');
@@ -84,18 +76,12 @@ export function loadFileTreeMemory(storage: StorageLike | undefined = safeStorag
   } catch { return emptyMemory(); }
 }
 
-export function saveFileTreeMemory(mem: FileTreeMemory, storage: StorageLike | undefined = safeStorage()): void {
-  try { storage?.setItem(FILE_TREE_STORAGE_KEY, JSON.stringify(mem)); } catch { /* 存储不可用时仅本次会话生效 */ }
+export function saveFileTreeMemory(mem: FileTreeMemory, storage: StorageLike | undefined = safeLocalStorage()): void {
+  try { storage?.setItem(FILE_TREE_STORAGE_KEY, JSON.stringify(mem)); } catch { /* ignore */ }
 }
 
 export const getRememberedExpanded = (mem: FileTreeMemory, dir: string): string[] => mem.projects.find((p) => p.dir === dir)?.expanded ?? [];
 
-/** 记录某项目的展开集合并置顶（最近使用优先），只保留最近 MAX_REMEMBERED_PROJECTS 个项目。 */
 export function rememberExpanded(mem: FileTreeMemory, dir: string, expanded: Iterable<string>): FileTreeMemory {
-  const entry = { dir, expanded: pruneExpanded(expanded) };
-  return { ...mem, projects: [entry, ...mem.projects.filter((p) => p.dir !== dir)].slice(0, MAX_REMEMBERED_PROJECTS) };
-}
-
-function safeStorage(): StorageLike | undefined {
-  try { return typeof localStorage === 'undefined' ? undefined : localStorage; } catch { return undefined; }
+  return { ...mem, projects: [{ dir, expanded: pruneExpanded(expanded) }, ...mem.projects.filter((p) => p.dir !== dir)].slice(0, MAX_REMEMBERED_PROJECTS) };
 }

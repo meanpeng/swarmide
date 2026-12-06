@@ -6,9 +6,8 @@ import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar, formatEffortLabel } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
-import {
-  ATTRIBUTION_LABEL, CONFOUNDER_LABEL, RECORD_STATUS_LABEL, errorText, isReadonlyRosterRecord, recordMetricPills, recordStatusOf,
-} from './talentShared';
+import { FeedbackLine } from './cardPrimitives';
+import { ATTRIBUTION_LABEL, CONFOUNDER_LABEL, RECORD_STATUS_LABEL, errorText, isReadonlyRosterRecord, recordMetricPills, recordStatusOf } from './talentShared';
 
 function FieldRecordItem({ rec, modelName, compact }: { rec: FieldRecord; modelName?: string; compact?: boolean }) {
   const { revokeFieldRecords } = useSwarmActions();
@@ -21,16 +20,12 @@ function FieldRecordItem({ rec, modelName, compact }: { rec: FieldRecord; modelN
 
   const revoke = async () => {
     if (busy || status !== 'confirmed' || readonly) return;
-    setBusy(true);
-    setError(null);
+    setBusy(true); setError(null);
     try {
       const res = await revokeFieldRecords({ recordIds: [rec.id as FieldRecordId], reason: '用户在人才库撤销实测记录' });
       if (res.revoked.some((r) => r.id === rec.id)) setLocalRevoked(true);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
+    } catch (err) { setError(errorText(err)); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -52,10 +47,7 @@ function FieldRecordItem({ rec, modelName, compact }: { rec: FieldRecord; modelN
         {readonly ? (
           <span data-testid={`field-record-readonly-${rec.id}`} className="shrink-0 text-2xs text-muted-foreground" title="不在数据库中，如需删除请直接编辑 roster.md">只读</span>
         ) : status === 'confirmed' ? (
-          <Button
-            type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void revoke()}
-            data-testid={`field-record-revoke-${rec.id}`} className="h-6 shrink-0 px-2 text-2xs text-muted-foreground hover:text-foreground"
-          >
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void revoke()} data-testid={`field-record-revoke-${rec.id}`} className="h-6 shrink-0 px-2 text-2xs text-muted-foreground hover:text-foreground">
             {busy ? <Loader2 className="size-3 animate-spin" /> : <Undo2 className="size-3" />}{busy ? '撤销中…' : '撤销'}
           </Button>
         ) : null}
@@ -70,17 +62,13 @@ function FieldRecordItem({ rec, modelName, compact }: { rec: FieldRecord; modelN
           {rec.taskLabel && <span>{rec.taskLabel}</span>}
         </div>
       )}
-      {error && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{error}</p>}
+      <FeedbackLine text={error} />
     </Card>
   );
 }
 
-/** L1 实测记录列表：展示归属质量、排除标签、客观指标与评价来源，已确认记录可一键撤销。 */
 export function FieldRecordList({ records, modelNameOf, compact, emptyText = '暂无已确认的实测记录' }: {
-  records: FieldRecord[];
-  modelNameOf?: (rec: FieldRecord) => string | undefined;
-  compact?: boolean;
-  emptyText?: string;
+  records: FieldRecord[]; modelNameOf?: (rec: FieldRecord) => string | undefined; compact?: boolean; emptyText?: string;
 }) {
   if (!records.length) {
     return <div className="rounded-xl border border-dashed border-border py-6 text-center text-ui text-muted-foreground">{emptyText}</div>;

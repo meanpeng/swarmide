@@ -36,40 +36,24 @@ export function normalizeRecallPath(raw: string): string | null {
 
 export function extractRelativePathsFromText(text: string): string[] {
   if (!text) return [];
-  const cleaned = text.replace(URL_RE, ' ');
-  const seen = new Set<string>();
-  const out: string[] = [];
+  const cleaned = text.replace(URL_RE, ' '), seen = new Set<string>(), out: string[] = [];
   const pushNorm = (raw: string) => {
     const norm = normalizeRecallPath(raw);
-    if (!norm || seen.has(norm)) return;
-    seen.add(norm);
-    out.push(norm);
+    if (norm && !seen.has(norm)) { seen.add(norm); out.push(norm); }
   };
-  for (const m of cleaned.matchAll(ASCII_RELATIVE_PATH_RE)) {
-    const raw = m[1];
-    if (!raw || PURE_NUMERIC_RATIO_RE.test(raw)) continue;
-    pushNorm(raw);
-  }
+  for (const m of cleaned.matchAll(ASCII_RELATIVE_PATH_RE)) if (m[1] && !PURE_NUMERIC_RATIO_RE.test(m[1])) pushNorm(m[1]);
   const asciiPaths = [...out];
   for (const m of cleaned.matchAll(UNICODE_RELATIVE_PATH_RE)) {
-    const raw = m[1];
-    if (!raw || PURE_NUMERIC_RATIO_RE.test(raw)) continue;
-    const norm = normalizeRecallPath(raw);
-    if (!norm) continue;
-    // Skip when CJK prose is glued directly before an already-extracted ASCII path (e.g. `请检查packages/a/b.ts`)
-    if (asciiPaths.some((ap) => norm.length > ap.length && norm.endsWith(ap) && norm[norm.length - ap.length - 1] !== '/')) continue;
+    if (!m[1] || PURE_NUMERIC_RATIO_RE.test(m[1])) continue;
+    const norm = normalizeRecallPath(m[1]);
+    if (!norm || asciiPaths.some((ap) => norm.length > ap.length && norm.endsWith(ap) && norm[norm.length - ap.length - 1] !== '/')) continue;
     pushNorm(norm);
   }
-  for (const m of cleaned.matchAll(ROOT_FILE_RE)) {
-    const raw = m[1];
-    if (!raw || LIBRARY_FILE_NAMES.test(raw)) continue;
-    pushNorm(raw);
-  }
+  for (const m of cleaned.matchAll(ROOT_FILE_RE)) if (m[1] && !LIBRARY_FILE_NAMES.test(m[1])) pushNorm(m[1]);
   return out;
 }
 
 export function scorePathOverlap(contextPaths: readonly string[], entryPaths: readonly string[]): number {
-  if (contextPaths.length === 0 || entryPaths.length === 0) return 0;
   let best = 0;
   for (const rawCtx of contextPaths) {
     const ctx = normalizeRecallPath(rawCtx);
@@ -80,13 +64,10 @@ export function scorePathOverlap(contextPaths: readonly string[], entryPaths: re
       if (!exp) continue;
       const expSegs = exp.split('/');
       let score = 0;
-      if (ctx === exp) {
-        score = 100 + expSegs.length * 10;
-      } else if (ctx.startsWith(`${exp}/`)) {
-        score = 60 + expSegs.length * 10;
-      } else if (exp.startsWith(`${ctx}/`)) {
-        score = 50 + ctxSegs.length * 10;
-      } else {
+      if (ctx === exp) score = 100 + expSegs.length * 10;
+      else if (ctx.startsWith(`${exp}/`)) score = 60 + expSegs.length * 10;
+      else if (exp.startsWith(`${ctx}/`)) score = 50 + ctxSegs.length * 10;
+      else {
         let common = 0;
         const minLen = Math.min(ctxSegs.length, expSegs.length);
         while (common < minLen && ctxSegs[common] === expSegs[common]) common++;
@@ -100,37 +81,23 @@ export function scorePathOverlap(contextPaths: readonly string[], entryPaths: re
 
 export function extractRecallKeywords(text: string, maxKeywords = 16): string[] {
   if (!text) return [];
-  const cleaned = text.replace(URL_RE, ' ');
-  const seen = new Set<string>();
-  const ascii: string[] = [];
+  const cleaned = text.replace(URL_RE, ' '), seen = new Set<string>(), ascii: string[] = [];
   for (const m of cleaned.matchAll(ASCII_TOKEN_RE)) {
-    const tok = m[0];
-    const lower = tok.toLowerCase();
-    if (ASCII_STOP_WORDS.has(lower) || seen.has(lower)) continue;
-    seen.add(lower);
-    ascii.push(tok);
+    const lower = m[0].toLowerCase();
+    if (!ASCII_STOP_WORDS.has(lower) && !seen.has(lower)) { seen.add(lower); ascii.push(m[0]); }
   }
   ascii.sort((a, b) => b.length - a.length);
-
-  const cjk: string[] = [];
-  const cjkSeen = new Set<string>();
-  const addCjk = (s: string) => {
-    if ([...s].length < 3 || cjkSeen.has(s)) return;
-    cjkSeen.add(s);
-    cjk.push(s);
-  };
+  const cjk: string[] = [], cjkSeen = new Set<string>();
   for (const chunk of cleaned.split(CJK_SPLIT_RE)) {
     for (const m of chunk.matchAll(CJK_RUN_RE)) {
       const chars = [...m[0]];
       for (let i = 0; i + 3 <= chars.length && cjk.length < maxKeywords; i++) {
-        addCjk(chars.slice(i, i + 3).join(''));
+        const tri = chars.slice(i, i + 3).join('');
+        if (!cjkSeen.has(tri)) { cjkSeen.add(tri); cjk.push(tri); }
       }
     }
   }
-
-  // Interleave ASCII identifiers and CJK trigrams so mixed-language prompts get both
-  const out: string[] = [];
-  const limit = Math.max(1, maxKeywords);
+  const out: string[] = [], limit = Math.max(1, maxKeywords);
   for (let i = 0; out.length < limit && (i < ascii.length || i < cjk.length); i++) {
     if (i < ascii.length && out.length < limit) out.push(ascii[i]!);
     if (i < cjk.length && out.length < limit) out.push(cjk[i]!);
@@ -139,18 +106,11 @@ export function extractRecallKeywords(text: string, maxKeywords = 16): string[] 
 }
 
 export function formatRecalledExperiences(entries: readonly ExperienceEntry[]): string | null {
-  if (entries.length === 0) return null;
-  const lines = [
-    '【本回合主动召回的工作区经验】',
-    EXPERIENCE_PRIORITY_NOTE,
-  ];
+  if (!entries.length) return null;
+  const lines = ['【本回合主动召回的工作区经验】', EXPERIENCE_PRIORITY_NOTE];
   for (const e of entries) {
-    const scopeLabel = e.scope === 'shared' ? '公共' : '本岗位';
-    const catLabel = EXPERIENCE_CATEGORY_LABEL[e.category] ?? e.category;
-    const pathSuffix = e.paths.length > 0 ? `（${e.paths.join(', ')}）` : '';
-    lines.push(`- [${e.id}] [${scopeLabel}][${catLabel}] ${e.title}${pathSuffix}`);
-    const detailLines = e.detail.split(/\r?\n/).map((l) => `  ${l}`);
-    lines.push(...detailLines);
+    lines.push(`- [${e.id}] [${e.scope === 'shared' ? '公共' : '本岗位'}][${EXPERIENCE_CATEGORY_LABEL[e.category] ?? e.category}] ${e.title}${e.paths.length ? `（${e.paths.join(', ')}）` : ''}`);
+    lines.push(...e.detail.split(/\r?\n/).map((l) => `  ${l}`));
   }
   return lines.join('\n');
 }

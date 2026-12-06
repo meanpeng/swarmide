@@ -3,7 +3,7 @@ import type {
   QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, TokenTotals, TurnId, UserTurnInput,
 } from '@swarmide/shared';
 import { contextUsage, num, quotaStatus } from '../metrics/context';
-import { newId, newUuid } from '../util/ids';
+import { newUuid } from '../util/ids';
 import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
 import { buildClaudeSandboxSettings, parseSandboxStatus, resolveTmpDir, type ClaudeSandboxInput } from './claude-sandbox';
@@ -87,7 +87,6 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
   readonly backend = 'claude-code' as const;
   private readonly sessions = new Map<EngineSessionId, ClaudeSession>();
   private lastQuota: QuotaSnapshot | null = null;
-  private version = 'unknown';
   private sandboxAvailable = false;
   private readonly seenModels = new Set<string>();
 
@@ -131,10 +130,10 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
     const proc = this.deps.spawn(this.requireBin(), args, { cwd: s.opts.cwd, env: childEnv(this.deps.env) });
     s.proc = proc;
     s.handle.pid = proc.pid;
-    if (proc.pid) this.deps.pids.add({ pid: proc.pid, backend: this.backend, marker: s.nativeId, startedAt: this.deps.now() });
+    this.trackPid(proc.pid, s.nativeId);
     proc.onMessage((m) => { if (s.proc === proc) this.onFrame(s, m); });
     proc.onExit((info) => {
-      if (proc.pid) this.deps.pids.remove(proc.pid);
+      this.untrackPid(proc.pid);
       if (s.proc !== proc) return;
       for (const resolve of s.pendingControl.values()) resolve({ subtype: 'error', error: 'process exited' });
       s.pendingControl.clear();
@@ -145,11 +144,7 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
     });
   }
 
-  private get(handle: SessionHandle): ClaudeSession {
-    const s = this.sessions.get(handle.sessionId);
-    if (!s) throw new AdapterError('unknown_session', `no claude session ${handle.sessionId}`);
-    return s;
-  }
+  private get(handle: SessionHandle): ClaudeSession { return this.requireSession(this.sessions, handle); }
 
   private userFrame(input: UserTurnInput): unknown {
     const content: unknown[] = [{ type: 'text', text: input.text }];
@@ -161,8 +156,7 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
   }
 
   private startTurn(s: ClaudeSession, compact: boolean): TurnId {
-    // Unique across process restarts: a resumed session starts its counter over.
-    const id = `${s.nativeId}:t${++s.turnSeq}-${newId('r').slice(2, 8)}` as TurnId;
+    const id = this.nextTurnId(s.nativeId, ++s.turnSeq);
     s.turn = { id, startedAt: this.deps.now(), interrupted: false, compact };
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
     return id;

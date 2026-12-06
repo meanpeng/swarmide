@@ -5,6 +5,7 @@ import { Alert, AlertDescription, Badge, Button } from '@/components/ui';
 import { BackendIcon, SeatAvatar, formatModelShortName } from '../../lib/avatars';
 import { ModelPicker } from '../ModelPicker';
 import { MarkdownContent } from '../MarkdownContent';
+import { errorMessage } from '../shared';
 
 const TRANSIENT_RE = /503|capacity|overload|rate\s*limit|temporarily|timeout|容量|繁忙|过载|限流|瞬时|超时|服务暂不可用/i;
 
@@ -23,8 +24,7 @@ export interface SeatRecoveryBannerProps {
 }
 
 export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchModel, modelLists, onSelectModel }: SeatRecoveryBannerProps) {
-  const [retrying, setRetrying] = useState(false);
-  const [switching, setSwitching] = useState(false);
+  const [busyMode, setBusyMode] = useState<'retry' | 'switch' | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const busyRef = useRef(false);
@@ -37,12 +37,19 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
   const canInlineSwitch = Boolean(onSelectModel && modelLists?.length);
   const showSwitchButton = canInlineSwitch || Boolean(onSwitchModel);
 
-  const run = async (setFlag: (v: boolean) => void, fallbackMsg: string, fn: () => Promise<void> | void) => {
+  const run = async (mode: 'retry' | 'switch', fallbackMsg: string, fn: () => Promise<void> | void) => {
     if (busyRef.current) return;
-    busyRef.current = true; setFlag(true); setActionError(null);
-    try { await fn(); }
-    catch (err) { setActionError((err instanceof Error ? err.message : String(err)) || fallbackMsg); }
-    finally { busyRef.current = false; setFlag(false); }
+    busyRef.current = true;
+    setBusyMode(mode);
+    setActionError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setActionError(errorMessage(err, fallbackMsg));
+    } finally {
+      busyRef.current = false;
+      setBusyMode(null);
+    }
   };
 
   return (
@@ -70,20 +77,17 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
         <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
           {showSwitchButton && (canInlineSwitch && pickerOpen ? (
             <ModelPicker
-              value={seat.model}
-              modelLists={modelLists!}
-              open={pickerOpen}
-              onOpenChange={setPickerOpen}
-              onChange={(m) => run(setSwitching, '切换模型失败', async () => { await onSelectModel!(seat, m); setPickerOpen(false); })}
+              value={seat.model} modelLists={modelLists!} open={pickerOpen} onOpenChange={setPickerOpen}
+              onChange={(m) => run('switch', '切换模型失败', async () => { await onSelectModel!(seat, m); setPickerOpen(false); })}
             />
           ) : (
-            <Button type="button" variant="outline" size="sm" disabled={retrying || switching} data-testid={`seat-switch-model-btn-${seat.id}`} onClick={() => { onSwitchModel?.(seat); if (canInlineSwitch) setPickerOpen(true); }}>
-              {switching ? <Loader2 className="size-3 animate-spin" /> : <ArrowLeftRight className="size-3" />}<span>切换模型</span>
+            <Button type="button" variant="outline" size="sm" disabled={busyMode !== null} data-testid={`seat-switch-model-btn-${seat.id}`} onClick={() => { onSwitchModel?.(seat); if (canInlineSwitch) setPickerOpen(true); }}>
+              {busyMode === 'switch' ? <Loader2 className="size-3 animate-spin" /> : <ArrowLeftRight className="size-3" />}<span>切换模型</span>
             </Button>
           ))}
           {onRetry && (
-            <Button type="button" size="sm" disabled={retrying || switching} data-testid={`seat-retry-btn-${seat.id}`} onClick={() => void run(setRetrying, '重试失败', () => onRetry(seat))}>
-              {retrying ? <><Loader2 className="size-3 animate-spin" /><span>重试中…</span></> : <><RotateCcw className="size-3" /><span>一键重试</span></>}
+            <Button type="button" size="sm" disabled={busyMode !== null} data-testid={`seat-retry-btn-${seat.id}`} onClick={() => void run('retry', '重试失败', () => onRetry(seat))}>
+              {busyMode === 'retry' ? <><Loader2 className="size-3 animate-spin" /><span>重试中…</span></> : <><RotateCcw className="size-3" /><span>一键重试</span></>}
             </Button>
           )}
         </div>

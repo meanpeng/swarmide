@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal } from 'lucide-react';
+import { FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal, type LucideIcon } from 'lucide-react';
 import { Badge, Button, Input, Separator, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, type CenterTab } from '../store/SwarmContext';
@@ -11,14 +11,28 @@ import { terminalDrawer, useTerminalDrawerOpen } from '../lib/terminalDrawer';
 const MAX_VISIBLE_CAPSULES = 3;
 const VIEW_TABS: { id: CenterTab; label: string }[] = [{ id: 'chat', label: '对话' }, { id: 'board', label: '看板' }, { id: 'diff', label: 'Diff' }, { id: 'files', label: '文件' }];
 
+function TopBarIconBtn({ icon: Icon, label, tip = label, title = label, active, disabled, pressed, testId, onClick }: {
+  icon: LucideIcon; label: string; tip?: string; title?: string; active?: boolean; disabled?: boolean; pressed?: boolean; testId?: string; onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-sm" data-testid={testId} onClick={onClick} disabled={disabled}
+          aria-label={label} aria-pressed={pressed} title={title}
+          className={cn(active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+          <Icon className="size-4 stroke-[1.75]" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{tip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function TopBar() {
   const { setFocusSeatId, setRightPanelOpen, setApprovalTrayOpen, renameTask } = useSwarmActions();
-  const {
-    primaryNav, snapshot, tasks, activeTaskId, draftConfig, focusSeatId, rightPanelOpen, globalPendingCount,
-  } = useShallowSwarm((s) => ({
+  const { primaryNav, snapshot, tasks, activeTaskId, draftConfig, focusSeatId, rightPanelOpen, globalPendingCount } = useShallowSwarm((s) => ({
     primaryNav: s.primaryNav, snapshot: s.snapshot, tasks: s.tasks, activeTaskId: s.activeTaskId,
-    draftConfig: s.draftConfig, focusSeatId: s.focusSeatId, rightPanelOpen: s.rightPanelOpen,
-    globalPendingCount: s.globalPendingCount,
+    draftConfig: s.draftConfig, focusSeatId: s.focusSeatId, rightPanelOpen: s.rightPanelOpen, globalPendingCount: s.globalPendingCount,
   }));
 
   const terminalOpen = useTerminalDrawerOpen();
@@ -47,26 +61,18 @@ export function TopBar() {
       <div className="flex items-center gap-3 min-w-0 no-drag">
         {editingTitle && activeTaskId ? (
           <Input
-            autoFocus
-            value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={() => void commitRename()}
+            autoFocus value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} onBlur={() => void commitRename()}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') { e.preventDefault(); void commitRename(); }
               else if (e.key === 'Escape') setEditingTitle(false);
             }}
-            aria-label="编辑任务标题"
-            className="h-7 w-[220px] max-w-[320px] px-2 text-sm font-semibold"
+            aria-label="编辑任务标题" className="h-7 w-[220px] max-w-[320px] px-2 text-sm font-semibold"
           />
         ) : activeTaskId ? (
           <h1 className="min-w-[96px] max-w-[min(40vw,480px)] shrink">
-            <button
-              type="button"
-              onClick={() => { setTitleDraft(displayTitle); setEditingTitle(true); }}
-              title="点击重命名任务"
-              className="block w-full truncate rounded-md px-1.5 -mx-1.5 py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-accent cursor-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
+            <button type="button" onClick={() => { setTitleDraft(displayTitle); setEditingTitle(true); }} title="点击重命名任务"
+              className="block w-full truncate rounded-md px-1.5 -mx-1.5 py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-accent cursor-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
               {displayTitle}
             </button>
           </h1>
@@ -85,35 +91,19 @@ export function TopBar() {
             {activeMembers.slice(0, MAX_VISIBLE_CAPSULES).map((seat) => {
               const isFocused = focusSeatId === seat.id;
               return (
-                <Button
-                  key={seat.id}
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setFocusSeatId(isFocused ? null : seat.id)}
-                  className={cn(
-                    'h-6 rounded-full p-0.5 xl:pl-1 xl:pr-2 text-xs border shrink-0',
-                    isFocused
-                      ? 'bg-info/10 border-info/30 text-info-subtle-foreground hover:bg-info/15'
-                      : 'bg-secondary/70 border-border text-foreground hover:bg-accent',
-                  )}
-                  title={isFocused ? `@${seat.handle}：点击返回全局对话` : `@${seat.handle}：点击切入聚焦视角`}
-                >
+                <Button key={seat.id} type="button" variant="ghost" size="sm" onClick={() => setFocusSeatId(isFocused ? null : seat.id)}
+                  className={cn('h-6 rounded-full p-0.5 xl:pl-1 xl:pr-2 text-xs border shrink-0',
+                    isFocused ? 'bg-info/10 border-info/30 text-info-subtle-foreground hover:bg-info/15' : 'bg-secondary/70 border-border text-foreground hover:bg-accent')}
+                  title={isFocused ? `@${seat.handle}：点击返回全局对话` : `@${seat.handle}：点击切入聚焦视角`}>
                   <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} shape="circle" />
                   <span className="hidden xl:inline max-w-[72px] truncate">{seat.handle}</span>
                 </Button>
               );
             })}
             {activeMembers.length > MAX_VISIBLE_CAPSULES && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="topbar-member-overflow"
-                onClick={() => setRightPanelOpen(true)}
+              <Button type="button" variant="outline" size="sm" data-testid="topbar-member-overflow" onClick={() => setRightPanelOpen(true)}
                 className="h-6 rounded-full px-2 text-xs text-muted-foreground shrink-0"
-                title={`其余成员：${activeMembers.slice(MAX_VISIBLE_CAPSULES).map((m) => m.handle).join('、')}（点击展开右栏）`}
-              >
+                title={`其余成员：${activeMembers.slice(MAX_VISIBLE_CAPSULES).map((m) => m.handle).join('、')}（点击展开右栏）`}>
                 +{activeMembers.length - MAX_VISIBLE_CAPSULES}
               </Button>
             )}
@@ -131,46 +121,21 @@ export function TopBar() {
         )}
 
         <div className="inline-flex items-center gap-0.5">
-          {[
-            { icon: FolderOpen, onClick: () => effectiveProjectDir && void window.swarmDesktop?.openInFinder(effectiveProjectDir), disabled: !effectiveProjectDir, label: effectiveProjectDir ? `在 Finder 中打开 ${effectiveProjectDir}` : '纯对话任务无项目目录', tip: effectiveProjectDir ? '在 Finder 中打开目录' : '纯对话任务无项目目录' },
-            { icon: Terminal, onClick: () => effectiveProjectDir && void window.swarmDesktop?.openInTerminal(effectiveProjectDir), disabled: !effectiveProjectDir, label: effectiveProjectDir ? '在终端中打开项目目录' : '纯对话任务无项目目录', tip: effectiveProjectDir ? '在终端中打开' : '纯对话任务无项目目录' },
-          ].map((btn, i) => (
-            <Tooltip key={i}>
-              <TooltipTrigger asChild>
-                <Button type="button" variant="ghost" size="icon-sm" onClick={btn.onClick} disabled={btn.disabled} aria-label={btn.label} title={btn.label} className="text-muted-foreground hover:text-foreground">
-                  <btn.icon className="size-4 stroke-[1.75]" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{btn.tip}</TooltipContent>
-            </Tooltip>
-          ))}
+          <TopBarIconBtn icon={FolderOpen} disabled={!effectiveProjectDir}
+            onClick={() => effectiveProjectDir && void window.swarmDesktop?.openInFinder(effectiveProjectDir)}
+            label={effectiveProjectDir ? `在 Finder 中打开 ${effectiveProjectDir}` : '纯对话任务无项目目录'}
+            tip={effectiveProjectDir ? '在 Finder 中打开目录' : '纯对话任务无项目目录'} />
+          <TopBarIconBtn icon={Terminal} disabled={!effectiveProjectDir}
+            onClick={() => effectiveProjectDir && void window.swarmDesktop?.openInTerminal(effectiveProjectDir)}
+            label={effectiveProjectDir ? '在终端中打开项目目录' : '纯对话任务无项目目录'}
+            tip={effectiveProjectDir ? '在终端中打开' : '纯对话任务无项目目录'} />
           {activeTaskId && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button type="button" variant="ghost" size="icon-sm" data-testid="terminal-toggle-btn" onClick={() => terminalDrawer.toggle()} aria-label="内置终端" aria-pressed={terminalOpen} title="内置终端（⌃`）" className={cn(terminalOpen ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}>
-                  <SquareTerminal className="size-4 stroke-[1.75]" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>内置终端（⌃`）</TooltipContent>
-            </Tooltip>
+            <TopBarIconBtn icon={SquareTerminal} testId="terminal-toggle-btn" active={terminalOpen} pressed={terminalOpen}
+              onClick={() => terminalDrawer.toggle()} label="内置终端" title="内置终端（⌃`）" tip="内置终端（⌃`）" />
           )}
           <Separator orientation="vertical" className="mx-0.5 h-3.5" />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setRightPanelOpen(!rightPanelOpen)}
-                aria-label={rightPanelOpen ? '折叠右侧栏' : '展开右侧栏'}
-                title={rightPanelOpen ? '折叠右侧栏' : '展开右侧栏'}
-                className={cn(rightPanelOpen ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}
-              >
-                <PanelRight className="size-4 stroke-[1.75]" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{rightPanelOpen ? '折叠右侧栏' : '展开右侧栏'}</TooltipContent>
-          </Tooltip>
+          <TopBarIconBtn icon={PanelRight} active={rightPanelOpen} onClick={() => setRightPanelOpen(!rightPanelOpen)}
+            label={rightPanelOpen ? '折叠右侧栏' : '展开右侧栏'} />
         </div>
       </div>
     </header>

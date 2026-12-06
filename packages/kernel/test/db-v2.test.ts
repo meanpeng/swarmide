@@ -6,8 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { AssignmentId, SeatId, TaskId } from '@swarmide/shared';
 import { LEGACY_PATCH_TABLES, SCHEMA_VERSION, Store } from '../src/db/store';
-import { createKernel } from '../src/kernel';
-import { makeFakeAdapters } from './helpers/flow';
+import { memoryKernel } from './helpers/kernel';
 
 test('db-v2: clean v2 DB round-trips assignments & session stats, tolerates legacy patch tables, and rejects unknown newer schema', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-dbv2-'));
@@ -46,17 +45,14 @@ test('db-v2: clean v2 DB round-trips assignments & session stats, tolerates lega
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('db-v2: staffing proposals use board_events as single source of truth & db returns raw approvals', async () => {
-  const adapters = makeFakeAdapters();
-  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters });
-  try {
-    const snap = await k.orchestrator.createTask({ title: 'SSOT', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
-    const prop = k.orchestrator.proposeStaffing(snap.task.id, snap.seats[0]!.id, '招人', [{
-      handle: '后端', access: 'write', permission: 'auto_edit', model: { backend: 'codex', modelId: 'gpt-5', effort: null },
-      charter: { responsibility: 'API', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [], candidateId: null,
-    }]);
-    assert.equal(k.store.proposal(snap.task.id, prop.proposalSeq)?.status, 'pending');
-  } finally { await k.close(); }
+test('db-v2: staffing proposals use board_events as single source of truth & db returns raw approvals', async (t) => {
+  const k = await memoryKernel(t);
+  const snap = await k.orchestrator.createTask({ title: 'SSOT', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
+  const prop = k.orchestrator.proposeStaffing(snap.task.id, snap.seats[0]!.id, '招人', [{
+    handle: '后端', access: 'write', permission: 'auto_edit', model: { backend: 'codex', modelId: 'gpt-5', effort: null },
+    charter: { responsibility: 'API', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [], candidateId: null,
+  }]);
+  assert.equal(k.store.proposal(snap.task.id, prop.proposalSeq)?.status, 'pending');
 });
 
 test('db-v2: real v1 WAL database upgrades to v2 with readable backup containing committed WAL rows', () => {

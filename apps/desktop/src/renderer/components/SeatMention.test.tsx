@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { type TaskId, type TaskSummary } from '@swarmide/shared';
-import { SwarmProvider, useSwarmSelector } from '../store/SwarmContext';
+import { useSwarmSelector } from '../store/SwarmContext';
 import { SeatAvatar } from '../lib/avatars';
 import { MarkdownContent } from './MarkdownContent';
 import { PlainMessageText } from './PlainMessageText';
 import { groupTasksByWorkspace } from './Sidebar';
 import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTestHarness';
+import { makeTaskSummary, renderWithSwarm } from '../test/componentTestHelpers';
 
 function FocusProbe() {
   const focusSeatId = useSwarmSelector((s) => s.focusSeatId);
@@ -44,23 +44,19 @@ describe('SeatAvatar (pixel monsters), SeatMention jump & Sidebar workspace avat
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const user = userEvent.setup();
 
-    render(
-      <SwarmProvider injectedClient={h.client}>
+    renderWithSwarm(
+      h.client,
+      <>
         <FocusProbe />
         <MarkdownContent content="请 @后端大师 和 @未知成员 看下接口，完成后通知 @主控" />
         <PlainMessageText text="同步 @审查官 复核" />
-      </SwarmProvider>,
+      </>,
     );
 
-    await waitFor(() => {
-      const mentions = screen.getAllByTestId('markdown-mention');
-      expect(mentions[0]!.tagName).toBe('BUTTON');
-    });
-
+    await waitFor(() => expect(screen.getAllByTestId('markdown-mention')[0]!.tagName).toBe('BUTTON'));
     const mentions = screen.getAllByTestId('markdown-mention');
     expect(mentions.map((el) => el.textContent)).toEqual(['@后端大师', '@未知成员', '@主控', '@审查官']);
 
-    // Matched seat mentions carry inline circular pixel monster avatar; unknown mention stays plain span
     expect(mentions[0]!.querySelector('[data-avatar-shape="circle"]')).toBeInTheDocument();
     expect(mentions[0]!.querySelector('[data-testid="pixel-monster-svg"]')).toBeInTheDocument();
     expect(mentions[1]!.tagName).toBe('SPAN');
@@ -68,32 +64,16 @@ describe('SeatAvatar (pixel monsters), SeatMention jump & Sidebar workspace avat
     expect(mentions[3]!.tagName).toBe('BUTTON');
     expect(mentions[3]!.querySelector('[data-testid="pixel-monster-svg"]')).toBeInTheDocument();
 
-    await user.click(mentions[0]!);
-    expect(screen.getByTestId('focus-probe')).toHaveTextContent(`chat:${seed.backendId}`);
-
-    await user.click(mentions[3]!);
-    expect(screen.getByTestId('focus-probe')).toHaveTextContent(`chat:${seed.reviewerId}`);
-
-    await user.click(mentions[2]!);
-    expect(screen.getByTestId('focus-probe')).toHaveTextContent('chat:lead');
+    for (const [idx, expected] of [[0, `chat:${seed.backendId}`], [3, `chat:${seed.reviewerId}`], [2, 'chat:lead']] as const) {
+      await user.click(mentions[idx]!);
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(expected);
+    }
   });
 
   it('aggregates deduplicated workspace memberHandles for the sidebar header avatar stack', () => {
-    const mkTask = (id: string, memberHandles: string[], updatedAt: number): TaskSummary => ({
-      id: id as TaskId,
-      title: id,
-      projectDir: '/tmp/demo-repo',
-      status: 'active',
-      updatedAt,
-      memberHandles,
-      anyRunning: false,
-      pendingApprovals: 0,
-      pendingDecisionGates: 0,
-      failedSeatCount: 0,
-    });
     const groups = groupTasksByWorkspace([
-      mkTask('t1', ['后端大师', '审查官', '界面核心', '内核开发'], 200),
-      mkTask('t2', ['审查官', '消融评测', '规则落地', '体验补全', '界面视图'], 100),
+      makeTaskSummary('t1', { memberHandles: ['后端大师', '审查官', '界面核心', '内核开发'], updatedAt: 200 }),
+      makeTaskSummary('t2', { memberHandles: ['审查官', '消融评测', '规则落地', '体验补全', '界面视图'], updatedAt: 100 }),
     ]);
     expect(groups).toHaveLength(1);
     expect(groups[0]!.memberHandles).toEqual([

@@ -1,34 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardEvent } from '@swarmide/shared';
+import type { SeatId, TurnId } from '@swarmide/shared';
 import { summarizeTurnChanges } from './TurnChangeSummary';
 import { readTurnEnd } from './TurnEndRow';
 import { previewText } from './TurnMinimap';
+import { makeBoardEvent, makeToolStep } from '../../test/componentTestHelpers';
 
-function agentEvent(steps: unknown[]): BoardEvent {
-  return {
-    taskId: 't' as never,
-    seq: 1 as never,
-    kind: 'agent_message',
-    from: { kind: 'seat', seatId: 's' as never },
-    to: [],
-    body: '',
-    refs: [],
-    fromSnapshot: null,
-    payload: { steps },
-    turnId: 'turn-1' as never,
-    createdAt: 0,
-  };
-}
+const agentEvent = (steps: unknown[]) =>
+  makeBoardEvent({ kind: 'agent_message', from: { kind: 'seat', seatId: 's' as SeatId }, payload: { steps }, turnId: 'turn-1' as TurnId, createdAt: 0 });
 
-const edit = (path: string, oldStr: string, newStr: string, status = 'completed') => ({
-  kind: 'tool',
-  toolCallId: `${path}-${status}-${newStr.length}`,
-  name: 'Edit',
-  toolKind: 'edit',
-  title: `Edit ${path}`,
-  status,
-  input: { file_path: path, old_string: oldStr, new_string: newStr },
-});
+const edit = (path: string, oldStr: string, newStr: string, status: 'completed' | 'failed' = 'completed') =>
+  makeToolStep({ toolCallId: `${path}-${status}-${newStr.length}`, name: 'Edit', toolKind: 'edit', title: `Edit ${path}`, status, input: { file_path: path, old_string: oldStr, new_string: newStr } });
 
 describe('turn summary helpers', () => {
   it('sums successful edits per file across the turn and ignores failed ones', () => {
@@ -42,17 +23,12 @@ describe('turn summary helpers', () => {
   });
 
   it('reads the turn outcome only when the kernel recorded one', () => {
-    expect(readTurnEnd({ steps: [], turnEnd: { stopReason: 'interrupted', durationMs: 4200 } })).toEqual({
-      stopReason: 'interrupted',
-      durationMs: 4200,
-    });
+    expect(readTurnEnd({ steps: [], turnEnd: { stopReason: 'interrupted', durationMs: 4200 } })).toEqual({ stopReason: 'interrupted', durationMs: 4200 });
     expect(readTurnEnd({ steps: [] })).toBeNull();
     expect(readTurnEnd(null)).toBeNull();
   });
 
   it('builds a plain one-line preview for the turn markers', () => {
-    expect(previewText('## 结论\n**已修复** `a.ts`，见 [文档](https://x.y)\n```ts\ncode\n```')).toBe(
-      '结论 已修复 a.ts，见 文档',
-    );
+    expect(previewText('## 结论\n**已修复** `a.ts`，见 [文档](https://x.y)\n```ts\ncode\n```')).toBe('结论 已修复 a.ts，见 文档');
   });
 });

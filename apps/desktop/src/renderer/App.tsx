@@ -1,17 +1,7 @@
 import { useEffect } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import type { KernelClient } from '@swarmide/shared';
-import {
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-  Tabs,
-  TabsContent,
-} from '@/components/ui';
+import { Badge, Button, Card, CardContent, CardFooter, CardHeader, CardTitle, Tabs, TabsContent } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import {
   SwarmProvider,
@@ -19,6 +9,7 @@ import {
   useSwarmActions,
   useSwarmSelector,
   type CenterTab,
+  type NoticeBanner,
 } from './store/SwarmContext';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -49,6 +40,18 @@ import { InAppFileOpener } from './components/InAppFileOpener';
 const TAB_PANEL_CLS =
   'flex-1 min-h-0 flex flex-col overflow-hidden rounded-none focus-visible:ring-inset focus-visible:ring-offset-0';
 
+const NOTICE_TONE: Record<NoticeBanner['level'], string> = {
+  error: 'bg-destructive/10 border-destructive/25 text-destructive-subtle-foreground',
+  warn: 'bg-warning/10 border-warning/25 text-warning-subtle-foreground',
+  info: 'bg-info/10 border-info/25 text-info-subtle-foreground',
+};
+
+const EXTRA_TABS: readonly [CenterTab, React.ComponentType][] = [
+  ['board', BoardView],
+  ['diff', DiffView],
+  ['files', FilesView],
+];
+
 function SwarmShell() {
   const { retryConnection, setCenterTab, dismissNotice, pauseNoticeDismiss, resumeNoticeDismiss } = useSwarmActions();
   const loading = useSwarmSelector((s) => s.loading);
@@ -58,12 +61,14 @@ function SwarmShell() {
   const activeTaskId = useSwarmSelector((s) => s.activeTaskId);
   const rightPanelOpen = useSwarmSelector((s) => s.rightPanelOpen);
   const notices = useSwarmSelector((s) => s.notices);
-
   const visibleNotices = filterVisibleNotices(notices, activeTaskId);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`' && activeTaskId) { e.preventDefault(); terminalDrawer.toggle(); }
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`' && activeTaskId) {
+        e.preventDefault();
+        terminalDrawer.toggle();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -133,11 +138,7 @@ function SwarmShell() {
                       onMouseLeave={() => resumeNoticeDismiss(n.id)}
                       className={cn(
                         'pointer-events-auto rounded-xl border px-3 py-1.5 text-xs shadow-md backdrop-blur-sm flex items-center gap-2',
-                        n.level === 'error'
-                          ? 'bg-destructive/10 border-destructive/25 text-destructive-subtle-foreground'
-                          : n.level === 'warn'
-                            ? 'bg-warning/10 border-warning/25 text-warning-subtle-foreground'
-                            : 'bg-info/10 border-info/25 text-info-subtle-foreground',
+                        NOTICE_TONE[n.level],
                       )}
                     >
                       <div className="min-w-0 leading-snug break-words">
@@ -173,15 +174,11 @@ function SwarmShell() {
                 <AskUserPanel />
                 <Composer />
               </TabsContent>
-              <TabsContent value="board" className={TAB_PANEL_CLS}>
-                <BoardView />
-              </TabsContent>
-              <TabsContent value="diff" className={TAB_PANEL_CLS}>
-                <DiffView />
-              </TabsContent>
-              <TabsContent value="files" className={TAB_PANEL_CLS}>
-                <FilesView />
-              </TabsContent>
+              {EXTRA_TABS.map(([tab, View]) => (
+                <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
+                  <View />
+                </TabsContent>
+              ))}
               <TerminalDrawer />
             </main>
           </Tabs>

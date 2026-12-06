@@ -3,13 +3,11 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
   BoardEvent,
-  BoardSeq,
   CommandParams,
   CommandResult,
   SeatId,
   TaskId,
   TaskSnapshot,
-  TaskSummary,
   TurnId,
   TurnStep,
 } from '@swarmide/shared';
@@ -17,17 +15,10 @@ import { App } from '../App';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { MarkdownContent } from './MarkdownContent';
 import { groupTasksByWorkspace, PURE_CHAT_GROUP_KEY } from './Sidebar';
+import { bootStandardApp, createDeferred, makeBoardEvent, makeTaskSummary } from '../test/componentTestHelpers';
 
-const asTaskId = (s: string) => s as TaskId;
-const asSeq = (n: number) => n as BoardSeq;
-const asSeatId = (s: string) => s as SeatId;
-const asTurnId = (s: string) => s as TurnId;
-
-function createDeferred<T>() {
-  let resolve!: (v: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
-  return { promise, resolve };
-}
+const UI_TASK = 'task-ui-polish' as TaskId;
+const SOLO_TASK = 'task-solo-cache' as TaskId;
 
 describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & Workspace Sidebar', () => {
   beforeEach(() => { window.localStorage.clear(); });
@@ -73,8 +64,8 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
         const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
         return [
           ...page,
-          { taskId, seq: asSeq(990), kind: 'agent_message', from: { kind: 'seat', seatId: asSeatId('seat-t1-lead') }, to: [], body: '已完成全部排查与改动。', refs: [], fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, payload: { steps: leadSteps, turnEnd: { stopReason: 'end_turn', durationMs: 6000 } }, turnId: asTurnId('lead-turn'), createdAt: Date.now() },
-          { taskId, seq: asSeq(991), kind: 'agent_message', from: { kind: 'seat', seatId: asSeatId('seat-t1-backend') }, to: [], body: '后端契约检查完毕', refs: [], fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { steps: memberSteps, turnEnd: { stopReason: 'end_turn', durationMs: 1500 } }, turnId: asTurnId('member-turn'), createdAt: Date.now() + 10 },
+          makeBoardEvent({ taskId, seq: 990, kind: 'agent_message', from: { kind: 'seat', seatId: 'seat-t1-lead' as SeatId }, body: '已完成全部排查与改动。', fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, payload: { steps: leadSteps, turnEnd: { stopReason: 'end_turn', durationMs: 6000 } }, turnId: 'lead-turn' as TurnId, createdAt: Date.now() }),
+          makeBoardEvent({ taskId, seq: 991, kind: 'agent_message', from: { kind: 'seat', seatId: 'seat-t1-backend' as SeatId }, body: '后端契约检查完毕', fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { steps: memberSteps, turnEnd: { stopReason: 'end_turn', durationMs: 1500 } }, turnId: 'member-turn' as TurnId, createdAt: Date.now() + 10 }),
         ] as CommandResult<typeof m>;
       }
       return fb();
@@ -87,10 +78,7 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
     await user.click(screen.getAllByTestId('turn-process-toggle')[0]!);
 
     const readList = screen.getByTestId('read-tool-list');
-    expect(readList).toHaveTextContent('App.tsx');
-    expect(readList).toHaveTextContent('L10-50');
-    expect(readList).toHaveTextContent('450ms');
-    expect(readList).toHaveTextContent('3 条结果');
+    for (const txt of ['App.tsx', 'L10-50', '450ms', '3 条结果']) expect(readList).toHaveTextContent(txt);
     expect(document.body).not.toHaveTextContent('secretLine_1');
 
     await user.click(within(within(readList).getByTestId('tool-row-read')).getByTestId('tool-inspect-btn'));
@@ -129,19 +117,17 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
   });
 
   it('Queue E2E: explicit queue, snapshot restore, edit, send now, and remove across engines', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
+    const rpcLog: { method: string; params: unknown }[] = [];
+    const { h, seed, user } = await bootStandardApp({
+      withoutPendingItems: true,
+      overrideCall: async (m, p, fb) => { rpcLog.push({ method: m as string, params: p }); return fb(); },
+    });
     await h.startRunningTurn(seed.taskUiId, seed.leadId, '主理运行中');
     await h.startRunningTurn(seed.taskUiId, seed.ideaId, '点子王运行中');
 
-    const rpcLog: { method: string; params: unknown }[] = [];
-    const { client } = wrapKernelClient(h.client, async (m, p, fb) => { rpcLog.push({ method: m as string, params: p }); return fb(); });
-
-    const user = userEvent.setup();
-    render(<App injectedClient={client} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
-
-    const initialUserMsgs = (await h.client.call('board/page', { taskId: asTaskId('task-ui-polish'), limit: 200 })).filter((e) => e.kind === 'user_message').length;
+    const countUserMsgs = async () => (await h.client.call('board/page', { taskId: UI_TASK, limit: 200 })).filter((e) => e.kind === 'user_message').length;
+    const initialUserMsgs = await countUserMsgs();
+    const firstQueueId = () => screen.getByTestId('composer-queue-bar').querySelector('li[data-testid^="queue-item-"]')!.getAttribute('data-testid')!.replace('queue-item-', '');
 
     await user.click(await screen.findByTestId('composer-editor'));
     await user.keyboard('显式排队任务一');
@@ -154,17 +140,15 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
       expect(screen.getByTestId('queue-count-badge')).toHaveTextContent('1');
     });
     expect((rpcLog.find((r) => r.method === 'composer/send')!.params as { followUpMode?: string }).followUpMode).toBe('queue');
-    expect((await h.client.call('board/page', { taskId: asTaskId('task-ui-polish'), limit: 200 })).filter((e) => e.kind === 'user_message')).toHaveLength(initialUserMsgs);
+    expect(await countUserMsgs()).toBe(initialUserMsgs);
 
-    // Switch tasks & restore queue
     await user.click(screen.getByTestId('sidebar-task-task-solo-cache'));
     await screen.findByRole('heading', { name: '快速排查构建缓存问题' });
     expect(screen.queryByTestId('composer-queue-bar')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
     await waitFor(() => expect(screen.getByTestId('composer-queue-bar')).toHaveTextContent('显式排队任务一'));
 
-    // Edit & sendNow
-    const qId1 = screen.getByTestId('composer-queue-bar').querySelector('li[data-testid^="queue-item-"]')!.getAttribute('data-testid')!.replace('queue-item-', '');
+    const qId1 = firstQueueId();
     await user.click(screen.getByTestId(`queue-edit-btn-${qId1}`));
     const editInput = screen.getByTestId(`queue-edit-input-${qId1}`);
     await user.clear(editInput);
@@ -196,92 +180,73 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
     await user.click(screen.getByTestId('followup-mode-toggle'));
     await user.click(screen.getByTestId('composer-send-btn'));
     await waitFor(() => expect(screen.getByTestId('composer-queue-bar')).toHaveTextContent('给点子王的排队消息'));
-    const qId2 = screen.getByTestId('composer-queue-bar').querySelector('li[data-testid^="queue-item-"]')!.getAttribute('data-testid')!.replace('queue-item-', '');
-    await user.click(screen.getByTestId(`queue-delete-btn-${qId2}`));
+    await user.click(screen.getByTestId(`queue-delete-btn-${firstQueueId()}`));
     await waitFor(() => expect(screen.queryByTestId('composer-queue-bar')).not.toBeInTheDocument());
     expect(rpcLog.some((r) => r.method === 'queue/remove')).toBe(true);
   });
 
   it('Delayed task/get replays post-asOfEventSeq turn_end, text_delta (dropping stale <=seq), and segment flush accurately', async () => {
-    const h = createKernelTestHarness();
-    await seedStandardWorkspace(h, { withoutPendingItems: true });
     let delayedGet: ReturnType<typeof createDeferred<CommandResult<'task/get'>>> | null = null;
     let interceptB = false;
-
-    const { client, emit } = wrapKernelClient(h.client, async (m, p, fb) => {
-      if (m === 'task/get' && interceptB && (p as CommandParams<'task/get'>).taskId === asTaskId('task-solo-cache')) {
-        delayedGet = createDeferred<CommandResult<'task/get'>>();
-        return (await delayedGet.promise) as CommandResult<typeof m>;
-      }
-      return fb();
+    const { h, emit, user } = await bootStandardApp({
+      withoutPendingItems: true,
+      overrideCall: async (m, p, fb) => {
+        if (m === 'task/get' && interceptB && (p as CommandParams<'task/get'>).taskId === SOLO_TASK) {
+          delayedGet = createDeferred<CommandResult<'task/get'>>();
+          return (await delayedGet.promise) as CommandResult<typeof m>;
+        }
+        return fb();
+      },
     });
 
-    const user = userEvent.setup();
-    render(<App injectedClient={client} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
-
     interceptB = true;
-    const baseB = await h.client.call('task/get', { taskId: asTaskId('task-solo-cache') });
+    const baseB = await h.client.call('task/get', { taskId: SOLO_TASK });
     const leadB = baseB.task.leadSeatId;
     const switchToB = async () => {
       delayedGet = null;
       await user.click(screen.getByTestId('sidebar-task-task-solo-cache'));
       await waitFor(() => expect(delayedGet).not.toBeNull());
     };
+    const backToUi = async () => {
+      await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
+      await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    };
+    const resolveTurn = async (asOfEventSeq: number, turnId: string, steps: TurnStep[], startedAt: number, updatedAt: number) => {
+      await act(async () => {
+        delayedGet!.resolve({
+          ...baseB, asOfEventSeq,
+          activeTurns: [{ taskId: SOLO_TASK, seatId: leadB, backend: 'claude-code', sessionId: null, turnId: turnId as TurnId, deliveredSeqs: [], segmentSeqs: [], steps, startedAt, updatedAt }],
+        } as TaskSnapshot);
+      });
+    };
 
     // A) turn_end > asOfEventSeq prevents ghost turn resurrection
     await switchToB();
-    emit('engine/event', { taskId: asTaskId('task-solo-cache'), seatId: leadB, event: { type: 'turn_end', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: asTurnId('t1'), at: 2000, stopReason: 'end_turn', totals: null, durationMs: 800 } }, 105);
-    await act(async () => {
-      delayedGet!.resolve({ ...baseB, asOfEventSeq: 100, activeTurns: [{ taskId: asTaskId('task-solo-cache'), seatId: leadB, backend: 'claude-code', sessionId: null, turnId: asTurnId('t1'), deliveredSeqs: [], segmentSeqs: [], steps: [{ kind: 'text', text: '幽灵回合T1' }], startedAt: 1000, updatedAt: 1500 }] } as TaskSnapshot);
-    });
+    emit('engine/event', { taskId: SOLO_TASK, seatId: leadB, event: { type: 'turn_end', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: 't1' as TurnId, at: 2000, stopReason: 'end_turn', totals: null, durationMs: 800 } }, 105);
+    await resolveTurn(100, 't1', [{ kind: 'text', text: '幽灵回合T1' }], 1000, 1500);
     await screen.findByRole('heading', { name: '快速排查构建缓存问题' });
     expect(screen.queryByText('幽灵回合T1')).not.toBeInTheDocument();
 
     // B) <= asOfEventSeq dropped, > asOfEventSeq replayed
-    await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    await backToUi();
     await switchToB();
-    emit('engine/event', { taskId: asTaskId('task-solo-cache'), seatId: leadB, event: { type: 'text_delta', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: asTurnId('t2'), at: 3050, messageId: 'm1', text: 'STALE_DUPE' } }, 199);
-    emit('engine/event', { taskId: asTaskId('task-solo-cache'), seatId: leadB, event: { type: 'text_delta', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: asTurnId('t2'), at: 3200, messageId: 'm2', text: ' after' } }, 201);
-    await act(async () => {
-      delayedGet!.resolve({
-        ...baseB, asOfEventSeq: 200,
-        activeTurns: [{
-          taskId: asTaskId('task-solo-cache'), seatId: leadB, backend: 'claude-code', sessionId: null, turnId: asTurnId('t2'),
-          deliveredSeqs: [], segmentSeqs: [],
-          steps: [{ kind: 'tool', toolCallId: 'tc-r', name: 'read_file', toolKind: 'read', title: 'read_file', input: { Path: '/repo/src/cache.ts' }, output: 'ok', status: 'completed', startedAt: 2000, endedAt: 2650 }, { kind: 'text', text: 'before' }],
-          startedAt: 2000, updatedAt: 3100,
-        }],
-      });
-    });
+    emit('engine/event', { taskId: SOLO_TASK, seatId: leadB, event: { type: 'text_delta', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: 't2' as TurnId, at: 3050, messageId: 'm1', text: 'STALE_DUPE' } }, 199);
+    emit('engine/event', { taskId: SOLO_TASK, seatId: leadB, event: { type: 'text_delta', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: 't2' as TurnId, at: 3200, messageId: 'm2', text: ' after' } }, 201);
+    await resolveTurn(200, 't2', [{ kind: 'tool', toolCallId: 'tc-r', name: 'read_file', toolKind: 'read', title: 'read_file', input: { Path: '/repo/src/cache.ts' }, output: 'ok', status: 'completed', startedAt: 2000, endedAt: 2650 }, { kind: 'text', text: 'before' }], 2000, 3100);
     await waitFor(() => {
       const live = screen.getByTestId(`live-stream-${leadB}`);
       expect(live).toHaveTextContent('before after');
       expect(live).not.toHaveTextContent('STALE_DUPE');
     });
-    // Once the lead writes, the tools before it fold away; their timing survives inside the fold.
     await user.click(within(screen.getByTestId(`live-stream-${leadB}`)).getByTestId('turn-process-toggle'));
     expect(screen.getByTestId(`live-stream-${leadB}`)).toHaveTextContent('650ms');
 
     // C) segment flush strips flushed text while keeping open tool and post-segment tail
-    await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    await backToUi();
     await switchToB();
-    emit('board/appended', { event: { taskId: asTaskId('task-solo-cache'), seq: asSeq(88), kind: 'agent_message', from: { kind: 'seat', seatId: leadB }, to: [], body: 'flushed-prefix', refs: [], fromSnapshot: { handle: '主理', modelId: 'opus', backend: 'claude-code' }, payload: { segment: true, steps: [{ kind: 'text', text: 'flushed-prefix' }] }, turnId: asTurnId('t3'), createdAt: 4100 } }, 301);
-    emit('engine/event', { taskId: asTaskId('task-solo-cache'), seatId: leadB, event: { type: 'text_delta', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: asTurnId('t3'), at: 4200, messageId: 'm3', text: 'post-segment-tail' } }, 302);
-    await act(async () => {
-      delayedGet!.resolve({
-        ...baseB, asOfEventSeq: 300,
-        activeTurns: [{
-          taskId: asTaskId('task-solo-cache'), seatId: leadB, backend: 'claude-code', sessionId: null, turnId: asTurnId('t3'),
-          deliveredSeqs: [], segmentSeqs: [],
-          steps: [{ kind: 'tool', toolCallId: 'tc-o', name: 'read_file', toolKind: 'read', title: 'read_file', input: { Path: '/repo/src/still-open.ts' }, status: 'in_progress', startedAt: 4000 }, { kind: 'text', text: 'flushed-prefix' }],
-          startedAt: 4000, updatedAt: 4050,
-        }],
-      });
-    });
-    // The open lead turn renders in place: the flushed segment and the live tail share one turn block.
+    emit('board/appended', { event: makeBoardEvent({ taskId: SOLO_TASK, seq: 88, kind: 'agent_message', from: { kind: 'seat', seatId: leadB }, body: 'flushed-prefix', fromSnapshot: { handle: '主理', modelId: 'opus', backend: 'claude-code' }, payload: { segment: true, steps: [{ kind: 'text', text: 'flushed-prefix' }] }, turnId: 't3' as TurnId, createdAt: 4100 }) }, 301);
+    emit('engine/event', { taskId: SOLO_TASK, seatId: leadB, event: { type: 'text_delta', sessionId: 'sess-b' as never, backend: 'claude-code', turnId: 't3' as TurnId, at: 4200, messageId: 'm3', text: 'post-segment-tail' } }, 302);
+    await resolveTurn(300, 't3', [{ kind: 'tool', toolCallId: 'tc-o', name: 'read_file', toolKind: 'read', title: 'read_file', input: { Path: '/repo/src/still-open.ts' }, status: 'in_progress', startedAt: 4000 }, { kind: 'text', text: 'flushed-prefix' }], 4000, 4050);
     await waitFor(() => {
       expect(screen.queryByTestId(`live-stream-${leadB}`)).not.toBeInTheDocument();
       const turn = screen.getAllByTestId('timeline-turn').at(-1)!;
@@ -294,21 +259,18 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
   });
 
   it('Live streams & segment flushes preserve open tools across foreground, background, nav & tab switches', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     let omitActiveOnce = false;
-    const { client } = wrapKernelClient(h.client, async (m, p, fb) => {
-      if (m === 'task/get' && omitActiveOnce && (p as CommandParams<'task/get'>).taskId === seed.taskUiId) {
-        omitActiveOnce = false;
-        const { activeTurns: _omit, ...rest } = (await fb()) as CommandResult<'task/get'>;
-        return rest as CommandResult<typeof m>;
-      }
-      return fb();
+    const { h, seed, user } = await bootStandardApp({
+      withoutPendingItems: true,
+      overrideCall: async (m, p, fb, { seed: s }) => {
+        if (m === 'task/get' && omitActiveOnce && (p as CommandParams<'task/get'>).taskId === s.taskUiId) {
+          omitActiveOnce = false;
+          const { activeTurns: _omit, ...rest } = (await fb()) as CommandResult<'task/get'>;
+          return rest as CommandResult<typeof m>;
+        }
+        return fb();
+      },
     });
-
-    const user = userEvent.setup();
-    render(<App injectedClient={client} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
 
     const turn = await h.startRunningTurn(seed.taskUiId, seed.leadId, '前景与后台流测试');
     act(() => {
@@ -327,14 +289,12 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
       expect(screen.getByTestId('live-steered-badge')).toHaveTextContent('已接收插话');
     });
 
-    // Survives nav & center tab switches
     await user.click(screen.getByRole('button', { name: '职位' }));
     await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
     await user.click(screen.getByRole('tab', { name: 'Diff' }));
     await user.click(screen.getByRole('tab', { name: '对话' }));
     expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent('alpha.ts');
 
-    // Switch to Task B -> emit completion + delta on Task A in background -> switch back without activeTurns
     await user.click(screen.getByTestId('sidebar-task-task-solo-cache'));
     await screen.findByRole('heading', { name: '快速排查构建缓存问题' });
     act(() => {
@@ -343,9 +303,7 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
     });
     omitActiveOnce = true;
     await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
-    await waitFor(() => {
-      expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent('后台增量回复已保留');
-    });
+    await waitFor(() => expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent('后台增量回复已保留'));
     await user.click(within(screen.getByTestId(`live-stream-${seed.leadId}`)).getByTestId('turn-process-toggle'));
     expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent('350ms');
     await user.click(within(screen.getByTestId(`live-stream-${seed.leadId}`)).getByTestId('tool-inspect-btn'));
@@ -353,12 +311,11 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
   });
 
   it('Sidebar groups tasks by workspace with collapse, pure-chat bucket, path tooltip, and quick-create', async () => {
-    const sampleTasks: TaskSummary[] = [
-      { id: asTaskId('t-a'), title: '修复路由', status: 'active', projectDir: '/Users/dev/repos/swarmIDE', memberHandles: [], anyRunning: true, pendingApprovals: 1, updatedAt: 300 },
-      { id: asTaskId('t-b'), title: '纯聊讨论', status: 'active', projectDir: null, memberHandles: [], anyRunning: false, pendingApprovals: 0, updatedAt: 400 },
-      { id: asTaskId('t-c'), title: '已结束', status: 'completed', projectDir: '/Users/dev/repos/swarmIDE/', memberHandles: [], anyRunning: false, pendingApprovals: 0, updatedAt: 100 },
-    ];
-    const groups = groupTasksByWorkspace(sampleTasks);
+    const groups = groupTasksByWorkspace([
+      makeTaskSummary('t-a', { title: '修复路由', projectDir: '/Users/dev/repos/swarmIDE', anyRunning: true, pendingApprovals: 1, updatedAt: 300 }),
+      makeTaskSummary('t-b', { title: '纯聊讨论', projectDir: null, updatedAt: 400 }),
+      makeTaskSummary('t-c', { title: '已结束', status: 'completed', projectDir: '/Users/dev/repos/swarmIDE/' }),
+    ]);
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({ label: 'swarmIDE', anyRunning: true, pendingApprovals: 1 });
     expect(groups[1]).toMatchObject({ key: PURE_CHAT_GROUP_KEY, label: '纯对话' });

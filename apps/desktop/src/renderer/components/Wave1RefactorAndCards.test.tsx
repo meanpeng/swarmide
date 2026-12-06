@@ -3,12 +3,9 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   parseGatePayload,
-  type ApprovalId,
-  type ApprovalRequest,
   type AskUserGatePayload,
   type BackendModelList,
   type BoardEvent,
-  type BoardSeq,
   type CommandParams,
   type CommandResult,
   type EngineCapabilities,
@@ -31,28 +28,14 @@ import { MemberWorkCard, summarizeDiffStatBadge } from './timeline/MemberWorkCar
 import { ModelPicker, resolveBackendFollowUpCapability } from './ModelPicker';
 import { AskUserWizard } from './cards/AskUserPanel';
 import { SeatRecoveryBanner } from './cards/SeatRecoveryBanner';
-
-const asTaskId = (s: string) => s as TaskId;
-const asSeatId = (s: string) => s as SeatId;
-const asSeq = (n: number) => n as BoardSeq;
-const asTurnId = (s: string) => s as TurnId;
-const asApprovalId = (s: string) => s as ApprovalId;
-const asSessionId = (s: string) => s as EngineSessionId;
-
-function createDeferred<T>() {
-  let resolve!: (v: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
-  return { promise, resolve };
-}
-
-const makeSeat = (overrides: Partial<Seat> = {}): Seat => ({
-  id: asSeatId('seat-worker-1'), taskId: asTaskId('task-1'), handle: 'ui-eng', role: 'member',
-  charter: { responsibility: '负责前端页面', deliverables: [], ownedPaths: ['apps/desktop/'], forbidden: [], autoApproveCommands: [] },
-  model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' },
-  permission: 'auto_edit', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [],
-  candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null,
-  createdAt: 1000, dismissedAt: null, ...overrides,
-});
+import {
+  bootStandardApp,
+  createDeferred,
+  makeApprovalRequest,
+  makeBoardEvent,
+  makeSeat,
+  renderWithSwarm,
+} from '../test/componentTestHelpers';
 
 const SAMPLE_MODEL_LISTS: BackendModelList[] = [
   { backend: 'claude-code', fetchedAt: 1000, error: null, models: [{ modelId: 'claude-opus-5-5', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], isDefault: true }] },
@@ -71,48 +54,52 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
   beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
 
   it('SwarmContext preserves state & stream re-exports with exact pure behavior', () => {
-    expect(SwarmContextMod.applyNormEvent).toBe(StreamStateMod.applyNormEvent);
-    expect(SwarmContextMod.applySegmentFlushToStreams).toBe(StreamStateMod.applySegmentFlushToStreams);
-    expect(SwarmContextMod.replayTaskStreamsFromSnapshot).toBe(StreamStateMod.replayTaskStreamsFromSnapshot);
-    expect(SwarmContextMod.mergeBoardEvents).toBe(TaskStateMod.mergeBoardEvents);
-    expect(SwarmContextMod.upsertSeat).toBe(TaskStateMod.upsertSeat);
-    expect(SwarmContextMod.applyApprovalToPending).toBe(TaskStateMod.applyApprovalToPending);
+    for (const [a, b] of [
+      [SwarmContextMod.applyNormEvent, StreamStateMod.applyNormEvent],
+      [SwarmContextMod.applySegmentFlushToStreams, StreamStateMod.applySegmentFlushToStreams],
+      [SwarmContextMod.replayTaskStreamsFromSnapshot, StreamStateMod.replayTaskStreamsFromSnapshot],
+      [SwarmContextMod.mergeBoardEvents, TaskStateMod.mergeBoardEvents],
+      [SwarmContextMod.upsertSeat, TaskStateMod.upsertSeat],
+      [SwarmContextMod.applyApprovalToPending, TaskStateMod.applyApprovalToPending],
+    ] as const) expect(a).toBe(b);
 
-    const taskId = asTaskId('task-split');
-    const lead = makeSeat({ id: asSeatId('s-lead'), taskId, role: 'lead', handle: '主控' });
-    const member = makeSeat({ id: asSeatId('s-mem'), taskId, role: 'member', handle: '后端' });
-    const dismissed = makeSeat({ id: asSeatId('s-old'), taskId, lifecycle: 'dismissed', handle: '旧岗' });
+    const taskId = 'task-split' as TaskId;
+    const lead = makeSeat({ id: 's-lead' as SeatId, taskId, role: 'lead', handle: '主控' });
+    const member = makeSeat({ id: 's-mem' as SeatId, taskId, role: 'member', handle: '后端' });
+    const dismissed = makeSeat({ id: 's-old' as SeatId, taskId, lifecycle: 'dismissed', handle: '旧岗' });
 
     const seats = TaskStateMod.upsertSeat(TaskStateMod.upsertSeat([lead], member), { ...member, runtime: 'running' });
     expect(seats).toHaveLength(2);
     expect(seats[1]?.runtime).toBe('running');
     expect(TaskStateMod.deriveCandidatesFromSeats(taskId, [lead, member, dismissed]).map((c) => c.handle)).toEqual(['后端']);
 
-    const sessionA: EngineSession = { id: asSessionId('sess-1'), taskId, seatId: member.id, backend: 'antigravity', nativeId: 'n1', model: member.model, cwd: '/tmp' as never, state: 'ready', successionReason: null, previousSessionId: null, context: null, rate: null, pid: null, createdAt: 100, closedAt: null };
+    const sessionA: EngineSession = { id: 'sess-1' as EngineSessionId, taskId, seatId: member.id, backend: 'antigravity', nativeId: 'n1', model: member.model, cwd: '/tmp' as never, state: 'ready', successionReason: null, previousSessionId: null, context: null, rate: null, pid: null, createdAt: 100, closedAt: null };
     expect(TaskStateMod.upsertSession([sessionA], { ...sessionA, state: 'closed' })[0]?.state).toBe('closed');
 
-    const ap: ApprovalRequest = { id: asApprovalId('ap-1'), taskId, seatId: member.id, sessionId: sessionA.id, backend: 'antigravity', nativeRequestId: 'nr-1', kind: 'command', title: 'Run test', command: 'npm test', paths: [], cwd: '/tmp' as never, hardGate: false, rawInput: {}, state: 'pending', decidedBy: null, createdAt: 100, decidedAt: null };
+    const ap = makeApprovalRequest('ap-1', { taskId, seatId: member.id, sessionId: sessionA.id, backend: 'antigravity', nativeRequestId: 'nr-1', title: 'Run test', command: 'npm test', cwd: '/tmp' as never, rawInput: {}, createdAt: 100, sessionPattern: undefined, sessionDisabledReason: undefined });
     expect(TaskStateMod.applyApprovalToPending(TaskStateMod.applyApprovalToPending([], ap), { ...ap, state: 'approved', decidedBy: 'user' })).toHaveLength(0);
 
-    let streams = StreamStateMod.applyNormEvent({}, taskId, member.id, { type: 'turn_started', backend: 'antigravity', sessionId: sessionA.id, turnId: asTurnId('t1'), at: 1000 });
-    streams = StreamStateMod.applyNormEvent(streams, taskId, member.id, { type: 'text_delta', backend: 'antigravity', sessionId: sessionA.id, turnId: asTurnId('t1'), messageId: null, text: 'Hello', at: 1050 });
+    const turnId = 't1' as TurnId;
+    let streams = StreamStateMod.applyNormEvent({}, taskId, member.id, { type: 'turn_started', backend: 'antigravity', sessionId: sessionA.id, turnId, at: 1000 });
+    streams = StreamStateMod.applyNormEvent(streams, taskId, member.id, { type: 'text_delta', backend: 'antigravity', sessionId: sessionA.id, turnId, messageId: null, text: 'Hello', at: 1050 });
     expect(streams[member.id]?.text).toBe('Hello');
-    streams = StreamStateMod.applyNormEvent(streams, taskId, member.id, { type: 'turn_end', backend: 'antigravity', sessionId: sessionA.id, turnId: asTurnId('t1'), stopReason: 'end_turn', totals: null, durationMs: 100, at: 1100 });
+    streams = StreamStateMod.applyNormEvent(streams, taskId, member.id, { type: 'turn_end', backend: 'antigravity', sessionId: sessionA.id, turnId, stopReason: 'end_turn', totals: null, durationMs: 100, at: 1100 });
     expect(streams[member.id]).toBeUndefined();
   });
 
   it('TimelineView activityMode persists across tabs/nav/remount, hides lead board_post to members, and isolates per-task modes', async () => {
     const h = createKernelTestHarness();
     await seedStandardWorkspace(h, { withoutPendingItems: true });
-    const leadId = asSeatId('seat-t1-lead');
-    const backendId = asSeatId('seat-t1-backend');
-    const mkEv = (taskId: TaskId, seq: number, fromSeat: SeatId, to: SeatId[], body: string, handle: string): BoardEvent => ({
-      taskId, seq: asSeq(seq), kind: 'agent_message', from: { kind: 'seat', seatId: fromSeat }, to, body, refs: [],
-      fromSnapshot: { handle, modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: null, turnId: null, createdAt: Date.now() + seq,
-    });
-    const leadPost = mkEv(asTaskId('task-ui-polish'), 960, leadId, [backendId], '[派活 -> @后端大师] 请实现契约', '主理');
-    const leadReply = mkEv(asTaskId('task-ui-polish'), 961, leadId, [], '主理正常回复用户的结论_961', '主理');
-    const memMsg = mkEv(asTaskId('task-ui-polish'), 950, backendId, [], '成员协作动态卡片内容_950', '后端大师');
+    const leadId = 'seat-t1-lead' as SeatId;
+    const backendId = 'seat-t1-backend' as SeatId;
+    const mkEv = (taskId: TaskId, seq: number, fromSeat: SeatId, to: SeatId[], body: string, handle: string) =>
+      makeBoardEvent({
+        taskId, seq, kind: 'agent_message', from: { kind: 'seat', seatId: fromSeat }, to, body,
+        fromSnapshot: { handle, modelId: 'gpt-6.2-astra', backend: 'codex' }, createdAt: Date.now() + seq,
+      });
+    const leadPost = mkEv('task-ui-polish' as TaskId, 960, leadId, [backendId], '[派活 -> @后端大师] 请实现契约', '主理');
+    const leadReply = mkEv('task-ui-polish' as TaskId, 961, leadId, [], '主理正常回复用户的结论_961', '主理');
+    const memMsg = mkEv('task-ui-polish' as TaskId, 950, backendId, [], '成员协作动态卡片内容_950', '后端大师');
     expect(isMainlineTimelineEvent(leadPost, leadId)).toBe(false);
     expect(isMainlineTimelineEvent(leadReply, leadId)).toBe(true);
 
@@ -120,8 +107,8 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
       if (m === 'board/page') {
         const page = (await fb()) as BoardEvent[];
         const tid = (params as CommandParams<'board/page'>).taskId as TaskId;
-        if (tid === asTaskId('task-ui-polish')) return [...page, memMsg, leadPost, leadReply] as CommandResult<typeof m>;
-        if (tid === asTaskId('task-solo-cache')) return [...page, mkEv(tid, 962, asSeatId('seat-t2-helper'), [], '任务B协作成员消息_962', '排查助手')] as CommandResult<typeof m>;
+        if (tid === ('task-ui-polish' as TaskId)) return [...page, memMsg, leadPost, leadReply] as CommandResult<typeof m>;
+        if (tid === ('task-solo-cache' as TaskId)) return [...page, mkEv(tid, 962, 'seat-t2-helper' as SeatId, [], '任务B协作成员消息_962', '排查助手')] as CommandResult<typeof m>;
       }
       return fb();
     }).client;
@@ -141,9 +128,7 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     expect(screen.getByText(/请实现契约/)).toBeInTheDocument();
 
     await user.click(screen.getByTestId('timeline-mode-main'));
-    await user.click(screen.getByRole('tab', { name: '看板' }));
-    await user.click(screen.getByRole('tab', { name: 'Diff' }));
-    await user.click(screen.getByRole('tab', { name: '对话' }));
+    for (const tab of ['看板', 'Diff', '对话']) await user.click(screen.getByRole('tab', { name: tab }));
     expect(screen.getByTestId('timeline-mode-main')).toHaveAttribute('aria-pressed', 'true');
 
     await user.click(screen.getByRole('button', { name: /职位/ }));
@@ -151,7 +136,6 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     expect(screen.getByTestId('timeline-mode-main')).toHaveAttribute('aria-pressed', 'true');
     expect(window.sessionStorage.getItem(TaskStateMod.TIMELINE_ACTIVITY_MODE_KEY)).toContain('"task-ui-polish":"main"');
 
-    // Task B independent mode
     await user.click(screen.getByText('快速排查构建缓存问题'));
     await screen.findByRole('heading', { name: '快速排查构建缓存问题' });
     expect(screen.getByTestId('timeline-mode-main')).toHaveAttribute('aria-pressed', 'true');
@@ -181,8 +165,8 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
 
     const raw = ' a.ts | 25 +-\n 3 files changed, 72 insertions(+), 12 deletions(-)';
     expect(summarizeDiffStatBadge(raw)).toBe('3 文件 +72 -12');
-    const ev: BoardEvent = { taskId: asTaskId('t1'), seq: asSeq(960), kind: 'review_request', from: { kind: 'seat', seatId: asSeatId('s1') }, to: [], body: '提交审查', refs: [], fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { diffStat: raw }, turnId: null, createdAt: Date.now() };
-    render(<MemberWorkCard ev={ev} senderSeatId={asSeatId('s1')} handle="后端大师" backend="codex" modelId="gpt-6.2-astra" runtime="idle" diffStat={raw} isHighlighted={false} onOpenDrawer={() => {}} />);
+    const ev = makeBoardEvent({ seq: 960, kind: 'review_request', from: { kind: 'seat', seatId: 's1' as SeatId }, body: '提交审查', fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { diffStat: raw } });
+    render(<MemberWorkCard ev={ev} senderSeatId={'s1' as SeatId} handle="后端大师" backend="codex" modelId="gpt-6.2-astra" runtime="idle" diffStat={raw} isHighlighted={false} onOpenDrawer={() => {}} />);
     const badge = screen.getByTestId('member-work-card-diffstat');
     expect(badge).toHaveTextContent('3 文件 +72 -12');
     expect(badge.className).toContain('truncate');
@@ -235,7 +219,7 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     const retryDef = createDeferred<void>();
     const onRetry = vi.fn(() => retryDef.promise);
     const onSwitch = vi.fn();
-    const failed = makeSeat({ id: asSeatId('seat-503'), runtime: 'failed', statusReason: '503 No capacity' });
+    const failed = makeSeat({ id: 'seat-503' as SeatId, runtime: 'failed', statusReason: '503 No capacity' });
     rerender(<SeatRecoveryBanner seat={failed} onRetry={onRetry} onSwitchModel={onSwitch} />);
     expect(screen.getByTestId('seat-recovery-transient-badge')).toHaveTextContent('服务瞬时繁忙 · 可重试');
     await user.click(screen.getByTestId('seat-retry-btn-seat-503'));
@@ -246,7 +230,7 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     expect(onSwitch).toHaveBeenCalledWith(failed);
 
     const onSelectModel = vi.fn(async (_s: Seat, _m: ModelRef) => {});
-    const quota = makeSeat({ id: asSeatId('seat-q'), runtime: 'quota_blocked', statusReason: '5 小时额度已用尽' });
+    const quota = makeSeat({ id: 'seat-q' as SeatId, runtime: 'quota_blocked', statusReason: '5 小时额度已用尽' });
     rerender(<SeatRecoveryBanner seat={quota} compact modelLists={SAMPLE_MODEL_LISTS} onSelectModel={onSelectModel} />);
     await user.click(screen.getByTestId('seat-switch-model-btn-seat-q'));
     await user.click(within(await screen.findByTestId('model-picker-popover')).getByText('Opus 5.5'));
@@ -271,10 +255,9 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     });
 
     const user = userEvent.setup();
-    render(
-      <SwarmContextMod.SwarmProvider injectedClient={client}>
-        <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: 'seat-t1-idea', label: '点子王' } }, { type: 'text', text: ' 草稿' }] }] }} />
-      </SwarmContextMod.SwarmProvider>,
+    renderWithSwarm(
+      client,
+      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: 'seat-t1-idea', label: '点子王' } }, { type: 'text', text: ' 草稿' }] }] }} />,
     );
     await waitFor(() => expect(screen.getByTestId('steer-mode-badge')).toHaveTextContent('直接插话'));
 
@@ -289,21 +272,17 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     await user.click(screen.getByTestId('composer-send-btn'));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.followUpMode).toBe('steer');
-    delayedPreview.resolve({ route: { mode: 'direct', seatId: asSeatId('seat-t1-backend') }, rejections: [] });
+    delayedPreview.resolve({ route: { mode: 'direct', seatId: 'seat-t1-backend' as SeatId }, rejections: [] });
   });
 
   it('Notices auto-dismiss by severity, pause on hover, deduplicate, and filter by activeTaskId', async () => {
-    const h = createKernelTestHarness();
-    await seedStandardWorkspace(h, { withoutPendingItems: true });
-    const { client, emit } = wrapKernelClient(h.client);
-    render(<App injectedClient={client} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    const { emit } = await bootStandardApp({ withoutPendingItems: true });
 
     vi.useFakeTimers();
     try {
-      emit('kernel/notice', { level: 'info', message: '已同步上下文', taskId: asTaskId('task-ui-polish') }, 701);
-      emit('kernel/notice', { level: 'info', message: '已同步上下文', taskId: asTaskId('task-ui-polish') }, 702);
-      emit('kernel/notice', { level: 'warn', message: '仅属于任务B的告警', taskId: asTaskId('task-solo-cache') }, 703);
+      emit('kernel/notice', { level: 'info', message: '已同步上下文', taskId: 'task-ui-polish' as TaskId }, 701);
+      emit('kernel/notice', { level: 'info', message: '已同步上下文', taskId: 'task-ui-polish' as TaskId }, 702);
+      emit('kernel/notice', { level: 'warn', message: '仅属于任务B的告警', taskId: 'task-solo-cache' as TaskId }, 703);
       emit('kernel/notice', { level: 'warn', message: '全局连接提示', taskId: null }, 704);
 
       const stack = screen.getByTestId('notice-toast-stack');
@@ -313,7 +292,7 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
 
       const infoToast = screen.getByText('已同步上下文').closest('[data-testid^="notice-toast-"]')!;
       act(() => { infoToast.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
-      emit('kernel/notice', { level: 'info', message: '已同步上下文', taskId: asTaskId('task-ui-polish') }, 705);
+      emit('kernel/notice', { level: 'info', message: '已同步上下文', taskId: 'task-ui-polish' as TaskId }, 705);
       act(() => { vi.advanceTimersByTime(5000); });
       expect(infoToast).toHaveTextContent('×3');
 

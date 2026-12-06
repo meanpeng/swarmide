@@ -3,26 +3,21 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { formatLocalClock } from '@swarmide/shared';
 import { App } from '../App';
-import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
+import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTestHarness';
 import { expandActionDock } from './actionDockTestUtils';
+import { bootStandardApp } from '../test/componentTestHelpers';
 
-beforeEach(() => {
-  cleanup();
-  window.localStorage.clear();
-});
+beforeEach(() => { cleanup(); window.localStorage.clear(); });
 
 describe('待你处理 inbox', () => {
   it('is a thin bar by default (count + most urgent item + primary action), expands to a ~30vh scroll area and remembers per task', async () => {
-    const h1 = createKernelTestHarness();
-    await seedStandardWorkspace(h1);
-    const first = render(<App injectedClient={h1.client} />);
+    const { unmount } = await bootStandardApp();
 
     const dock = await screen.findByTestId('composer-action-dock');
     expect(within(dock).queryByTestId('action-dock-body')).not.toBeInTheDocument();
     expect(dock).toHaveTextContent('待你处理');
     expect(within(dock).getByTestId('action-dock-top-title')).toHaveTextContent('需要审批');
     expect(within(dock).getByRole('button', { name: /仅这一次|查看/ })).toBeInTheDocument();
-    // 仅当前任务有待处理项时，顶栏不重复亮起「待你处理」徽标
     expect(screen.queryByTestId('global-approval-badge')).not.toBeInTheDocument();
 
     await expandActionDock();
@@ -31,7 +26,7 @@ describe('待你处理 inbox', () => {
     expect(body.className).toContain('overflow-y-auto');
     expect(body.className).not.toContain('44vh');
 
-    first.unmount();
+    unmount();
     const h2 = createKernelTestHarness();
     await seedStandardWorkspace(h2);
     render(<App injectedClient={h2.client} />);
@@ -39,31 +34,22 @@ describe('待你处理 inbox', () => {
   });
 
   it('top bar, sidebar and dock count the same thing: approvals + pending decision gates', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    render(<App injectedClient={h.client} />);
+    const { h, seed } = await bootStandardApp();
     const snap = await h.client.call('task/get', { taskId: seed.taskUiId });
     const expected = snap.pendingApprovals.length + (snap.pendingDecisionGates?.length ?? 0);
     expect(expected).toBeGreaterThan(0);
     const dock = await screen.findByTestId('composer-action-dock');
     await waitFor(() => expect(dock).toHaveTextContent(`待你处理${expected}`));
     expect(screen.queryByTestId('global-approval-badge')).not.toBeInTheDocument();
-    // 切到其他无待处理任务后，顶栏展示后台任务的待处理数
     fireEvent.click(screen.getByTestId(`sidebar-task-${seed.taskSoloId}`));
-    await waitFor(() =>
-      expect(screen.getByTestId('global-approval-badge')).toHaveTextContent(`待你处理${expected}`),
-    );
+    await waitFor(() => expect(screen.getByTestId('global-approval-badge')).toHaveTextContent(`待你处理${expected}`));
     expect(screen.queryByText(/待批 \d/)).not.toBeInTheDocument();
     expect(screen.queryByText('待审批')).not.toBeInTheDocument();
   });
 
   it('quota exhaustion shows a structured card: switch to a backend with quota, or wait (local time); no chat message is sent', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
     const resetsAt = new Date(2026, 11, 3, 14, 40).getTime();
-    h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, resetsAt);
-    const { client, calls } = wrapKernelClient(h.client);
-    render(<App injectedClient={client} />);
+    const { calls } = await bootStandardApp({ onSeed: ({ h, seed }) => h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, resetsAt) });
 
     await expandActionDock();
     const switchBtn = (await screen.findAllByRole('button', { name: /^换成 / }))[0]!;
@@ -77,11 +63,7 @@ describe('待你处理 inbox', () => {
   });
 
   it('waiting for the quota reset resolves the card through gate/decideQuotaBlocked', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, null);
-    const { client, calls } = wrapKernelClient(h.client);
-    render(<App injectedClient={client} />);
+    const { calls } = await bootStandardApp({ onSeed: ({ h, seed }) => h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, null) });
 
     await expandActionDock();
     fireEvent.click(await screen.findByRole('button', { name: '等待额度恢复' }));
@@ -91,14 +73,20 @@ describe('待你处理 inbox', () => {
   });
 
   it('thin-bar primary action for a review escalation is the structured reopen decision, once', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    // Resolve the approvals so the escalation becomes the most urgent item.
+    const { h, seed } = await bootStandardApp();
     const snap = await h.client.call('task/get', { taskId: seed.taskUiId });
     for (const ap of snap.pendingApprovals) {
       await h.client.call('approval/respond', { approvalId: ap.id, decision: { decision: 'deny', message: 'test' } });
     }
-    const { client, calls } = wrapKernelClient(h.client);
+    // Check via fresh mount after approvals are denied:
+    const h2 = createKernelTestHarness();
+    const s2 = await seedStandardWorkspace(h2);
+    for (const ap of (await h2.client.call('task/get', { taskId: s2.taskUiId })).pendingApprovals) {
+      await h2.client.call('approval/respond', { approvalId: ap.id, decision: { decision: 'deny', message: 'test' } });
+    }
+    const { wrapKernelClient } = await import('../test/kernelTestHarness');
+    const { client, calls } = wrapKernelClient(h2.client);
+    cleanup();
     render(<App injectedClient={client} />);
 
     const dock = await screen.findByTestId('composer-action-dock');

@@ -12,7 +12,7 @@ import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import type { RosterSync } from '../roster/roster';
 import { newId } from '../util/ids';
-import { fromSnapshotOf, isLeadFullAccess } from '../orchestrator/context';
+import { ALL_BACKENDS, fromSnapshotOf, isLeadFullAccess, requireTask } from '../orchestrator/context';
 import { checkProfileText } from './guard';
 import { parseProfileKey, profileKeyOf } from './keys';
 import { computeSegmentMetrics, ensureSegments, type SegmentMetrics } from './metrics';
@@ -31,12 +31,8 @@ export interface TalentServiceDeps {
   getActiveTurnModel?(seatId: SeatId): { segmentId: string | null; model: ModelRef; spanId?: string | null } | null;
 }
 
-export interface SegmentReport {
-  seat: Seat;
-  segment: ModelSegment;
-  result: SegmentMetrics;
-  recorded: boolean;
-}
+export interface SegmentReport { seat: Seat; segment: ModelSegment; result: SegmentMetrics; recorded: boolean; }
+interface L3Candidate { profileKey: string; confirmedRecords: number; distinctTasks: number; activeClaims: number; uncitedConfirmed: number; canPromoteStable: boolean; }
 
 const OPEN_ASSIGNMENT_STATES = new Set(['briefed', 'working', 'in_review', 'changes_requested', 'escalated']);
 
@@ -45,12 +41,15 @@ export class TalentService {
 
   private get store(): Store { return this.deps.store; }
 
-  // ---------------------------------------------------------------- guards
+  private parseKeyOrThrow(raw: unknown, msg = 'profileKey 格式应为 backend::modelId'): string {
+    const parsed = parseProfileKey(String(raw ?? ''));
+    if (!parsed) throw new KernelError('bad_request', msg);
+    return profileKeyOf(parsed.backend, parsed.canonicalModelId);
+  }
 
   /** Résumé writes are a lead-only capability, checked against the stored seat, never the caller-claimed role. */
   private assertLeadSeat(taskId: TaskId, seat: Seat): Task {
-    const task = this.store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
+    const task = requireTask(this.store, taskId);
     if (seat.role !== 'lead' || task.leadSeatId !== seat.id) throw new KernelError('bad_request', 'forbidden: 只有任务主控可以写入模型简历');
     return task;
   }
@@ -115,48 +114,24 @@ export class TalentService {
     return { text: lines.join('\n'), segmentIds: pending.map((r) => r.segment.id) };
   }
 
-  private collectL3ReviewCandidates(profileKeys: Iterable<string | null | undefined>): Array<{
-    profileKey: string;
-    confirmedRecords: number;
-    distinctTasks: number;
-    activeClaims: number;
-    uncitedConfirmed: number;
-    canPromoteStable: boolean;
-  }> {
-    const now = this.deps.now();
-    const out: Array<{
-      profileKey: string;
-      confirmedRecords: number;
-      distinctTasks: number;
-      activeClaims: number;
-      uncitedConfirmed: number;
-      canPromoteStable: boolean;
-    }> = [];
+  private collectL3ReviewCandidates(profileKeys: Iterable<string | null | undefined>): L3Candidate[] {
+    const now = this.deps.now(), out: L3Candidate[] = [];
     for (const key of new Set(profileKeys)) {
       if (!key) continue;
       const confirmed = this.store.fieldRecordsFiltered({ status: 'confirmed', profileKey: key });
       if (!confirmed.length) continue;
-      const summary = buildProfileSummary(this.store, key, now);
-      const activeClaims = summary.claims.filter((c) => c.status !== 'archived');
+      const activeClaims = buildProfileSummary(this.store, key, now).claims.filter((c) => c.status !== 'archived');
       const cited = new Set(activeClaims.flatMap((c) => c.evidenceRecordIds));
       const uncitedConfirmed = confirmed.filter((r) => !cited.has(r.id)).length;
       const distinctTasks = new Set(confirmed.map((r) => r.taskId)).size;
-      const hasObservation = activeClaims.some((c) => c.status === 'observation');
-      if (activeClaims.length === 0 || (uncitedConfirmed > 0 && (distinctTasks >= 2 || hasObservation))) {
-        out.push({
-          profileKey: key,
-          confirmedRecords: confirmed.length,
-          distinctTasks,
-          activeClaims: activeClaims.length,
-          uncitedConfirmed,
-          canPromoteStable: distinctTasks >= 2,
-        });
+      if (activeClaims.length === 0 || (uncitedConfirmed > 0 && (distinctTasks >= 2 || activeClaims.some((c) => c.status === 'observation')))) {
+        out.push({ profileKey: key, confirmedRecords: confirmed.length, distinctTasks, activeClaims: activeClaims.length, uncitedConfirmed, canPromoteStable: distinctTasks >= 2 });
       }
     }
     return out;
   }
 
-  private formatL3CandidatesText(candidates: ReturnType<TalentService['collectL3ReviewCandidates']>): string {
+  private formatL3CandidatesText(candidates: L3Candidate[]): string {
     if (!candidates.length) return '模型简历总结（L3）：本任务涉及模型暂无待更新的跨任务结论，跳过。';
     const items = candidates.map((c) =>
       `- ${c.profileKey}：已确认实测 ${c.confirmedRecords} 条 / ${c.distinctTasks} 个任务，现有活跃结论 ${c.activeClaims} 条，未纳入新实测 ${c.uncitedConfirmed} 条${c.canPromoteStable ? '（满足 ≥2 任务稳定结论条件）' : '（可记单任务观察）'}`,
@@ -277,17 +252,10 @@ export class TalentService {
             results.push({ record: existing, outcome: 'deduplicated' });
           } else {
             if (fullAccess && existing.batchSeq && existing.status === 'draft') upgradedBatchSeqs.add(existing.batchSeq);
-            const nextStatus = fullAccess ? 'confirmed' : 'draft';
             this.store.updateFieldRecord(existing.id, {
-              summary: built.summary,
-              metrics: built.metrics,
-              confounders: built.confounders,
-              roleCategory: built.roleCategory,
-              attributionQuality: built.attributionQuality,
-              taskLabel: built.taskLabel,
-              status: nextStatus,
-              revokedAt: null,
-              revokeReason: null,
+              summary: built.summary, metrics: built.metrics, confounders: built.confounders, roleCategory: built.roleCategory,
+              attributionQuality: built.attributionQuality, taskLabel: built.taskLabel,
+              status: fullAccess ? 'confirmed' : 'draft', revokedAt: null, revokeReason: null,
               ...(fullAccess ? { decidedAt: now } : {}),
             });
             results.push({ record: this.store.fieldRecord(existing.id)!, outcome: 'updated' });
@@ -311,18 +279,8 @@ export class TalentService {
           payload, createdAt: now,
         });
         for (const r of touched) this.store.updateFieldRecord(r.id, { batchSeq: boardEvent.seq });
-        // Sync any prior pending field_record_batch gates whose drafts were just upgraded to confirmed.
         for (const oldSeq of upgradedBatchSeqs) {
-          const oldEv = this.store.getEvent(taskId, oldSeq);
-          const oldPayload = oldEv?.payload as FieldRecordBatchGatePayload | null;
-          if (!oldEv || oldPayload?.type !== 'field_record_batch') continue;
-          const refreshed = dedupeRecords(oldPayload.records).map((r) => this.store.fieldRecord(r.id) ?? r);
-          const hasDrafts = refreshed.some((r) => r.status === 'draft');
-          this.store.updateEventPayload(taskId, oldSeq, {
-            ...oldPayload,
-            records: refreshed,
-            ...(hasDrafts ? {} : { status: 'resolved', decidedAt: now }),
-          } satisfies FieldRecordBatchGatePayload);
+          this.refreshRecordEventPayload(taskId, oldSeq, now);
           const updated = this.store.getEvent(taskId, oldSeq);
           if (updated) updatedGates.set(oldSeq, updated);
         }
@@ -422,8 +380,7 @@ export class TalentService {
     const confirmed: FieldRecord[] = [], ignored: FieldRecord[] = [];
     // Run gate read, optimistic expectedDrafts verification, text validation, and mutations in ONE SQLite transaction (zero writes on conflict).
     this.store.tx(() => {
-      const task = this.store.getTask(taskId);
-      if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
+      const task = requireTask(this.store, taskId);
       const gate = this.store.getEvent(taskId, gateSeq);
       const payload = gate?.payload as FieldRecordBatchGatePayload | null;
       if (gate?.kind !== 'gate' || payload?.type !== 'field_record_batch') throw new KernelError('not_found', `实测记录确认卡 #${gateSeq} 不存在`);
@@ -486,8 +443,7 @@ export class TalentService {
   }
 
   userCreateFieldRecord(params: { taskId: TaskId; seatId: SeatId; summary: string; roleCategory?: unknown; confounders?: unknown; segmentId?: string }): FieldRecord {
-    const task = this.store.getTask(params.taskId);
-    if (!task) throw new KernelError('not_found', `task ${params.taskId} not found`);
+    const task = requireTask(this.store, params.taskId);
     const seat = this.store.getSeat(params.taskId, params.seatId);
     if (!seat) throw new KernelError('not_found', `seat ${params.seatId} not found in task ${params.taskId}`);
     const now = this.deps.now();
@@ -576,40 +532,50 @@ export class TalentService {
     }
   }
 
+  private reconcileClaim(profileKey: string, c: StoredClaim, now: number, filterMode: 'non_revoked' | 'confirmed'): { claim: StoredClaim; changed: boolean } {
+    if (c.status === 'archived') return { claim: filterMode === 'confirmed' ? { ...c, updatedAt: now } : c, changed: false };
+    const ev = evidenceStats(this.store, profileKey, c.evidenceRecordIds);
+    const live = filterMode === 'confirmed'
+      ? ev.valid.map((r) => r.id)
+      : c.evidenceRecordIds.filter((id) => this.store.fieldRecord(id)?.status !== 'revoked');
+    if (filterMode === 'non_revoked' && live.length === c.evidenceRecordIds.length) return { claim: c, changed: false };
+    const status = live.length === 0 ? 'archived' : c.status === 'stable' && ev.distinctTasks < PROFILE_LIMITS.STABLE_MIN_DISTINCT_TASKS ? 'observation' : c.status;
+    return {
+      claim: { ...c, evidenceRecordIds: live, status, lastEvidenceAt: live.length === 0 ? null : ev.lastAt, updatedAt: now },
+      changed: true,
+    };
+  }
+
   /** Drop revoked evidence from claims: empty claims are archived, stable claims below the task threshold fall back to observation. */
   private cascadeEvidence(profileKey: string, now: number): void {
-    const before = this.store.claimsOf(profileKey);
     let changed = false;
-    const after = before.map((c) => {
-      if (c.status === 'archived') return c;
-      const ev = evidenceStats(this.store, profileKey, c.evidenceRecordIds);
-      const live = c.evidenceRecordIds.filter((id) => this.store.fieldRecord(id)?.status !== 'revoked');
-      if (live.length === c.evidenceRecordIds.length) return c;
-      changed = true;
-      const status = live.length === 0 ? 'archived' : c.status === 'stable' && ev.distinctTasks < PROFILE_LIMITS.STABLE_MIN_DISTINCT_TASKS ? 'observation' : c.status;
-      return { ...c, evidenceRecordIds: live, status, lastEvidenceAt: ev.lastAt, updatedAt: now } satisfies StoredClaim;
+    const after = this.store.claimsOf(profileKey).map((c) => {
+      const r = this.reconcileClaim(profileKey, c, now, 'non_revoked');
+      if (r.changed) changed = true;
+      return r.claim;
     });
     if (!changed) return;
     this.store.replaceClaims(profileKey, after);
     this.store.insertRevision({ profileKey, actor: 'kernel', note: '撤销实测记录后级联更新证据', taskId: null, proposalSeq: null, snapshot: after, createdAt: now });
   }
 
-  private afterRecordsChanged(profileKeys: Array<string | null | undefined>): void {
-    this.deps.roster.flushMirror();
-    this.deps.emit('talent/updated', { reason: 'records', profileKeys: [...new Set(profileKeys.filter((k): k is string => Boolean(k)))] });
+  private publishTalentUpdate(reason: 'records' | 'claims' | 'mirror', profileKeys: Array<string | null | undefined>, forceMirror = false): RosterMirrorResolveResult['mirror'] {
+    const mirror = this.deps.roster.flushMirror(forceMirror ? { force: true } : undefined);
+    this.deps.emit('talent/updated', { reason, profileKeys: [...new Set(profileKeys.filter((k): k is string => Boolean(k)))] });
+    return mirror;
   }
+
+  private afterRecordsChanged(profileKeys: Array<string | null | undefined>): void { this.publishTalentUpdate('records', profileKeys); }
 
   // ---------------------------------------------------------------- L3 proposals
 
   private profileKeyFromArgs(args: Record<string, unknown>): string {
     if (typeof args.profileKey === 'string' && args.profileKey.trim()) {
-      const parsed = parseProfileKey(args.profileKey);
-      if (!parsed) throw new KernelError('bad_request', 'profileKey 格式应为 backend::modelId（backend 须为 claude-code / codex / antigravity）');
-      return profileKeyOf(parsed.backend, parsed.canonicalModelId);
+      return this.parseKeyOrThrow(args.profileKey, 'profileKey 格式应为 backend::modelId（backend 须为 claude-code / codex / antigravity）');
     }
     const backend = String(args.backend ?? '') as BackendKind;
     const modelId = String(args.modelId ?? '').trim();
-    if (!['claude-code', 'codex', 'antigravity'].includes(backend) || !modelId) throw new KernelError('bad_request', '请提供 profileKey（backend::modelId）或 backend + modelId');
+    if (!ALL_BACKENDS.includes(backend) || !modelId) throw new KernelError('bad_request', '请提供 profileKey（backend::modelId）或 backend + modelId');
     return profileKeyOf(backend, modelId);
   }
 
@@ -648,6 +614,12 @@ export class TalentService {
       if (!c) throw new KernelError('not_found', `条款 ${String(id)} 不存在或不属于 ${profileKey}`);
       return c;
     };
+    const mergeEvidence = (c: StoredClaim, rawIds: unknown) => {
+      if (rawIds === undefined) return;
+      const ids = this.validateEvidence(task, profileKey, rawIds, strict, false);
+      c.evidenceRecordIds = [...new Set([...c.evidenceRecordIds, ...ids])];
+      ids.forEach((i) => evidence.add(i));
+    };
     const view = (c: StoredClaim | null) => (c ? claimView(this.store, c, now).status : null);
     for (const op of ops) {
       switch (op.op) {
@@ -657,41 +629,35 @@ export class TalentService {
           const text = checkProfileText(op.text, PROFILE_LIMITS.CLAIM_MAX_LEN, '画像条款', { projectDirs: [task.projectDir] });
           const ids = this.validateEvidence(task, profileKey, op.evidenceRecordIds, strict, true);
           if (op.promote) requireStable(ids);
-          const d = distinct(ids);
-          const c: StoredClaim = { id: newId('clm'), profileKey, kind: op.kind, text, status: op.promote ? 'stable' : 'observation', evidenceRecordIds: ids, lastEvidenceAt: d.last, createdAt: now, updatedAt: now };
+          const c: StoredClaim = {
+            id: newId('clm'),
+            profileKey,
+            kind: op.kind,
+            text,
+            status: op.promote ? 'stable' : 'observation',
+            evidenceRecordIds: ids,
+            lastEvidenceAt: distinct(ids).last,
+            createdAt: now,
+            updatedAt: now,
+          };
           claims.set(c.id, c);
           ids.forEach((i) => evidence.add(i));
           diff.push({ op: 'add', kind: op.kind, before: null, after: text, statusBefore: null, statusAfter: c.status });
           break;
         }
-        case 'update': {
-          const c = getClaim(op.claimId);
-          const before = { ...c };
-          if (op.text !== undefined) c.text = checkProfileText(op.text, PROFILE_LIMITS.CLAIM_MAX_LEN, '画像条款', { projectDirs: [task.projectDir] });
-          if (op.evidenceRecordIds !== undefined) {
-            const ids = this.validateEvidence(task, profileKey, op.evidenceRecordIds, strict, false);
-            c.evidenceRecordIds = [...new Set([...c.evidenceRecordIds, ...ids])];
-            ids.forEach((i) => evidence.add(i));
-          }
-          c.lastEvidenceAt = distinct(c.evidenceRecordIds).last ?? c.lastEvidenceAt;
-          c.updatedAt = now;
-          diff.push({ op: 'update', kind: c.kind, before: before.text, after: c.text, statusBefore: view(before), statusAfter: c.status });
-          break;
-        }
+        case 'update':
         case 'promote': {
-          const c = getClaim(op.claimId);
-          const before = { ...c };
-          if (op.evidenceRecordIds !== undefined) {
-            const ids = this.validateEvidence(task, profileKey, op.evidenceRecordIds, strict, false);
-            c.evidenceRecordIds = [...new Set([...c.evidenceRecordIds, ...ids])];
-            ids.forEach((i) => evidence.add(i));
+          const c = getClaim(op.claimId), before = { ...c };
+          if (op.op === 'update' && op.text !== undefined) c.text = checkProfileText(op.text, PROFILE_LIMITS.CLAIM_MAX_LEN, '画像条款', { projectDirs: [task.projectDir] });
+          mergeEvidence(c, op.evidenceRecordIds);
+          if (op.op === 'promote') {
+            this.validateEvidence(task, profileKey, c.evidenceRecordIds, strict, true);
+            requireStable(c.evidenceRecordIds);
+            c.status = 'stable';
           }
-          this.validateEvidence(task, profileKey, c.evidenceRecordIds, strict, true);
-          requireStable(c.evidenceRecordIds);
-          c.status = 'stable';
           c.lastEvidenceAt = distinct(c.evidenceRecordIds).last ?? c.lastEvidenceAt;
           c.updatedAt = now;
-          diff.push({ op: 'promote', kind: c.kind, before: before.text, after: c.text, statusBefore: view(before), statusAfter: 'stable' });
+          diff.push({ op: op.op, kind: c.kind, before: before.text, after: c.text, statusBefore: view(before), statusAfter: c.status });
           break;
         }
         case 'archive': {
@@ -750,8 +716,7 @@ export class TalentService {
         });
       });
       this.deps.emit('board/appended', { event: ev });
-      this.deps.roster.flushMirror();
-      this.deps.emit('talent/updated', { reason: 'claims', profileKeys: [profileKey] });
+      this.publishTalentUpdate('claims', [profileKey]);
       return { gateSeq: ev.seq, status: 'auto_approved', profileKey, rev: appliedRev, diff };
     }
     const payload: ProfileUpdateProposalPayload = { type: 'profile_update_proposal', status: 'pending', profileKey, baseRev, rationale, ops, diff, evidenceRecordIds: evidence };
@@ -765,8 +730,7 @@ export class TalentService {
 
   decideProfileProposal(params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' }): ProfileProposalDecisionResult {
     const { taskId, gateSeq, decision } = params;
-    const task = this.store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
+    const task = requireTask(this.store, taskId);
     const gate = this.store.getEvent(taskId, gateSeq);
     const payload = gate?.payload as ProfileUpdateProposalPayload | null;
     if (gate?.kind !== 'gate' || payload?.type !== 'profile_update_proposal') throw new KernelError('not_found', `画像变更提议 #${gateSeq} 不存在`);
@@ -788,17 +752,12 @@ export class TalentService {
       this.store.updateEventPayload(taskId, gateSeq, { ...payload, status: decision === 'approve' ? 'approved' : 'rejected', decidedAt: now, ...(rev !== null ? { appliedRev: rev } : {}) } satisfies ProfileUpdateProposalPayload);
     });
     this.deps.emit('board/updated', { event: this.store.getEvent(taskId, gateSeq)! });
-    if (rev !== null) {
-      this.deps.roster.flushMirror();
-      this.deps.emit('talent/updated', { reason: 'claims', profileKeys: [payload.profileKey] });
-    }
+    if (rev !== null) this.publishTalentUpdate('claims', [payload.profileKey]);
     return { gateSeq, decision, profileKey: payload.profileKey, rev, claims: this.store.claimsOf(payload.profileKey).map((c) => claimView(this.store, c, now)) };
   }
 
   rollbackProfileRevision(params: { profileKey: string; rev: number }): ProfileRollbackResult {
-    const parsed = parseProfileKey(String(params.profileKey ?? ''));
-    if (!parsed) throw new KernelError('bad_request', 'profileKey 格式应为 backend::modelId');
-    const profileKey = profileKeyOf(parsed.backend, parsed.canonicalModelId);
+    const profileKey = this.parseKeyOrThrow(params.profileKey);
     const { rev } = params;
     const latest = this.store.latestRevision(profileKey);
     if (!Number.isSafeInteger(rev) || rev < 0 || rev > latest) throw new KernelError('bad_request', `版本 r${String(rev)} 不存在（当前最新 r${latest}）`);
@@ -807,24 +766,14 @@ export class TalentService {
     if (!snapshot) throw new KernelError('not_found', `版本 r${rev} 不存在`);
     const now = this.deps.now();
     // Reconcile restored claims against live confirmed evidence so rollback can never resurrect revoked records or bypass distinctTasks>=2.
-    const reconciled: StoredClaim[] = snapshot.map((c) => {
-      if (c.status === 'archived') return { ...c, updatedAt: now };
-      const ev = evidenceStats(this.store, profileKey, c.evidenceRecordIds);
-      const validIds = ev.valid.map((r) => r.id);
-      if (validIds.length === 0) {
-        return { ...c, evidenceRecordIds: [], status: 'archived', lastEvidenceAt: null, updatedAt: now };
-      }
-      const nextStatus = c.status === 'stable' && ev.distinctTasks < PROFILE_LIMITS.STABLE_MIN_DISTINCT_TASKS ? 'observation' : c.status;
-      return { ...c, evidenceRecordIds: validIds, status: nextStatus, lastEvidenceAt: ev.lastAt, updatedAt: now };
-    });
+    const reconciled = snapshot.map((c) => this.reconcileClaim(profileKey, c, now, 'confirmed').claim);
     const newRev = this.store.tx(() => {
       this.store.replaceClaims(profileKey, reconciled);
       const r = this.store.insertRevision({ profileKey, actor: 'user', note: `回滚到 r${rev}`, taskId: null, proposalSeq: null, snapshot: reconciled, createdAt: now });
       this.deps.roster.markMirrorDirty();
       return r;
     });
-    this.deps.roster.flushMirror();
-    this.deps.emit('talent/updated', { reason: 'claims', profileKeys: [profileKey] });
+    this.publishTalentUpdate('claims', [profileKey]);
     return { profileKey, rev: newRev, restoredFromRev: rev, claims: this.store.claimsOf(profileKey).map((c) => claimView(this.store, c, now)) };
   }
 
@@ -840,9 +789,7 @@ export class TalentService {
   }
 
   getProfile(profileKey: string): ModelProfileDetail {
-    const parsed = parseProfileKey(String(profileKey ?? ''));
-    if (!parsed) throw new KernelError('bad_request', 'profileKey 格式应为 backend::modelId');
-    const key = profileKeyOf(parsed.backend, parsed.canonicalModelId);
+    const key = this.parseKeyOrThrow(profileKey);
     const now = this.deps.now();
     this.deps.roster.flushMirrorIfNeeded();
     const summary = buildProfileSummary(this.store, key, now);
@@ -902,32 +849,18 @@ export class TalentService {
       const toApply: Array<{ id: FieldRecordId; summary: string }> = [];
       if (skipped.length === 0) {
         const diff = diffRecordsFromBaseline(inspected.recordsBaseline, inspected.recordsDiskInner);
-        if (!diff.ok) {
-          skipped.push(diff.reason);
-        } else {
-          // Step 2: 3-way check (baseline vs disk vs current DB) so untouched disk rows never clobber newer DB edits,
-          // and two-sided divergent edits on the same record are rejected with zero DB writes.
+        if (!diff.ok) skipped.push(diff.reason);
+        else {
           for (const edit of diff.changed) {
             const r = this.store.fieldRecord(edit.id);
-            if (!r || r.status !== 'confirmed') {
-              skipped.push(`${edit.id}: 该记录在数据库中已不存在或非确认状态，无法导入`);
-              continue;
-            }
+            if (!r || r.status !== 'confirmed') { skipped.push(`${edit.id}: 该记录在数据库中已不存在或非确认状态，无法导入`); continue; }
             const task = r.taskId ? this.store.getTask(r.taskId) : null;
             let validated: string;
-            try {
-              validated = checkProfileText(edit.diskSummary, PROFILE_LIMITS.SUMMARY_MAX_LEN, '实测摘要', { projectDirs: [task?.projectDir] });
-            } catch (err) {
-              skipped.push(`${edit.id}: ${err instanceof Error ? err.message : String(err)}`);
-              continue;
-            }
-            const dbNorm = normalizeRecordSummaryForMirror(r.summary);
-            const diskNorm = normalizeRecordSummaryForMirror(validated);
-            if (dbNorm === diskNorm) continue; // already converged
-            if (dbNorm !== edit.baseSummary) {
-              skipped.push(`${edit.id}: 应用内与 roster.md 对同一记录进行了不同修改（双向分歧），已拒绝导入并保留冲突`);
-              continue;
-            }
+            try { validated = checkProfileText(edit.diskSummary, PROFILE_LIMITS.SUMMARY_MAX_LEN, '实测摘要', { projectDirs: [task?.projectDir] }); }
+            catch (err) { skipped.push(`${edit.id}: ${err instanceof Error ? err.message : String(err)}`); continue; }
+            const dbNorm = normalizeRecordSummaryForMirror(r.summary), diskNorm = normalizeRecordSummaryForMirror(validated);
+            if (dbNorm === diskNorm) continue;
+            if (dbNorm !== edit.baseSummary) { skipped.push(`${edit.id}: 应用内与 roster.md 对同一记录进行了不同修改（双向分歧），已拒绝导入并保留冲突`); continue; }
             toApply.push({ id: edit.id, summary: validated });
           }
         }
@@ -947,8 +880,7 @@ export class TalentService {
         });
       }
     }
-    const mirror = this.deps.roster.flushMirror({ force: true });
-    this.deps.emit('talent/updated', { reason: 'mirror', profileKeys: [] });
+    const mirror = this.publishTalentUpdate('mirror', [], true);
     return { mirror, imported, skipped };
   }
 }

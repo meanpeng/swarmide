@@ -2,21 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
-import { SwarmProvider } from '../store/SwarmContext';
 import { Composer } from './Composer';
 import { SeatAvatar } from '../lib/avatars';
 import { MarkdownContent } from './MarkdownContent';
 import { ComposerTriggerPopups } from './composer/ComposerPopups';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { expandActionDock } from './actionDockTestUtils';
+import { bootStandardApp, renderWithSwarm } from '../test/componentTestHelpers';
 
 describe('Desktop UI key V1 contracts', () => {
   it('renders honest metrics, omits forbidden Automation/Plugin items, and enforces hard-gate approval rules', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    render(<App injectedClient={h.client} />);
-
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
+    const { seed } = await bootStandardApp();
     expect(screen.queryByText('自动化')).not.toBeInTheDocument();
     expect(screen.queryByText('插件')).not.toBeInTheDocument();
     expect(screen.getByTestId('context-headline')).toHaveTextContent('已使用 8%');
@@ -42,16 +38,14 @@ describe('Desktop UI key V1 contracts', () => {
     });
 
     const user = userEvent.setup();
-    const { unmount } = render(
-      <SwarmProvider injectedClient={racingClient}>
-        <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'text', text: ' 优化过渡曲线' }] }] }} />
-      </SwarmProvider>,
+    const { unmount } = renderWithSwarm(
+      racingClient,
+      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'text', text: ' 优化过渡曲线' }] }] }} />,
     );
     await waitFor(() => expect(screen.getByTestId('route-badge')).toHaveTextContent('直达 → @点子王'));
     const editorEl = screen.getByTestId('composer-editor');
     expect(editorEl.querySelector('[data-type="seat-mention"]')).toHaveAttribute('data-invalid', 'false');
 
-    // IME Enter does not submit
     fireEvent.compositionStart(editorEl);
     fireEvent.keyDown(editorEl, { key: 'Enter', keyCode: 229, isComposing: true });
     expect(sendCount).toBe(0);
@@ -64,10 +58,9 @@ describe('Desktop UI key V1 contracts', () => {
     });
     unmount();
 
-    render(
-      <SwarmProvider injectedClient={h.client}>
-        <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'mention', attrs: { id: seed.backendId, label: '后端大师' } }, { type: 'mention', attrs: { id: seed.reviewerId, label: '审查官' } }, { type: 'text', text: ' 协作' }] }] }} />
-      </SwarmProvider>,
+    renderWithSwarm(
+      h.client,
+      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'mention', attrs: { id: seed.backendId, label: '后端大师' } }, { type: 'mention', attrs: { id: seed.reviewerId, label: '审查官' } }, { type: 'text', text: ' 协作' }] }] }} />,
     );
     await waitFor(() => expect(screen.getByTestId('route-badge')).toHaveTextContent('主控编排（涉及 3 个已雇佣职位）'));
   });
@@ -80,7 +73,6 @@ describe('Desktop UI key V1 contracts', () => {
 
     expect(await screen.findByTestId('context-headline')).toBeInTheDocument();
 
-    // TopBar Tabs keyboard nav + temporary right-panel collapse on Board
     const chatTab = screen.getByRole('tab', { name: '对话' });
     chatTab.focus();
     await user.keyboard('{ArrowRight}');
@@ -89,7 +81,6 @@ describe('Desktop UI key V1 contracts', () => {
     expect(screen.getByRole('tabpanel', { name: '看板' }).id).toBe(boardTab.getAttribute('aria-controls'));
     expect(screen.queryByTestId('context-headline')).not.toBeInTheDocument();
 
-    // Switch to solo task: right panel stays collapsed on Chat & @ mention shows empty hint
     const soloRow = screen.getByTestId(`sidebar-task-${seed.taskSoloId}`);
     const soloBtn = within(soloRow).getAllByRole('button')[0]!;
     await user.click(soloBtn);
@@ -103,7 +94,6 @@ describe('Desktop UI key V1 contracts', () => {
     await user.click(screen.getByRole('menuitem', { name: /提及职位/ }));
     expect(await screen.findByTestId('mention-empty-hint')).toHaveTextContent('本任务尚未雇佣职位');
 
-    // Jump from ApprovalTrayModal while on Board switches to target task Chat view
     await user.click(screen.getByRole('tab', { name: '看板' }));
     await user.click(screen.getByTestId('global-approval-badge'));
     const tray = await screen.findByRole('dialog', { name: /待你处理/ });
@@ -113,7 +103,6 @@ describe('Desktop UI key V1 contracts', () => {
       expect(screen.getByRole('tab', { name: '对话' })).toHaveAttribute('data-state', 'active');
     });
 
-    // Manual close override persists across task switches
     await user.click(screen.getByRole('button', { name: '折叠右侧栏' }));
     await user.click(screen.getByTestId(`sidebar-task-${seed.taskSoloId}`));
     await user.click(screen.getByTestId(`sidebar-task-${seed.taskUiId}`));

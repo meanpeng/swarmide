@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { HiringModelSettings, SubscriptionTierSettings } from '@swarmide/shared';
 import { createKernelTestHarness, wrapKernelClient } from '../test/kernelTestHarness';
-import { SwarmProvider } from '../store/SwarmContext';
 import { SettingsView } from './SettingsView';
+import { renderWithSwarm } from '../test/componentTestHelpers';
 
 const model = (modelId: string, label: string) => ({ modelId, label, efforts: [], isDefault: false });
 
@@ -24,7 +24,7 @@ function setup(initial: HiringModelSettings = { disabled: {} }) {
     }
     return fb();
   });
-  render(<SwarmProvider injectedClient={client}><SettingsView /></SwarmProvider>);
+  renderWithSwarm(client, <SettingsView />);
   return { sets };
 }
 
@@ -33,13 +33,15 @@ describe('SettingsView multi-level layout', () => {
     setup();
     const user = userEvent.setup();
     expect(await screen.findByTestId('settings-quota-section')).toBeInTheDocument();
-    await user.click(screen.getByTestId('settings-nav-permissions'));
-    expect(await screen.findByTestId('permission-noise-settings')).toBeInTheDocument();
-    expect(screen.queryByTestId('settings-quota-section')).not.toBeInTheDocument();
-    await user.click(screen.getByTestId('settings-nav-keybindings'));
-    expect(await screen.findByTestId('settings-keybindings')).toBeInTheDocument();
-    await user.click(screen.getByTestId('settings-nav-diagnostics'));
-    expect(await screen.findByTestId('settings-diagnostics-content')).toBeInTheDocument();
+    for (const [navId, targetId] of [
+      ['settings-nav-permissions', 'permission-noise-settings'],
+      ['settings-nav-keybindings', 'settings-keybindings'],
+      ['settings-nav-diagnostics', 'settings-diagnostics-content'],
+    ] as const) {
+      await user.click(screen.getByTestId(navId));
+      expect(await screen.findByTestId(targetId)).toBeInTheDocument();
+      if (navId === 'settings-nav-permissions') expect(screen.queryByTestId('settings-quota-section')).not.toBeInTheDocument();
+    }
   });
 
   it('search filters categories by item title', async () => {
@@ -88,7 +90,7 @@ describe('HiringModelsSettings with the real kernel dispatcher', () => {
   it('a toggle is saved through hiringModels/set and read back after remount', async () => {
     const h = createKernelTestHarness();
     const user = userEvent.setup();
-    const first = render(<SwarmProvider injectedClient={h.client}><SettingsView /></SwarmProvider>);
+    const first = renderWithSwarm(h.client, <SettingsView />);
     await user.click(screen.getByTestId('settings-nav-models'));
     const group = await screen.findByTestId('hiring-group-claude-code');
     const sw = await waitFor(() => {
@@ -102,7 +104,7 @@ describe('HiringModelsSettings with the real kernel dispatcher', () => {
     await waitFor(() => expect(screen.getByTestId(testId)).not.toBeChecked());
     await expect(h.client.call('hiringModels/get', {})).resolves.toEqual({ disabled: { 'claude-code': [modelId] } });
     first.unmount();
-    render(<SwarmProvider injectedClient={h.client}><SettingsView /></SwarmProvider>);
+    renderWithSwarm(h.client, <SettingsView />);
     await user.click(screen.getByTestId('settings-nav-models'));
     await waitFor(() => expect(screen.getByTestId(testId)).not.toBeChecked());
   });
@@ -117,13 +119,12 @@ describe('subscription tier dropdown', () => {
       if (m === 'subscriptionTiers/set') { stored = params as SubscriptionTierSettings; return stored as never; }
       return fb();
     });
-    const first = render(<SwarmProvider injectedClient={client}><SettingsView /></SwarmProvider>);
+    const first = renderWithSwarm(client, <SettingsView />);
     const user = userEvent.setup();
-    const select = await screen.findByTestId('tier-select-claude-code');
-    await user.selectOptions(select, '5X');
+    await user.selectOptions(await screen.findByTestId('tier-select-claude-code'), '5X');
     await waitFor(() => expect(stored).toEqual({ tiers: { 'claude-code': '5X' } }));
     first.unmount();
-    render(<SwarmProvider injectedClient={client}><SettingsView /></SwarmProvider>);
+    renderWithSwarm(client, <SettingsView />);
     await waitFor(() => expect(screen.getByTestId('tier-select-claude-code')).toHaveValue('5X'));
   });
 });
@@ -132,7 +133,7 @@ describe('ConcurrencySettings with the real kernel dispatcher', () => {
   it('updates per-backend and global concurrency, auto-bumps global when needed, persists across remount, and resets to defaults', async () => {
     const h = createKernelTestHarness();
     const user = userEvent.setup();
-    const first = render(<SwarmProvider injectedClient={h.client}><SettingsView /></SwarmProvider>);
+    const first = renderWithSwarm(h.client, <SettingsView />);
     await user.click(screen.getByTestId('settings-nav-concurrency'));
     expect(await screen.findByTestId('settings-concurrency')).toBeInTheDocument();
     // kernelTestHarness initializes orchestrator with maxGlobal=8, maxPerBackend=4
@@ -153,7 +154,7 @@ describe('ConcurrencySettings with the real kernel dispatcher', () => {
 
     // Remount reads back persisted values
     first.unmount();
-    render(<SwarmProvider injectedClient={h.client}><SettingsView /></SwarmProvider>);
+    renderWithSwarm(h.client, <SettingsView />);
     await user.click(screen.getByTestId('settings-nav-concurrency'));
     await waitFor(() => expect(screen.getByTestId('concurrency-per-backend-input')).toHaveValue(5));
     expect(screen.getByTestId('concurrency-global-input')).toHaveValue(5);

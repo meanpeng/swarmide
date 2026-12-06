@@ -1,14 +1,12 @@
-import { useSyncExternalStore } from 'react';
+import { createExternalStore } from './utils';
 
-/** Open/closed state of the bottom terminal drawer. Tiny external store so the shared SwarmStore stays untouched. */
-let open = false;
-const listeners = new Set<() => void>();
+const store = createExternalStore(false);
 
 export const terminalDrawer = {
-  get: () => open,
-  set(next: boolean) { if (open !== next) { open = next; listeners.forEach((l) => l()); } },
-  toggle() { terminalDrawer.set(!open); },
-  subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l); }; },
+  get: store.get,
+  set: store.set,
+  toggle: () => store.set(!store.get()),
+  subscribe: store.subscribe,
 };
 
-export const useTerminalDrawerOpen = () => useSyncExternalStore(terminalDrawer.subscribe, terminalDrawer.get, terminalDrawer.get);
+export const useTerminalDrawerOpen = store.use;

@@ -56,6 +56,17 @@ function makeSeat(taskId: TaskId, id: SeatId, handle: string, role: 'lead' | 'me
   };
 }
 
+function insertWorktreeTask(store: Store, taskId: TaskId, leadId: SeatId, projectDir: string, title: string, time: number, seats: Seat[]) {
+  store.tx(() => {
+    store.insertTask({
+      id: taskId, title, projectId: null, projectDir, status: 'active',
+      leadSeatId: leadId, createdAt: time, updatedAt: time,
+    });
+    store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
+    for (const seat of seats) store.insertSeat(seat);
+  });
+}
+
 test('real git repo: external worktrees, kernel auto-commit, conflict routed to author, stale HEAD re-integration, safe cleanup', async (t) => {
   const baseTmp = makeTempDir(t, 'swarmide-wt-test-');
   const repoDir = path.join(baseTmp, 'repo');
@@ -64,149 +75,116 @@ test('real git repo: external worktrees, kernel auto-commit, conflict routed to 
   fs.mkdirSync(wtRoot, { recursive: true });
 
   const store = new Store(':memory:');
-  try {
-    const baseSha = await initTempRepo(repoDir);
-    // Add an untracked/dirty file in main workspace to verify it is recorded & never overwritten
-    fs.writeFileSync(path.join(repoDir, 'user-notes.txt'), 'keep my local notes\n', 'utf8');
+  t.after(() => store.close());
+  const baseSha = await initTempRepo(repoDir);
+  // Add an untracked/dirty file in main workspace to verify it is recorded & never overwritten
+  fs.writeFileSync(path.join(repoDir, 'user-notes.txt'), 'keep my local notes\n', 'utf8');
 
-    const wtMgr = new WorktreeManager(store, { worktreeRoot: wtRoot });
-    const taskId = 'tsk_git1' as TaskId;
-    const leadId = 'seat_lead' as SeatId;
-    const seatA = makeSeat(taskId, 'seat_a' as SeatId, '作者A', 'member', 'write');
-    const seatB = makeSeat(taskId, 'seat_b' as SeatId, '作者B', 'member', 'write');
+  const wtMgr = new WorktreeManager(store, { worktreeRoot: wtRoot });
+  const taskId = 'tsk_git1' as TaskId;
+  const leadId = 'seat_lead' as SeatId;
+  const seatA = makeSeat(taskId, 'seat_a' as SeatId, '作者A', 'member', 'write');
+  const seatB = makeSeat(taskId, 'seat_b' as SeatId, '作者B', 'member', 'write');
 
-    store.tx(() => {
-      store.insertTask({
-        id: taskId,
-        title: 'Git 联调测试',
-        projectId: null,
-        projectDir: repoDir,
-        status: 'active',
-        leadSeatId: leadId,
-        createdAt: 1000,
-        updatedAt: 1000,
-      });
-      store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
-      store.insertSeat(seatA);
-      store.insertSeat(seatB);
-    });
+  insertWorktreeTask(store, taskId, leadId, repoDir, 'Git 联调测试', 1000, [seatA, seatB]);
 
-    // 1. Create external worktrees for seatA & seatB
-    const wtA = await wtMgr.createSeatWorktree(taskId, seatA);
-    const wtB = await wtMgr.createSeatWorktree(taskId, seatB);
-    assert.ok(wtA && wtB);
-    assert.ok(wtA.path.startsWith(wtRoot), 'worktree must live outside the repo under worktreeRoot');
-    assert.equal(store.taskExt(taskId).mainDirtyAtStart, true);
-    assert.equal(store.getTask(taskId)!.baseSha, baseSha);
+  // 1. Create external worktrees for seatA & seatB
+  const wtA = await wtMgr.createSeatWorktree(taskId, seatA);
+  const wtB = await wtMgr.createSeatWorktree(taskId, seatB);
+  assert.ok(wtA && wtB);
+  assert.ok(wtA.path.startsWith(wtRoot), 'worktree must live outside the repo under worktreeRoot');
+  assert.equal(store.taskExt(taskId).mainDirtyAtStart, true);
+  assert.equal(store.getTask(taskId)!.baseSha, baseSha);
 
-    // 2. Seat A edits `shared.txt` + adds `feature-a.txt` -> kernel auto-commits with Co-authored-by
-    fs.writeFileSync(path.join(wtA.path, 'shared.txt'), 'line1-from-A\nline2\n', 'utf8');
-    fs.writeFileSync(path.join(wtA.path, 'feature-a.txt'), 'hello from A\n', 'utf8');
-    const commitA = await wtMgr.commitSeatWork(taskId, seatA, '实现功能 A');
-    assert.ok(commitA && commitA.committed);
-    const logA = await gitOrThrow(wtA.path, ['log', '-1', '--pretty=%B']);
-    assert.match(logA, /Co-authored-by: 作者A \(gpt-6\.2-astra\)/);
+  // 2. Seat A edits `shared.txt` + adds `feature-a.txt` -> kernel auto-commits with Co-authored-by
+  fs.writeFileSync(path.join(wtA.path, 'shared.txt'), 'line1-from-A\nline2\n', 'utf8');
+  fs.writeFileSync(path.join(wtA.path, 'feature-a.txt'), 'hello from A\n', 'utf8');
+  const commitA = await wtMgr.commitSeatWork(taskId, seatA, '实现功能 A');
+  assert.ok(commitA && commitA.committed);
+  const logA = await gitOrThrow(wtA.path, ['log', '-1', '--pretty=%B']);
+  assert.match(logA, /Co-authored-by: 作者A \(gpt-6\.2-astra\)/);
 
-    // Integrate Seat A cleanly into `_integration`
-    const intA = await wtMgr.integrateSeatBranch(taskId, seatA.id);
-    assert.equal(intA.status, 'merged');
+  // Integrate Seat A cleanly into `_integration`
+  const intA = await wtMgr.integrateSeatBranch(taskId, seatA.id);
+  assert.equal(intA.status, 'merged');
 
-    // 3. Seat B makes a conflicting edit to `shared.txt` -> kernel commits -> integrateSeatBranch detects conflict
-    fs.writeFileSync(path.join(wtB.path, 'shared.txt'), 'line1-from-B\nline2\n', 'utf8');
-    await wtMgr.commitSeatWork(taskId, seatB, '修改 shared.txt');
-    const intB = await wtMgr.integrateSeatBranch(taskId, seatB.id);
-    assert.equal(intB.status, 'conflict');
-    assert.ok(intB.conflictFiles.includes('shared.txt'));
+  // 3. Seat B makes a conflicting edit to `shared.txt` -> kernel commits -> integrateSeatBranch detects conflict
+  fs.writeFileSync(path.join(wtB.path, 'shared.txt'), 'line1-from-B\nline2\n', 'utf8');
+  await wtMgr.commitSeatWork(taskId, seatB, '修改 shared.txt');
+  const intB = await wtMgr.integrateSeatBranch(taskId, seatB.id);
+  assert.equal(intB.status, 'conflict');
+  assert.ok(intB.conflictFiles.includes('shared.txt'));
 
-    // Conflict markers MUST be routed to Seat B's worktree; `_integration` & main repo stay clean!
-    const seatBContent = fs.readFileSync(path.join(wtB.path, 'shared.txt'), 'utf8');
-    assert.match(seatBContent, /<<<<<<<|=======|>>>>>>>/);
-    const integrationWt = store.worktree(taskId, null)!;
-    const intStatus = (await gitOrThrow(integrationWt.path, ['status', '--porcelain'])).trim();
-    assert.equal(intStatus, '', 'integration worktree must remain clean after conflict abort');
-    assert.equal(fs.readFileSync(path.join(repoDir, 'user-notes.txt'), 'utf8'), 'keep my local notes\n');
+  // Conflict markers MUST be routed to Seat B's worktree; `_integration` & main repo stay clean!
+  const seatBContent = fs.readFileSync(path.join(wtB.path, 'shared.txt'), 'utf8');
+  assert.match(seatBContent, /<<<<<<<|=======|>>>>>>>/);
+  const integrationWt = store.worktree(taskId, null)!;
+  const intStatus = (await gitOrThrow(integrationWt.path, ['status', '--porcelain'])).trim();
+  assert.equal(intStatus, '', 'integration worktree must remain clean after conflict abort');
+  assert.equal(fs.readFileSync(path.join(repoDir, 'user-notes.txt'), 'utf8'), 'keep my local notes\n');
 
-    // Unmerged Seat B cannot be removed without discardUnmergedWork: true
-    await assert.rejects(() => wtMgr.removeSeatWorktree(taskId, seatB.id, { discardUnmergedWork: false }), /未合入/);
-    await wtMgr.removeSeatWorktree(taskId, seatB.id, { discardUnmergedWork: true });
-    assert.equal(fs.existsSync(wtB.path), false);
+  // Unmerged Seat B cannot be removed without discardUnmergedWork: true
+  await assert.rejects(() => wtMgr.removeSeatWorktree(taskId, seatB.id, { discardUnmergedWork: false }), /未合入/);
+  await wtMgr.removeSeatWorktree(taskId, seatB.id, { discardUnmergedWork: true });
+  assert.equal(fs.existsSync(wtB.path), false);
 
-    // 4. merge/preview -> advance target HEAD on main -> merge/apply MUST return `stale` and re-integrate!
-    const preview1 = await wtMgr.mergePreview(taskId);
-    assert.equal(preview1.targetBranch, 'main');
-    assert.equal(preview1.targetHead, baseSha);
+  // 4. merge/preview -> advance target HEAD on main -> merge/apply MUST return `stale` and re-integrate!
+  const preview1 = await wtMgr.mergePreview(taskId);
+  assert.equal(preview1.targetBranch, 'main');
+  assert.equal(preview1.targetHead, baseSha);
 
-    // User makes a separate commit on `main` (non-conflicting file)
-    fs.writeFileSync(path.join(repoDir, 'user-commit.txt'), 'user moved HEAD\n', 'utf8');
-    await gitOrThrow(repoDir, ['add', 'user-commit.txt']);
-    await gitOrThrow(repoDir, ['commit', '-m', 'user advances main']);
-    const newMainHead = (await gitOrThrow(repoDir, ['rev-parse', 'HEAD'])).trim();
-    assert.notEqual(newMainHead, baseSha);
+  // User makes a separate commit on `main` (non-conflicting file)
+  fs.writeFileSync(path.join(repoDir, 'user-commit.txt'), 'user moved HEAD\n', 'utf8');
+  await gitOrThrow(repoDir, ['add', 'user-commit.txt']);
+  await gitOrThrow(repoDir, ['commit', '-m', 'user advances main']);
+  const newMainHead = (await gitOrThrow(repoDir, ['rev-parse', 'HEAD'])).trim();
+  assert.notEqual(newMainHead, baseSha);
 
-    const staleApply = await wtMgr.mergeApply(taskId, preview1.targetHead, preview1.candidateSha);
-    assert.equal(staleApply.status, 'stale');
-    assert.equal(staleApply.mergedSha, null);
+  const staleApply = await wtMgr.mergeApply(taskId, preview1.targetHead, preview1.candidateSha);
+  assert.equal(staleApply.status, 'stale');
+  assert.equal(staleApply.mergedSha, null);
 
-    // 5. Unstaged local edit to overlapping file `shared.txt` in main repo MUST return `conflict` without overwriting it!
-    const preview2 = await wtMgr.mergePreview(taskId);
-    assert.equal(preview2.targetHead, newMainHead);
-    fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'user uncommitted edit\n', 'utf8');
-    const dirtyConflict = await wtMgr.mergeApply(taskId, preview2.targetHead, preview2.candidateSha);
-    assert.equal(dirtyConflict.status, 'conflict');
-    assert.ok(dirtyConflict.conflictFiles?.includes('shared.txt'));
-    assert.equal(fs.readFileSync(path.join(repoDir, 'shared.txt'), 'utf8'), 'user uncommitted edit\n', 'user uncommitted edit must NEVER be overwritten');
+  // 5. Unstaged local edit to overlapping file `shared.txt` in main repo MUST return `conflict` without overwriting it!
+  const preview2 = await wtMgr.mergePreview(taskId);
+  assert.equal(preview2.targetHead, newMainHead);
+  fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'user uncommitted edit\n', 'utf8');
+  const dirtyConflict = await wtMgr.mergeApply(taskId, preview2.targetHead, preview2.candidateSha);
+  assert.equal(dirtyConflict.status, 'conflict');
+  assert.ok(dirtyConflict.conflictFiles?.includes('shared.txt'));
+  assert.equal(fs.readFileSync(path.join(repoDir, 'shared.txt'), 'utf8'), 'user uncommitted edit\n', 'user uncommitted edit must NEVER be overwritten');
 
-    // Revert user's overlapping edit -> now merge/apply succeeds cleanly while preserving unrelated untracked notes!
-    await gitOrThrow(repoDir, ['checkout', '--', 'shared.txt']);
-    const mergedApply = await wtMgr.mergeApply(taskId, preview2.targetHead, preview2.candidateSha);
-    assert.equal(mergedApply.status, 'merged');
-    assert.ok(mergedApply.mergedSha);
+  // Revert user's overlapping edit -> now merge/apply succeeds cleanly while preserving unrelated untracked notes!
+  await gitOrThrow(repoDir, ['checkout', '--', 'shared.txt']);
+  const mergedApply = await wtMgr.mergeApply(taskId, preview2.targetHead, preview2.candidateSha);
+  assert.equal(mergedApply.status, 'merged');
+  assert.ok(mergedApply.mergedSha);
 
-    // Main repo has both user's untracked notes, user's commit, AND Seat A's feature!
-    assert.equal(fs.readFileSync(path.join(repoDir, 'user-notes.txt'), 'utf8'), 'keep my local notes\n');
-    assert.equal(fs.readFileSync(path.join(repoDir, 'feature-a.txt'), 'utf8'), 'hello from A\n');
-    assert.equal(fs.readFileSync(path.join(repoDir, 'shared.txt'), 'utf8'), 'line1-from-A\nline2\n');
-  } finally {
-    store.close();
-  }
+  // Main repo has both user's untracked notes, user's commit, AND Seat A's feature!
+  assert.equal(fs.readFileSync(path.join(repoDir, 'user-notes.txt'), 'utf8'), 'keep my local notes\n');
+  assert.equal(fs.readFileSync(path.join(repoDir, 'feature-a.txt'), 'utf8'), 'hello from A\n');
+  assert.equal(fs.readFileSync(path.join(repoDir, 'shared.txt'), 'utf8'), 'line1-from-A\nline2\n');
 });
 
 test('non-git directory degrades to single write seat lock', async (t) => {
   const nonGitDir = makeTempDir(t, 'swarmide-nongit-');
   const store = new Store(':memory:');
-  try {
-    const wtMgr = new WorktreeManager(store);
-    const taskId = 'tsk_ng' as TaskId;
-    const leadId = 'seat_l' as SeatId;
-    const w1 = makeSeat(taskId, 'seat_w1' as SeatId, '写岗1', 'member', 'write');
-    const w2 = makeSeat(taskId, 'seat_w2' as SeatId, '写岗2', 'member', 'write');
+  t.after(() => store.close());
+  const wtMgr = new WorktreeManager(store);
+  const taskId = 'tsk_ng' as TaskId;
+  const leadId = 'seat_l' as SeatId;
+  const w1 = makeSeat(taskId, 'seat_w1' as SeatId, '写岗1', 'member', 'write');
+  const w2 = makeSeat(taskId, 'seat_w2' as SeatId, '写岗2', 'member', 'write');
 
-    store.tx(() => {
-      store.insertTask({
-        id: taskId,
-        title: '非 Git 目录',
-        projectId: null,
-        projectDir: nonGitDir,
-        status: 'active',
-        leadSeatId: leadId,
-        createdAt: 1000,
-        updatedAt: 1000,
-      });
-      store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
-      store.insertSeat(w1);
-    });
+  insertWorktreeTask(store, taskId, leadId, nonGitDir, '非 Git 目录', 1000, [w1]);
 
-    // First write seat allowed (no worktree created)
-    const r1 = await wtMgr.createSeatWorktree(taskId, w1);
-    assert.equal(r1, null);
-    assert.equal(store.taskExt(taskId).nonGit, true);
+  // First write seat allowed (no worktree created)
+  const r1 = await wtMgr.createSeatWorktree(taskId, w1);
+  assert.equal(r1, null);
+  assert.equal(store.taskExt(taskId).nonGit, true);
 
-    // Second write seat rejected by single-write-seat lock
-    store.insertSeat(w2);
-    await assert.rejects(() => wtMgr.createSeatWorktree(taskId, w2), /单写岗锁/);
-  } finally {
-    store.close();
-  }
+  // Second write seat rejected by single-write-seat lock
+  store.insertSeat(w2);
+  await assert.rejects(() => wtMgr.createSeatWorktree(taskId, w2), /单写岗锁/);
 });
 
 test('detectForeignCommit: warns once when an agent commits on its own; kernel commits and clean worktrees stay silent', async (t) => {
@@ -214,37 +192,30 @@ test('detectForeignCommit: warns once when an agent commits on its own; kernel c
   const repoDir = path.join(baseTmp, 'repo');
   fs.mkdirSync(repoDir, { recursive: true });
   const store = new Store(':memory:');
-  try {
-    await initTempRepo(repoDir);
-    const wtMgr = new WorktreeManager(store, { worktreeRoot: path.join(baseTmp, 'wts') });
-    const taskId = 'tsk_foreign' as TaskId;
-    const leadId = 'seat_lead' as SeatId;
-    const seat = makeSeat(taskId, 'seat_f' as SeatId, '作者F', 'member', 'write');
-    store.tx(() => {
-      store.insertTask({ id: taskId, title: 't', projectId: null, projectDir: repoDir, status: 'active', leadSeatId: leadId, createdAt: 1, updatedAt: 1 });
-      store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
-      store.insertSeat(seat);
-    });
-    const wt = await wtMgr.createSeatWorktree(taskId, seat);
-    assert.ok(wt);
-    assert.equal(await wtMgr.detectForeignCommit(taskId, seat.id), null);
+  t.after(() => store.close());
+  await initTempRepo(repoDir);
+  const wtMgr = new WorktreeManager(store, { worktreeRoot: path.join(baseTmp, 'wts') });
+  const taskId = 'tsk_foreign' as TaskId;
+  const leadId = 'seat_lead' as SeatId;
+  const seat = makeSeat(taskId, 'seat_f' as SeatId, '作者F', 'member', 'write');
+  insertWorktreeTask(store, taskId, leadId, repoDir, 't', 1, [seat]);
+  const wt = await wtMgr.createSeatWorktree(taskId, seat);
+  assert.ok(wt);
+  assert.equal(await wtMgr.detectForeignCommit(taskId, seat.id), null);
 
-    // kernel commit moves HEAD but records it -> silent
-    fs.writeFileSync(path.join(wt.path, 'a.txt'), 'a\n');
-    await wtMgr.commitSeatWork(taskId, seat, '内核提交');
-    assert.equal(await wtMgr.detectForeignCommit(taskId, seat.id), null);
+  // kernel commit moves HEAD but records it -> silent
+  fs.writeFileSync(path.join(wt.path, 'a.txt'), 'a\n');
+  await wtMgr.commitSeatWork(taskId, seat, '内核提交');
+  assert.equal(await wtMgr.detectForeignCommit(taskId, seat.id), null);
 
-    // agent commit behind the kernel's back -> reported once with both SHAs
-    const before = (await gitOrThrow(wt.path, ['rev-parse', 'HEAD'])).trim();
-    fs.writeFileSync(path.join(wt.path, 'b.txt'), 'b\n');
-    await gitOrThrow(wt.path, ['add', '-A']);
-    await gitOrThrow(wt.path, ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit', '-m', 'agent']);
-    const after = (await gitOrThrow(wt.path, ['rev-parse', 'HEAD'])).trim();
-    assert.deepEqual(await wtMgr.detectForeignCommit(taskId, seat.id), { from: before, to: after });
-    assert.equal(await wtMgr.detectForeignCommit(taskId, seat.id), null, 'warns once');
-  } finally {
-    store.close();
-  }
+  // agent commit behind the kernel's back -> reported once with both SHAs
+  const before = (await gitOrThrow(wt.path, ['rev-parse', 'HEAD'])).trim();
+  fs.writeFileSync(path.join(wt.path, 'b.txt'), 'b\n');
+  await gitOrThrow(wt.path, ['add', '-A']);
+  await gitOrThrow(wt.path, ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit', '-m', 'agent']);
+  const after = (await gitOrThrow(wt.path, ['rev-parse', 'HEAD'])).trim();
+  assert.deepEqual(await wtMgr.detectForeignCommit(taskId, seat.id), { from: before, to: after });
+  assert.equal(await wtMgr.detectForeignCommit(taskId, seat.id), null, 'warns once');
 });
 
 test('gitExec passes an explicit environment through to git', async (t) => {
@@ -332,12 +303,7 @@ test('broken inherited Git overrides do not affect worktrees or remove unrelated
     const leadId = 'seat_l' as SeatId;
     const w1 = makeSeat(taskId, 'seat_w1' as SeatId, '写岗1', 'member', 'write');
     const w2 = makeSeat(taskId, 'seat_w2' as SeatId, '写岗2', 'member', 'write');
-    store.tx(() => {
-      store.insertTask({ id: taskId, title: 'gitenv', projectId: null, projectDir: repoDir, status: 'active', leadSeatId: leadId, createdAt: 1, updatedAt: 1 });
-      store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
-      store.insertSeat(w1);
-      store.insertSeat(w2);
-    });
+    insertWorktreeTask(store, taskId, leadId, repoDir, 'gitenv', 1, [w1, w2]);
     const wt1 = await wtMgr.createSeatWorktree(taskId, w1);
     const wt2 = await wtMgr.createSeatWorktree(taskId, w2);
     assert.ok(wt1 && wt2, 'both write seats should get isolated worktrees despite broken outer GIT_CONFIG_*');

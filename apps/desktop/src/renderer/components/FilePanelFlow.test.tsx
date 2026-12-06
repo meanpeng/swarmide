@@ -5,9 +5,9 @@ import userEvent from '@testing-library/user-event';
 import type { SwarmDesktopApi } from '../../shared/desktopApi';
 import { App } from '../App';
 import { MarkdownContent } from './MarkdownContent';
-import { createKernelTestHarness, createTempDir, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import type { CommandName } from '@swarmide/shared';
+import { createKernelTestHarness, createTempDir, seedStandardWorkspace } from '../test/kernelTestHarness';
 import { FILE_TREE_STORAGE_KEY } from '../lib/fileTree';
+import { gatedClient } from '../test/componentTestHelpers';
 
 function makeProject() {
   const dir = createTempDir();
@@ -18,23 +18,6 @@ function makeProject() {
   fs.writeFileSync(`${dir}/blob.bin`, Buffer.from([0, 1, 2, 3]));
   fs.writeFileSync(`${dir}/docs/a.md`, 'a');
   return dir;
-}
-
-/** 可按 (method, 第 n 次, params) 拦截并手动放行/替换响应的客户端。 */
-function gatedClient(h: ReturnType<typeof createKernelTestHarness>, shouldGate: (method: CommandName, params: unknown, nth: number) => { replace?: unknown } | null) {
-  const counts = new Map<string, number>();
-  const gates: { release: () => void }[] = [];
-  const wrapped = wrapKernelClient(h.client, async (method, params, fallback) => {
-    const key = `${method}:${JSON.stringify(params)}`;
-    const nth = (counts.get(key) ?? 0) + 1;
-    counts.set(key, nth);
-    const g = shouldGate(method, params, nth);
-    if (!g) return fallback();
-    const real = await fallback();
-    await new Promise<void>((resolve) => gates.push({ release: resolve }));
-    return (g.replace ?? real) as never;
-  });
-  return { client: wrapped.client, releaseAll: () => act(() => { gates.splice(0).forEach((x) => x.release()); }), pending: () => gates.length };
 }
 
 async function setup(wrap?: (h: ReturnType<typeof createKernelTestHarness>) => import('@swarmide/shared').KernelClient) {
@@ -51,7 +34,13 @@ async function setup(wrap?: (h: ReturnType<typeof createKernelTestHarness>) => i
   return { dir, h, bridge, ...utils };
 }
 
-/** 在 App 之外渲染一段含本地链接的消息，走真实 MarkdownContent → 链接点击 → 内置面板路由。 */
+async function openFilesPanel(wrap?: (h: ReturnType<typeof createKernelTestHarness>) => import('@swarmide/shared').KernelClient) {
+  const ctx = await setup(wrap);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('tab', { name: '文件' }));
+  return { ...ctx, user };
+}
+
 const renderLink = (md: string) => render(<div data-testid="msg"><MarkdownContent content={md} /></div>);
 
 beforeEach(() => { localStorage.clear(); });
@@ -62,8 +51,7 @@ describe('local file links route to the built-in file panel', () => {
     renderLink(`[util](file://${dir}/src/lib/util.ts#L12)`);
     await userEvent.setup().click(screen.getByTestId('markdown-file-link'));
     expect(await screen.findByTestId('files-view')).toBeInTheDocument();
-    const hl = await screen.findByTestId('file-preview-line-highlight');
-    expect(hl).toHaveAttribute('data-line', '12');
+    expect(await screen.findByTestId('file-preview-line-highlight')).toHaveAttribute('data-line', '12');
     expect(screen.getByTestId('tree-node-src')).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('tree-node-src/lib/util.ts')).toHaveAttribute('aria-selected', 'true');
     expect(bridge.openFileAt).not.toHaveBeenCalled();
@@ -94,17 +82,10 @@ describe('local file links route to the built-in file panel', () => {
 });
 
 describe('file tree', () => {
-  async function openPanel() {
-    const ctx = await setup();
-    await userEvent.setup().click(screen.getByRole('tab', { name: '文件' }));
-    await screen.findByTestId('tree-node-src');
-    return ctx;
-  }
-
   it('lazy-loads one directory level at a time with dirs first, and remembers expansion across remounts', async () => {
-    const { dir, unmount, h } = await openPanel();
+    const { dir, unmount, h, user } = await openFilesPanel();
+    await screen.findByTestId('tree-node-src');
     expect(screen.queryByTestId('tree-node-src/lib')).toBeNull();
-    const user = userEvent.setup();
     await user.click(screen.getByTestId('tree-node-src'));
     await user.click(await screen.findByTestId('tree-node-src/lib'));
     expect(await screen.findByTestId('tree-node-src/lib/util.ts')).toBeInTheDocument();
@@ -116,13 +97,13 @@ describe('file tree', () => {
     window.swarmDesktop = { openFileAt: vi.fn() } as unknown as SwarmDesktopApi;
     render(<App injectedClient={h.client} />);
     await screen.findByTestId('context-headline');
-    await userEvent.setup().click(screen.getByRole('tab', { name: '文件' }));
+    await user.click(screen.getByRole('tab', { name: '文件' }));
     expect(await screen.findByTestId('tree-node-src/lib/util.ts')).toBeInTheDocument();
   });
 
   it('collapse-all and expand-all work, and file click previews content', async () => {
-    await openPanel();
-    const user = userEvent.setup();
+    const { user } = await openFilesPanel();
+    await screen.findByTestId('tree-node-src');
     await user.click(screen.getByRole('button', { name: '展开全部' }));
     expect(await screen.findByTestId('tree-node-docs/a.md')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '折叠全部' }));
@@ -132,7 +113,8 @@ describe('file tree', () => {
   });
 
   it('persists the dragged pane width', async () => {
-    await openPanel();
+    await openFilesPanel();
+    await screen.findByTestId('tree-node-src');
     const handle = screen.getByTestId('files-resize-handle');
     act(() => {
       handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 280 }));
@@ -146,9 +128,7 @@ describe('file tree', () => {
 
 describe('file context menu', () => {
   it('tree nodes: editor / reveal / copy path act on the absolute path; directories hide the editor item', async () => {
-    const { dir, bridge } = await setup();
-    await userEvent.setup().click(screen.getByRole('tab', { name: '文件' }));
-    const user = userEvent.setup();
+    const { dir, bridge, user } = await openFilesPanel();
     const clip = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: clip }, configurable: true });
 
@@ -185,12 +165,10 @@ describe('file context menu', () => {
 describe('review regressions: stale async results and same-path link', () => {
   it('drops a slow root listing that returns after a refresh', async () => {
     const gate = { current: null as ReturnType<typeof gatedClient> | null };
-    await setup((h) => {
+    const { user } = await openFilesPanel((h) => {
       gate.current = gatedClient(h, (m, p, nth) => (m === 'workspace/listDir' && (p as { path: string }).path === '' && nth === 1 ? { replace: { path: '', entries: [{ name: 'STALE', kind: 'file' }], truncated: false } } : null));
       return gate.current.client;
     });
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('tab', { name: '文件' }));
     await waitFor(() => expect(gate.current!.pending()).toBe(1));
     await user.click(screen.getByRole('button', { name: '刷新文件树' }));
     await screen.findByTestId('tree-node-src');
@@ -202,12 +180,10 @@ describe('review regressions: stale async results and same-path link', () => {
 
   it('a collapse-all during an in-flight expand-all is not undone, in the UI or in storage', async () => {
     const gate = { current: null as ReturnType<typeof gatedClient> | null };
-    await setup((h) => {
+    const { user } = await openFilesPanel((h) => {
       gate.current = gatedClient(h, (m, p) => (m === 'workspace/listDir' && (p as { path: string }).path === 'docs' ? {} : null));
       return gate.current.client;
     });
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('tab', { name: '文件' }));
     await screen.findByTestId('tree-node-src');
     await user.click(screen.getByTestId('tree-node-src'));
     await screen.findByTestId('tree-node-src/lib');
@@ -222,9 +198,7 @@ describe('review regressions: stale async results and same-path link', () => {
   });
 
   it('clicking a link to the already-open file switches to source and highlights the line', async () => {
-    const { dir } = await setup();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('tab', { name: '文件' }));
+    const { dir, user } = await openFilesPanel();
     await user.click(await screen.findByTestId('tree-node-README.md'));
     expect(await screen.findByTestId('file-preview-markdown')).toBeInTheDocument();
     renderLink(`[self](file://${dir}/README.md#L1)`);
@@ -234,9 +208,7 @@ describe('review regressions: stale async results and same-path link', () => {
   });
 
   it('an earlier same-file anchor never causes an external fallback when a binary is selected by hand', async () => {
-    const { dir, bridge } = await setup();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('tab', { name: '文件' }));
+    const { dir, bridge, user } = await openFilesPanel();
     await user.click(await screen.findByTestId('tree-node-README.md'));
     await screen.findByTestId('file-preview-markdown');
     renderLink(`[self](file://${dir}/README.md#L1)`);
@@ -249,10 +221,8 @@ describe('review regressions: stale async results and same-path link', () => {
   });
 
   it('every link click gets a fresh id: two binary links in a row each fall back externally', async () => {
-    const { dir, bridge } = await setup();
+    const { dir, bridge, user } = await openFilesPanel();
     fs.writeFileSync(`${dir}/blob2.bin`, Buffer.from([0, 9]));
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('tab', { name: '文件' }));
     await user.click(await screen.findByTestId('tree-node-README.md'));
     await screen.findByTestId('file-preview-markdown');
     renderLink(`[b1](${dir}/blob.bin) [b2](${dir}/blob2.bin)`);
@@ -270,7 +240,7 @@ describe('review regressions: stale async results and same-path link', () => {
     localStorage.setItem(FILE_TREE_STORAGE_KEY, JSON.stringify({ width: 280, projects: [{ dir, expanded: ['src', 'src/lib'] }] }));
     const h = createKernelTestHarness();
     await seedStandardWorkspace(h, { projectDir: dir });
-    window.swarmDesktop = { openFileAt: vi.fn() } as unknown as import('../../shared/desktopApi').SwarmDesktopApi;
+    window.swarmDesktop = { openFileAt: vi.fn() } as unknown as SwarmDesktopApi;
     const gate = gatedClient(h, (m, p) => (m === 'workspace/listDir' && (p as { path: string }).path === 'src' ? {} : null));
     render(<App injectedClient={gate.client} />);
     await screen.findByTestId('context-headline');

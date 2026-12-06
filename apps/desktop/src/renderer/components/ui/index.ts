@@ -1,16 +1,2 @@
-export { Alert, AlertTitle, AlertDescription, alertVariants, type AlertProps } from './alert';
-export { Badge, badgeVariants, type BadgeProps } from './badge';
-export { Button, buttonVariants, type ButtonProps } from './button';
-export { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from './card';
-export { Collapsible, CollapsibleTrigger, CollapsibleContent } from './collapsible';
-export { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogOverlay, DialogTitle, DialogTrigger, type DialogContentProps } from './dialog';
-export { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, type DropdownMenuItemProps } from './dropdown-menu';
-export { Input, type InputProps } from './input';
-export { Popover, PopoverTrigger, PopoverContent, PopoverAnchor } from './popover';
-export { Progress, type ProgressProps } from './progress';
-export { Separator, type SeparatorProps } from './separator';
-export { Sheet, SheetTrigger, SheetClose, SheetContent, SheetHeader, SheetFooter, SheetTitle, SheetDescription, type SheetContentProps } from './sheet';
-export { Switch, type SwitchProps } from './switch';
-export { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs';
-export { Textarea, type TextareaProps } from './textarea';
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './tooltip';
+export * from './controls';
+export * from './overlays';

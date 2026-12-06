@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { TestContext } from 'node:test';
 import type {
   ApprovalDecision, BackendKind, BackendModelList, BoardEvent, EngineCapabilities, EngineSessionId, EventName, NormEvent, QueuedMessage, QuotaSnapshot,
   RpcEvents, SessionHandle, SessionOpenOptions, StopReason, TaskId, TokenTotals, TurnId, UserTurnInput,
@@ -131,13 +132,13 @@ export class FlowAdapter implements KernelAdapter {
   async shutdown(): Promise<void> {}
 }
 
-export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pingpongLimit?: number; aiReviewer?: AiCommandReviewer } = {}) {
+export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pingpongLimit?: number; aiReviewer?: AiCommandReviewer; worktreeRoot?: string } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-flow-'));
   const store = new Store(':memory:');
   const claude = new FlowAdapter('claude-code', 'native');
   const codex = new FlowAdapter('codex', 'native');
   const agy = new FlowAdapter('antigravity', 'native');
-  const worktrees = new WorktreeManager(store, { worktreeRoot: path.join(tmpDir, 'wt') });
+  const worktrees = new WorktreeManager(store, { worktreeRoot: limits.worktreeRoot ?? path.join(tmpDir, 'wt') });
   const roster = new RosterSync(store, { rosterPath: path.join(tmpDir, 'roster.md') });
   const orch = new Orchestrator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, roster, null, {
     maxGlobalConcurrent: limits.maxGlobal ?? 3,
@@ -158,6 +159,12 @@ export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pi
 }
 
 export type Env = ReturnType<typeof makeEnv>;
+
+export function useEnv(t: TestContext, limits?: Parameters<typeof makeEnv>[0]): Env {
+  const env = makeEnv(limits);
+  t.after(env.cleanup);
+  return env;
+}
 
 export async function newTask(env: Env, backend: BackendKind) {
   const snap = await env.orch.createTask({ title: '信息流', projectDir: null, lead: { backend, modelId: 'm', effort: null }, permission: 'ask' });

@@ -79,38 +79,34 @@ export async function readCheckpointBaseline(repo: string, ref: string): Promise
   return { head, indexTree: tree, worktreeTree: tree };
 }
 
+const lstatOrNull = (p: string) => fs.lstat(p).catch((err: NodeJS.ErrnoException) => {
+  if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+  throw err;
+});
+const existsPath = (p: string) => fs.stat(p).then(() => true, (err: NodeJS.ErrnoException) => {
+  if (err.code === 'ENOENT') return false;
+  throw err;
+});
+
 async function assertSafeCheckout(dir: string, from: GitCheckpoint, to: GitCheckpoint, env: NodeJS.ProcessEnv): Promise<void> {
-  const diff = await gitOrThrow(dir, [
-    'diff', '--raw', '--no-renames', '--ignore-submodules=none', '-z', from.worktreeTree, to.worktreeTree,
-  ]);
+  const diff = await gitOrThrow(dir, ['diff', '--raw', '--no-renames', '--ignore-submodules=none', '-z', from.worktreeTree, to.worktreeTree]);
   const added = new Set<string>();
   const normalize = (name: string) => name.replace(/\/$/, '').normalize('NFC').toLowerCase();
   const fields = diff.split('\0');
   for (let i = 0; i + 1 < fields.length - 1; i += 2) {
-    const [oldMode, newMode] = fields[i]!.slice(1).split(' ');
-    const file = fields[i + 1]!;
+    const [oldMode, newMode] = fields[i]!.slice(1).split(' '), file = fields[i + 1]!;
     if (oldMode === '000000' || (oldMode !== newMode && newMode !== '000000')) added.add(normalize(file));
     if (oldMode === '160000' || newMode === '160000') {
       const directory = path.join(dir, file);
-      const initialized = (await fs.lstat(directory).catch((err: NodeJS.ErrnoException) => {
-        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
-        throw err;
-      }))?.isDirectory() && await fs.lstat(path.join(directory, '.git')).then(() => true, (err: NodeJS.ErrnoException) => {
-        if (err.code === 'ENOENT') return false;
-        throw err;
-      });
-      if (initialized) throw new KernelError('conflict', '检查点会变更已检出的嵌套仓库或子模块，请保留改动回退或分叉');
+      if ((await lstatOrNull(directory))?.isDirectory() && await lstatOrNull(path.join(directory, '.git'))) {
+        throw new KernelError('conflict', '检查点会变更已检出的嵌套仓库或子模块，请保留改动回退或分叉');
+      }
     }
   }
   if (added.size === 0) return;
-
-  // Git's checkout machinery can replace ignored paths. Use the scratch index
-  // to list all uncaptured files, without asking Git to omit ignored ones.
   const others = await indexGit(dir, env, ['ls-files', '--others', '--directory', '--no-empty-directory', '-z']);
   const parents = new Set<string>();
-  for (const name of added) {
-    for (let end = name.lastIndexOf('/'); end !== -1; end = name.lastIndexOf('/', end - 1)) parents.add(name.slice(0, end));
-  }
+  for (const name of added) for (let end = name.lastIndexOf('/'); end !== -1; end = name.lastIndexOf('/', end - 1)) parents.add(name.slice(0, end));
   for (const file of others.split('\0').filter(Boolean)) {
     const other = normalize(file);
     if (parents.has(other) || added.has(other)) throw new KernelError('conflict', '检查点与工作树中的本地文件冲突，文件未改动');
@@ -124,23 +120,18 @@ export async function restoreCheckpoint(wt: WorktreeInfo, from: GitCheckpoint, t
   const { path: dir, branch } = wt;
   const gitDir = (await gitOrThrow(dir, ['rev-parse', '--absolute-git-dir'])).trim();
   const inProgress = await Promise.all(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer']
-    .map((name) => fs.stat(path.join(gitDir, name)).then(() => true, (err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') return false;
-      throw err;
-    })));
+    .map((name) => existsPath(path.join(gitDir, name))));
   if (inProgress.some(Boolean)) throw new KernelError('conflict', '请先结束该工作树正在进行的 Git 操作');
-  const credentialChanges = await gitExec(dir, ['diff', '--quiet', from.worktreeTree, to.worktreeTree, '--', ...credentialPaths]);
-  if (credentialChanges.code !== 0) throw new KernelError('conflict', '检查点涉及本机配置路径，无法安全还原文件');
+  if ((await gitExec(dir, ['diff', '--quiet', from.worktreeTree, to.worktreeTree, '--', ...credentialPaths])).code !== 0) {
+    throw new KernelError('conflict', '检查点涉及本机配置路径，无法安全还原文件');
+  }
 
   await withIsolatedIndex(async (env) => {
     const read = (...args: string[]) => indexGit(dir, env, ['read-tree', ...args]);
-    // The scratch index tracks captured paths. Leave other local files untouched.
     await read(from.worktreeTree);
     await assertSafeCheckout(dir, from, to, env);
     await indexGit(dir, env, ['add', '--update', '--', '.', ...excludedPaths]);
-    if ((await indexGit(dir, env, ['write-tree'])).trim() !== from.worktreeTree) {
-      throw new KernelError('conflict', '工作树内容已变化，请重试回退');
-    }
+    if ((await indexGit(dir, env, ['write-tree'])).trim() !== from.worktreeTree) throw new KernelError('conflict', '工作树内容已变化，请重试回退');
     const checkout = ['-m', '-u', '--no-recurse-submodules', from.worktreeTree, to.worktreeTree];
     try { await read('-n', ...checkout); }
     catch { throw new KernelError('conflict', '检查点与工作树中的本地文件冲突，文件未改动'); }
@@ -148,8 +139,6 @@ export async function restoreCheckpoint(wt: WorktreeInfo, from: GitCheckpoint, t
     try {
       try { await read(...checkout); }
       catch {
-        // Git keeps writing after a per-path error, so some files may already
-        // hold checkpoint content. Put those back before reporting.
         if (await revertFiles(dir, env, from, to)) throw new KernelError('conflict', '还原文件失败，工作树已恢复原状');
         throw new KernelError('conflict', `还原文件中断且未能完全复原，还原前的状态保存在 ${recoveryRef}`);
       }
@@ -171,10 +160,7 @@ async function writtenEntry(dir: string, file: string) {
   let current = dir;
   for (let i = 0; i < parts.length; i++) {
     current = path.join(current, parts[i]!);
-    const info = await fs.lstat(current).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
-      throw err;
-    });
+    const info = await lstatOrNull(current);
     if (!info) return null;
     if (i === parts.length - 1) return info;
     if (!info.isDirectory()) return null;

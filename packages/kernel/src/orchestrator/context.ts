@@ -6,13 +6,14 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import type {
-  BackendKind, BoardSeq, EngineSessionId, EventName, ModelRef, PermissionProfile, RpcEvents, Seat, SeatId, TaskId, TurnId, TurnStep,
+  BackendKind, BoardEvent, BoardSeq, EngineSessionId, EventName, ModelRef, PermissionProfile, RpcEvents, Seat, SeatId, Task, TaskId, TurnId, TurnStep,
 } from '@swarmide/shared';
 import type { KernelAdapter } from '../adapters/types';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import type { WorktreeManager } from '../worktree/manager';
 import type { StoredCheckpointMarker } from './checkpoints';
+import { isProjectCheckName } from './project-scripts';
 
 export interface ActiveTurnState {
   /** Immutable kernel-assigned turn identifier (allocated at TurnStream.begin, never changes on backend turnId backfill). */
@@ -59,10 +60,86 @@ export interface OrchestratorContext {
   resolveTargetSeat(taskId: TaskId, handleOrId: string): Seat;
 }
 
+export const ALL_BACKENDS: readonly BackendKind[] = ['claude-code', 'codex', 'antigravity'];
+export const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'denied', 'cancelled']);
 
 /** Seat runtimes a user recovery action (`seat/retry`, switching model) brings back to work. */
 export const RECOVERABLE_RUNTIMES = new Set<Seat['runtime']>(['failed', 'quota_blocked', 'interrupted']);
+
+export function requireTask(store: Store, taskId: TaskId, message = `task ${taskId} not found`): Task {
+  const task = store.getTask(taskId);
+  if (!task) throw new KernelError('not_found', message);
+  return task;
+}
+
+export function requireSeat(store: Store, taskId: TaskId, seatId: SeatId, message = `seat ${seatId} not found`): Seat {
+  const seat = store.getSeat(taskId, seatId);
+  if (!seat) throw new KernelError('not_found', message);
+  return seat;
+}
+
+export function emitTask(ctx: OrchestratorContext, taskId: TaskId): void {
+  const task = ctx.store.getTask(taskId);
+  if (task) ctx.emit('task/updated', { task });
+}
+
+export function emitSeat(ctx: OrchestratorContext, taskId: TaskId, seatId: SeatId): void {
+  const seat = ctx.store.getSeat(taskId, seatId);
+  if (seat) ctx.emit('seat/updated', { seat });
+}
+
+export function emitSession(ctx: OrchestratorContext, sessionId: EngineSessionId): void {
+  const session = ctx.store.getSession(sessionId);
+  if (session) ctx.emit('session/updated', { session });
+}
+
+export function readJsonMeta<T>(store: Store, key: string, fallback: T): T {
+  try {
+    const raw = store.getMeta(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeJsonMeta<T>(store: Store, key: string, value: T): T {
+  store.setMeta(key, JSON.stringify(value));
+  return value;
+}
+
+export function supersededGatePayload(payload: Record<string, unknown> & { type: string }, note: string, now: number, includeStaffingDecidedAt = false): Record<string, unknown> {
+  if (payload.type === 'staffing_proposal') return { ...payload, status: 'rejected', resolution: note, ...(includeStaffingDecidedAt ? { decidedAt: now } : {}) };
+  if (payload.type === 'ask_user') return { ...payload, status: 'resolved', answer: note, selectedOption: null, decidedAt: now, superseded: true, autoResolveAt: null };
+  return { ...payload, status: 'resolved', decision: 'superseded', resolution: note, decidedAt: now };
+}
+
+export function notifyLeadSystem(
+  ctx: OrchestratorContext,
+  taskId: TaskId,
+  leadSeatId: SeatId | null,
+  body: string,
+  opts: { refs?: BoardSeq[]; payload?: Record<string, unknown> | null; createdAt?: number; drain?: boolean } = {},
+): BoardEvent {
+  const event = ctx.store.tx(() => {
+    const ev = ctx.store.appendEvent({
+      taskId, kind: 'system', from: { kind: 'kernel' }, body,
+      refs: opts.refs ?? [], payload: opts.payload ?? null, createdAt: opts.createdAt ?? ctx.now(),
+    });
+    if (leadSeatId) ctx.store.insertDelivery(taskId, ev.seq, leadSeatId, 'lead');
+    return ctx.store.getEvent(taskId, ev.seq)!;
+  });
+  ctx.emit('board/appended', { event });
+  if (opts.drain) ctx.drainQueue();
+  return event;
+}
+
+export function parseIntegrationCheckNames(raw: unknown, errMessage = '请填写 1 至 8 个已有的 npm 检查脚本名，例如 test 或 typecheck。'): string[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 8 || !raw.every((n) => typeof n === 'string' && isProjectCheckName(n))) {
+    throw new KernelError('bad_request', errMessage);
+  }
+  return [...new Set(raw as string[])];
+}
 
 export function isLeadFullAccess(store: Store, taskId: TaskId): boolean {
   const task = store.getTask(taskId);

@@ -29,6 +29,9 @@ export const ASK_USER_MAX_QUESTIONS = 6;
 
 const RECOMMENDED_PREFIX = /^\s*(?:\(\s*recommended\s*\)|（\s*推荐\s*）|\(\s*推荐\s*\)|（\s*recommended\s*）)/i;
 
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isIndex = (v: unknown, max = Infinity): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < max;
+
 export function isRecommendedLabel(option: string): boolean {
   return RECOMMENDED_PREFIX.test(option);
 }
@@ -37,7 +40,7 @@ export function isRecommendedLabel(option: string): boolean {
 export function recommendedOptionIndex(q: Pick<AskUserQuestion, 'options' | 'recommendedIndex'>): number | null {
   const { options, recommendedIndex } = q;
   if (!options.length) return null;
-  if (typeof recommendedIndex === 'number' && Number.isInteger(recommendedIndex) && recommendedIndex >= 0 && recommendedIndex < options.length) return recommendedIndex;
+  if (isIndex(recommendedIndex, options.length)) return recommendedIndex;
   const labelled = options.findIndex(isRecommendedLabel);
   return labelled >= 0 ? labelled : 0;
 }
@@ -50,8 +53,6 @@ export function defaultAskUserAnswers(questions: readonly AskUserQuestion[]): As
   });
 }
 
-const isStr = (v: unknown): v is string => typeof v === 'string';
-
 function cleanOptions(raw: unknown): string[] {
   return Array.isArray(raw) ? [...new Set(raw.filter(isStr).map((o) => o.trim()).filter(Boolean))] : [];
 }
@@ -61,7 +62,7 @@ function cleanOptions(raw: unknown): string[] {
  * 因此按原数组取出推荐项文本，再映射为归一后 options 的下标。无效或指向空项时返回 null。
  */
 export function mapRecommendedIndex(rawOptions: unknown, rawIndex: unknown, options: readonly string[]): number | null {
-  if (!Array.isArray(rawOptions) || typeof rawIndex !== 'number' || !Number.isInteger(rawIndex) || rawIndex < 0 || rawIndex >= rawOptions.length) return null;
+  if (!Array.isArray(rawOptions) || !isIndex(rawIndex, rawOptions.length)) return null;
   const picked = rawOptions[rawIndex];
   if (!isStr(picked) || !picked.trim()) return null;
   const mapped = options.indexOf(picked.trim());
@@ -108,7 +109,7 @@ export function parseAskUserAnswers(raw: unknown): AskUserQuestionAnswer[] | und
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const a = item as Record<string, unknown>;
-    if (typeof a.questionIndex !== 'number' || !Number.isInteger(a.questionIndex) || a.questionIndex < 0) continue;
+    if (!isIndex(a.questionIndex)) continue;
     const customText = isStr(a.customText) && a.customText.trim() ? a.customText.trim() : undefined;
     out.push({
       questionIndex: a.questionIndex,

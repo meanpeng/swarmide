@@ -9,10 +9,14 @@ import { emptyCharter, type Store, type WorkspaceMember } from '../db/store';
 import { KernelError } from '../errors';
 import { normalizeProjectDir } from '../experience/similarity';
 import type { RosterSync } from '../roster/roster';
+import { KeyedMutex } from '../util/emitter';
 import { newId } from '../util/ids';
 import type { GitCheckpoint } from '../worktree/checkpoints';
 import type { CheckpointForkOrigin } from './checkpoints';
-import { fromSnapshotOf, isLeadFullAccess, type OrchestratorContext, RECOVERABLE_RUNTIMES, requeueStuckMail, stuckMailOfSeat } from './context';
+import {
+  emitSeat, emitTask, fromSnapshotOf, isLeadFullAccess, notifyLeadSystem, type OrchestratorContext,
+  RECOVERABLE_RUNTIMES, requireSeat, requireTask, requeueStuckMail, stuckMailOfSeat,
+} from './context';
 import { formatHiringModelDisabledError, isHiringModelDisabled, readStoredHiringModelSettings } from './hiring-models';
 import type { DecisionGates } from './gates';
 import type { TurnStream } from './turn-stream';
@@ -60,6 +64,9 @@ const IDLE_ROSTER_CLEARED = 'idle_roster_cleared';
 
 const rosterKey = (projectDir: AbsPath, handle: string) => `${projectDir}\u0000${handle}`;
 
+const resolveCheckTargets = (handles: string[], idByHandle: Map<string, SeatId>, selfId: SeatId): SeatId[] =>
+  handles.map((h) => idByHandle.get(h)).filter((id): id is SeatId => Boolean(id) && id !== selfId);
+
 function makeSeat(p: Pick<Seat, 'taskId' | 'handle' | 'role' | 'charter' | 'model' | 'permission' | 'access' | 'lifecycle' | 'candidateId' | 'createdAt'> & { id?: SeatId }): Seat {
   return {
     id: p.id ?? (newId('seat') as SeatId),
@@ -71,7 +78,7 @@ function makeSeat(p: Pick<Seat, 'taskId' | 'handle' | 'role' | 'charter' | 'mode
 }
 
 export class RosterService {
-  private readonly rosterLocks = new Map<string, Promise<void>>();
+  private readonly rosterLocks = new KeyedMutex();
   private readonly hiringClaims = new Set<string>();
   private readonly retiring = new Set<SeatId>();
 
@@ -126,7 +133,7 @@ export class RosterService {
       const idsByHandle = new Map(inherited.map(([, s]) => [s.handle, s.id]));
       for (const m of roster) {
         const checkerId = idsByHandle.get(m.handle)!;
-        const checks = m.checksHandles.map((h) => idsByHandle.get(h)).filter((id): id is SeatId => Boolean(id) && id !== checkerId);
+        const checks = resolveCheckTargets(m.checksHandles, idsByHandle, checkerId);
         if (checks.length) store.setChecks(taskId, checkerId, checks);
       }
       if (proj) store.updateTaskExt(taskId, { repoRoot: proj.repoRoot, targetBranch: proj.targetBranch, nonGit: !proj.isGit, mainDirtyAtStart: proj.dirty });
@@ -149,14 +156,14 @@ export class RosterService {
       : null;
     if (!forkWorktree) register();
 
-    this.ctx.emit('task/updated', { task: store.getTask(taskId)! });
+    emitTask(this.ctx, taskId);
     if (forkWorktree) this.ctx.emit('worktree/updated', { worktree: forkWorktree });
     if (forkEvent) this.ctx.emit('board/appended', { event: forkEvent });
     this.ctx.emit('seat/updated', { seat: leadSeat });
     const inheritedSeatIds: CreatedTaskSnapshot['inheritedSeatIds'] = {};
     for (const [srcId, seat] of inherited) {
       inheritedSeatIds[srcId] = seat.id;
-      this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seat.id)! });
+      emitSeat(this.ctx, taskId, seat.id);
     }
     if (proj?.isGit && proj.dirty && !fork) {
       this.ctx.emit('kernel/notice', { level: 'info', message: '主工作区存在未提交改动；后续写岗工作树将从当前 HEAD 拉出，不包含这些未提交改动。', taskId });
@@ -168,7 +175,7 @@ export class RosterService {
     const { store } = this.ctx;
     const clean = title.trim();
     if (!clean) throw new KernelError('bad_request', 'title must not be empty');
-    if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(store, taskId);
     store.tx(() => {
       store.pinLegacySourcesForTask(taskId);
       store.updateTask(taskId, { title: clean }, this.ctx.now());
@@ -181,7 +188,7 @@ export class RosterService {
 
   async archiveTask(taskId: TaskId): Promise<Task> {
     const { store } = this.ctx;
-    if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(store, taskId);
     store.updateTask(taskId, { status: 'archived' }, this.ctx.now());
     const checksStopped = this.deps.cancelReviewChecks(taskId);
     this.deps.sessions.revokeTaskMcp(taskId);
@@ -189,7 +196,7 @@ export class RosterService {
       this.deps.clearSteerLock(turn.seatId);
       store.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, turn.launchState === 'sending' ? 'unknown_outcome' : 'pending', this.ctx.now());
       store.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
-      this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, turn.seatId)! });
+      emitSeat(this.ctx, taskId, turn.seatId);
     }
     for (const s of store.listSeats(taskId)) if (s.currentSessionId) await this.deps.sessions.closeSession(s.currentSessionId);
     await checksStopped;
@@ -202,7 +209,7 @@ export class RosterService {
   }
 
   mentionCandidates(taskId: TaskId): MentionCandidate[] {
-    if (!this.ctx.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(this.ctx.store, taskId);
     return this.ctx.store.listSeats(taskId)
       .filter((s) => s.role === 'member' && s.lifecycle === 'active')
       .map((s) => ({ taskId: s.taskId, seatId: s.id, handle: s.handle, backend: s.model.backend, modelId: s.model.modelId, effort: s.model.effort, runtime: s.runtime }));
@@ -223,7 +230,7 @@ export class RosterService {
     availableModels?: readonly BackendModelList[],
   ): { proposalSeq: BoardSeq; proposedSeats: Seat[] } {
     const { store } = this.ctx;
-    if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(store, taskId);
     const caller = store.getSeat(taskId, callerSeatId);
     if (!caller || caller.role !== 'lead') throw new KernelError('bad_request', 'only the lead seat may propose staffing');
     if (!Array.isArray(rows) || rows.length === 0) throw new KernelError('bad_request', 'staffing proposal must include at least one row');
@@ -266,8 +273,7 @@ export class RosterService {
 
   async decideStaffing(params: { taskId: TaskId; proposalSeq: BoardSeq; decision: 'approve' | 'reject'; rows?: StaffingRow[] }, actor: 'user' | 'lead' = 'user'): Promise<{ seats: Seat[] }> {
     const { store } = this.ctx;
-    const task = store.getTask(params.taskId);
-    if (!task) throw new KernelError('not_found', `task ${params.taskId} not found`);
+    const task = requireTask(store, params.taskId);
     if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能处理招聘提议');
     const prop = store.proposal(params.taskId, params.proposalSeq);
     if (!prop) throw new KernelError('not_found', `staffing proposal #${params.proposalSeq} not found`);
@@ -294,7 +300,7 @@ export class RosterService {
         });
         store.insertDelivery(params.taskId, noticeEv.seq, task.leadSeatId, 'lead');
       });
-      for (const s of proposalSeats) this.ctx.emit('seat/updated', { seat: store.getSeat(params.taskId, s.id)! });
+      for (const s of proposalSeats) emitSeat(this.ctx, params.taskId, s.id);
       if (gateEv) this.ctx.emit('board/updated', { event: store.getEvent(params.taskId, params.proposalSeq)! });
       this.ctx.emit('board/appended', { event: store.getEvent(params.taskId, noticeEv.seq)! });
       this.fillFromRoster(params.taskId);
@@ -343,7 +349,7 @@ export class RosterService {
       const handleToId = new Map(store.listSeats(task.id).filter((s) => s.lifecycle !== 'dismissed').map((s) => [s.handle, s.id]));
       for (const r of effectiveRows) {
         const cid = handleToId.get(r.handle);
-        const targets = cid ? r.checks.map((h) => handleToId.get(h)).filter((id): id is SeatId => Boolean(id) && id !== cid) : [];
+        const targets = cid ? resolveCheckTargets(r.checks, handleToId, cid) : [];
         if (cid && targets.length) store.setChecks(task.id, cid, targets);
       }
     });
@@ -359,22 +365,17 @@ export class RosterService {
     const active = finalSeats.filter((s) => s.lifecycle === 'active').map((s) => `@${s.handle}`);
     const failed = finalSeats.filter((s) => s.lifecycle === 'failed_provisioning').map((s) => `@${s.handle}`);
     const body = `${actorLabel}已批准招聘计划 #${proposalSeq}。${active.length ? `已激活 ${active.join('、')}。` : ''}${failed.length ? `岗位初始化失败：${failed.join('、')}。` : ''}`;
-    let approvedEv!: BoardEvent;
-    store.tx(() => {
-      approvedEv = store.appendEvent({
-        taskId: task.id, kind: 'system', from: { kind: 'kernel' }, body, refs: [proposalSeq],
-        payload: { type: 'staffing_decision', proposalSeq, decision: 'approve', seatIds: finalSeats.map((s) => s.id) }, createdAt: this.ctx.now(),
-      });
-      store.insertDelivery(task.id, approvedEv.seq, task.leadSeatId, 'lead');
+    notifyLeadSystem(this.ctx, task.id, task.leadSeatId, body, {
+      refs: [proposalSeq],
+      payload: { type: 'staffing_decision', proposalSeq, decision: 'approve', seatIds: finalSeats.map((s) => s.id) },
+      drain: true,
     });
-    this.ctx.emit('board/appended', { event: store.getEvent(task.id, approvedEv.seq)! });
-    this.ctx.drainQueue();
     return { seats: finalSeats };
   }
 
   private async provisionSeat(taskId: TaskId, seatId: SeatId): Promise<Seat> {
     const { store } = this.ctx;
-    const current = () => { const s = store.getSeat(taskId, seatId); if (!s) throw new KernelError('not_found', `seat ${seatId} not found`); return s; };
+    const current = () => requireSeat(store, taskId, seatId);
     const seat = current();
     if (seat.lifecycle !== 'approved') return seat;
     const archived = () => store.getTask(taskId)?.status === 'archived';
@@ -475,7 +476,7 @@ export class RosterService {
 
   async clearIdleRoster(taskId: TaskId, seatIds: SeatId[]): Promise<ClearIdleRosterResult> {
     const { store } = this.ctx;
-    if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(store, taskId);
     if (!Array.isArray(seatIds) || !seatIds.every((id) => typeof id === 'string' && id.length > 0)) {
       throw new KernelError('bad_request', '请提供有效的岗位 ID 列表');
     }
@@ -498,8 +499,7 @@ export class RosterService {
     taskId: TaskId, seatId: SeatId, discardUnmergedWork: boolean, { cascadeWorkspaceRoster = true, preserveWorkspaceRoster = false, requireIdleRoster = false } = {},
   ): Promise<Seat> {
     const { store } = this.ctx;
-    const seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     if (seat.role === 'lead') throw new KernelError('bad_request', 'cannot dismiss the lead seat');
     if (seat.lifecycle === 'dismissed' && !requireIdleRoster) return seat;
     const task = store.getTask(taskId);
@@ -534,11 +534,9 @@ export class RosterService {
 
   async renameSeat(taskId: TaskId, seatId: SeatId, rawHandle: string): Promise<{ seat: Seat; migratedExperiences: number; renamedSeatIds: SeatId[] }> {
     const { store } = this.ctx;
-    const task = store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
+    const task = requireTask(store, taskId);
     if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能重命名岗位');
-    const seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     if (seat.lifecycle === 'dismissed') throw new KernelError('conflict', '已解雇岗位不能重命名');
 
     const newHandle = String(rawHandle ?? '').trim();
@@ -590,11 +588,8 @@ export class RosterService {
       });
 
       const affected = new Set<TaskId>([taskId]);
-      for (const t of targets) {
-        affected.add(t.taskId);
-        const f = store.getSeat(t.taskId, t.id); if (f) this.ctx.emit('seat/updated', { seat: f });
-      }
-      for (const tid of affected) { const f = store.getTask(tid); if (f) this.ctx.emit('task/updated', { task: f }); }
+      for (const t of targets) { affected.add(t.taskId); emitSeat(this.ctx, t.taskId, t.id); }
+      for (const tid of affected) emitTask(this.ctx, tid);
       this.ctx.emit('board/appended', { event: store.getEvent(taskId, boardEv.seq)! });
       if (normDir && migratedExperiences > 0) this.deps.afterExperienceMigration(normDir, newHandle, taskId);
       return { seat: store.getSeat(taskId, seatId)!, migratedExperiences, renamedSeatIds: targets.map((s) => s.id) };
@@ -638,7 +633,7 @@ export class RosterService {
     });
     const updated = store.getSeat(taskId, seatId)!;
     this.ctx.emit('seat/updated', { seat: updated });
-    for (const id of relinked) this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, id)! });
+    for (const id of relinked) emitSeat(this.ctx, taskId, id);
     return updated;
   }
 
@@ -647,12 +642,7 @@ export class RosterService {
   }
 
   private withRosterLock<T>(projectDir: AbsPath, handle: string, fn: () => Promise<T>): Promise<T> {
-    const key = rosterKey(projectDir, handle);
-    const run = (this.rosterLocks.get(key) ?? Promise.resolve()).then(fn);
-    const tail = run.then(() => undefined, () => undefined);
-    this.rosterLocks.set(key, tail);
-    void tail.then(() => { if (this.rosterLocks.get(key) === tail) this.rosterLocks.delete(key); });
-    return run;
+    return this.rosterLocks.run(rosterKey(projectDir, handle), fn);
   }
 
   private approvedRow(seat: Seat): StaffingRow | null {
@@ -702,7 +692,7 @@ export class RosterService {
     store.insertSeat(copy);
     store.setRosterOrigin(taskId, copy.id, member.sourceSeatId);
     const idByHandle = new Map(store.listSeats(taskId).filter((s) => s.lifecycle !== 'dismissed').map((s) => [s.handle, s.id]));
-    const checks = member.checksHandles.map((h) => idByHandle.get(h)).filter((id): id is SeatId => Boolean(id) && id !== copy.id);
+    const checks = resolveCheckTargets(member.checksHandles, idByHandle, copy.id);
     if (checks.length) store.addChecks(taskId, copy.id, checks);
     const touched: SeatId[] = [copy.id];
     for (const m of roster) {
@@ -811,8 +801,7 @@ export class RosterService {
 
   async retrySeat(taskId: TaskId, seatId: SeatId): Promise<{ seat: Seat; requeued: BoardSeq[] }> {
     const { store } = this.ctx;
-    let seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    let seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     const task = store.getTask(taskId)!;
     if (task.status === 'archived' || task.status === 'completed') throw new KernelError('conflict', `任务已${task.status === 'archived' ? '归档' : '完成'}，无法重试岗位`);
     if (this.deps.turns.has(seatId)) throw new KernelError('conflict', `岗位 @${seat.handle} 仍有回合在运行`);

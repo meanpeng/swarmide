@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { pickOption } from '../src/adapters/agy';
 import { createKernel } from '../src/kernel';
+import { memoryKernel } from './helpers/kernel';
 import { FlowAdapter, flush, hireSeats, makeFakeAdapters } from './helpers/flow';
 
 function mkRepo(prefix: string) {
@@ -22,30 +23,28 @@ function mkRepo(prefix: string) {
   return { base, repo, wtRoot, git, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
 }
 
-test('v0.3 R1: task allowlist stays task-scoped, Antigravity never widens once -> allow_always, 503 model switch retries once', async () => {
+test('v0.3 R1: task allowlist stays task-scoped, Antigravity never widens once -> allow_always, 503 model switch retries once', async (t) => {
   assert.deepEqual(pickOption([{ id: 'always', kind: 'allow_always', label: 'A' }, { id: 'no', kind: 'reject_once', label: 'N' }], { decision: 'allow', scope: 'once' }), { optionId: 'no', refusedAllow: true });
 
   const adapters = makeFakeAdapters();
-  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters });
-  try {
-    const t1 = await k.orchestrator.createTask({ title: 'T1', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
-    const lead1 = t1.seats[0]!;
-    k.store.addSessionAllow(t1.task.id, lead1.id, ['npm test'], Date.now());
-    assert.equal(k.orchestrator.listTaskAllowlist(t1.task.id).length, 1);
-    const t2 = await k.orchestrator.createTask({ title: 'T2', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
-    assert.equal(k.orchestrator.listTaskAllowlist(t2.task.id).length, 0);
+  const k = await memoryKernel(t, adapters);
+  const t1 = await k.orchestrator.createTask({ title: 'T1', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
+  const lead1 = t1.seats[0]!;
+  k.store.addSessionAllow(t1.task.id, lead1.id, ['npm test'], Date.now());
+  assert.equal(k.orchestrator.listTaskAllowlist(t1.task.id).length, 1);
+  const t2 = await k.orchestrator.createTask({ title: 'T2', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
+  assert.equal(k.orchestrator.listTaskAllowlist(t2.task.id).length, 0);
 
-    // 503 failure -> switching model re-runs the failed mail once on the new backend
-    const claude = adapters['claude-code'] as FlowAdapter;
-    const codex = adapters.codex as FlowAdapter;
-    claude.onSend = async () => { throw new Error('503 Service Unavailable'); };
-    k.orchestrator.sendMessage({ taskId: t2.task.id, text: 'hello', mentions: [], focusSeatId: null, clientMessageId: 'm1' });
-    await flush(30);
-    assert.equal(k.store.getSeat(t2.task.id, t2.seats[0]!.id)!.runtime, 'failed');
-    await k.orchestrator.setSeatModel(t2.task.id, t2.seats[0]!.id, { backend: 'codex', modelId: 'gpt-5', effort: null });
-    await flush(30);
-    assert.equal(codex.sent.length, 1);
-  } finally { await k.close(); }
+  // 503 failure -> switching model re-runs the failed mail once on the new backend
+  const claude = adapters['claude-code'] as FlowAdapter;
+  const codex = adapters.codex as FlowAdapter;
+  claude.onSend = async () => { throw new Error('503 Service Unavailable'); };
+  k.orchestrator.sendMessage({ taskId: t2.task.id, text: 'hello', mentions: [], focusSeatId: null, clientMessageId: 'm1' });
+  await flush(30);
+  assert.equal(k.store.getSeat(t2.task.id, t2.seats[0]!.id)!.runtime, 'failed');
+  await k.orchestrator.setSeatModel(t2.task.id, t2.seats[0]!.id, { backend: 'codex', modelId: 'gpt-5', effort: null });
+  await flush(30);
+  assert.equal(codex.sent.length, 1);
 });
 
 test('v0.3 R1: workspace roster propagation, dismissal protection & archived isolation', async () => {

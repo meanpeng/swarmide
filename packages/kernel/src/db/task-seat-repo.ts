@@ -58,14 +58,11 @@ export class TaskSeatRepo {
   }
 
   updateTask(id: TaskId, patch: Partial<Pick<Task, 'title' | 'status' | 'contract' | 'integrationBranch' | 'baseSha'>>, now: number): void {
-    const cols: Record<string, unknown> = { updated_at: now };
-    if (patch.title !== undefined) cols.title = patch.title;
-    if (patch.status !== undefined) cols.status = patch.status;
-    if (patch.contract !== undefined) cols.contract_json = patch.contract === null ? null : j(patch.contract);
-    if (patch.integrationBranch !== undefined) cols.integration_branch = patch.integrationBranch;
-    if (patch.baseSha !== undefined) cols.base_sha = patch.baseSha;
-    const keys = Object.keys(cols);
-    this.db.run(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => cols[k]), id);
+    this.db.patch('tasks', {
+      updated_at: now, title: patch.title, status: patch.status,
+      contract_json: patch.contract !== undefined ? (patch.contract === null ? null : j(patch.contract)) : undefined,
+      integration_branch: patch.integrationBranch, base_sha: patch.baseSha,
+    }, 'id = ?', id);
   }
 
   touchTask(id: TaskId, now: number): void { this.db.run('UPDATE tasks SET updated_at = ? WHERE id = ?', now, id); }
@@ -80,17 +77,12 @@ export class TaskSeatRepo {
   }
 
   updateTaskExt(id: TaskId, patch: Partial<TaskExt>): void {
-    const map: Record<keyof TaskExt, string> = {
-      targetBranch: 'target_branch', repoRoot: 'repo_root', nonGit: 'non_git', mainDirtyAtStart: 'main_dirty_at_start',
-      pingpongCount: 'pingpong_count', stallStage: 'stall_stage', pauseReason: 'pause_reason',
-    };
-    const entries = Object.entries(patch) as [keyof TaskExt, unknown][];
-    if (entries.length) {
-      this.db.run(
-        `UPDATE tasks SET ${entries.map(([k]) => `${map[k]} = ?`).join(', ')} WHERE id = ?`,
-        ...entries.map(([, v]) => (typeof v === 'boolean' ? (v ? 1 : 0) : v)), id,
-      );
-    }
+    this.db.patch('tasks', {
+      target_branch: patch.targetBranch, repo_root: patch.repoRoot,
+      non_git: patch.nonGit === undefined ? undefined : patch.nonGit ? 1 : 0,
+      main_dirty_at_start: patch.mainDirtyAtStart === undefined ? undefined : patch.mainDirtyAtStart ? 1 : 0,
+      pingpong_count: patch.pingpongCount, stall_stage: patch.stallStage, pause_reason: patch.pauseReason,
+    }, 'id = ?', id);
   }
 
   nonGitWriter(taskId: TaskId): SeatId | null { return (this.db.get('SELECT non_git_writer_seat_id FROM tasks WHERE id = ?', taskId)?.non_git_writer_seat_id as SeatId | undefined) ?? null; }
@@ -98,6 +90,14 @@ export class TaskSeatRepo {
   clearNonGitWriter(taskId: TaskId): void { this.db.run('UPDATE tasks SET non_git_writer_seat_id = NULL WHERE id = ?', taskId); }
   liveWorkspaceTasks(projectDir: AbsPath): Task[] {
     return this.db.all("SELECT * FROM tasks WHERE project_dir = ? AND status IN ('active','paused') ORDER BY created_at", projectDir).map(toTask);
+  }
+
+  private insertModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, reason: 'hire' | 'switch' | 'legacy', startedAt: number, endedAt: number | null = null): void {
+    const eff = model.effort ?? extractEffortSuffix(model.modelId);
+    this.db.run(
+      'INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      newId('seg'), taskId, seatId, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), reason, startedAt, endedAt,
+    );
   }
 
   insertSeat(s: Seat, ext: { proposalSeq?: number | null } = {}): void {
@@ -108,10 +108,7 @@ export class TaskSeatRepo {
       s.id, s.taskId, s.handle, s.role, j(s.charter), s.model.backend, s.model.modelId, s.model.effort, s.permission, s.access,
       s.lifecycle, s.runtime, s.candidateId, s.currentSessionId, s.lastReadSeq, s.statusReason, ext.proposalSeq ?? null, s.createdAt, s.dismissedAt,
     );
-    // Every seat starts its first model segment at hire time; L1 records are attributed to segments, never to candidateId.
-    const eff = s.model.effort ?? extractEffortSuffix(s.model.modelId);
-    this.db.run('INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      newId('seg'), s.taskId, s.id, s.model.backend, s.model.modelId, eff, profileKeyOf(s.model.backend, s.model.modelId), 'hire', s.createdAt);
+    this.insertModelSegment(s.taskId, s.id, s.model, 'hire', s.createdAt);
   }
 
   /** Close the seat's open model segment and open a new one (explicit switch_model / quota switch). No-op if the model is unchanged. */
@@ -119,28 +116,21 @@ export class TaskSeatRepo {
     const eff = model.effort ?? extractEffortSuffix(model.modelId);
     const total = Number(this.db.get('SELECT COUNT(*) AS n FROM seat_model_segments WHERE task_id = ? AND seat_id = ?', taskId, seatId)?.n ?? 0);
     if (total === 0) {
-      // Upgraded legacy seat with no segments yet: backfill its pre-switch legacy segment before opening the switch segment.
       const prev = this.db.get('SELECT backend, model_id, effort, created_at FROM seats WHERE task_id = ? AND id = ?', taskId, seatId);
       if (prev) {
-        const prevEff = (prev.effort as string | null) ?? extractEffortSuffix(String(prev.model_id));
+        const prevEff = (prev.effort as Effort | null) ?? extractEffortSuffix(String(prev.model_id));
         const prevStart = Number(prev.created_at);
         const same = prev.backend === model.backend && prev.model_id === model.modelId && (prevEff ?? null) === (eff ?? null);
-        this.db.run(
-          'INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-          newId('seg'), taskId, seatId, prev.backend, prev.model_id, prevEff, profileKeyOf(prev.backend, prev.model_id), 'legacy',
-          prevStart, same ? null : Math.max(at, prevStart),
-        );
+        this.insertModelSegment(taskId, seatId, { backend: prev.backend, modelId: prev.model_id, effort: prevEff }, 'legacy', prevStart, same ? null : Math.max(at, prevStart));
         if (same) return;
       }
-      this.db.run('INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?)',
-        newId('seg'), taskId, seatId, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), 'switch', at);
+      this.insertModelSegment(taskId, seatId, model, 'switch', at);
       return;
     }
     const open = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
     if (open && open.backend === model.backend && open.model_id === model.modelId && (open.effort ?? null) === (eff ?? null)) return;
     if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', Math.max(at, Number(open.started_at)), open.id);
-    this.db.run('INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      newId('seg'), taskId, seatId, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), 'switch', at);
+    this.insertModelSegment(taskId, seatId, model, 'switch', at);
   }
 
   getSeat(taskId: TaskId, seatId: SeatId): Seat | null { const r = this.db.get('SELECT * FROM seats WHERE task_id = ? AND id = ?', taskId, seatId); return r ? this.toSeat(r) : null; }
@@ -156,19 +146,14 @@ export class TaskSeatRepo {
     taskId: TaskId, seatId: SeatId,
     patch: Partial<Pick<Seat, 'handle' | 'lifecycle' | 'runtime' | 'statusReason' | 'currentSessionId' | 'lastReadSeq' | 'model' | 'permission' | 'access' | 'candidateId' | 'dismissedAt' | 'charter'>>,
   ): void {
-    const map: Record<string, string> = {
-      handle: 'handle', lifecycle: 'lifecycle', runtime: 'runtime', statusReason: 'status_reason',
-      currentSessionId: 'current_session_id', lastReadSeq: 'last_read_seq', permission: 'permission',
-      access: 'access', candidateId: 'candidate_id', dismissedAt: 'dismissed_at',
+    const cols: Record<string, unknown> = {
+      handle: patch.handle, lifecycle: patch.lifecycle, runtime: patch.runtime, status_reason: patch.statusReason,
+      current_session_id: patch.currentSessionId, last_read_seq: patch.lastReadSeq, permission: patch.permission,
+      access: patch.access, candidate_id: patch.candidateId, dismissed_at: patch.dismissedAt,
+      charter_json: patch.charter !== undefined ? j(patch.charter) : undefined,
     };
-    const sets: string[] = [], vals: unknown[] = [];
-    for (const [k, col] of Object.entries(map)) {
-      if ((patch as any)[k] !== undefined) { sets.push(`${col} = ?`); vals.push((patch as any)[k]); }
-    }
-    if (patch.charter !== undefined) { sets.push('charter_json = ?'); vals.push(j(patch.charter)); }
     if (patch.model !== undefined) {
-      sets.push('backend = ?', 'model_id = ?', 'effort = ?'); vals.push(patch.model.backend, patch.model.modelId, patch.model.effort);
-      // Before the seat ever ran (proposal edits on approval), the hire segment simply follows the approved model.
+      cols.backend = patch.model.backend; cols.model_id = patch.model.modelId; cols.effort = patch.model.effort;
       const lifecycle = this.db.get('SELECT lifecycle FROM seats WHERE task_id = ? AND id = ?', taskId, seatId)?.lifecycle;
       if (lifecycle && PRE_ACTIVE.has(String(lifecycle))) {
         const eff = patch.model.effort ?? extractEffortSuffix(patch.model.modelId);
@@ -176,7 +161,7 @@ export class TaskSeatRepo {
           patch.model.backend, patch.model.modelId, eff, profileKeyOf(patch.model.backend, patch.model.modelId), taskId, seatId);
       }
     }
-    if (sets.length) this.db.run(`UPDATE seats SET ${sets.join(', ')} WHERE task_id = ? AND id = ?`, ...vals, taskId, seatId);
+    this.db.patch('seats', cols, 'task_id = ? AND id = ?', taskId, seatId);
   }
 
   seatExt(taskId: TaskId, seatId: SeatId): SeatExt {
@@ -185,11 +170,7 @@ export class TaskSeatRepo {
   }
 
   updateSeatExt(taskId: TaskId, seatId: SeatId, patch: Partial<SeatExt>): void {
-    const sets: string[] = [], vals: unknown[] = [];
-    if (patch.proposalSeq !== undefined) { sets.push('proposal_seq = ?'); vals.push(patch.proposalSeq); }
-    if (patch.frozenReason !== undefined) { sets.push('frozen_reason = ?'); vals.push(patch.frozenReason); }
-    if (patch.crashCount !== undefined) { sets.push('crash_count = ?'); vals.push(patch.crashCount); }
-    if (sets.length) this.db.run(`UPDATE seats SET ${sets.join(', ')} WHERE task_id = ? AND id = ?`, ...vals, taskId, seatId);
+    this.db.patch('seats', { proposal_seq: patch.proposalSeq, frozen_reason: patch.frozenReason, crash_count: patch.crashCount }, 'task_id = ? AND id = ?', taskId, seatId);
   }
 
   setRosterOrigin(taskId: TaskId, seatId: SeatId, sourceSeatId: SeatId): void {
@@ -246,27 +227,25 @@ export class TaskSeatRepo {
     ).map((r) => this.toSeat(r));
   }
 
-  renameWorkspaceMember(projectDir: AbsPath, oldHandle: string, newHandle: string, now: number): boolean {
-    const res = this.db.run('UPDATE workspace_members SET handle = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', newHandle, now, projectDir, oldHandle);
+  private rewriteWorkspaceChecks(projectDir: AbsPath, target: string, now: number, rewrite: (checks: string[], handle: string) => string[]): void {
     for (const r of this.db.all('SELECT handle, checks_json FROM workspace_members WHERE project_dir = ?', projectDir)) {
       const checks = pj<string[]>(r.checks_json, []);
-      if (checks.includes(oldHandle)) {
-        const next = [...new Set(checks.map((h) => (h === oldHandle ? newHandle : h)))].filter((h) => h !== r.handle);
-        this.db.run('UPDATE workspace_members SET checks_json = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', j(next), now, projectDir, r.handle);
+      if (checks.includes(target)) {
+        this.db.run('UPDATE workspace_members SET checks_json = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', j(rewrite(checks, String(r.handle))), now, projectDir, r.handle);
       }
     }
+  }
+
+  renameWorkspaceMember(projectDir: AbsPath, oldHandle: string, newHandle: string, now: number): boolean {
+    const res = this.db.run('UPDATE workspace_members SET handle = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', newHandle, now, projectDir, oldHandle);
+    this.rewriteWorkspaceChecks(projectDir, oldHandle, now, (checks, handle) => [...new Set(checks.map((h) => (h === oldHandle ? newHandle : h)))].filter((h) => h !== handle));
     return Number(res.changes ?? 0) > 0;
   }
 
   removeWorkspaceMember(projectDir: AbsPath, handle: string, now: number): boolean {
     const had = Boolean(this.db.get('SELECT 1 FROM workspace_members WHERE project_dir = ? AND handle = ?', projectDir, handle));
     this.db.run('DELETE FROM workspace_members WHERE project_dir = ? AND handle = ?', projectDir, handle);
-    for (const r of this.db.all('SELECT handle, checks_json FROM workspace_members WHERE project_dir = ?', projectDir)) {
-      const checks = pj<string[]>(r.checks_json, []);
-      if (checks.includes(handle)) {
-        this.db.run('UPDATE workspace_members SET checks_json = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', j(checks.filter((h) => h !== handle)), now, projectDir, r.handle);
-      }
-    }
+    this.rewriteWorkspaceChecks(projectDir, handle, now, (checks) => checks.filter((h) => h !== handle));
     return had;
   }
 

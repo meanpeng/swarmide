@@ -160,7 +160,7 @@
 .hljs { color: #1f2328; background: transparent; }
 .hljs-comment, .hljs-quote { color: #6e7781; font-style: italic; }
 .hljs-keyword, .hljs-selector-tag, .hljs-meta .hljs-keyword { color: #cf222e; }
-.hljs-string, .hljs-attr, .hljs-template-tag, .hljs-addition { color: #0a3069; }
+.hljs-string, .hljs-attr, .hljs-template-tag { color: #0a3069; }
 .hljs-number, .hljs-literal, .hljs-variable, .hljs-template-variable, .hljs-tag .hljs-attr { color: #0550ae; }
 .hljs-title, .hljs-section, .hljs-title.function_ { color: #8250df; }
 .hljs-type, .hljs-class .hljs-title, .hljs-built_in { color: #953800; }

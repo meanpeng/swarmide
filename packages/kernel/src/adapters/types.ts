@@ -5,6 +5,7 @@ import type {
   BackendKind, BackendModelList, EngineAdapter, EngineCapabilities, EngineSessionId, NormEvent, SessionHandle, ToolKind, TurnId,
 } from '@swarmide/shared';
 import { Emitter } from '../util/emitter';
+import { newId } from '../util/ids';
 import { PidRegistry, systemInspector, type ProcessInspector } from '../util/proc';
 import { spawnLineProcess, type SpawnFn } from '../util/transport';
 import type { ApprovalRaw } from './approval-raw';
@@ -66,6 +67,7 @@ export abstract class AdapterBase {
   abstract readonly backend: BackendKind;
   protected readonly events = new Emitter<NormEvent>();
   protected readonly control = new Emitter<AdapterControl>();
+  protected version = 'unknown';
 
   constructor(protected readonly deps: AdapterDeps) {}
   onEvent(listener: (event: NormEvent) => void): () => void { return this.events.on(listener); }
@@ -78,6 +80,28 @@ export abstract class AdapterBase {
 
   protected emitEv(sessionId: EngineSessionId, turnId: TurnId | null, ev: NormEventBody): void {
     this.events.emit({ ...this.base(sessionId, turnId), ...ev } as NormEvent);
+  }
+
+  protected requireSession<S>(map: Map<EngineSessionId, S>, handle: SessionHandle): S {
+    const s = map.get(handle.sessionId);
+    if (!s) throw new AdapterError('unknown_session', `no ${this.backend} session ${handle.sessionId}`);
+    return s;
+  }
+
+  protected trackPid(pid: number | null | undefined, marker: string): void {
+    if (pid) this.deps.pids.add({ pid, backend: this.backend, marker, startedAt: this.deps.now() });
+  }
+
+  protected untrackPid(pid: number | null | undefined): void {
+    if (pid) this.deps.pids.remove(pid);
+  }
+
+  protected nextTurnId(prefix: string, seq: number): TurnId {
+    return `${prefix}:t${seq}-${newId('r').slice(2, 8)}` as TurnId;
+  }
+
+  protected modelListError(err: unknown): BackendModelList {
+    return { backend: this.backend, models: [], fetchedAt: this.deps.now(), error: (err as Error).message };
   }
 
   protected emitCrash(
@@ -132,4 +156,25 @@ export function readImageBase64(filePath: string): { mimeType: string; data: str
   } catch {
     return null;
   }
+}
+
+export const clamp01 = (n: number): number => Math.max(0, Math.min(1, n));
+
+export function parseIsoMs(v: unknown): number | null {
+  const ms = typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function parsePlanEntries(
+  raw: unknown,
+  opts: { stepFirst?: boolean; camelInProgress?: boolean } = {},
+): { content: string; status: 'pending' | 'in_progress' | 'completed' }[] {
+  return (Array.isArray(raw) ? raw : []).map((e: any) => ({
+    content: String((opts.stepFirst ? e?.step ?? e?.content : e?.content) ?? ''),
+    status: e?.status === 'completed'
+      ? 'completed'
+      : e?.status === 'in_progress' || (opts.camelInProgress && e?.status === 'inProgress')
+        ? 'in_progress'
+        : 'pending',
+  }));
 }

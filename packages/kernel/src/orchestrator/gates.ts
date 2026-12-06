@@ -7,7 +7,7 @@ import {
   type PendingDecisionGate, type QuotaBlockedGatePayload, type Seat, type SeatId, type TaskId,
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
-import { fromSnapshotOf, isLeadFullAccess, summarizeSeatWorktree, type OrchestratorContext } from './context';
+import { emitTask, fromSnapshotOf, isLeadFullAccess, notifyLeadSystem, requireTask, summarizeSeatWorktree, supersededGatePayload, type OrchestratorContext } from './context';
 import type { TurnStream } from './turn-stream';
 
 export class DecisionGates {
@@ -112,17 +112,9 @@ export class DecisionGates {
       this.emitGateUpdated(taskId, seq);
       void this.retrySeat(taskId, seatId).catch((error: unknown) => {
         if (this.ctx.isClosed()) return;
-        const event = store.tx(() => {
-          const ev = store.appendEvent({
-            taskId, kind: 'system', from: { kind: 'kernel' }, refs: [seq],
-            body: `@${payload.seatHandle} 等待额度后重试失败：${error instanceof Error ? error.message : String(error)}。请主控决定下一步。`,
-            createdAt: this.ctx.now(),
-          });
-          store.insertDelivery(taskId, ev.seq, task.leadSeatId, 'lead');
-          return store.getEvent(taskId, ev.seq)!;
-        });
-        this.ctx.emit('board/appended', { event });
-        this.ctx.drainQueue();
+        notifyLeadSystem(this.ctx, taskId, task.leadSeatId,
+          `@${payload.seatHandle} 等待额度后重试失败：${error instanceof Error ? error.message : String(error)}。请主控决定下一步。`,
+          { refs: [seq], drain: true });
       });
     }, delay);
     timer.unref();
@@ -153,11 +145,7 @@ export class DecisionGates {
           else if (asker?.lifecycle === 'dismissed') note = `@${asker.handle} 已离岗，该提问已自动收口。`;
         } else if (gp.type === 'staffing_proposal' && task.status === 'completed') note = '任务已完成，该招聘提议已自动收口。';
         if (note === null) continue;
-        store.updateEventPayload(taskId, ev.seq, gp.type === 'staffing_proposal'
-          ? { ...gp, status: 'rejected', resolution: note }
-          : gp.type === 'ask_user'
-            ? { ...gp, status: 'resolved', answer: note, selectedOption: null, decidedAt: now, superseded: true, autoResolveAt: null }
-            : { ...gp, status: 'resolved', decision: 'superseded', resolution: note, decidedAt: now });
+        store.updateEventPayload(taskId, ev.seq, supersededGatePayload(gp, note, now));
         if (gp.type === 'ask_user') this.clearAskTimer(taskId, ev.seq);
         touched.push(ev.seq);
       }
@@ -212,14 +200,18 @@ export class DecisionGates {
     return seqs;
   }
 
+  private requireGate<T extends object>(taskId: TaskId, gateSeq: BoardSeq, type: string, label: string): { gate: BoardEvent; gp: T } {
+    const gate = this.ctx.store.getEvent(taskId, gateSeq);
+    const gp = gate?.payload as (T & { type?: string }) | null;
+    if (!gate || gate.kind !== 'gate' || gp?.type !== type) throw new KernelError('not_found', `${label} #${gateSeq} not found`);
+    return { gate, gp };
+  }
+
   decideQuotaBlocked(params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'wait' }, actor: 'user' | 'lead' = 'user'): { gateSeq: BoardSeq; decision: 'wait'; receiptSeq: BoardSeq } {
     const { store } = this.ctx, { taskId, gateSeq, decision } = params;
     if (decision !== 'wait') throw new KernelError('bad_request', `invalid decision: ${String(decision)}`);
-    const task = store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
-    const gate = store.getEvent(taskId, gateSeq);
-    const gp = gate?.payload as QuotaBlockedGatePayload | null;
-    if (!gate || gate.kind !== 'gate' || gp?.type !== 'quota_blocked') throw new KernelError('not_found', `quota gate #${gateSeq} not found`);
+    const task = requireTask(store, taskId);
+    const { gp } = this.requireGate<QuotaBlockedGatePayload>(taskId, gateSeq, 'quota_blocked', 'quota gate');
     if (gp.status !== 'pending') {
       if (gp.decision === 'wait' && typeof gp.receiptSeq === 'number') return { gateSeq, decision, receiptSeq: gp.receiptSeq };
       throw new KernelError('conflict', `额度受阻卡 #${gateSeq} 已处理（${gp.resolution ?? gp.decision ?? '已关闭'}），不可更改`);
@@ -366,9 +358,7 @@ export class DecisionGates {
 
   pauseAskUserTimeout(params: { taskId: TaskId; gateSeq: BoardSeq }): PauseAskUserTimeoutResult {
     const { store } = this.ctx, { taskId, gateSeq } = params;
-    const gate = store.getEvent(taskId, gateSeq);
-    const gp = gate?.payload as (Partial<AskUserGatePayload> & Record<string, unknown>) | null;
-    if (!gate || gate.kind !== 'gate' || gp?.type !== 'ask_user') throw new KernelError('not_found', `ask_user gate #${gateSeq} not found`);
+    const { gp } = this.requireGate<Partial<AskUserGatePayload> & Record<string, unknown>>(taskId, gateSeq, 'ask_user', 'ask_user gate');
     if (gp.status === 'resolved') return { gateSeq, status: 'resolved', timeoutPaused: gp.timeoutPaused === true };
     this.clearAskTimer(taskId, gateSeq);
     if (gp.timeoutPaused === true && gp.autoResolveAt == null) return { gateSeq, status: 'pending', timeoutPaused: true };
@@ -380,11 +370,8 @@ export class DecisionGates {
   /** 用户关闭提问：不唤醒主控，直接中断在岗会话并把任务置为暂停。 */
   async cancelAskUser(params: { taskId: TaskId; gateSeq: BoardSeq }): Promise<CancelAskUserResult> {
     const { store } = this.ctx, { taskId, gateSeq } = params;
-    const task = store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
-    const gate = store.getEvent(taskId, gateSeq);
-    const gp = gate?.payload as (Partial<AskUserGatePayload> & Record<string, unknown>) | null;
-    if (!gate || gate.kind !== 'gate' || gp?.type !== 'ask_user') throw new KernelError('not_found', `ask_user gate #${gateSeq} not found`);
+    const task = requireTask(store, taskId);
+    const { gp } = this.requireGate<Partial<AskUserGatePayload> & Record<string, unknown>>(taskId, gateSeq, 'ask_user', 'ask_user gate');
     if (gp.status === 'resolved') {
       if (gp.resolvedBy === 'cancelled' && typeof gp.receiptSeq === 'number') return { gateSeq, receiptSeq: gp.receiptSeq, taskStatus: task.status };
       throw new KernelError('conflict', `提问 #${gateSeq} 已回答，无法关闭`);
@@ -406,7 +393,7 @@ export class DecisionGates {
       else store.touchTask(taskId, now);
       store.updateTaskExt(taskId, { pauseReason: 'user_closed_ask_user' });
     });
-    if (paused) this.ctx.emit('task/updated', { task: store.getTask(taskId)! });
+    if (paused) emitTask(this.ctx, taskId);
     this.emitGateUpdated(taskId, gateSeq);
     this.ctx.emit('board/appended', { event: store.getEvent(taskId, receipt.seq)! });
     await this.interruptTaskSessions(taskId);
@@ -439,11 +426,8 @@ export class DecisionGates {
 
   answerAskUser(params: AnswerAskUserParams, actor: 'user' | 'lead' | 'timeout' = 'user'): AnswerAskUserResult {
     const { store } = this.ctx, { taskId, gateSeq } = params;
-    const task = store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
-    const gate = store.getEvent(taskId, gateSeq);
-    const gp = gate?.payload as (Partial<AskUserGatePayload> & Record<string, unknown>) | null;
-    if (!gate || gate.kind !== 'gate' || gp?.type !== 'ask_user') throw new KernelError('not_found', `ask_user gate #${gateSeq} not found`);
+    const task = requireTask(store, taskId);
+    const { gate, gp } = this.requireGate<Partial<AskUserGatePayload> & Record<string, unknown>>(taskId, gateSeq, 'ask_user', 'ask_user gate');
 
     const questions = normalizeAskUserQuestions(gp as { questions?: unknown; question?: unknown; options?: unknown; multiSelect?: unknown });
     if (!questions.length) throw new KernelError('not_found', `ask_user gate #${gateSeq} has no question`);
@@ -484,11 +468,8 @@ export class DecisionGates {
       const secs = typeof gp.timeoutSeconds === 'number' ? gp.timeoutSeconds : ASK_USER_DEFAULT_TIMEOUT_SECONDS;
       const lines = answers.map((a, i) => `${i + 1}. ${questions[i]!.question}：${a.skipped ? '（无候选项，已跳过；请按最优默认方案自行推进，并在交付中说明所做假设）' : formatAskUserAnswer(a)}`);
       receiptBody = `[用户 ${formatTimeout(secs)}未回复，已自动采纳推荐项] @${askerHandle} 的提问（#${gateSeq}）：\n${lines.join('\n')}`;
-    } else if (questions.length === 1 && !structured) {
-      receiptBody = `${actor === 'lead' ? '主控' : '用户'}回答了 @${askerHandle} 的提问（#${gateSeq}「${title.slice(0, 60)}」）：${answer}`;
     } else {
-      const lines = questions.length === 1 ? [answer] : answer.split('\n');
-      receiptBody = `${actor === 'lead' ? '主控' : '用户'}回答了 @${askerHandle} 的提问（#${gateSeq}${questions.length > 1 ? `，共 ${questions.length} 题` : `「${title.slice(0, 60)}」`}）：${questions.length > 1 ? '\n' : ''}${lines.join('\n')}`;
+      receiptBody = `${actor === 'lead' ? '主控' : '用户'}回答了 @${askerHandle} 的提问（#${gateSeq}${questions.length > 1 ? `，共 ${questions.length} 题` : `「${title.slice(0, 60)}」`}）：${questions.length > 1 ? '\n' : ''}${answer}`;
     }
     let receipt!: BoardEvent, resumed = false;
     store.tx(() => {
@@ -505,7 +486,7 @@ export class DecisionGates {
       else store.touchTask(taskId, now);
     });
     this.clearAskTimer(taskId, gateSeq);
-    if (resumed) this.ctx.emit('task/updated', { task: store.getTask(taskId)! });
+    if (resumed) emitTask(this.ctx, taskId);
     this.emitGateUpdated(taskId, gateSeq);
     this.ctx.emit('board/appended', { event: store.getEvent(taskId, receipt.seq)! });
     this.ctx.drainQueue();

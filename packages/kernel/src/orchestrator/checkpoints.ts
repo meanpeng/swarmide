@@ -12,7 +12,7 @@ import { newId } from '../util/ids';
 import { checkpointRef, readCheckpoint, readCheckpointBaseline, type GitCheckpoint } from '../worktree/checkpoints';
 import { gitExec, gitOrThrow } from '../worktree/git';
 import type { TaskWorktreeRestore } from '../worktree/manager';
-import type { ActiveTurnState, OrchestratorContext } from './context';
+import { emitSeat, emitTask, requireTask, supersededGatePayload, type ActiveTurnState, type OrchestratorContext } from './context';
 
 export interface CheckpointForkOrigin {
   type: 'checkpoint_fork';
@@ -178,8 +178,7 @@ export class TurnCheckpoints {
     const { taskId, turnSeq } = target;
     const { store } = this.ctx;
     if (!Number.isSafeInteger(turnSeq) || turnSeq < 1) throw new KernelError('bad_request', '请选择有效的回合');
-    const task = store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', '任务不存在');
+    const task = requireTask(store, taskId, '任务不存在');
     const event = store.getEvent(taskId, turnSeq);
     const marker = (event?.payload as (AgentMessagePayload & { checkpoint?: StoredCheckpointMarker }) | null)?.checkpoint;
     if (event?.kind !== 'agent_message' || event.from.kind !== 'seat' || !marker || !/^kt_[\w-]+$/.test(marker.key)) {
@@ -295,6 +294,12 @@ export class TurnCheckpoints {
     }
   }
 
+  private readTaskBase(repo: string, snapshot: TaskCheckpoint): Promise<GitCheckpoint | null> {
+    if (snapshot.integration) return readCheckpoint(repo, snapshot.integration.ref);
+    if (snapshot.baseline) return readCheckpointBaseline(repo, snapshot.baseline.ref);
+    return Promise.resolve(null);
+  }
+
   async rollbackTask(
     params: CommandParams<'checkpoint/rollback'>,
     stopTask: () => Promise<void>,
@@ -326,8 +331,7 @@ export class TurnCheckpoints {
     if (projectDir && repo && (restore || dismiss.some((seat) => seat.worktree))) {
       const entries: TaskWorktreeRestore[] = [];
       const integration = store.worktree(task.id, null);
-      const base = !restore ? null : snapshot.integration ? await readCheckpoint(repo, snapshot.integration.ref)
-        : snapshot.baseline ? await readCheckpointBaseline(repo, snapshot.baseline.ref) : null;
+      const base = restore ? await this.readTaskBase(repo, snapshot) : null;
       const add = (worktree: WorktreeInfo, target?: TaskWorktreeRestore['target']) => {
         const recoveryRef = checkpointRef(task.id, worktree.seatId ?? seatId, marker.key, newId('recovery'));
         entries.push({ worktree, recoveryRef, target });
@@ -409,11 +413,7 @@ export class TurnCheckpoints {
         const affectedSeat = payload.askerSeatId ?? payload.seatId;
         if (gate.seq <= snapshot.boardSeq && !(payload.assignmentId && cancelled.has(payload.assignmentId))
           && !(affectedSeat && dismissedIds.has(affectedSeat))) continue;
-        store.updateEventPayload(task.id, gate.seq, payload.type === 'staffing_proposal'
-          ? { ...payload, status: 'rejected', resolution: note, decidedAt: now }
-          : payload.type === 'ask_user'
-            ? { ...payload, status: 'resolved', answer: note, selectedOption: null, decidedAt: now, superseded: true, autoResolveAt: null }
-            : { ...payload, status: 'resolved', decision: 'superseded', resolution: note, decidedAt: now });
+        store.updateEventPayload(task.id, gate.seq, supersededGatePayload(payload, note, now, true));
         changedGates.push(gate.seq);
       }
       if (store.getTask(task.id)?.status !== 'active') store.updateTask(task.id, { status: 'active' }, now);
@@ -432,10 +432,10 @@ export class TurnCheckpoints {
       });
     });
     this.ctx.emit('board/appended', { event: receipt });
-    for (const id of seatIds) this.ctx.emit('seat/updated', { seat: store.getSeat(task.id, id)! });
+    for (const id of seatIds) emitSeat(this.ctx, task.id, id);
     for (const seq of changedGates) this.ctx.emit('board/updated', { event: store.getEvent(task.id, seq)! });
     this.ctx.emit('queue/updated', { taskId: task.id, queue: store.listQueued(task.id) });
-    this.ctx.emit('task/updated', { task: store.getTask(task.id)! });
+    emitTask(this.ctx, task.id);
     return { receiptSeq: receipt.seq };
   }
 
@@ -463,9 +463,8 @@ export class TurnCheckpoints {
     if (marker.scope === 'task') {
       if (!snapshot) throw new KernelError('not_found', '此回合缺少所选任务检查点');
       if (snapshot.repo) {
-        if (snapshot.integration) checkpoint = await readCheckpoint(snapshot.repo, snapshot.integration.ref);
-        else if (snapshot.baseline) checkpoint = await readCheckpointBaseline(snapshot.repo, snapshot.baseline.ref);
-        else throw new KernelError('conflict', '此回合没有可用于分叉的集成快照或仓库 HEAD');
+        checkpoint = await this.readTaskBase(snapshot.repo, snapshot);
+        if (!checkpoint) throw new KernelError('conflict', '此回合没有可用于分叉的集成快照或仓库 HEAD');
       }
     } else {
       if (!repo || !projectDir) throw new KernelError('not_found', '检查点所属的 Git 仓库已不可用');

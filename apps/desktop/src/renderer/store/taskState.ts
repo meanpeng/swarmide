@@ -27,6 +27,7 @@ export const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
   permission: 'auto_edit',
 };
 const VALID_PERMISSIONS = new Set<PermissionProfile>(['read_only', 'ask', 'auto_edit', 'full_access']);
+const TALENT_GATE_TYPES = new Set(['field_record_batch', 'profile_update_proposal']);
 
 export type BufferedEvent =
   | { eventSeq: number; kind: 'task/updated'; task: Task }
@@ -41,43 +42,49 @@ export type BufferedEvent =
 export const filterVisibleNotices = (notices: NoticeBanner[], activeTaskId: TaskId | null): NoticeBanner[] =>
   notices.filter((n) => n.taskId === null || n.taskId === activeTaskId);
 
-export function loadDraftConfig(): DraftTaskConfig {
-  try {
-    const raw = window.localStorage?.getItem(DRAFT_PREFS_KEY);
-    if (!raw) return DEFAULT_DRAFT_CONFIG;
-    const p = JSON.parse(raw) as Partial<DraftTaskConfig>;
-    if (!p || typeof p !== 'object') return DEFAULT_DRAFT_CONFIG;
-    return {
-      projectDir: typeof p.projectDir === 'string' && p.projectDir.trim() ? p.projectDir : null,
-      model: p.model && typeof p.model.backend === 'string' && typeof p.model.modelId === 'string' ? p.model : DEFAULT_DRAFT_CONFIG.model,
-      permission: p.permission && VALID_PERMISSIONS.has(p.permission) ? p.permission : DEFAULT_DRAFT_CONFIG.permission,
-    };
-  } catch { return DEFAULT_DRAFT_CONFIG; }
+export function omitKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
+  if (!(key in rec)) return rec;
+  const next = { ...rec };
+  delete next[key];
+  return next;
 }
 
-export function saveDraftConfig(cfg: DraftTaskConfig): void {
-  try { window.localStorage?.setItem(DRAFT_PREFS_KEY, JSON.stringify(cfg)); } catch { /* ignore */ }
+function readStorageJson(kind: 'localStorage' | 'sessionStorage', key: string): unknown {
+  try {
+    const raw = window[kind]?.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
 }
+
+function writeStorageJson(kind: 'localStorage' | 'sessionStorage', key: string, value: unknown): void {
+  try { window[kind]?.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+}
+
+export function loadDraftConfig(): DraftTaskConfig {
+  const p = readStorageJson('localStorage', DRAFT_PREFS_KEY) as Partial<DraftTaskConfig> | null;
+  if (!p || typeof p !== 'object') return DEFAULT_DRAFT_CONFIG;
+  return {
+    projectDir: typeof p.projectDir === 'string' && p.projectDir.trim() ? p.projectDir : null,
+    model: p.model && typeof p.model.backend === 'string' && typeof p.model.modelId === 'string' ? p.model : DEFAULT_DRAFT_CONFIG.model,
+    permission: p.permission && VALID_PERMISSIONS.has(p.permission) ? p.permission : DEFAULT_DRAFT_CONFIG.permission,
+  };
+}
+
+export const saveDraftConfig = (cfg: DraftTaskConfig): void => writeStorageJson('localStorage', DRAFT_PREFS_KEY, cfg);
 
 export function loadTimelineActivityModes(): Record<string, TimelineActivityMode> {
-  try {
-    const raw = window.sessionStorage?.getItem(TIMELINE_ACTIVITY_MODE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, TimelineActivityMode> = {};
-    for (const [k, v] of Object.entries(parsed)) if (v === 'main' || v === 'all') out[k] = v;
-    return out;
-  } catch { return {}; }
+  const parsed = readStorageJson('sessionStorage', TIMELINE_ACTIVITY_MODE_KEY);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out: Record<string, TimelineActivityMode> = {};
+  for (const [k, v] of Object.entries(parsed)) if (v === 'main' || v === 'all') out[k] = v;
+  return out;
 }
 
-export function saveTimelineActivityModes(modes: Record<string, TimelineActivityMode>): void {
-  try { window.sessionStorage?.setItem(TIMELINE_ACTIVITY_MODE_KEY, JSON.stringify(modes)); } catch { /* ignore */ }
-}
+export const saveTimelineActivityModes = (modes: Record<string, TimelineActivityMode>): void =>
+  writeStorageJson('sessionStorage', TIMELINE_ACTIVITY_MODE_KEY, modes);
 
 export function countDiffStats(unifiedDiff: string): { additions: number; deletions: number } {
-  let additions = 0;
-  let deletions = 0;
+  let additions = 0, deletions = 0;
   for (const line of unifiedDiff.split('\n')) {
     if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
     if (line.startsWith('+')) additions++;
@@ -90,46 +97,40 @@ export function mergeBoardEvents(base: BoardEvent[], extra: BoardEvent[]): Board
   const bySeq = new Map<number, BoardEvent>();
   for (const ev of base) bySeq.set(ev.seq, ev);
   for (const ev of extra) bySeq.set(ev.seq, ev);
-  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function upsertSortedGate<T extends { seq: number }>(list: T[], seq: number, entry: T | null): T[] {
+  const next = list.filter((g) => g.seq !== seq);
+  if (entry) { next.push(entry); next.sort((a, b) => a.seq - b.seq); }
+  return next;
 }
 
 export function applyBoardEventToSnapshot(snapshot: TaskSnapshot, event: BoardEvent): TaskSnapshot {
   const headSeq = snapshot.headSeq === null || event.seq > snapshot.headSeq ? event.seq : snapshot.headSeq;
-  const payload = event.payload as { type?: string; status?: string; decisionOwner?: 'lead' } | null;
-  let nextPendingDecisionGates = snapshot.pendingDecisionGates;
-  let nextPendingTalentGates = snapshot.pendingTalentGates;
+  const p = event.payload as { type?: string; status?: string; decisionOwner?: 'lead' } | null;
+  let pendingDecisionGates = snapshot.pendingDecisionGates;
+  let pendingTalentGates = snapshot.pendingTalentGates;
 
-  if (event.kind === 'gate' && payload?.type) {
-    if (snapshot.pendingDecisionGates && DECISION_GATE_KINDS.includes(payload.type as PendingDecisionGate['kind'])) {
-      const gates = snapshot.pendingDecisionGates.filter((g) => g.seq !== event.seq);
-      if (payload.status === 'pending' && payload.decisionOwner !== 'lead') {
-        gates.push({ seq: event.seq, kind: payload.type as PendingDecisionGate['kind'], title: event.body, createdAt: event.createdAt, event });
-        gates.sort((a, b) => a.seq - b.seq);
-      }
-      nextPendingDecisionGates = gates;
+  if (event.kind === 'gate' && p?.type) {
+    if (pendingDecisionGates && DECISION_GATE_KINDS.includes(p.type as PendingDecisionGate['kind'])) {
+      const entry = p.status === 'pending' && p.decisionOwner !== 'lead'
+        ? { seq: event.seq, kind: p.type as PendingDecisionGate['kind'], title: event.body, createdAt: event.createdAt, event }
+        : null;
+      pendingDecisionGates = upsertSortedGate(pendingDecisionGates, event.seq, entry);
     }
-    if (snapshot.pendingTalentGates && (payload.type === 'field_record_batch' || payload.type === 'profile_update_proposal')) {
-      const talentGates = snapshot.pendingTalentGates.filter((g) => g.seq !== event.seq);
-      if (payload.status === 'pending') {
-        talentGates.push(event);
-        talentGates.sort((a, b) => a.seq - b.seq);
-      }
-      nextPendingTalentGates = talentGates;
+    if (pendingTalentGates && TALENT_GATE_TYPES.has(p.type)) {
+      pendingTalentGates = upsertSortedGate(pendingTalentGates, event.seq, p.status === 'pending' ? event : null);
     }
   }
 
-  if (
-    headSeq === snapshot.headSeq &&
-    nextPendingDecisionGates === snapshot.pendingDecisionGates &&
-    nextPendingTalentGates === snapshot.pendingTalentGates
-  ) {
+  if (headSeq === snapshot.headSeq && pendingDecisionGates === snapshot.pendingDecisionGates && pendingTalentGates === snapshot.pendingTalentGates) {
     return snapshot;
   }
   return {
-    ...snapshot,
-    headSeq,
-    ...(nextPendingDecisionGates !== snapshot.pendingDecisionGates ? { pendingDecisionGates: nextPendingDecisionGates } : {}),
-    ...(nextPendingTalentGates !== snapshot.pendingTalentGates ? { pendingTalentGates: nextPendingTalentGates } : {}),
+    ...snapshot, headSeq,
+    ...(pendingDecisionGates !== snapshot.pendingDecisionGates ? { pendingDecisionGates } : {}),
+    ...(pendingTalentGates !== snapshot.pendingTalentGates ? { pendingTalentGates } : {}),
   };
 }
 
@@ -147,7 +148,7 @@ export const upsertWorktree = (list: WorktreeInfo[], incoming: WorktreeInfo): Wo
 export const upsertQuotaSnapshot = (prev: QuotaSnapshot[], incoming: QuotaSnapshot): QuotaSnapshot[] => {
   const cleaned = incoming.backend === 'antigravity'
     ? prev
-    : prev.filter((q) => q.backend !== incoming.backend || (incoming.group === null ? q.group === null : q.group !== null));
+    : prev.filter((q) => q.backend !== incoming.backend || (incoming.group === null) === (q.group === null));
   return upsertByKey(cleaned, incoming, (q) => q.backend === incoming.backend && q.group === incoming.group);
 };
 
@@ -174,15 +175,11 @@ export function applyCapturedDiffEvent(
 ): Record<string, CapturedDiffFile[]> {
   const list = prev[taskId] ?? [];
   const existing = list.find((f) => f.path === event.path) ?? null;
-  let nextFile: CapturedDiffFile;
-  if (event.unifiedDiff === null) {
-    nextFile = existing && existing.unifiedDiff !== null
-      ? { ...existing, seatId, updatedAt: event.at }
-      : { path: event.path, unifiedDiff: null, additions: null, deletions: null, seatId, updatedAt: event.at };
-  } else {
-    const { additions, deletions } = countDiffStats(event.unifiedDiff);
-    nextFile = { path: event.path, unifiedDiff: event.unifiedDiff, additions, deletions, seatId, updatedAt: event.at };
-  }
+  const nextFile: CapturedDiffFile = event.unifiedDiff === null
+    ? (existing?.unifiedDiff !== null && existing
+        ? { ...existing, seatId, updatedAt: event.at }
+        : { path: event.path, unifiedDiff: null, additions: null, deletions: null, seatId, updatedAt: event.at })
+    : { path: event.path, unifiedDiff: event.unifiedDiff, ...countDiffStats(event.unifiedDiff), seatId, updatedAt: event.at };
   return { ...prev, [taskId]: upsertByKey(list, nextFile, (f) => f.path === event.path) };
 }
 
@@ -223,7 +220,7 @@ export function seedModelListsFromTalent(talentList: TalentCandidate[]): Backend
   }
   const now = Date.now();
   return (['claude-code', 'codex', 'antigravity'] as const)
-    .filter((b) => (byBackend.get(b)?.length ?? 0) > 0)
+    .filter((b) => byBackend.get(b)?.length)
     .map((b) => ({ backend: b, models: byBackend.get(b)!, fetchedAt: now, error: null }));
 }
 
@@ -234,31 +231,29 @@ export function removeQueuedMessageFromMap(prev: Record<string, QueuedMessageIte
   const list = prev[taskId];
   if (!list) return prev;
   const nextList = list.filter((m) => m.id !== queueId);
-  if (nextList.length === 0) { const next = { ...prev }; delete next[taskId]; return next; }
-  return { ...prev, [taskId]: nextList };
+  return nextList.length === 0 ? omitKey(prev, taskId) : { ...prev, [taskId]: nextList };
 }
 
 export function getActiveSeat(snapshot: TaskSnapshot | null, focusSeatId: SeatId | null): Seat | null {
   if (!snapshot) return null;
-  if (focusSeatId) { const f = snapshot.seats.find((s) => s.id === focusSeatId); if (f) return f; }
-  return snapshot.seats.find((s) => s.id === snapshot.task.leadSeatId) ?? snapshot.seats[0] ?? null;
+  return (focusSeatId && snapshot.seats.find((s) => s.id === focusSeatId))
+    || snapshot.seats.find((s) => s.id === snapshot.task.leadSeatId)
+    || snapshot.seats[0]
+    || null;
 }
 
 export function isContextResetEvent(ev: BoardEvent): boolean {
-  if (ev.kind !== 'system') return false;
-  const p = ev.payload as { type?: unknown } | null | undefined;
-  return Boolean(p && typeof p === 'object' && p.type === 'context_reset');
+  return ev.kind === 'system' && typeof ev.payload === 'object' && ev.payload !== null && (ev.payload as { type?: unknown }).type === 'context_reset';
 }
 
 function isSessionInvalidatedByReset(snapshot: TaskSnapshot, candidate: EngineSession, seatId: SeatId, boardEvents?: readonly BoardEvent[]): boolean {
   if (!boardEvents?.length) return false;
   const taskId = snapshot.task?.id;
-  for (const ev of boardEvents) {
-    if (!isContextResetEvent(ev) || (taskId && ev.taskId && ev.taskId !== taskId)) continue;
-    const p = ev.payload as { type: 'context_reset'; seatId?: unknown; previousSessionId?: unknown };
-    if (p.seatId === seatId && ((typeof p.previousSessionId === 'string' && p.previousSessionId === candidate.id) || ev.createdAt >= candidate.createdAt)) return true;
-  }
-  return false;
+  return boardEvents.some((ev) => {
+    if (!isContextResetEvent(ev) || (taskId && ev.taskId && ev.taskId !== taskId)) return false;
+    const p = ev.payload as { seatId?: unknown; previousSessionId?: unknown };
+    return p.seatId === seatId && (p.previousSessionId === candidate.id || ev.createdAt >= candidate.createdAt);
+  });
 }
 
 function newestHistoricalSession(snapshot: TaskSnapshot, seatId: SeatId): EngineSession | null {
@@ -267,9 +262,8 @@ function newestHistoricalSession(snapshot: TaskSnapshot, seatId: SeatId): Engine
 }
 
 export function findSeatsNeedingResetBackfill(snapshot: TaskSnapshot, loadedEvents: readonly BoardEvent[]): { seatIds: Set<SeatId>; minCreatedAt: number; oldestSeq: BoardSeq } | null {
-  if (loadedEvents.length === 0) return null;
-  let earliest = loadedEvents[0]!;
-  for (let i = 1; i < loadedEvents.length; i++) if (loadedEvents[i]!.seq < earliest.seq) earliest = loadedEvents[i]!;
+  if (!loadedEvents.length) return null;
+  const earliest = loadedEvents.reduce((a, b) => (b.seq < a.seq ? b : a));
   if (earliest.seq <= 1) return null;
 
   const seatIds = new Set<SeatId>();

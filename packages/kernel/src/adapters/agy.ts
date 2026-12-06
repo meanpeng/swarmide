@@ -5,13 +5,15 @@ import type {
 } from '@swarmide/shared';
 import { contextUsage, emptyTotals, num, quotaStatus } from '../metrics/context';
 import { JsonRpcError, JsonRpcPeer, type IncomingNotification, type IncomingRequest, type RpcId } from '../util/jsonrpc';
-import { newId } from '../util/ids';
 import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
 import { ApprovalDeliveryError, pathsFromInput, type ApprovalRaw } from './approval-raw';
 import { agyHomeProfile, prepareAgyHome } from './agy-home';
 import { resolveTmpDir } from './claude-sandbox';
-import { AdapterBase, AdapterError, approvalKindFromTool, readImageBase64, toolKindFromName, type AdapterDeps, type KernelAdapter } from './types';
+import {
+  AdapterBase, AdapterError, approvalKindFromTool, clamp01, parseIsoMs, parsePlanEntries,
+  readImageBase64, toolKindFromName, type AdapterDeps, type KernelAdapter,
+} from './types';
 
 export const AGY_CAPABILITIES: Omit<EngineCapabilities, 'cliVersion'> = {
   backend: 'antigravity', protocolVersion: 'acp-1', streaming: true, steer: 'native',
@@ -74,7 +76,6 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
   readonly backend = 'antigravity' as const;
   private readonly fronts = new Map<string, Front>();
   private readonly sessions = new Map<EngineSessionId, AgySession>();
-  private version = 'unknown';
   private plan: string | null = null;
   private modelCache: BackendModelList | null = null;
   private modelProbe: Promise<BackendModelList> | null = null;
@@ -113,7 +114,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const proc = this.deps.spawn(this.requireBin(), args, { cwd: os.homedir(), env: childEnv(this.deps.env) });
     const peer = new JsonRpcPeer(proc);
     const f: Front = { key, proc, peer, ready: Promise.resolve(), opening: 0, closing: null, canClose: false, canResume: false, unattended, byAcp: new Map() };
-    if (proc.pid) this.deps.pids.add({ pid: proc.pid, backend: this.backend, marker: 'acp', startedAt: this.deps.now() });
+    this.trackPid(proc.pid, 'acp');
     peer.notifications.on((n) => this.onNotification(f, n));
     peer.requests.on((r) => this.onRequest(f, r));
     proc.onExit((info) => this.onFrontExit(f, info));
@@ -137,7 +138,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
   }
 
   private onFrontExit(f: Front, info: { code: number | null; signal: string | null; error: string | null }): void {
-    if (f.proc.pid) this.deps.pids.remove(f.proc.pid);
+    this.untrackPid(f.proc.pid);
     if (this.fronts.get(f.key) !== f) return;
     this.fronts.delete(f.key);
     f.byAcp.clear();
@@ -241,18 +242,13 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     return { backend: this.backend, models: [...groups].map(([modelId, g]) => ({ modelId, ...g, isDefault: modelId === current })), fetchedAt: this.deps.now(), error: null };
   }
 
-  private get(handle: SessionHandle): AgySession {
-    const s = this.sessions.get(handle.sessionId);
-    if (!s) throw new AdapterError('unknown_session', `no agy session ${handle.sessionId}`);
-    return s;
-  }
+  private get(handle: SessionHandle): AgySession { return this.requireSession(this.sessions, handle); }
 
   async send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId> { return this.prompt(this.get(handle), input, false); }
 
   private async prompt(s: AgySession, input: UserTurnInput, compact: boolean): Promise<TurnId> {
     if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
-    // Unique across process restarts: a resumed session starts its counter over.
-    const id = `${s.acpId}:t${++s.turnSeq}-${newId('r').slice(2, 8)}` as TurnId;
+    const id = this.nextTurnId(s.acpId, ++s.turnSeq);
     const turn: AgyTurn = { id, modelId: splitAgyModelId(s.modelId).model, startedAt: this.deps.now(), interrupted: false, compact, text: [], totals: null, pendingSteer: null };
     s.turn = turn;
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
@@ -421,7 +417,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
       if (models.length === 0) throw new Error('agy returned no model list');
       return this.modelCache ?? this.modelList(models);
     } catch (err) {
-      return this.modelCache ?? { backend: this.backend, models: [], fetchedAt: this.deps.now(), error: (err as Error).message };
+      return this.modelCache ?? this.modelListError(err);
     }
   }
 
@@ -494,7 +490,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
         return;
       }
       case 'plan':
-        this.emitEv(sid, turnId, { type: 'plan', entries: (Array.isArray(u.entries) ? u.entries : []).map((e: any) => ({ content: String(e.content ?? ''), status: e.status === 'completed' ? 'completed' : e.status === 'in_progress' ? 'in_progress' : 'pending' })) });
+        this.emitEv(sid, turnId, { type: 'plan', entries: parsePlanEntries(u.entries) });
         return;
       case 'usage_update': {
         const used = num(u.used), size = num(u.size);
@@ -553,9 +549,8 @@ export function parseAgyUsage(stdout: string, now: number, plan: string | null):
   return (Array.isArray(groups) ? groups : []).map((g: any) => ({
     backend: 'antigravity' as const, group: String(g.name ?? ''), plan, provenance: 'reported' as const, fetchedAt: now,
     windows: (Array.isArray(g.buckets) ? g.buckets : []).map((b: any): QuotaWindow => {
-      const rem = num(b.remaining_fraction), used = rem === null ? null : Math.max(0, Math.min(1, 1 - rem));
-      const reset = typeof b.reset_time === 'string' ? Date.parse(b.reset_time) : NaN;
-      return { name: String(b.id ?? b.name), windowMinutes: minutes[String(b.window)] ?? null, usedFraction: used, resetsAt: Number.isFinite(reset) ? reset : null, status: quotaStatus(used) };
+      const rem = num(b.remaining_fraction), used = rem === null ? null : clamp01(1 - rem);
+      return { name: String(b.id ?? b.name), windowMinutes: minutes[String(b.window)] ?? null, usedFraction: used, resetsAt: parseIsoMs(b.reset_time), status: quotaStatus(used) };
     }),
   }));
 }

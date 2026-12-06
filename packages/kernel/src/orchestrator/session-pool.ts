@@ -21,7 +21,11 @@ import { listSlashCommands } from '../worktree/workspace';
 import type { ApprovalDesk } from './approvals';
 import { AutoApprovalLedger } from './auto-approval-ledger';
 import { checkpointRelay, forkOrigin, type TurnCheckpoints } from './checkpoints';
-import { effectiveSeatPermission, isLeadFullAccess, type ActiveTurnState, type OrchestratorContext, RECOVERABLE_RUNTIMES, requeueStuckMail, summarizeSeatWorktree } from './context';
+import {
+  ALL_BACKENDS, effectiveSeatPermission, emitSeat, emitSession, emitTask, isLeadFullAccess, notifyLeadSystem,
+  type ActiveTurnState, type OrchestratorContext, RECOVERABLE_RUNTIMES, requireSeat, requeueStuckMail,
+  summarizeSeatWorktree,
+} from './context';
 import { testTypeSafeConnection } from './decision-reviewer';
 import { classifyFailure, contentPolicyReason, transientReason } from './failures';
 import type { DecisionGates } from './gates';
@@ -33,7 +37,6 @@ import { taskParticipantIds } from './roster-service';
 import type { TurnStream } from './turn-stream';
 import type { WorktreeFlow } from './worktree-flow';
 
-const ALL_BACKENDS: readonly BackendKind[] = ['claude-code', 'codex', 'antigravity'];
 type SessionPermissions = { permission: PermissionProfile; unattended: boolean };
 
 export interface SessionPoolDeps {
@@ -202,7 +205,7 @@ export class SessionPool {
         if (!seat || seat.currentSessionId !== sid || !this.handles.has(sid) || seat.permission !== 'auto_edit' || !changed.includes(seat.model.backend) || this.deps.turns.has(seat.id)) continue;
         await this.closeSession(sid);
         this.ctx.store.updateSeat(seat.taskId, seat.id, { currentSessionId: null });
-        this.ctx.emit('seat/updated', { seat: this.ctx.store.getSeat(seat.taskId, seat.id)! });
+        emitSeat(this.ctx, seat.taskId, seat.id);
       }
       this.ctx.emit('kernel/notice', { level: 'info', message: '沙箱兜底设置已更新：空闲成员下一回合重开会话后生效，正在工作的成员在会话重开后生效。', taskId: null });
     }
@@ -244,8 +247,7 @@ export class SessionPool {
 
   async setSeatModel(taskId: TaskId, seatId: SeatId, model: ModelRef, resumeReviews = false): Promise<Seat> {
     const { store } = this.ctx;
-    const seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     const wasBlocked = RECOVERABLE_RUNTIMES.has(seat.runtime);
     const handle = seat.currentSessionId ? this.handles.get(seat.currentSessionId) : undefined;
     const adapter = this.ctx.adapters[model.backend];
@@ -254,7 +256,7 @@ export class SessionPool {
     if (handle && seat.model.backend === model.backend && adapter.capabilities.liveModelSwitch) {
       await adapter.setModel(handle, model.modelId, model.effort);
       store.updateSession(handle.sessionId, { model, ...(seat.model.modelId === model.modelId ? {} : { context: this.estimatedContext(model) }) });
-      this.ctx.emit('session/updated', { session: store.getSession(handle.sessionId)! });
+      emitSession(this.ctx, handle.sessionId);
     } else if (seat.currentSessionId) {
       await this.closeSession(seat.currentSessionId);
       store.updateSeat(taskId, seatId, { currentSessionId: null });
@@ -290,57 +292,53 @@ export class SessionPool {
     return this.setSeatModel(taskId, target.id, { backend, modelId, effort: (args.effort ?? null) as Effort | null }, true);
   }
 
-  private resumePendingReviews(seat: Seat): boolean {
-    const { store } = this.ctx;
-    const { taskId } = seat;
+  private emitSeatHandoffs(seat: Seat, build: () => Array<{ body: string; refs: BoardSeq[]; payload: Record<string, unknown> }>): boolean {
     if (seat.lifecycle !== 'active' || this.ctx.isClosed()) return false;
-    const events = store.tx(() => store.assignmentsOf(taskId).flatMap((assignment) => {
+    const { store } = this.ctx, { taskId } = seat;
+    const events = store.tx(() => build().map(({ body, refs, payload }) => {
+      const event = store.appendEvent({ taskId, kind: 'handoff', from: { kind: 'kernel' }, body, refs, payload, createdAt: this.ctx.now() });
+      store.insertDelivery(taskId, event.seq, seat.id, 'handoff');
+      return store.getEvent(taskId, event.seq)!;
+    }));
+    for (const event of events) this.ctx.emit('board/appended', { event });
+    return events.length > 0;
+  }
+
+  private resumePendingReviews(seat: Seat): boolean {
+    const { store } = this.ctx, { taskId } = seat;
+    return this.emitSeatHandoffs(seat, () => store.assignmentsOf(taskId).flatMap((assignment) => {
       if (assignment.state !== 'in_review' || !assignment.checkerSeatIds.includes(seat.id)) return [];
       const { id: assignmentId, reviewRound: round, deliverySha } = assignment;
       if (store.verdicts(taskId, assignmentId, round).some((v) => v.checkerSeatId === seat.id && v.reviewedSha === deliverySha)) return [];
       const request = store.reviewRoundEvents(taskId, assignmentId, round).findLast((event) => event.kind === 'review_request');
       if (!request) return [];
-      const event = store.appendEvent({
-        taskId, kind: 'handoff', from: { kind: 'kernel' },
+      return [{
         body: `模型已切换。请用 board_read 读取提审 #${request.seq} 并继续第 ${round} 轮审查（assignmentId=${assignmentId}）。`,
-        refs: [request.seq], payload: { type: 'review_resume', assignmentId, round, deliverySha }, createdAt: this.ctx.now(),
-      });
-      store.insertDelivery(taskId, event.seq, seat.id, 'handoff');
-      return [store.getEvent(taskId, event.seq)!];
+        refs: [request.seq], payload: { type: 'review_resume', assignmentId, round, deliverySha },
+      }];
     }));
-    for (const event of events) this.ctx.emit('board/appended', { event });
-    return events.length > 0;
   }
 
   private resumePendingWork(seat: Seat): boolean {
-    const { store } = this.ctx;
-    const { taskId } = seat;
-    if (seat.lifecycle !== 'active' || this.ctx.isClosed()) return false;
+    const { store } = this.ctx, { taskId } = seat;
     const wt = summarizeSeatWorktree(store, taskId, seat.id);
     const wtHint = wt ? `当前${wt.summary}。` : '';
-    const events = store.tx(() => store.assignmentsOf(taskId).flatMap((assignment) => {
+    return this.emitSeatHandoffs(seat, () => store.assignmentsOf(taskId).flatMap((assignment) => {
       if (assignment.seatId !== seat.id || (assignment.state !== 'working' && assignment.state !== 'changes_requested')) return [];
       const { id: assignmentId, reviewRound: round, state } = assignment;
       const refs = store.assignmentEventRefs(taskId, assignmentId, round);
       const refNote = refs.length ? `请先用 board_read 读取相关记录（${refs.map((s) => `#${s}`).join('、')}）并核对工作树现状` : '请先核对工作树现状';
       const stageLabel = state === 'changes_requested' ? `第 ${round} 轮退回修复中` : '开发中';
-      const event = store.appendEvent({
-        taskId, kind: 'handoff', from: { kind: 'kernel' },
+      return [{
         body: `模型已切换接力。派工单（assignmentId=${assignmentId}，${stageLabel}）尚未完成。${wtHint}${refNote}，完成后执行 prepare_delivery_check 并提交审查。`,
         refs, payload: { type: 'work_resume', assignmentId, round, state, ...(wt ? { worktreeDirty: wt.dirty, worktreeFiles: wt.files.slice(0, 10) } : {}) },
-        createdAt: this.ctx.now(),
-      });
-      store.insertDelivery(taskId, event.seq, seat.id, 'handoff');
-      return [store.getEvent(taskId, event.seq)!];
+      }];
     }));
-    for (const event of events) this.ctx.emit('board/appended', { event });
-    return events.length > 0;
   }
 
   async setSeatPermission(taskId: TaskId, seatId: SeatId, permission: PermissionProfile, confirmFullAccess?: boolean): Promise<Seat> {
     const { store } = this.ctx;
-    const seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     if (permission === 'full_access' && !confirmFullAccess) throw new KernelError('bad_request', '切换到跳过确认（full_access）档位需要用户二次确认（confirmFullAccess: true）');
     const changed = seat.permission !== permission;
     const wasLeadFullAccess = isLeadFullAccess(store, taskId);
@@ -361,8 +359,7 @@ export class SessionPool {
   }
 
   async interruptSession(taskId: TaskId, seatId: SeatId): Promise<{ ok: boolean }> {
-    const seat = this.ctx.store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found`);
+    const seat = requireSeat(this.ctx.store, taskId, seatId);
     return { ok: seat.currentSessionId ? await this.interruptHandle(seat.currentSessionId) : false };
   }
 
@@ -376,8 +373,7 @@ export class SessionPool {
 
   async compactSession(taskId: TaskId, seatId: SeatId): Promise<{ mode: 'native' | 'summary_relay' }> {
     const { store } = this.ctx;
-    const seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found`);
+    const seat = requireSeat(store, taskId, seatId);
     const h = seat.currentSessionId ? this.handles.get(seat.currentSessionId) : undefined;
     if (!h) return { mode: this.ctx.adapters[seat.model.backend].capabilities.compact };
     const adapter = this.ctx.adapters[h.backend];
@@ -385,19 +381,18 @@ export class SessionPool {
     this.summaryRelayPending.add(seatId);
     await this.closeSession(h.sessionId);
     store.updateSeat(taskId, seatId, { currentSessionId: null });
-    this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+    emitSeat(this.ctx, taskId, seatId);
     this.ctx.drainQueue();
     return { mode: 'summary_relay' };
   }
 
   async resetSeatSession(taskId: TaskId, seatId: SeatId, requestedBy: 'user' | 'lead' = 'user'): Promise<{ ok: true }> {
     const { store } = this.ctx;
-    const seat = store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     if (seat.currentSessionId) { await this.closeSession(seat.currentSessionId); store.updateSeat(taskId, seatId, { currentSessionId: null, runtime: 'idle', statusReason: null }); }
     this.summaryRelayPending.delete(seatId);
     this.freshSessionPending.add(seatId);
-    this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+    emitSeat(this.ctx, taskId, seatId);
     this.ctx.emit('board/appended', {
       event: store.appendEvent({
         taskId, kind: 'system', from: { kind: 'kernel' },
@@ -460,32 +455,17 @@ export class SessionPool {
       const available = pools.length === 0 ? null : backend === 'codex' && pools.length > 1 ? availablePoolCount > 0 : availablePoolCount === pools.length;
       const list = modelLists.find((l) => l.backend === backend);
       return {
-        backend,
-        available,
-        poolCount: pools.length,
-        availablePoolCount,
-        recentlyQuotaBlocked: blockedBackends.has(backend),
+        backend, available, poolCount: pools.length, availablePoolCount, recentlyQuotaBlocked: blockedBackends.has(backend),
         pools: pools.map((q) => ({
-          group: q.group,
-          plan: q.plan,
-          tier: tierSettings.tiers[subscriptionTierKey(backend, q.group)] ?? null,
-          provenance: q.provenance,
-          fetchedAt: new Date(q.fetchedAt).toISOString(),
-          exhausted: !isPoolAvailable(q),
+          group: q.group, plan: q.plan, tier: tierSettings.tiers[subscriptionTierKey(backend, q.group)] ?? null,
+          provenance: q.provenance, fetchedAt: new Date(q.fetchedAt).toISOString(), exhausted: !isPoolAvailable(q),
           windows: q.windows.map((w) => ({
-            name: w.name,
-            windowMinutes: w.windowMinutes,
+            name: w.name, windowMinutes: w.windowMinutes,
             remainingPct: w.usedFraction === null ? null : Math.max(0, Math.min(100, Math.round((1 - w.usedFraction) * 100))),
-            resetsAt: w.resetsAt ? new Date(w.resetsAt).toISOString() : null,
-            status: w.status,
+            resetsAt: w.resetsAt ? new Date(w.resetsAt).toISOString() : null, status: w.status,
           })),
         })),
-        models: filterHiringModels(hiringSettings, backend, list?.models ?? []).map((m) => ({
-          modelId: m.modelId,
-          label: m.label,
-          efforts: m.efforts,
-          isDefault: m.isDefault,
-        })),
+        models: filterHiringModels(hiringSettings, backend, list?.models ?? []).map(({ modelId, label, efforts, isDefault }) => ({ modelId, label, efforts, isDefault })),
       };
     });
 
@@ -493,19 +473,9 @@ export class SessionPool {
       checkedAt: new Date(this.ctx.now()).toISOString(),
       backends,
       activeSeats: activeSeats.map((s) => {
-        const sess = s.currentSessionId ? store.getSession(s.currentSessionId) : null;
-        const c = sess?.context;
-        const contextUsedPct = c && c.usedTokens !== null && c.windowTokens && c.windowTokens > 0
-          ? Math.round((c.usedTokens / c.windowTokens) * 100) : null;
-        return {
-          handle: s.handle,
-          role: s.role,
-          access: s.access,
-          runtime: s.runtime,
-          model: s.model,
-          contextUsedPct,
-          participatedInTask: s.role === 'lead' || participants.has(s.id),
-        };
+        const c = s.currentSessionId ? store.getSession(s.currentSessionId)?.context : null;
+        const contextUsedPct = c && c.usedTokens !== null && c.windowTokens && c.windowTokens > 0 ? Math.round((c.usedTokens / c.windowTokens) * 100) : null;
+        return { handle: s.handle, role: s.role, access: s.access, runtime: s.runtime, model: s.model, contextUsedPct, participatedInTask: s.role === 'lead' || participants.has(s.id) };
       }),
     };
   }
@@ -551,19 +521,11 @@ export class SessionPool {
   }
 
   private notifyLeadOfMemberFailure(seat: Seat, reason: string): boolean {
-    const { store } = this.ctx;
-    const task = store.getTask(seat.taskId);
-    if (!task || seat.id === task.leadSeatId || !isLeadFullAccess(store, task.id)) return false;
-    const event = store.tx(() => {
-      const ev = store.appendEvent({
-        taskId: task.id, kind: 'system', from: { kind: 'kernel' },
-        body: `@${seat.handle} 执行失败：${reason}。请主控检查原因，选择 retry_seat、switch_model 或改派。`,
-        payload: { type: 'member_failure', seatId: seat.id }, createdAt: this.ctx.now(),
-      });
-      store.insertDelivery(task.id, ev.seq, task.leadSeatId, 'lead');
-      return store.getEvent(task.id, ev.seq)!;
-    });
-    this.ctx.emit('board/appended', { event });
+    const task = this.ctx.store.getTask(seat.taskId);
+    if (!task || seat.id === task.leadSeatId || !isLeadFullAccess(this.ctx.store, task.id)) return false;
+    notifyLeadSystem(this.ctx, task.id, task.leadSeatId,
+      `@${seat.handle} 执行失败：${reason}。请主控检查原因，选择 retry_seat、switch_model 或改派。`,
+      { payload: { type: 'member_failure', seatId: seat.id } });
     return true;
   }
 
@@ -633,8 +595,7 @@ export class SessionPool {
     this.bgTasks.delete(sessionId);
     this.deps.experience.clearSessionRecall(sessionId);
     this.ctx.store.updateSession(sessionId, { state: 'closed', closedAt: this.ctx.now() });
-    const updated = this.ctx.store.getSession(sessionId);
-    if (updated) this.ctx.emit('session/updated', { session: updated });
+    emitSession(this.ctx, sessionId);
   }
 
   private markHostShutdown(turn: ActiveTurnState): void {
@@ -645,8 +606,7 @@ export class SessionPool {
       store.setDeliveryState(taskId, seatId, deliveredSeqs, 'unknown_outcome', this.ctx.now());
       store.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: 'host_shutdown' });
     });
-    const seat = store.getSeat(taskId, seatId);
-    if (seat) this.ctx.emit('seat/updated', { seat });
+    emitSeat(this.ctx, taskId, seatId);
   }
 
   private estimatedContext(model: ModelRef): EngineSession['context'] {
@@ -706,7 +666,7 @@ export class SessionPool {
     const fail = () => {
       this.sessionToSeat.delete(sessionId); this.rateMeters.delete(sessionId); this.mcpServer?.revokeSeat(seat.id);
       store.updateSession(sessionId, { state: this.ctx.isClosed() ? 'closed' : 'crashed', closedAt: this.ctx.now() });
-      const session = store.getSession(sessionId); if (session) this.ctx.emit('session/updated', { session });
+      emitSession(this.ctx, sessionId);
     };
     const mcpServers = this.mcpServer ? [this.mcpServer.buildServerSpec(seat.taskId, seat.id, seat.role, { SWARM_PORT_OFFSET: String(this.ctx.worktrees.portOffsetForSeat(seat.id)) })] : [];
     const adapter = this.ctx.adapters[seat.model.backend];
@@ -735,48 +695,29 @@ export class SessionPool {
     this.handles.set(sessionId, handle);
     this.sessionPermissions.set(sessionId, permissions);
     this.deps.ledger.markSandboxSession(sessionId, sandbox);
-    this.ctx.emit('session/updated', { session: store.getSession(sessionId)! });
-    this.ctx.emit('seat/updated', { seat: store.getSeat(seat.taskId, seat.id)! });
+    emitSession(this.ctx, sessionId);
+    emitSeat(this.ctx, seat.taskId, seat.id);
     return handle;
   }
 
   private buildTurnExperienceRecall(seat: Seat, sessionId: EngineSessionId, deliveredSeqs: readonly number[]): RecallTurnResult | null {
     const task = this.ctx.store.getTask(seat.taskId);
     if (!task?.projectDir) return null;
-    const events = this.ctx.store.eventsBySeqs(seat.taskId, [...deliveredSeqs]);
-    const triggerEvents = events.filter((e) =>
-      e.kind === 'user_message'
-      || e.kind === 'review_request'
-      || (e.kind === 'handoff' && (e.payload as { type?: string } | null)?.type === 'assign'));
-    if (triggerEvents.length === 0) return null;
-
-    const textParts: string[] = [];
-    const extraPaths: string[] = [];
+    const triggerEvents = this.ctx.store.eventsBySeqs(seat.taskId, [...deliveredSeqs]).filter((e) =>
+      e.kind === 'user_message' || e.kind === 'review_request' || (e.kind === 'handoff' && (e.payload as { type?: string } | null)?.type === 'assign'));
+    if (!triggerEvents.length) return null;
+    const textParts: string[] = [], extraPaths: string[] = [];
     for (const ev of triggerEvents) {
       if (ev.body) textParts.push(ev.body);
-      const payload = ev.payload as {
-        diffStat?: unknown;
-        attachments?: Array<{ relativePath?: unknown }>;
-      } | null;
-      if (typeof payload?.diffStat === 'string' && payload.diffStat.trim()) {
-        textParts.push(payload.diffStat);
-      }
-      if (Array.isArray(payload?.attachments)) {
-        for (const att of payload.attachments) {
-          if (typeof att?.relativePath === 'string' && att.relativePath.trim()) {
-            extraPaths.push(att.relativePath.trim());
-          }
-        }
+      const payload = ev.payload as { diffStat?: unknown; attachments?: Array<{ relativePath?: unknown }> } | null;
+      if (typeof payload?.diffStat === 'string' && payload.diffStat.trim()) textParts.push(payload.diffStat);
+      for (const att of Array.isArray(payload?.attachments) ? payload.attachments : []) {
+        if (typeof att?.relativePath === 'string' && att.relativePath.trim()) extraPaths.push(att.relativePath.trim());
       }
     }
-    const latestSeat = this.ctx.store.getSeat(seat.taskId, seat.id) ?? seat;
     return this.deps.experience.recallForTurn({
-      task,
-      seat: latestSeat,
-      sessionId,
-      text: textParts.join('\n'),
-      paths: extraPaths,
-      autoCommit: false,
+      task, seat: this.ctx.store.getSeat(seat.taskId, seat.id) ?? seat, sessionId,
+      text: textParts.join('\n'), paths: extraPaths, autoCommit: false,
     });
   }
 
@@ -892,28 +833,13 @@ export class SessionPool {
       if (!seat) return;
       const titles = pendingRecall.items.map((x) => `「${x.entry.title}」`).join('、');
       const payload: ExperienceRecalledEventPayload = {
-        type: 'experience_recalled',
-        projectDir: pendingRecall.projectDir,
-        seatId: seat.id,
-        seatHandle: seat.handle,
-        turnId: turn.turnId,
-        entries: pendingRecall.items.map(({ entry, matchedBy }) => ({
-          id: entry.id,
-          scope: entry.scope,
-          seatHandle: entry.seatHandle,
-          category: entry.category,
-          title: entry.title,
-          matchedBy,
-        })),
+        type: 'experience_recalled', projectDir: pendingRecall.projectDir, seatId: seat.id, seatHandle: seat.handle, turnId: turn.turnId,
+        entries: pendingRecall.items.map(({ entry: { id, scope, seatHandle, category, title }, matchedBy }) => ({ id, scope, seatHandle, category, title, matchedBy })),
       };
       const ev = this.ctx.store.appendEvent({
-        taskId: turn.taskId,
-        kind: 'system',
-        from: { kind: 'kernel' },
+        taskId: turn.taskId, kind: 'system', from: { kind: 'kernel' },
         body: `已为 @${seat.handle} 主动召回 ${pendingRecall.items.length} 条工作区经验：${titles}`,
-        payload,
-        turnId: turn.turnId,
-        createdAt: this.ctx.now(),
+        payload, turnId: turn.turnId, createdAt: this.ctx.now(),
       });
       this.ctx.emit('board/appended', { event: ev });
     } catch {
@@ -928,7 +854,7 @@ export class SessionPool {
     const { store } = this.ctx;
     this.ctx.emit('engine/event', { taskId: ref.taskId, seatId: ref.seatId, event: ev });
     const rate = this.rateMeters.get(ev.sessionId)?.onEvent(ev);
-    if (rate) { store.updateSession(ev.sessionId, { rate }); const s = store.getSession(ev.sessionId); if (s) this.ctx.emit('session/updated', { session: s }); }
+    if (rate) { store.updateSession(ev.sessionId, { rate }); emitSession(this.ctx, ev.sessionId); }
     const turn = this.deps.turns.get(ref.seatId);
     const contentBlocked = turn?.sessionId === ev.sessionId && classifyFailure(turn.lastError) === 'content_policy';
     // Some adapters follow a policy error with a generic "turn failed" event.
@@ -939,12 +865,11 @@ export class SessionPool {
     }
 
     switch (ev.type) {
-      case 'session_ready': {
+      case 'session_ready':
         store.transferNativeId(ev.backend, ev.nativeId, ev.sessionId);
         store.updateSession(ev.sessionId, { state: 'ready' });
-        const s = store.getSession(ev.sessionId); if (s) this.ctx.emit('session/updated', { session: s });
+        emitSession(this.ctx, ev.sessionId);
         break;
-      }
       case 'usage': {
         const sess = store.getSession(ev.sessionId);
         if (!sess) break;
@@ -952,10 +877,7 @@ export class SessionPool {
         if (inc.windowTokens !== null && inc.windowProvenance === 'reported') store.recordModelContextWindow(sess.backend, modelId, inc.windowTokens, 'usage', ev.at);
         const inputCache = ev.sessionTotals ? inputCacheUsage(ev.backend, ev.sessionTotals) : null;
         if (modelId !== sess.model.modelId) {
-          if (inputCache) {
-            store.updateSession(ev.sessionId, { inputCache });
-            this.ctx.emit('session/updated', { session: { ...sess, inputCache } });
-          }
+          if (inputCache) { store.updateSession(ev.sessionId, { inputCache }); this.ctx.emit('session/updated', { session: { ...sess, inputCache } }); }
           break;
         }
         const prev = sess.context;
@@ -968,16 +890,14 @@ export class SessionPool {
       }
       case 'quota': store.insertQuota(ev.snapshot); this.ctx.emit('quota/updated', { snapshot: ev.snapshot }); break;
       case 'title': {
-        const task = store.getTask(ref.taskId);
-        const seat = store.getSeat(ref.taskId, ref.seatId);
+        const task = store.getTask(ref.taskId), seat = store.getSeat(ref.taskId, ref.seatId);
         const nextTitle = ev.title.replace(/\s+/g, ' ').trim().slice(0, 60);
         if (!task || !seat || seat.role !== 'lead' || !nextTitle) break;
         const firstUser = store.getEvent(ref.taskId, 1 as BoardSeq);
         const fallbackTitle = firstUser?.kind === 'user_message' ? deriveTitle(firstUser.body) : null;
         if (task.title === '新任务' || (fallbackTitle !== null && task.title === fallbackTitle)) {
           store.updateTask(ref.taskId, { title: nextTitle }, ev.at);
-          const updated = store.getTask(ref.taskId);
-          if (updated) this.ctx.emit('task/updated', { task: updated });
+          emitTask(this.ctx, ref.taskId);
         }
         break;
       }
@@ -985,16 +905,15 @@ export class SessionPool {
       case 'tool_update': if (ev.status === 'denied' || ev.status === 'failed') this.deps.ledger.onToolFinished(ref.seatId, ev.toolCallId, ev.status, ev.error); break;
       case 'approval_request': this.deps.ledger.onApprovalRequest(ref.seatId, ev.toolCallId); this.deps.approvals.handleRequest(ref.taskId, ref.seatId, ev); break;
       case 'turn_end': this.handleTurnEnd(ref.taskId, ref.seatId, contentBlocked ? { ...ev, stopReason: 'error' } : ev); break;
-      case 'session_closed': {
+      case 'session_closed':
         this.handles.delete(ev.sessionId);
         this.sessionPermissions.delete(ev.sessionId);
         this.deps.experience.clearSessionRecall(ev.sessionId);
         this.deps.ledger.markSandboxSession(ev.sessionId, false);
         this.deps.approvals.expireSession(ev.sessionId);
         store.updateSession(ev.sessionId, { state: ev.exitCode !== 0 && ev.exitCode !== null ? 'crashed' : 'closed', closedAt: ev.at });
-        const s = store.getSession(ev.sessionId); if (s) this.ctx.emit('session/updated', { session: s });
+        emitSession(this.ctx, ev.sessionId);
         break;
-      }
     }
   }
 
@@ -1043,10 +962,7 @@ export class SessionPool {
       const cache = turn && ev.backend !== 'codex' ? inputCacheUsage(ev.backend, ev.totals) : null;
       store.addSessionStats(ev.sessionId, ev.totals.inputTokens, ev.totals.outputTokens, cache);
       store.addSegmentOutputTokens(taskId, seatId, turn?.segmentId ?? null, ev.totals.outputTokens);
-      if (cache) {
-        const session = store.getSession(ev.sessionId);
-        if (session) this.ctx.emit('session/updated', { session });
-      }
+      if (cache) emitSession(this.ctx, ev.sessionId);
     }
 
     const contentBlocked = classifyFailure(turn?.lastError) === 'content_policy';
@@ -1054,42 +970,41 @@ export class SessionPool {
     if (turn) {
       const st = ev.stopReason === 'quota_exhausted' ? 'failed' : ev.stopReason === 'error' ? (willRetry ? 'pending' : 'failed') : 'consumed';
       store.setDeliveryState(taskId, seatId, turn.deliveredSeqs, st, ev.at);
-      if (st === 'consumed') store.updateSeat(taskId, seatId, { lastReadSeq: Math.max(...turn.deliveredSeqs, seat.lastReadSeq ?? 0) as BoardSeq });
-      if (st === 'consumed') this.commitPendingRecall(turn, ev.sessionId);
-      else this.pendingRecalls.delete(turn);
+      if (st === 'consumed') {
+        store.updateSeat(taskId, seatId, { lastReadSeq: Math.max(...turn.deliveredSeqs, seat.lastReadSeq ?? 0) as BoardSeq });
+        this.commitPendingRecall(turn, ev.sessionId);
+      } else this.pendingRecalls.delete(turn);
       this.deps.turns.appendFinal(turn, seat, ev);
     }
 
+    const setRuntime = (runtime: Seat['runtime'], statusReason?: string | null) => {
+      store.updateSeat(taskId, seatId, statusReason === undefined ? { runtime } : { runtime, statusReason });
+      emitSeat(this.ctx, taskId, seatId);
+    };
     if (ev.stopReason === 'quota_exhausted') {
       const resetsAt = this.deps.gates.quotaResetsAt(seat.model.backend);
       const reason = `${seat.model.backend} 额度已耗尽${resetsAt !== null ? `（预计 ${formatLocalDateTime(resetsAt, ev.at)} 恢复）` : ''}；不做跨后端自动回退，请等待重置或手动换人。`;
-      store.updateSeat(taskId, seatId, { runtime: 'quota_blocked', statusReason: reason });
-      this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+      setRuntime('quota_blocked', reason);
       this.deps.gates.raiseQuotaBlocked(taskId, seat, resetsAt, ev.at);
       if (seat.role === 'lead' || !isLeadFullAccess(store, taskId)) this.ctx.emit('kernel/notice', { level: 'warn', message: `@${seat.handle}：${reason}`, taskId });
     } else if (ev.stopReason === 'interrupted') {
-      store.updateSeat(taskId, seatId, { runtime: 'idle' });
-      this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+      setRuntime('idle');
     } else if (ev.stopReason === 'error') {
       const crashes = store.seatExt(taskId, seatId).crashCount + 1;
       store.updateSeatExt(taskId, seatId, { crashCount: crashes });
       const tr = turn?.lastError && classifyFailure(turn.lastError) === 'transient' ? transientReason(seat.model.backend, seat.model.modelId, turn.lastError) : null;
       if (!willRetry) {
         const reason = contentBlocked ? contentPolicyReason(turn!.lastError!) : tr ? `${tr}（已自动重试 ${crashes} 次）` : `连续失败 ${crashes} 次，已停止自动重试${turn?.lastError ? `：${turn.lastError.slice(0, 200)}` : ''}`;
-        store.updateSeat(taskId, seatId, { runtime: 'failed', statusReason: reason });
-        this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+        setRuntime('failed', reason);
         if (!this.notifyLeadOfMemberFailure(seat, reason)) this.ctx.emit('kernel/notice', { level: tr || contentBlocked ? 'warn' : 'error', message: `@${seat.handle} ${reason}`, taskId });
       } else {
-        const reason = tr ? `${tr}（自动重试第 ${crashes}/${this.deps.maxCrashRestarts} 次）` : `回合异常结束（第 ${crashes}/${this.deps.maxCrashRestarts} 次）`;
-        store.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: reason });
-        this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+        setRuntime('idle', tr ? `${tr}（自动重试第 ${crashes}/${this.deps.maxCrashRestarts} 次）` : `回合异常结束（第 ${crashes}/${this.deps.maxCrashRestarts} 次）`);
       }
       queueMicrotask(() => { if (!this.ctx.isClosed()) { this.ctx.drainQueue(); this.deps.checkStall(taskId); } });
       return;
     } else {
       store.updateSeatExt(taskId, seatId, { crashCount: 0 });
-      store.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: null });
-      this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, seatId)! });
+      setRuntime('idle', null);
     }
 
     const summary = this.deps.ledger.take(seat.id, seat.handle);

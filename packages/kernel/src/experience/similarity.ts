@@ -1,7 +1,7 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AbsPath } from '@swarmide/shared';
+import { sha256 } from '../util/ids';
 
 export const SIMILAR_TITLE_THRESHOLD = 0.72;
 
@@ -12,7 +12,7 @@ export function normalizeProjectDir(dir: AbsPath): AbsPath {
 
 export function workspaceKeyFor(projectDir: AbsPath): string {
   const norm = normalizeProjectDir(projectDir);
-  const hash = crypto.createHash('sha256').update(norm).digest('hex').slice(0, 12);
+  const hash = sha256(norm).slice(0, 12);
   const base = path.basename(norm).replace(/[^a-zA-Z0-9\u4e00-\u9fff._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
   return base ? `${base}-${hash}` : hash;
 }
@@ -20,7 +20,7 @@ export function workspaceKeyFor(projectDir: AbsPath): string {
 export function seatMirrorFilename(seatHandle: string): string {
   const nfc = seatHandle.trim().normalize('NFC');
   const cleaned = nfc.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').replace(/^\.+/, '').slice(0, 40);
-  const hash = crypto.createHash('sha256').update(nfc).digest('hex').slice(0, 6);
+  const hash = sha256(nfc).slice(0, 6);
   if (!cleaned || cleaned.toLowerCase() === '_shared' || cleaned.toLowerCase() === 'readme') return `seat-${hash}.md`;
   return `${cleaned}-${hash}.md`;
 }

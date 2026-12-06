@@ -10,17 +10,14 @@ import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar, formatEffortLabel } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
+import { useMountedRef } from '../shared';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
-import {
-  ATTRIBUTION_LABEL, CONFOUNDER_LABEL, RECORD_STATUS_LABEL, errorText, isRpcConflict, recordMetricPills, recordStatusOf,
-} from './talentShared';
+import { CardIconBadge, CardShell, FeedbackLine, ReceiptDot } from './cardPrimitives';
+import { ATTRIBUTION_LABEL, CONFOUNDER_LABEL, RECORD_STATUS_LABEL, charCount, errorText, isRpcConflict, recordMetricPills, recordStatusOf } from './talentShared';
 import { useAuthoritativeTalentGate } from './useAuthoritativeTalentGate';
 
 interface DraftState { summary: string; include: boolean; baseline: string }
 
-const charCount = (s: string) => [...s].length;
-
-/** 草稿摘要未变时保留用户的编辑与勾选；内核改写过的草稿重置为最新摘要。 */
 function syncDrafts(prev: Record<string, DraftState>, drafts: FieldRecord[]): Record<string, DraftState> {
   const next: Record<string, DraftState> = {};
   for (const r of drafts) {
@@ -45,10 +42,6 @@ function RecordMeta({ rec }: { rec: FieldRecord }) {
   );
 }
 
-/**
- * 批量实测确认卡：逐条编辑摘要、勾选写入或忽略；提交时带上用户看到的草稿集合做乐观并发校验，
- * 内核发现草稿已变化时刷新确认卡并提示重新核对。
- */
 export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }: { taskId: TaskId; gateSeq: BoardSeq; payload: FieldRecordBatchGatePayload }) {
   const { decideFieldRecordBatch, refreshActiveSnapshot } = useSwarmActions();
   const { payload, refetch, applyResolved } = useAuthoritativeTalentGate(taskId, gateSeq, boardPayload);
@@ -63,11 +56,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
   const [conflictNote, setConflictNote] = useState<string | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const lockRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+  const mountedRef = useMountedRef();
 
   const draftSignature = drafts.map((r) => `${r.id}\u0000${r.summary}`).join('\u0001');
   useEffect(() => {
@@ -75,9 +64,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在草稿集合或摘要变化时同步
   }, [draftSignature]);
 
-  const pending = payload.status === 'pending' && drafts.length > 0;
-
-  if (!pending) {
+  if (payload.status !== 'pending' || drafts.length === 0) {
     const counts = records.reduce<Record<string, number>>((acc, r) => {
       const st = recordStatusOf(r);
       acc[st] = (acc[st] ?? 0) + 1;
@@ -88,7 +75,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
       <ActivityDisclosure
         data-testid={`field-record-batch-receipt-${gateSeq}`} open={receiptOpen} onOpenChange={setReceiptOpen}
         icon={<CheckCircle2 className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">实测记录已处理</span><span className="mx-1.5 text-muted-foreground/60">·</span>{parts.join(' · ') || `${records.length} 条`}</>}
+        label={<><span className="text-foreground/85">实测记录已处理</span><ReceiptDot />{parts.join(' · ') || `${records.length} 条`}</>}
       >
         {records.map((rec) => (
           <div key={rec.id} className="space-y-0.5">
@@ -117,7 +104,6 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
     setSubmitting(mode);
     setError(null);
     setConflictNote(null);
-    // 并发校验用内核下发的原始摘要（用户审阅的版本），编辑后的文本走 items。
     const expectedDrafts: ExpectedFieldRecordDraft[] = drafts.map((r) => ({ recordId: r.id, summary: r.summary }));
     const items: FieldRecordBatchItemDecision[] | undefined = mode === 'submit'
       ? drafts.map((r) => {
@@ -132,7 +118,6 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
         taskId, gateSeq, expectedDrafts,
         ...(mode === 'ignore_all' ? { decision: 'ignore_all' as const } : { decision: 'confirm_all' as const, items }),
       });
-      // 用回包立即切到终态回执：旧页或补渲染的卡收不到推送，也不能指望父层刷新后还留着它。
       const decided = new Map([...res.confirmed, ...res.ignored].map((r) => [r.id, r]));
       applyResolved({ ...payload, status: 'resolved', decidedAt: Date.now(), records: payload.records.map((r) => decided.get(r.id) ?? r) });
     } catch (err) {
@@ -158,10 +143,10 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
   const nonDraft = records.filter((r) => recordStatusOf(r) !== 'draft');
 
   return (
-    <div data-testid={`field-record-batch-card-${gateSeq}`} className="space-y-2.5 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+    <CardShell data-testid={`field-record-batch-card-${gateSeq}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-success/10 text-success-subtle-foreground"><BookCheck className="size-3.5" /></span>
+          <CardIconBadge tone="success"><BookCheck className="size-3.5" /></CardIconBadge>
           <span className="text-ui font-semibold text-foreground">实测记录批量确认</span>
           <Badge variant="muted">{drafts.length} 条待确认</Badge>
         </div>
@@ -184,8 +169,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
               <div className="flex items-start gap-2">
                 <input
                   type="checkbox" checked={st.include} aria-label={`写入 @${rec.seatHandle} 的实测记录`}
-                  data-testid={`field-record-batch-include-${rec.id}`}
-                  disabled={submitting !== null}
+                  data-testid={`field-record-batch-include-${rec.id}`} disabled={submitting !== null}
                   onChange={(e) => setState((prev) => ({ ...prev, [rec.id]: { ...st, include: e.target.checked } }))}
                   className="mt-0.5 size-3.5 shrink-0 accent-primary"
                 />
@@ -193,8 +177,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
               </div>
               <Textarea
                 value={st.summary} rows={2} disabled={!st.include || submitting !== null}
-                aria-label={`@${rec.seatHandle} 的实测摘要`}
-                data-testid={`field-record-batch-summary-${rec.id}`}
+                aria-label={`@${rec.seatHandle} 的实测摘要`} data-testid={`field-record-batch-summary-${rec.id}`}
                 onChange={(e) => setState((prev) => ({ ...prev, [rec.id]: { ...st, summary: e.target.value } }))}
                 className="rounded-lg text-ui leading-relaxed"
               />
@@ -214,7 +197,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
         </div>
       )}
 
-      {error && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{error}</p>}
+      <FeedbackLine text={error} />
       <div className="flex items-center justify-end gap-2">
         <Button type="button" variant="outline" size="sm" disabled={submitting !== null} onClick={() => void run('ignore_all')}>
           {submitting === 'ignore_all' ? '处理中…' : '全部忽略'}
@@ -227,6 +210,6 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
               : included.length === 0 ? '忽略全部' : `写入 ${included.length} 条 · 忽略 ${drafts.length - included.length} 条`}
         </Button>
       </div>
-    </div>
+    </CardShell>
   );
 }

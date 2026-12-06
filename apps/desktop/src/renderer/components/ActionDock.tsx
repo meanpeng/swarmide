@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { BookCheck, ChevronDown, ChevronUp, ShieldAlert, Sparkles } from 'lucide-react';
 import {
   PROFILE_CLAIM_KIND_LABEL, ROLE_CATEGORY_LABEL, parseGatePayload,
   type BoardEvent, type BoardSeq, type ExpectedFieldRecordDraft, type FieldRecordBatchDecision,
-  type FieldRecordBatchGatePayload, type FieldRecordGatePayload, type FieldRecordStatus,
-  type ProfileClaimStatus, type ProfileUpdateDiffLine, type ProfileUpdateProposalPayload,
-  type QuotaBlockedPayload, type ReviewEscalationPayload, type StaffingProposalPayload, type TaskId,
+  type FieldRecordBatchGatePayload, type FieldRecordGatePayload, type ProfileClaimStatus,
+  type ProfileUpdateDiffLine, type ProfileUpdateProposalPayload, type QuotaBlockedPayload,
+  type ReviewEscalationPayload, type StaffingProposalPayload, type TaskId,
 } from '@swarmide/shared';
 import { Badge, Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { ApprovalGroups } from './cards/ApprovalGroups';
+import { CardIconBadge, FeedbackLine } from './cards/cardPrimitives';
 import { StaffingCard } from './cards/StaffingCard';
 import { ReviewEscalationCard } from './cards/ReviewEscalationCard';
 import { FieldRecordCard } from './cards/FieldRecordCard';
 import { QuotaBlockedCard } from './cards/QuotaBlockedCard';
+import { DIFF_OP_LABEL, RECORD_STATUS_LABEL, isRpcConflict, recordStatusOf } from './cards/talentShared';
 import { MarkdownContent } from './MarkdownContent';
+import { errorMessage, useMountedRef } from './shared';
 
 const EXPANDED_KEY = 'swarmide:actionDockExpanded:v1';
 const loadExpanded = (): Record<string, boolean> => {
@@ -27,13 +30,10 @@ const loadExpanded = (): Record<string, boolean> => {
 };
 
 type DockGate =
-  | StaffingProposalPayload
-  | ReviewEscalationPayload
-  | FieldRecordGatePayload
-  | FieldRecordBatchGatePayload
-  | ProfileUpdateProposalPayload
-  | QuotaBlockedPayload;
+  | StaffingProposalPayload | ReviewEscalationPayload | FieldRecordGatePayload
+  | FieldRecordBatchGatePayload | ProfileUpdateProposalPayload | QuotaBlockedPayload;
 interface PendingGateEntry { event: BoardEvent; gate: DockGate; }
+
 const GATE_RANK: Record<DockGate['type'], number> = {
   quota_blocked: 1, review_escalation: 2, staffing_proposal: 3,
   profile_update_proposal: 7, field_record_batch: 8, field_record: 9,
@@ -41,34 +41,17 @@ const GATE_RANK: Record<DockGate['type'], number> = {
 const BOARD_ONLY_GATE_TYPES = new Set(['field_record', 'field_record_batch', 'profile_update_proposal']);
 const isConfirmationGate = (type: DockGate['type']): boolean =>
   type === 'field_record' || type === 'field_record_batch' || type === 'profile_update_proposal';
-
-const DIFF_OP_LABEL: Record<ProfileUpdateDiffLine['op'], string> = {
-  add: '新增', update: '更新', promote: '晋升', archive: '归档',
-};
-const CLAIM_STATUS_LABEL: Record<ProfileClaimStatus, string> = {
+const DOCK_CLAIM_STATUS: Record<ProfileClaimStatus, string> = {
   observation: '观察期', stable: '稳定画像', archived: '已归档', stale: '待复核',
 };
-const RECORD_STATUS_LABEL: Record<Exclude<FieldRecordStatus, 'draft'>, string> = {
-  confirmed: '已确认', ignored: '已忽略', revoked: '已撤销',
-};
-const isRpcConflict = (err: unknown): boolean =>
-  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'conflict';
 
-function formatDiffStatus(line: ProfileUpdateDiffLine): { label: string; highlightStable: boolean } | null {
-  const before = line.statusBefore ? CLAIM_STATUS_LABEL[line.statusBefore] : null;
-  const after = line.statusAfter ? CLAIM_STATUS_LABEL[line.statusAfter] : null;
-  if (before && after && line.statusBefore !== line.statusAfter) {
-    return { label: `${before} → ${after}`, highlightStable: line.statusAfter === 'stable' };
-  }
-  if (!before && after) {
-    return {
-      label: line.statusAfter === 'stable' ? `直写${after}` : `目标：${after}`,
-      highlightStable: line.statusAfter === 'stable',
-    };
-  }
-  if (after) return { label: after, highlightStable: line.statusAfter === 'stable' };
-  if (before) return { label: before, highlightStable: false };
-  return null;
+function formatDockDiffStatus(line: ProfileUpdateDiffLine): { label: string; highlightStable: boolean } | null {
+  const before = line.statusBefore ? DOCK_CLAIM_STATUS[line.statusBefore] : null;
+  const after = line.statusAfter ? DOCK_CLAIM_STATUS[line.statusAfter] : null;
+  const highlightStable = line.statusAfter === 'stable';
+  if (before && after && line.statusBefore !== line.statusAfter) return { label: `${before} → ${after}`, highlightStable };
+  if (!before && after) return { label: highlightStable ? `直写${after}` : `目标：${after}`, highlightStable };
+  return after ? { label: after, highlightStable } : before ? { label: before, highlightStable: false } : null;
 }
 
 const gateTitle = (g: DockGate): string => {
@@ -77,61 +60,56 @@ const gateTitle = (g: DockGate): string => {
   if (g.type === 'staffing_proposal') return `招聘提议：${g.rows.length} 个职位待批准`;
   if (g.type === 'profile_update_proposal') return `画像变更提议：${g.profileKey}（${g.diff.length} 项）`;
   if (g.type === 'field_record_batch') {
-    const draftCount = g.records.filter((r) => (r.status ?? (r.confirmedByUser ? 'confirmed' : 'draft')) === 'draft').length;
-    const count = draftCount || g.records.length;
-    const handles = Array.from(new Set(g.records.map((r) => `@${r.seatHandle}`))).join('、');
+    const count = g.records.filter((r) => recordStatusOf(r) === 'draft').length || g.records.length;
+    const handles = [...new Set(g.records.map((r) => `@${r.seatHandle}`))].join('、');
     return handles ? `实测记录待确认：${count} 条（${handles}）` : `实测记录待确认：${count} 条`;
   }
   return `实测记录待确认：@${g.record.seatHandle}`;
 };
 
-function FieldRecordBatchDockItem({ taskId, gateSeq, payload }: { taskId: TaskId; gateSeq: BoardSeq; payload: FieldRecordBatchGatePayload }) {
-  const { decideFieldRecordBatch, refreshActiveSnapshot } = useSwarmActions();
-  const [submitting, setSubmitting] = useState<FieldRecordBatchDecision | null>(null);
+function useDockDecision<D extends string>() {
+  const { refreshActiveSnapshot } = useSwarmActions();
+  const [submitting, setSubmitting] = useState<D | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lockRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const draftRecords = payload.records.filter((r) => (r.status ?? (r.confirmedByUser ? 'confirmed' : 'draft')) === 'draft');
-
-  const decide = async (decision: FieldRecordBatchDecision) => {
+  const mountedRef = useMountedRef();
+  const run = async (decision: D, fn: () => Promise<unknown>) => {
     if (lockRef.current) return;
     lockRef.current = true;
     setSubmitting(decision);
     setError(null);
-    const expectedDrafts: ExpectedFieldRecordDraft[] = draftRecords.map((r) => ({ recordId: r.id, summary: r.summary }));
     try {
-      await decideFieldRecordBatch({ taskId, gateSeq, decision, expectedDrafts });
+      await fn();
     } catch (err) {
-      if (isRpcConflict(err)) {
-        await refreshActiveSnapshot().catch(() => {});
-      }
+      if (isRpcConflict(err)) await refreshActiveSnapshot().catch(() => {});
       if (!mountedRef.current) return;
       lockRef.current = false;
       setSubmitting(null);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
+  };
+  return { submitting, error, run };
+}
+
+function FieldRecordBatchDockItem({ taskId, gateSeq, payload }: { taskId: TaskId; gateSeq: BoardSeq; payload: FieldRecordBatchGatePayload }) {
+  const { decideFieldRecordBatch } = useSwarmActions();
+  const { submitting, error, run } = useDockDecision<FieldRecordBatchDecision>();
+  const draftRecords = payload.records.filter((r) => recordStatusOf(r) === 'draft');
+  const decide = (decision: FieldRecordBatchDecision) => {
+    const expectedDrafts: ExpectedFieldRecordDraft[] = draftRecords.map((r) => ({ recordId: r.id, summary: r.summary }));
+    void run(decision, () => decideFieldRecordBatch({ taskId, gateSeq, decision, expectedDrafts }));
   };
 
   return (
     <div data-testid={`field-record-batch-dock-${gateSeq}`} className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-success/10 text-success-subtle-foreground">
-            <BookCheck className="size-3.5" />
-          </span>
-          <span className="text-ui font-semibold text-foreground">实测记录批量确认</span>
-          <Badge variant="muted" className="shrink-0">{draftRecords.length || payload.records.length} 条</Badge>
-        </div>
+      <div className="flex items-center gap-2">
+        <CardIconBadge tone="success"><BookCheck className="size-3.5" /></CardIconBadge>
+        <span className="text-ui font-semibold text-foreground">实测记录批量确认</span>
+        <Badge variant="muted" className="shrink-0">{draftRecords.length || payload.records.length} 条</Badge>
       </div>
-
       <div className="divide-y divide-border rounded-lg border border-border bg-muted/30 text-xs">
         {payload.records.map((rec) => {
-          const st = rec.status ?? (rec.confirmedByUser ? 'confirmed' : 'draft');
+          const st = recordStatusOf(rec);
           return (
             <div key={rec.id} className="space-y-0.5 px-3 py-2">
               <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
@@ -141,108 +119,59 @@ function FieldRecordBatchDockItem({ taskId, gateSeq, payload }: { taskId: TaskId
                 {rec.profileKey && <span className="font-mono">{rec.profileKey}</span>}
                 {rec.effort && <span>· {rec.effort}</span>}
               </div>
-              <div className="text-foreground">
-                <MarkdownContent content={rec.summary} compact preserveLineBreaks />
-              </div>
+              <div className="text-foreground"><MarkdownContent content={rec.summary} compact preserveLineBreaks /></div>
             </div>
           );
         })}
       </div>
-
-      {error && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{error}</p>}
+      <FeedbackLine text={error} />
       <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={submitting !== null} onClick={() => void decide('ignore_all')}>
-          {submitting === 'ignore_all' ? '处理中…' : '全部忽略'}
-        </Button>
-        <Button type="button" size="sm" disabled={submitting !== null} onClick={() => void decide('confirm_all')}>
-          {submitting === 'confirm_all' ? '写入中…' : '全部确认写入'}
-        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={submitting !== null} onClick={() => decide('ignore_all')}>{submitting === 'ignore_all' ? '处理中…' : '全部忽略'}</Button>
+        <Button type="button" size="sm" disabled={submitting !== null} onClick={() => decide('confirm_all')}>{submitting === 'confirm_all' ? '写入中…' : '全部确认写入'}</Button>
       </div>
     </div>
   );
 }
 
 function ProfileProposalDockItem({ taskId, gateSeq, payload }: { taskId: TaskId; gateSeq: BoardSeq; payload: ProfileUpdateProposalPayload }) {
-  const { decideProfileProposal, refreshActiveSnapshot } = useSwarmActions();
-  const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const lockRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const decide = async (decision: 'approve' | 'reject') => {
-    if (lockRef.current) return;
-    lockRef.current = true;
-    setSubmitting(decision);
-    setError(null);
-    try {
-      await decideProfileProposal({ taskId, gateSeq, decision });
-    } catch (err) {
-      if (isRpcConflict(err)) {
-        await refreshActiveSnapshot().catch(() => {});
-      }
-      if (!mountedRef.current) return;
-      lockRef.current = false;
-      setSubmitting(null);
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
+  const { decideProfileProposal } = useSwarmActions();
+  const { submitting, error, run } = useDockDecision<'approve' | 'reject'>();
+  const decide = (decision: 'approve' | 'reject') => void run(decision, () => decideProfileProposal({ taskId, gateSeq, decision }));
   const writesStable = payload.diff.some((d) => d.statusAfter === 'stable');
 
   return (
     <div data-testid={`profile-proposal-dock-${gateSeq}`} className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-info/10 text-info-subtle-foreground">
-            <Sparkles className="size-3.5" />
-          </span>
+          <CardIconBadge tone="info"><Sparkles className="size-3.5" /></CardIconBadge>
           <span className="text-ui font-semibold text-foreground">模型画像变更提议</span>
           <span className="truncate font-mono text-2xs text-muted-foreground">{payload.profileKey}</span>
           {writesStable && <Badge variant="warning" className="shrink-0">写入稳定画像</Badge>}
         </div>
-        <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-          {payload.diff.length} 项变更 · 引用 {payload.evidenceRecordIds.length} 条实测
-        </span>
+        <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{payload.diff.length} 项变更 · 引用 {payload.evidenceRecordIds.length} 条实测</span>
       </div>
-
-      <div className="text-xs text-muted-foreground">
-        <MarkdownContent content={payload.rationale} compact preserveLineBreaks />
-      </div>
-
+      <div className="text-xs text-muted-foreground"><MarkdownContent content={payload.rationale} compact preserveLineBreaks /></div>
       <div className="divide-y divide-border rounded-lg border border-border bg-muted/30 text-xs">
         {payload.diff.map((line, idx) => {
-          const status = formatDiffStatus(line);
+          const status = formatDockDiffStatus(line);
           return (
             <div key={`${line.op}-${line.kind}-${idx}`} className="flex flex-wrap items-start gap-2 px-3 py-1.5">
               <Badge variant="muted" className="mt-0.5 shrink-0">{DIFF_OP_LABEL[line.op]}</Badge>
               <Badge variant="secondary" className="mt-0.5 shrink-0">{PROFILE_CLAIM_KIND_LABEL[line.kind]}</Badge>
-              {status && (
-                <Badge variant={status.highlightStable ? 'warning' : 'outline'} className="mt-0.5 shrink-0">
-                  {status.label}
-                </Badge>
-              )}
+              {status && <Badge variant={status.highlightStable ? 'warning' : 'outline'} className="mt-0.5 shrink-0">{status.label}</Badge>}
               <div className="min-w-0 flex-1 text-foreground">
                 {line.before && line.after && line.before !== line.after
-                  ? <span><span className="line-through text-muted-foreground">{line.before}</span> → <span>{line.after}</span></span>
+                  ? <span><span className="text-muted-foreground line-through">{line.before}</span> → <span>{line.after}</span></span>
                   : <span>{line.after ?? line.before ?? ''}</span>}
               </div>
             </div>
           );
         })}
       </div>
-
-      {error && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{error}</p>}
+      <FeedbackLine text={error} />
       <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={submitting !== null} onClick={() => void decide('reject')}>
-          {submitting === 'reject' ? '处理中…' : '拒绝'}
-        </Button>
-        <Button type="button" size="sm" disabled={submitting !== null} onClick={() => void decide('approve')}>
-          {submitting === 'approve' ? '应用中…' : writesStable ? '批准并写入稳定画像' : '批准变更'}
-        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={submitting !== null} onClick={() => decide('reject')}>{submitting === 'reject' ? '处理中…' : '拒绝'}</Button>
+        <Button type="button" size="sm" disabled={submitting !== null} onClick={() => decide('approve')}>{submitting === 'approve' ? '应用中…' : writesStable ? '批准并写入稳定画像' : '批准变更'}</Button>
       </div>
     </div>
   );
@@ -268,21 +197,16 @@ export function ActionDock() {
   const pendingApprovals = snapshot?.pendingApprovals ?? [];
   const pendingGates = useMemo<PendingGateEntry[]>(() => {
     if (!snapshot) return [];
+    const events: BoardEvent[] = [
+      ...(snapshot.pendingDecisionGates?.map((g) => g.event) ?? []),
+      ...(snapshot.pendingTalentGates ?? []),
+      ...(snapshot.pendingDecisionGates && snapshot.pendingTalentGates
+        ? boardEvents.filter((e) => e.kind === 'gate' && (e.payload as { type?: unknown } | null)?.type === 'field_record')
+        : snapshot.pendingDecisionGates
+          ? boardEvents.filter((e) => e.kind === 'gate' && BOARD_ONLY_GATE_TYPES.has(String((e.payload as { type?: unknown } | null)?.type ?? '')))
+          : boardEvents),
+    ];
     const list: PendingGateEntry[] = [];
-    const events: BoardEvent[] = [];
-    if (snapshot.pendingDecisionGates) {
-      events.push(...snapshot.pendingDecisionGates.map((g) => g.event));
-    }
-    if (snapshot.pendingTalentGates) {
-      events.push(...snapshot.pendingTalentGates);
-    }
-    if (snapshot.pendingDecisionGates && snapshot.pendingTalentGates) {
-      events.push(...boardEvents.filter((e) => e.kind === 'gate' && (e.payload as { type?: unknown } | null)?.type === 'field_record'));
-    } else if (snapshot.pendingDecisionGates) {
-      events.push(...boardEvents.filter((e) => e.kind === 'gate' && BOARD_ONLY_GATE_TYPES.has(String((e.payload as { type?: unknown } | null)?.type ?? ''))));
-    } else {
-      events.push(...boardEvents);
-    }
     const seenSeqs = new Set<number>();
     for (const ev of events) {
       if (ev.taskId !== snapshot.task.id || seenSeqs.has(ev.seq)) continue;
@@ -327,9 +251,9 @@ export function ActionDock() {
 
   return (
     <div data-testid="composer-action-dock" className="shrink-0 bg-background px-6 pt-2 pb-0.5">
-      <div className="mx-auto max-w-[780px] rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
-        <div className="flex items-center gap-2 px-3.5 py-1.5 bg-secondary/50">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground shrink-0">
+      <div className="mx-auto max-w-[780px] overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+        <div className="flex items-center gap-2 bg-secondary/50 px-3.5 py-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
             <ShieldAlert className="size-3.5 text-warning-subtle-foreground" />
             <span>{counted > 0 ? '待你处理' : '待确认'}</span>
             <Badge variant="default" className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums">{counted > 0 ? counted : total}</Badge>
@@ -338,7 +262,7 @@ export function ActionDock() {
             <MarkdownContent content={topTitle} inline />
           </div>
           {!expanded && (
-            <Button type="button" size="sm" disabled={quickBusy} onClick={primary.onClick} className="h-6 shrink-0 rounded-sm px-2.5 text-xs whitespace-nowrap">
+            <Button type="button" size="sm" disabled={quickBusy} onClick={primary.onClick} className="h-6 shrink-0 whitespace-nowrap rounded-sm px-2.5 text-xs">
               {quickBusy ? '处理中…' : primary.label}
             </Button>
           )}
@@ -349,10 +273,10 @@ export function ActionDock() {
         </div>
 
         {expanded && (
-          <div data-testid="action-dock-body" className="max-h-[30vh] overflow-y-auto p-3 space-y-3 border-t border-border">
+          <div data-testid="action-dock-body" className="max-h-[30vh] space-y-3 overflow-y-auto border-t border-border p-3">
             {pendingApprovals.length > 0 && <ApprovalGroups approvals={pendingApprovals} compact />}
             {pendingGates.map(({ event, gate }, index) => (
-              <div key={`gate-${event.seq}`} className={cn((index > 0 || pendingApprovals.length > 0) && 'pt-3 border-t border-border')}>
+              <div key={`gate-${event.seq}`} className={cn((index > 0 || pendingApprovals.length > 0) && 'border-t border-border pt-3')}>
                 {gate.type === 'staffing_proposal' && <StaffingCard taskId={event.taskId} proposalSeq={event.seq} payload={gate} inDock />}
                 {gate.type === 'review_escalation' && <ReviewEscalationCard taskId={event.taskId} gateSeq={event.seq} payload={gate} inDock />}
                 {gate.type === 'quota_blocked' && <QuotaBlockedCard taskId={event.taskId} gateSeq={event.seq} payload={gate} inDock />}

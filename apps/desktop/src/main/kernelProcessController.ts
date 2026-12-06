@@ -25,9 +25,7 @@ export class KernelProcessController {
 
   constructor(private readonly opts: KernelProcessControllerOptions) {}
 
-  getCurrentProcess(): ManagedChildProcess | null {
-    return this.currentProc;
-  }
+  getCurrentProcess(): ManagedChildProcess | null { return this.currentProc; }
 
   getRuntimeInfo(): DesktopRuntimeInfo {
     return {
@@ -40,49 +38,46 @@ export class KernelProcessController {
     };
   }
 
+  private emit(): void { this.opts.onStatusChange(this.getRuntimeInfo()); }
+
+  private fail(msg: string): void {
+    this.currentProc = null;
+    this.kernelError = msg;
+    this.emit();
+  }
+
   start(): void {
     if (this.currentProc || this.quit || this.opts.isAppQuitting()) return;
-    const entry = this.opts.findEntry();
-    this.resolvedEntry = entry;
+    const entry = (this.resolvedEntry = this.opts.findEntry());
     if (!entry) {
-      this.kernelError =
-        '未找到内核入口文件 packages/kernel/dist/entry-electron.js。请先在仓库根目录运行 `npm run build --workspace=@swarmide/kernel`。';
-      this.opts.onStatusChange(this.getRuntimeInfo());
+      this.fail('未找到内核入口文件 packages/kernel/dist/entry-electron.js。请先在仓库根目录运行 `npm run build --workspace=@swarmide/kernel`。');
       return;
     }
-
     try {
       this.kernelError = null;
-      const child = this.opts.spawn(entry);
-      this.currentProc = child;
+      const child = (this.currentProc = this.opts.spawn(entry));
       child.onExit((code) => {
         if (this.currentProc !== child) return;
         this.currentProc = null;
         if (!this.opts.isAppQuitting()) {
-          this.kernelError =
+          this.fail(
             code === 0
               ? 'Tutti 内核进程已退出（code=0）。你可以点击重试重新拉起内核。'
-              : `Tutti 内核进程异常退出（code=${code}）。你可以点击重试重新拉起内核。`;
-          this.opts.onStatusChange(this.getRuntimeInfo());
+              : `Tutti 内核进程异常退出（code=${code}）。你可以点击重试重新拉起内核。`,
+          );
         }
       });
-      this.opts.onStatusChange(this.getRuntimeInfo());
+      this.emit();
     } catch (err) {
-      this.currentProc = null;
-      this.kernelError = `拉起内核进程失败：${err instanceof Error ? err.message : String(err)}`;
-      this.opts.onStatusChange(this.getRuntimeInfo());
+      this.fail(`拉起内核进程失败：${err instanceof Error ? err.message : String(err)}`);
     }
-  }
-
-  private detachAndKill(): void {
-    const prev = this.currentProc;
-    this.currentProc = null;
-    try { prev?.kill(); } catch { /* ignore */ }
   }
 
   retry(): DesktopRuntimeInfo {
     if (this.quit || this.opts.isAppQuitting()) return this.getRuntimeInfo();
-    this.detachAndKill();
+    const prev = this.currentProc;
+    this.currentProc = null;
+    try { prev?.kill(); } catch { /* ignore */ }
     this.start();
     return this.getRuntimeInfo();
   }

@@ -2,8 +2,7 @@ import type {
   AttributionQuality, BackendKind, FieldRecord, FieldRecordConfounder, FieldRecordStatus, ProfileClaimStatus,
   ProfileConfidence, ProfileSliceMetrics, ProfileUpdateDiffLine,
 } from '@swarmide/shared';
-
-/** 模型简历视图共用的中文标签与指标口径（与内核 compactProfileLine 的分母口径保持一致）。 */
+import { errorMessage } from '../shared';
 
 export const CLAIM_STATUS_LABEL: Record<ProfileClaimStatus, string> = {
   observation: '观察期', stable: '稳定画像', archived: '已归档', stale: '已过时',
@@ -25,11 +24,12 @@ export const ATTRIBUTION_LABEL: Record<AttributionQuality, string> = {
   clean: '归属清晰', mixed_switch: '中途换模型', legacy: '历史记录',
 };
 
-/** 置信度徽标：无实测时为「外部先验」，少量样本为「观察积累中」，达到中/高置信为「已验证」。 */
+export const charCount = (s: string): number => [...s].length;
+
 export function confidenceBadge(confidence: ProfileConfidence): { label: string; variant: 'muted' | 'info' | 'success' } {
-  if (confidence === 'none') return { label: '外部先验', variant: 'muted' };
-  if (confidence === 'low') return { label: '观察积累中', variant: 'info' };
-  return { label: '已验证', variant: 'success' };
+  return confidence === 'none' ? { label: '外部先验', variant: 'muted' }
+    : confidence === 'low' ? { label: '观察积累中', variant: 'info' }
+      : { label: '已验证', variant: 'success' };
 }
 
 export const recordStatusOf = (r: Pick<FieldRecord, 'status' | 'confirmedByUser'>): FieldRecordStatus =>
@@ -38,7 +38,7 @@ export const recordStatusOf = (r: Pick<FieldRecord, 'status' | 'confirmedByUser'
 export const isRpcConflict = (err: unknown): boolean =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'conflict';
 
-export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err)) || '操作失败，请重试';
+export const errorText = (err: unknown): string => errorMessage(err, '操作失败，请重试');
 
 export function formatDiffStatus(line: Pick<ProfileUpdateDiffLine, 'statusBefore' | 'statusAfter'>): { label: string; toStable: boolean } | null {
   const before = line.statusBefore ? CLAIM_STATUS_LABEL[line.statusBefore] : null;
@@ -46,9 +46,7 @@ export function formatDiffStatus(line: Pick<ProfileUpdateDiffLine, 'statusBefore
   const toStable = line.statusAfter === 'stable' && line.statusBefore !== 'stable';
   if (before && after && line.statusBefore !== line.statusAfter) return { label: `${before} → ${after}`, toStable };
   if (!before && after) return { label: line.statusAfter === 'stable' ? `直接写入${after}` : `进入${after}`, toStable };
-  if (after) return { label: after, toStable: false };
-  if (before) return { label: before, toStable: false };
-  return null;
+  return after ? { label: after, toStable: false } : before ? { label: before, toStable: false } : null;
 }
 
 export interface RatioMetric { num: number; den: number }
@@ -63,47 +61,39 @@ export interface ProfileHeadline {
   mixedExcluded: number;
 }
 
-/** 汇总各切片：首次通过率分母为剔除混杂因素后的交付数，阻断成立率分母为提出数减去豁免数。 */
 export function summarizeSlices(slices: readonly ProfileSliceMetrics[]): ProfileHeadline {
   let minutes: number | null = null;
-  const acc = slices.reduce((a, s) => {
+  let fpNum = 0;
+  let fpDen = 0;
+  let qualityReworkRounds = 0;
+  let upNum = 0;
+  let upDen = 0;
+  let blockersWaived = 0;
+  let verdictsGiven = 0;
+  let mixedExcluded = 0;
+  for (const s of slices) {
     if (typeof s.activeWorkMinutes === 'number') minutes = (minutes ?? 0) + s.activeWorkMinutes;
-    return {
-      fpNum: a.fpNum + s.firstPassDeliveries, fpDen: a.fpDen + s.reworkDeliveries,
-      rework: a.rework + s.qualityReworkRounds,
-      upNum: a.upNum + s.blockersUpheld, upDen: a.upDen + Math.max(0, s.blockersRaised - s.blockersWaived),
-      waived: a.waived + s.blockersWaived, verdicts: a.verdicts + s.verdictsGiven, mixed: a.mixed + s.mixedExcluded,
-    };
-  }, { fpNum: 0, fpDen: 0, rework: 0, upNum: 0, upDen: 0, waived: 0, verdicts: 0, mixed: 0 });
+    fpNum += s.firstPassDeliveries;
+    fpDen += s.reworkDeliveries;
+    qualityReworkRounds += s.qualityReworkRounds;
+    upNum += s.blockersUpheld;
+    upDen += Math.max(0, s.blockersRaised - s.blockersWaived);
+    blockersWaived += s.blockersWaived;
+    verdictsGiven += s.verdictsGiven;
+    mixedExcluded += s.mixedExcluded;
+  }
   return {
-    firstPass: { num: acc.fpNum, den: acc.fpDen },
-    qualityReworkRounds: acc.rework,
-    blockersUpheld: { num: acc.upNum, den: acc.upDen },
-    blockersWaived: acc.waived,
-    verdictsGiven: acc.verdicts,
-    activeWorkMinutes: minutes,
-    mixedExcluded: acc.mixed,
+    firstPass: { num: fpNum, den: fpDen }, qualityReworkRounds,
+    blockersUpheld: { num: upNum, den: upDen }, blockersWaived, verdictsGiven, activeWorkMinutes: minutes, mixedExcluded,
   };
 }
 
-/** 有样本时写「x/y（百分比）」，分母为 0 时写「样本不足」而不是 0%。 */
-export function formatRatio(m: RatioMetric): string {
-  if (m.den <= 0) return '样本不足';
-  return `${m.num}/${m.den}（${Math.round((m.num / m.den) * 100)}%）`;
-}
+export const formatRatio = (m: RatioMetric): string =>
+  m.den <= 0 ? '样本不足' : `${m.num}/${m.den}（${Math.round((m.num / m.den) * 100)}%）`;
 
-export function formatMinutes(minutes: number | null): string {
-  if (minutes === null) return '样本不足';
-  if (minutes < 60) return `${Math.round(minutes * 10) / 10} 分钟`;
-  return `${Math.round((minutes / 60) * 10) / 10} 小时`;
-}
+export const formatMinutes = (minutes: number | null): string =>
+  minutes === null ? '样本不足' : minutes < 60 ? `${Math.round(minutes * 10) / 10} 分钟` : `${Math.round((minutes / 60) * 10) / 10} 小时`;
 
-/**
- * 有效活跃工时中位数，口径对齐内核 L2（aggregateSlices）：
- * 1) 按内核遍历顺序（created_at, rowid 升序）为每个执行段选主记录，时间相同按插入较晚者优先；
- * 2) 再按主记录的归属质量整段剔除 mixed_switch / legacy；样本数按执行段计。
- * `newestFirst` 须是 talent/profile 返回的 recentRecords 顺序（即内核顺序的倒序）。
- */
 export function medianActiveMinutes(newestFirst: readonly FieldRecord[]): { median: number | null; samples: number } {
   const primaryBySegment = new Map<string, FieldRecord>();
   for (const r of [...newestFirst].reverse()) {
@@ -123,10 +113,8 @@ export function medianActiveMinutes(newestFirst: readonly FieldRecord[]): { medi
   return { median: Math.round(median * 10) / 10, samples: values.length };
 }
 
-/** roster.md 受控区块之外的手写旧记录：内核按 fr_roster_ 前缀生成只读兼容行，不在 SQLite 中，不能撤销。 */
 export const isReadonlyRosterRecord = (r: Pick<FieldRecord, 'id'>): boolean => r.id.startsWith('fr_roster_');
 
-/** 单条实测记录的客观指标摘要。 */
 export function recordMetricPills(r: FieldRecord): string[] {
   const m = r.metrics;
   const out: string[] = [];
@@ -146,7 +134,6 @@ export function recordMetricPills(r: FieldRecord): string[] {
 }
 
 const EFFORT_SUFFIX = /-(none|low|medium|high|xhigh|max|ultra)$/i;
-/** 与内核 talent/keys.ts 的 profileKeyOf 同口径（去掉末尾推理强度后缀），仅用于界面把候选模型与简历对上。 */
 export function candidateProfileKey(backend: BackendKind, modelId: string): string {
   let id = modelId.trim().toLowerCase();
   while (EFFORT_SUFFIX.test(id)) id = id.replace(EFFORT_SUFFIX, '');

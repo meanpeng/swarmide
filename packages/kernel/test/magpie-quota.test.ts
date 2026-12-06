@@ -9,8 +9,7 @@ import {
   parseWindowMinutes,
   resolveMagpieGateway,
 } from '../src/adapters/magpie-quota';
-import { createKernel } from '../src/kernel';
-import { makeFakeAdapters } from './helpers/flow';
+import { memoryKernel } from './helpers/kernel';
 
 test('magpie-quota: parses config.toml gateway and multi-account quotas payload', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-magpie-'));
@@ -115,53 +114,48 @@ test('magpie-quota: parses config.toml gateway and multi-account quotas payload'
   }
 });
 
-test('replaceBackendQuotas clears stale groups and check_resources reports multi-account pool availability', async () => {
-  const adapters = makeFakeAdapters();
-  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters });
-  try {
-    // 先插入旧的单账号快照，再替换为多账号快照，确保旧的 grp='' 不会残留
-    k.store.insertQuota({
-      backend: 'codex', group: null, plan: 'Plus', provenance: 'reported', fetchedAt: 100,
-      windows: [{ name: 'primary', windowMinutes: 300, usedFraction: 0.9, resetsAt: null, status: 'warning' }],
-    });
-    k.store.replaceBackendQuotas('codex', [
-      {
-        backend: 'codex', group: '账号 1 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
-        windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 1, resetsAt: null, status: 'exhausted' }],
-      },
-      {
-        backend: 'codex', group: '账号 2 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
-        windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 0.1, resetsAt: null, status: 'allowed' }],
-      },
-    ]);
-    const codexSnaps = k.store.latestQuotas().filter((q) => q.backend === 'codex');
-    assert.equal(codexSnaps.length, 2);
-    assert.deepEqual(codexSnaps.map((s) => s.group), ['账号 1 · Plus', '账号 2 · Plus']);
+test('replaceBackendQuotas clears stale groups and check_resources reports multi-account pool availability', async (t) => {
+  const k = await memoryKernel(t);
+  // 先插入旧的单账号快照，再替换为多账号快照，确保旧的 grp='' 不会残留
+  k.store.insertQuota({
+    backend: 'codex', group: null, plan: 'Plus', provenance: 'reported', fetchedAt: 100,
+    windows: [{ name: 'primary', windowMinutes: 300, usedFraction: 0.9, resetsAt: null, status: 'warning' }],
+  });
+  k.store.replaceBackendQuotas('codex', [
+    {
+      backend: 'codex', group: '账号 1 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
+      windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 1, resetsAt: null, status: 'exhausted' }],
+    },
+    {
+      backend: 'codex', group: '账号 2 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
+      windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 0.1, resetsAt: null, status: 'allowed' }],
+    },
+  ]);
+  const codexSnaps = k.store.latestQuotas().filter((q) => q.backend === 'codex');
+  assert.equal(codexSnaps.length, 2);
+  assert.deepEqual(codexSnaps.map((s) => s.group), ['账号 1 · Plus', '账号 2 · Plus']);
 
-    // 主控调用 check_resources（refresh: false 直接读缓存）
-    const created = await k.orchestrator.createTask({
-      title: '资源探测', projectDir: null,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
-      permission: 'ask',
-    });
-    const leadId = created.seats[0]!.id;
-    const out = await k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'lead' }, 'check_resources', { refresh: false }) as {
-      backends: Array<{ backend: string; available: boolean | null; poolCount: number; availablePoolCount: number }>;
-      activeSeats: Array<{ handle: string; role: string }>;
-    };
-    const codexInfo = out.backends.find((b) => b.backend === 'codex')!;
-    assert.equal(codexInfo.poolCount, 2);
-    assert.equal(codexInfo.availablePoolCount, 1);
-    assert.equal(codexInfo.available, true);
-    assert.equal(out.activeSeats.length, 1);
-    assert.equal(out.activeSeats[0]?.role, 'lead');
+  // 主控调用 check_resources（refresh: false 直接读缓存）
+  const created = await k.orchestrator.createTask({
+    title: '资源探测', projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'ask',
+  });
+  const leadId = created.seats[0]!.id;
+  const out = await k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'lead' }, 'check_resources', { refresh: false }) as {
+    backends: Array<{ backend: string; available: boolean | null; poolCount: number; availablePoolCount: number }>;
+    activeSeats: Array<{ handle: string; role: string }>;
+  };
+  const codexInfo = out.backends.find((b) => b.backend === 'codex')!;
+  assert.equal(codexInfo.poolCount, 2);
+  assert.equal(codexInfo.availablePoolCount, 1);
+  assert.equal(codexInfo.available, true);
+  assert.equal(out.activeSeats.length, 1);
+  assert.equal(out.activeSeats[0]?.role, 'lead');
 
-    // 普通成员不允许调用 check_resources
-    await assert.rejects(
-      () => k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'member' }, 'check_resources', { refresh: false }),
-      /lead role required/i,
-    );
-  } finally {
-    await k.close();
-  }
+  // 普通成员不允许调用 check_resources
+  await assert.rejects(
+    () => k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'member' }, 'check_resources', { refresh: false }),
+    /lead role required/i,
+  );
 });

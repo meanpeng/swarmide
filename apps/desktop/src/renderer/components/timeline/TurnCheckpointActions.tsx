@@ -1,17 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { GitFork, RotateCcw } from 'lucide-react';
 import type {
-  BoardEvent,
-  CheckpointPhase,
-  CheckpointRollbackMode,
-  Seat,
-  TaskCheckpointRollbackImpact,
-  TaskSnapshot,
-  TurnCheckpointInfo,
-  TurnCheckpointMarker,
+  BoardEvent, CheckpointPhase, CheckpointRollbackMode, Seat, TaskCheckpointRollbackImpact,
+  TaskSnapshot, TurnCheckpointInfo, TurnCheckpointMarker,
 } from '@swarmide/shared';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
+import { errorMessage } from '../shared';
 
 function impactSignature(impact: TaskCheckpointRollbackImpact | undefined): string {
   if (!impact) return '';
@@ -33,24 +28,12 @@ function rollbackLiveSignature(
   taskId: BoardEvent['taskId'],
 ): string {
   if (!snapshot || snapshot.task.id !== taskId) return '';
-  const seats = snapshot.seats
-    .map((s) => `${s.id}:${s.lifecycle}:${s.handle}:${s.worktree?.state ?? ''}`)
-    .join(',');
-  const worktrees = snapshot.worktrees
-    .map((w) => `${w.seatId ?? 'integration'}:${w.state}:${w.baseSha}`)
-    .join(',');
-  let lastMergeSeq = 0;
-  if (boardEvents) {
-    for (let i = boardEvents.length - 1; i >= 0; i -= 1) {
-      const ev = boardEvents[i]!;
-      if (ev.taskId === taskId && ev.kind === 'system' && ev.payload && typeof ev.payload === 'object'
-        && (ev.payload as { type?: unknown }).type === 'merge_applied') {
-        lastMergeSeq = ev.seq;
-        break;
-      }
-    }
-  }
-  return `${snapshot.task.status}|${seats}|${worktrees}|${lastMergeSeq}`;
+  const seats = snapshot.seats.map((s) => `${s.id}:${s.lifecycle}:${s.handle}:${s.worktree?.state ?? ''}`).join(',');
+  const worktrees = snapshot.worktrees.map((w) => `${w.seatId ?? 'integration'}:${w.state}:${w.baseSha}`).join(',');
+  const mergeEv = boardEvents ? [...boardEvents].reverse().find(
+    (ev) => ev.taskId === taskId && ev.kind === 'system' && (ev.payload as { type?: unknown } | null)?.type === 'merge_applied',
+  ) : undefined;
+  return `${snapshot.task.status}|${seats}|${worktrees}|${mergeEv?.seq ?? 0}`;
 }
 
 export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent; checkpoint: TurnCheckpointMarker }) {
@@ -90,9 +73,10 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
         setLoadingInfo(false);
       })
       .catch((err) => {
-        if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : String(err));
-        setLoadingInfo(false);
+        if (!cancelled) {
+          setLoadError(errorMessage(err));
+          setLoadingInfo(false);
+        }
       });
     return () => { cancelled = true; };
   }, [dialog, client, event.taskId, event.seq, liveSignature]);
@@ -101,11 +85,12 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
     setBusy(true);
     setError('');
     try {
-      const done = await action();
-      if (done) setDialog(null);
+      if (await action()) setDialog(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
     }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
   };
 
   const rollback = (mode: CheckpointRollbackMode) => void run(async () => {
@@ -150,6 +135,9 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
   const impact = isTaskInfo ? info.rollbackImpact : undefined;
   const canRollback = !busy && !loadingInfo && !loadError && Boolean(isTaskInfo && info?.before && impact);
   const canRestoreFiles = canRollback && !impact?.restoreBlockedReason;
+  const rollbackAlert = loadingInfo ? null : loadError
+    || (info && !isTaskInfo ? '此回合为旧版单岗位检查点，不支持任务级回退。' : '')
+    || (isTaskInfo && (!info.before || !impact) ? '此回合缺少可用的任务开始检查点，无法回退。' : '');
 
   return (
     <div className="flex flex-wrap items-center gap-1">
@@ -175,19 +163,9 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
 
           {dialog === 'rollback' && (
             <div className="space-y-2 text-xs">
-              {loadingInfo && (
-                <p role="status" className="text-muted-foreground">正在评估回退影响…</p>
-              )}
-              {!loadingInfo && loadError && (
-                <p role="alert" className="text-sm text-destructive">{loadError}</p>
-              )}
-              {!loadingInfo && !loadError && info && !isTaskInfo && (
-                <p role="alert" className="text-sm text-destructive">此回合为旧版单岗位检查点，不支持任务级回退。</p>
-              )}
-              {!loadingInfo && !loadError && isTaskInfo && (!info.before || !impact) && (
-                <p role="alert" className="text-sm text-destructive">此回合缺少可用的任务开始检查点，无法回退。</p>
-              )}
-              {!loadingInfo && !loadError && isTaskInfo && info.before && impact && (
+              {loadingInfo && <p role="status" className="text-muted-foreground">正在评估回退影响…</p>}
+              {rollbackAlert && <p role="alert" className="text-sm text-destructive">{rollbackAlert}</p>}
+              {!loadingInfo && !rollbackAlert && isTaskInfo && info?.before && impact && (
                 <div data-testid="rollback-impact" className="space-y-2 rounded-lg border border-border bg-secondary/40 p-3 text-foreground">
                   <div className="font-medium">影响范围预览</div>
                   {impactChangedNotice && (

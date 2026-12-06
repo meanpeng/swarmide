@@ -4,6 +4,8 @@ import type { ApprovalRequest } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar } from '../../lib/avatars';
+import { errorMessage } from '../shared';
+import { FeedbackLine } from './cardPrimitives';
 
 export function ApprovalCard({ approval, compact = false }: { approval: ApprovalRequest; compact?: boolean }) {
   const { getSeatHandle, respondApproval } = useSwarmActions();
@@ -18,7 +20,7 @@ export function ApprovalCard({ approval, compact = false }: { approval: Approval
   const act = async (decision: 'allow_once' | 'allow_session' | 'deny') => {
     setBusy(true); setError(null);
     try { await respondApproval(approval.id, decision); }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    catch (err) { setError(errorMessage(err)); }
     finally { setBusy(false); }
   };
 
@@ -100,7 +102,7 @@ export function ApprovalCard({ approval, compact = false }: { approval: Approval
           {approval.hardGate ? '' : '不能「本任务内同类都允许」：'}{approval.sessionDisabledReason}
         </p>
       )}
-      {error && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{error}</p>}
+      <FeedbackLine text={error} />
 
       {expanded && (
         <div className="space-y-1.5 border-t border-border pt-1.5 text-2xs">

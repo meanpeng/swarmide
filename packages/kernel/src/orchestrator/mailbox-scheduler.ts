@@ -9,7 +9,7 @@ import {
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
-import { type ActiveTurnState, fromSnapshotOf, isLeadFullAccess, type OrchestratorContext } from './context';
+import { type ActiveTurnState, emitSeat, emitTask, fromSnapshotOf, isLeadFullAccess, requireTask, type OrchestratorContext } from './context';
 import { formatMailboxBatch } from './prompts';
 import { resolveRoute, type RouteResolution } from './router';
 import type { SessionPool } from './session-pool';
@@ -201,7 +201,7 @@ export class MailboxScheduler {
   }
 
   listQueue(taskId: TaskId): QueuedMessage[] {
-    if (!this.ctx.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(this.ctx.store, taskId);
     return this.ctx.store.listQueued(taskId);
   }
 
@@ -219,7 +219,7 @@ export class MailboxScheduler {
   }
 
   removeQueued(taskId: TaskId, queueId: QueuedMessageId): { ok: true; removed: boolean } {
-    if (!this.ctx.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(this.ctx.store, taskId);
     const removed = this.ctx.store.deleteQueued(taskId, queueId);
     if (removed) { this.emitQueue(taskId); this.drainQueue(); }
     return { ok: true, removed };
@@ -342,20 +342,11 @@ export class MailboxScheduler {
         if (callerSeat.role === 'lead') return [e];
         const isTargetSeat = typeof p.seatId === 'string' && p.seatId === callerSeat.id;
         const rawEntries = Array.isArray(p.entries) ? p.entries : [];
-        const visible = rawEntries.filter((item) => {
-          if (!item || typeof item !== 'object') return false;
-          const rec = item as { scope?: unknown };
-          return rec.scope === 'shared' || isTargetSeat;
-        });
-        if (visible.length === 0) return [];
+        const visible = rawEntries.filter((item) => Boolean(item && typeof item === 'object') && ((item as { scope?: unknown }).scope === 'shared' || isTargetSeat));
+        if (!visible.length) return [];
         if (visible.length === rawEntries.length) return [e];
-        const seatHandle = typeof p.seatHandle === 'string' ? p.seatHandle : '';
         const titles = visible.map((item) => `「${String((item as { title?: unknown }).title ?? '')}」`).join('、');
-        return [{
-          ...e,
-          body: `已为 @${seatHandle} 主动召回 ${visible.length} 条工作区经验：${titles}`,
-          payload: { ...p, entries: visible },
-        }];
+        return [{ ...e, body: `已为 @${typeof p.seatHandle === 'string' ? p.seatHandle : ''} 主动召回 ${visible.length} 条工作区经验：${titles}`, payload: { ...p, entries: visible } }];
       }
       return [e];
     });
@@ -430,7 +421,7 @@ export class MailboxScheduler {
       if (toLead) store.insertDelivery(taskId, event.seq, task.leadSeatId, 'lead');
       return store.getEvent(taskId, event.seq)!;
     });
-    this.ctx.emit('task/updated', { task: store.getTask(taskId)! });
+    emitTask(this.ctx, taskId);
     this.ctx.emit('board/appended', { event: ev });
     if (!toLead) this.ctx.emit('kernel/notice', { level: 'warn', message: `任务已触发防乒乓熔断（连续 ${next} 轮无新产物），已自动暂停。`, taskId });
   }
@@ -444,7 +435,7 @@ export class MailboxScheduler {
       store.updateTask(taskId, { status: 'active' }, this.ctx.now());
       store.updateTaskExt(taskId, { pingpongCount: 0, stallStage: 0, pauseReason: null });
     });
-    this.ctx.emit('task/updated', { task: store.getTask(taskId)! });
+    emitTask(this.ctx, taskId);
     this.drainQueue();
     return { status: 'active' };
   }
@@ -491,11 +482,12 @@ export class MailboxScheduler {
     if (this.ctx.isClosed()) return;
     const { store } = this.ctx;
     const queueHeads = this.collectQueueHeads();
+    const bump = (m: Map<BackendKind, number>, k: BackendKind) => m.set(k, (m.get(k) ?? 0) + 1);
     const memberByBackend = new Map<BackendKind, number>(), leadByBackend = new Map<BackendKind, number>();
     let memberTotal = 0;
     for (const t of this.deps.turns.allActive()) {
-      if (t.role === 'lead') leadByBackend.set(t.backend, (leadByBackend.get(t.backend) ?? 0) + 1);
-      else { memberTotal++; memberByBackend.set(t.backend, (memberByBackend.get(t.backend) ?? 0) + 1); }
+      if (t.role === 'lead') bump(leadByBackend, t.backend);
+      else { memberTotal++; bump(memberByBackend, t.backend); }
     }
 
     const activeSeats = store.allActiveSeats();
@@ -574,12 +566,12 @@ export class MailboxScheduler {
       }
       if (!seqs.length) continue;
 
-      if (isLead) leadByBackend.set(seat.model.backend, (leadByBackend.get(seat.model.backend) ?? 0) + 1);
-      else { memberTotal++; memberByBackend.set(seat.model.backend, (memberByBackend.get(seat.model.backend) ?? 0) + 1); }
+      if (isLead) bump(leadByBackend, seat.model.backend);
+      else { memberTotal++; bump(memberByBackend, seat.model.backend); }
       const turnState = this.deps.turns.begin(seat, seqs);
       store.setDeliveryState(seat.taskId, seat.id, seqs, 'delivered', this.ctx.now());
       store.updateSeat(seat.taskId, seat.id, { runtime: 'running', statusReason: null });
-      this.ctx.emit('seat/updated', { seat: store.getSeat(seat.taskId, seat.id)! });
+      emitSeat(this.ctx, seat.taskId, seat.id);
       void this.deps.sessions.executeTurn(seat, turnState);
     }
 
@@ -588,7 +580,7 @@ export class MailboxScheduler {
       if (seat.runtime !== 'queued' || candidates.has(seat.id) || this.deps.turns.has(seat.id)) continue;
       if (store.getSeat(seat.taskId, seat.id)?.runtime !== 'queued') continue;
       store.updateSeat(seat.taskId, seat.id, { runtime: 'idle', statusReason: null });
-      this.ctx.emit('seat/updated', { seat: store.getSeat(seat.taskId, seat.id)! });
+      emitSeat(this.ctx, seat.taskId, seat.id);
       reconciled.add(seat.taskId);
     }
     if (reconciled.size) queueMicrotask(() => { if (!this.ctx.isClosed()) for (const t of reconciled) this.checkStall(t); });
@@ -597,7 +589,7 @@ export class MailboxScheduler {
   private markQueued(seat: Seat, statusReason: string): void {
     if (seat.runtime === 'queued' && seat.statusReason === statusReason) return;
     this.ctx.store.updateSeat(seat.taskId, seat.id, { runtime: 'queued', statusReason });
-    this.ctx.emit('seat/updated', { seat: this.ctx.store.getSeat(seat.taskId, seat.id)! });
+    emitSeat(this.ctx, seat.taskId, seat.id);
   }
 
   private markSteerFallback(taskId: TaskId, seatId: SeatId, seqs: number[]): void {
@@ -614,30 +606,21 @@ export class MailboxScheduler {
 }
 
 const EXPERIENCE_HINT_REDACTED = '[经验整理清单受岗位作用域保护，已隐藏]';
+const EXPERIENCE_HINT_RE = /experienceHint|closingChecklist|轻量园丁整理|统一收尾清单|\[exp_/;
 
-function redactExperienceHintOutput(output: unknown): unknown {
-  if (typeof output === 'string') {
+function redactExperienceHintOutput(val: unknown): unknown {
+  if (typeof val === 'string') {
     try {
-      const parsed = JSON.parse(output) as unknown;
-      const redacted = redactExperienceHintValue(parsed);
-      if (redacted !== parsed) return JSON.stringify(redacted);
-      return output;
+      const parsed = JSON.parse(val) as unknown;
+      const redacted = redactExperienceHintOutput(parsed);
+      return redacted !== parsed ? JSON.stringify(redacted) : val;
     } catch {
-      return /experienceHint|closingChecklist|轻量园丁整理|统一收尾清单|\[exp_/.test(output) ? EXPERIENCE_HINT_REDACTED : output;
+      return EXPERIENCE_HINT_RE.test(val) ? EXPERIENCE_HINT_REDACTED : val;
     }
   }
-  return redactExperienceHintValue(output);
-}
-
-function redactExperienceHintValue(val: unknown): unknown {
-  if (typeof val === 'string') return redactExperienceHintOutput(val);
   if (Array.isArray(val)) {
     let changed = false;
-    const next = val.map((item) => {
-      const r = redactExperienceHintValue(item);
-      if (r !== item) changed = true;
-      return r;
-    });
+    const next = val.map((item) => { const r = redactExperienceHintOutput(item); if (r !== item) changed = true; return r; });
     return changed ? next : val;
   }
   if (!val || typeof val !== 'object') return val;
@@ -648,16 +631,8 @@ function redactExperienceHintValue(val: unknown): unknown {
   let changed = false;
   const next: Record<string, unknown> = { ...obj };
   for (const [k, v] of Object.entries(obj)) {
-    if ((k === 'experienceHint' || k === 'closingChecklist') && v !== undefined) {
-      next[k] = EXPERIENCE_HINT_REDACTED;
-      changed = true;
-      continue;
-    }
-    const r = redactExperienceHintValue(v);
-    if (r !== v) {
-      next[k] = r;
-      changed = true;
-    }
+    const r = (k === 'experienceHint' || k === 'closingChecklist') && v !== undefined ? EXPERIENCE_HINT_REDACTED : redactExperienceHintOutput(v);
+    if (r !== v) { next[k] = r; changed = true; }
   }
   return changed ? next : val;
 }

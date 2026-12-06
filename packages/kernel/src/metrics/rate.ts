@@ -77,14 +77,9 @@ export class TokenRateMeter {
   }
 
   private onTurnEnd(at: number, totals: TokenTotals | null, durationMs: number | null): TokenRate | null {
-    const reportedTokens = totals
-      ? (totals.outputTokens !== null && totals.outputTokens > 0
-        ? totals.outputTokens
-        : totals.reasoningTokens !== null && totals.reasoningTokens > 0
-          ? totals.reasoningTokens
-          : null)
-      : null;
-    if (this.turnHadDeltas && reportedTokens !== null && reportedTokens > 0 && this.turnEstTokens > 0) {
+    const reportedTokens = totals?.outputTokens && totals.outputTokens > 0 ? totals.outputTokens
+      : totals?.reasoningTokens && totals.reasoningTokens > 0 ? totals.reasoningTokens : null;
+    if (this.turnHadDeltas && reportedTokens !== null && this.turnEstTokens > 0) {
       this.factor = Math.min(4, Math.max(0.25, reportedTokens / this.turnEstTokens));
     }
     this.resetWindow();
@@ -93,12 +88,9 @@ export class TokenRateMeter {
     const effectiveMs = useStreamMs ? this.turnStreamMs : (durationMs !== null && durationMs > 0 ? durationMs : null);
     if (tokens !== null && tokens > 0 && effectiveMs !== null && effectiveMs > 0) {
       this.current = {
-        tokensPerSecond: round1(tokens / (effectiveMs / 1000)),
-        basis: 'turn_avg',
-        provenance: reportedTokens !== null && !useStreamMs && this.durationReported ? 'reported' : 'estimated',
-        updatedAt: at,
+        tokensPerSecond: round1(tokens / (effectiveMs / 1000)), basis: 'turn_avg',
+        provenance: reportedTokens !== null && !useStreamMs && this.durationReported ? 'reported' : 'estimated', updatedAt: at,
       };
-      return this.current;
     }
     return this.current;
   }

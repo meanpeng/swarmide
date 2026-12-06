@@ -1,25 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import { SwarmProvider, useSwarm } from '../store/SwarmContext';
 import { SeatDrawer } from './SeatDrawer';
 import { SearchModal } from './SearchModal';
 import { RolesView } from './RolesView';
 import { SettingsView } from './SettingsView';
 import { DiffView } from './DiffView';
 import { MergePreviewCard } from './cards/MergePreviewCard';
-
-function OpenDrawerHelper({ handle }: { handle: string }) {
-  const { snapshot, setDrawerSeatId } = useSwarm();
-  const seat = snapshot?.seats.find((s) => s.handle === handle);
-  return <button type="button" data-testid="open-drawer-helper" disabled={!seat} onClick={() => seat && setDrawerSeatId(seat.id)}>open</button>;
-}
-
-function OpenSearchHelper() {
-  const { setSearchOpen } = useSwarm();
-  return <button type="button" data-testid="open-search-helper" onClick={() => setSearchOpen(true)}>open-search</button>;
-}
+import { OpenDrawerHelper, OpenSearchHelper, renderWithSwarm } from '../test/componentTestHelpers';
 
 describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, DiffView & MergePreviewCard', () => {
   it('SeatDrawer converges to config Sheet, wires interrupt, and restores focus on Escape', async () => {
@@ -28,7 +17,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     const { client, calls } = wrapKernelClient(h.client);
     const user = userEvent.setup();
 
-    render(<SwarmProvider injectedClient={client}><OpenDrawerHelper handle="后端大师" /><SeatDrawer /></SwarmProvider>);
+    renderWithSwarm(client, <><OpenDrawerHelper handle="后端大师" /><SeatDrawer /></>);
     const openBtn = await screen.findByTestId('open-drawer-helper');
     await waitFor(() => expect(openBtn).toBeEnabled());
     openBtn.focus();
@@ -36,9 +25,9 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
 
     const drawer = await screen.findByTestId('seat-drawer');
     expect(within(drawer).getByText('@后端大师')).toBeInTheDocument();
-    expect(within(drawer).getByTestId('seat-drawer-charter')).toBeInTheDocument();
-    expect(within(drawer).getByTestId('seat-drawer-config')).toBeInTheDocument();
-    expect(within(drawer).getByTestId('task-allowlist')).toBeInTheDocument();
+    for (const id of ['seat-drawer-charter', 'seat-drawer-config', 'task-allowlist']) {
+      expect(within(drawer).getByTestId(id)).toBeInTheDocument();
+    }
     expect(within(drawer).queryByTestId('seat-drawer-live-stream')).not.toBeInTheDocument();
     expect(within(drawer).getByTestId('seat-drawer-compact-btn')).toBeDisabled();
 
@@ -55,7 +44,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     await seedStandardWorkspace(h, { withoutPendingItems: true });
     const user = userEvent.setup();
 
-    const { unmount } = render(<SwarmProvider injectedClient={h.client}><RolesView /></SwarmProvider>);
+    const { unmount } = renderWithSwarm(h.client, <RolesView />);
     await screen.findByTestId('roles-talent-grid');
     expect(screen.queryByTestId('quota-card-codex')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /刷新额度/ })).not.toBeInTheDocument();
@@ -64,7 +53,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     expect(screen.queryByText(/主理/)).not.toBeInTheDocument();
     unmount();
 
-    render(<SwarmProvider injectedClient={h.client}><SettingsView /></SwarmProvider>);
+    renderWithSwarm(h.client, <SettingsView />);
     expect(await screen.findByTestId('settings-quota-section')).toBeInTheDocument();
     expect(screen.getByTestId('quota-card-codex')).toBeInTheDocument();
     expect(screen.queryByText('无只读保障')).not.toBeInTheDocument();
@@ -88,7 +77,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     });
 
     const user = userEvent.setup();
-    render(<SwarmProvider injectedClient={client}><OpenSearchHelper /><SearchModal /></SwarmProvider>);
+    renderWithSwarm(client, <><OpenSearchHelper /><SearchModal /></>);
     await user.click(screen.getByTestId('open-search-helper'));
     const input = await screen.findByPlaceholderText(/搜索任务标题/);
     await user.type(input, '命中');
@@ -97,21 +86,18 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     expect(options).toHaveLength(2);
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
 
-    // IME protection
     fireEvent.compositionStart(input);
     fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true });
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
     fireEvent.compositionEnd(input);
 
-    // Pending query ignores Enter
     await user.clear(input);
     await user.type(input, '新');
     expect(await screen.findByText('检索中…')).toBeInTheDocument();
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(screen.getByRole('dialog', { name: '全局搜索' })).toBeInTheDocument();
 
-    // Navigate & select
     await user.clear(input);
     await user.type(input, '命中');
     await screen.findAllByRole('option');
@@ -138,7 +124,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     });
 
     const user = userEvent.setup();
-    const { unmount } = render(<SwarmProvider injectedClient={client}><DiffView /></SwarmProvider>);
+    const { unmount } = renderWithSwarm(client, <DiffView />);
     await screen.findByTestId('diff-summary');
     await waitFor(() => expect(callsCount).toBe(1));
 
@@ -152,7 +138,6 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     await act(async () => { emit('worktree/updated', { worktree: { ...wt, headSha: 'bbb2222' } }); });
     await waitFor(() => expect(callsCount).toBe(2));
 
-    // Newer response resolves first, stale empty response resolves later -> ignored
     await act(async () => { resolveSecond({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)', checks: [] }); });
     expect(await screen.findByTestId('merge-candidate-sha')).toHaveTextContent('bbb2222');
     expect(screen.getByTestId('merge-apply-btn')).toBeEnabled();
@@ -160,7 +145,6 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent('bbb2222');
     unmount();
 
-    // Verification gate keeps merge disabled until checks pass
     let verificationStatus: 'pending' | 'running' | 'passed' = 'pending';
     const { client: c2, emit: emit2, calls: calls2 } = wrapKernelClient(h.client, async (m, _p, fb) => {
       if (m === 'merge/preview') {
@@ -173,7 +157,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
       if (m === 'merge/check') { verificationStatus = 'running'; return { status: 'running' } as never; }
       return fb();
     });
-    render(<SwarmProvider injectedClient={c2}><MergePreviewCard taskId={seed.taskUiId} autoRefresh /></SwarmProvider>);
+    renderWithSwarm(c2, <MergePreviewCard taskId={seed.taskUiId} autoRefresh />);
     const runBtn = await screen.findByRole('button', { name: '运行检查' });
     expect(screen.getByTestId('merge-apply-btn')).toBeDisabled();
     await user.click(runBtn);

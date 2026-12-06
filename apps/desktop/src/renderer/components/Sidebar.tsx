@@ -182,17 +182,16 @@ export function Sidebar() {
     <aside className="w-[240px] shrink-0 h-full bg-sidebar border-r border-sidebar-border flex flex-col select-none">
       <div className="h-11 shrink-0 drag-region" />
       <nav className="px-2.5 pb-2 space-y-0.5 no-drag" aria-label="主导航">
-        <Button type="button" variant="ghost" data-testid="new-task-btn" onClick={() => startDraftTask()} className={cn('justify-between', navCls(isDraftMode))}>
-          <span className="flex items-center gap-2.5"><Plus className="size-4 text-muted-foreground stroke-[1.8]" /><span>新任务</span></span>
-          <span className="text-2xs text-muted-foreground font-mono">⌘N</span>
-        </Button>
-        <Button type="button" variant="ghost" onClick={() => setSearchOpen(true)} className={cn('justify-between', navCls(false))}>
-          <span className="flex items-center gap-2.5"><Search className="size-4 text-muted-foreground stroke-[1.8]" /><span>搜索</span></span>
-          <span className="text-2xs text-muted-foreground font-mono">⌘K</span>
-        </Button>
-        <Button type="button" variant="ghost" onClick={() => setPrimaryNav('roles')} className={cn('justify-start gap-2.5', navCls(primaryNav === 'roles'))}>
-          <Users className="size-4 text-muted-foreground stroke-[1.8]" /><span>职位</span>
-        </Button>
+        {[
+          { icon: Plus, label: '新任务', hint: '⌘N', active: isDraftMode, testId: 'new-task-btn', onClick: () => startDraftTask() },
+          { icon: Search, label: '搜索', hint: '⌘K', active: false, onClick: () => setSearchOpen(true) },
+          { icon: Users, label: '职位', active: primaryNav === 'roles', onClick: () => setPrimaryNav('roles') },
+        ].map(({ icon: Icon, label, hint, active, testId, onClick }) => (
+          <Button key={label} type="button" variant="ghost" data-testid={testId} onClick={onClick} className={cn(hint ? 'justify-between' : 'justify-start gap-2.5', navCls(active))}>
+            <span className="flex items-center gap-2.5"><Icon className="size-4 text-muted-foreground stroke-[1.8]" /><span>{label}</span></span>
+            {hint && <span className="text-2xs text-muted-foreground font-mono">{hint}</span>}
+          </Button>
+        ))}
       </nav>
 
       <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-3 no-drag">

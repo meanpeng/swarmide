@@ -1,15 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Download, FolderOpen, GitMerge, Loader2, RefreshCw, Shield, Sparkles, Trash2 } from 'lucide-react';
 import {
-  AlertTriangle, CheckCircle2, Download, FolderOpen, GitMerge, Loader2, RefreshCw, Shield, Sparkles, Trash2,
-} from 'lucide-react';
-import {
-  EXPERIENCE_CATEGORY_LABEL,
-  EXPERIENCE_LIMITS,
-  type ExperienceCategory,
-  type ExperienceCleanupResult,
-  type ExperienceEntry,
-  type ExperienceExportResult,
-  type ExperienceScope,
+  EXPERIENCE_CATEGORY_LABEL, EXPERIENCE_LIMITS,
+  type ExperienceCategory, type ExperienceCleanupResult, type ExperienceEntry, type ExperienceExportResult, type ExperienceScope,
 } from '@swarmide/shared';
 import {
   Alert, AlertDescription, AlertTitle, Badge, Button, Dialog, DialogContent,
@@ -17,23 +10,28 @@ import {
 } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
-import {
-  EXPERIENCE_CATEGORIES,
-  cleanupResultSignature,
-  countCodePoints,
-  parsePathsInput,
-  validateExperienceDraft,
-} from './experienceHelpers';
+import { errorMessage } from '../shared';
+import { EXPERIENCE_CATEGORIES, cleanupResultSignature, countCodePoints, parsePathsInput, validateExperienceDraft } from './experienceHelpers';
 
 export interface ExperienceFormSubmitValues {
-  scope: ExperienceScope;
-  seatHandle: string | null;
-  category: ExperienceCategory;
-  title: string;
-  detail: string;
-  paths: string[];
-  pinned: boolean;
+  scope: ExperienceScope; seatHandle: string | null; category: ExperienceCategory;
+  title: string; detail: string; paths: string[]; pinned: boolean;
 }
+
+interface FormDraft {
+  scope: ExperienceScope; seatHandle: string; category: ExperienceCategory;
+  title: string; detail: string; pathsText: string; pinned: boolean;
+}
+
+const initDraft = (entry: ExperienceEntry | null, defaultScope: ExperienceScope, defaultSeatHandle: string | null, opts: string[]): FormDraft => ({
+  scope: entry?.scope ?? defaultScope,
+  seatHandle: entry?.seatHandle ?? defaultSeatHandle ?? opts[0] ?? '',
+  category: entry?.category ?? 'convention',
+  title: entry?.title ?? '',
+  detail: entry?.detail ?? '',
+  pathsText: entry?.paths.join('\n') ?? '',
+  pinned: entry?.pinned ?? false,
+});
 
 function FieldHeader({ htmlFor, label, count, max, suffix = '' }: {
   htmlFor: string; label: string; count: number; max: number; suffix?: string;
@@ -41,7 +39,7 @@ function FieldHeader({ htmlFor, label, count, max, suffix = '' }: {
   return (
     <div className="flex items-center justify-between text-xs">
       <label htmlFor={htmlFor} className="font-medium text-foreground">{label}</label>
-      <span className={cn('tabular-nums text-2xs', count > max ? 'text-destructive-subtle-foreground font-medium' : 'text-muted-foreground')}>
+      <span className={cn('tabular-nums text-2xs', count > max ? 'font-medium text-destructive-subtle-foreground' : 'text-muted-foreground')}>
         {count}/{max}{suffix}
       </span>
     </div>
@@ -54,67 +52,44 @@ export function ExperienceFormDialog({
   open, onOpenChange, editingEntry = null, defaultScope = 'seat',
   defaultSeatHandle = null, allowScopeChoice = false, seatHandleOptions = EMPTY_SEAT_OPTIONS, onSubmit,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  editingEntry?: ExperienceEntry | null;
-  defaultScope?: ExperienceScope;
-  defaultSeatHandle?: string | null;
-  allowScopeChoice?: boolean;
-  seatHandleOptions?: string[];
-  onSubmit: (values: ExperienceFormSubmitValues) => Promise<void>;
+  open: boolean; onOpenChange: (open: boolean) => void; editingEntry?: ExperienceEntry | null;
+  defaultScope?: ExperienceScope; defaultSeatHandle?: string | null; allowScopeChoice?: boolean;
+  seatHandleOptions?: string[]; onSubmit: (values: ExperienceFormSubmitValues) => Promise<void>;
 }) {
   const isEditing = Boolean(editingEntry);
-  const [scope, setScope] = useState<ExperienceScope>(editingEntry?.scope ?? defaultScope);
-  const [seatHandle, setSeatHandle] = useState(editingEntry?.seatHandle ?? defaultSeatHandle ?? '');
-  const [category, setCategory] = useState<ExperienceCategory>(editingEntry?.category ?? 'convention');
-  const [title, setTitle] = useState(editingEntry?.title ?? '');
-  const [detail, setDetail] = useState(editingEntry?.detail ?? '');
-  const [pathsText, setPathsText] = useState(editingEntry?.paths.join('\n') ?? '');
-  const [pinned, setPinned] = useState(editingEntry?.pinned ?? false);
+  const [draft, setDraft] = useState<FormDraft>(() => initDraft(editingEntry, defaultScope, defaultSeatHandle, []));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const patch = (p: Partial<FormDraft>) => setDraft((d) => ({ ...d, ...p }));
 
-  const prevOpenRef = useRef(false);
-  const prevEditingIdRef = useRef<string | null>(editingEntry?.id ?? null);
+  const prevRef = useRef({ open: false, id: editingEntry?.id ?? null as string | null });
   useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    const prevEditingId = prevEditingIdRef.current;
-    prevOpenRef.current = open;
-    prevEditingIdRef.current = editingEntry?.id ?? null;
-    if (!open || (wasOpen && prevEditingId === (editingEntry?.id ?? null))) return;
-    setScope(editingEntry?.scope ?? defaultScope);
-    setSeatHandle(editingEntry?.seatHandle ?? defaultSeatHandle ?? seatHandleOptions[0] ?? '');
-    setCategory(editingEntry?.category ?? 'convention');
-    setTitle(editingEntry?.title ?? '');
-    setDetail(editingEntry?.detail ?? '');
-    setPathsText(editingEntry?.paths.join('\n') ?? '');
-    setPinned(editingEntry?.pinned ?? false);
-    setError(null);
-    setSubmitting(false);
+    const id = editingEntry?.id ?? null;
+    const prev = prevRef.current;
+    prevRef.current = { open, id };
+    if (!open || (prev.open && prev.id === id)) return;
+    setDraft(initDraft(editingEntry, defaultScope, defaultSeatHandle, seatHandleOptions));
+    setError(null); setSubmitting(false);
   }, [open, editingEntry, defaultScope, defaultSeatHandle, seatHandleOptions]);
 
-  const parsedPaths = useMemo(() => parsePathsInput(pathsText), [pathsText]);
-  const titleLen = useMemo(() => countCodePoints(title.trim()), [title]);
-  const detailLen = useMemo(() => countCodePoints(detail.trim()), [detail]);
+  const parsedPaths = useMemo(() => parsePathsInput(draft.pathsText), [draft.pathsText]);
+  const titleLen = useMemo(() => countCodePoints(draft.title.trim()), [draft.title]);
+  const detailLen = useMemo(() => countCodePoints(draft.detail.trim()), [draft.detail]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
-    const validationError = validateExperienceDraft({ scope, seatHandle, title, detail, paths: parsedPaths });
+    const validationError = validateExperienceDraft({ ...draft, paths: parsedPaths });
     if (validationError) { setError(validationError); return; }
-    setSubmitting(true);
-    setError(null);
+    setSubmitting(true); setError(null);
     try {
       await onSubmit({
-        scope, seatHandle: scope === 'seat' ? seatHandle.trim() : null,
-        category, title: title.trim(), detail: detail.trim(), paths: parsedPaths, pinned,
+        scope: draft.scope, seatHandle: draft.scope === 'seat' ? draft.seatHandle.trim() : null,
+        category: draft.category, title: draft.title.trim(), detail: draft.detail.trim(), paths: parsedPaths, pinned: draft.pinned,
       });
       onOpenChange(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
-    }
+    } catch (err) { setError(errorMessage(err)); }
+    finally { setSubmitting(false); }
   };
 
   return (
@@ -123,9 +98,7 @@ export function ExperienceFormDialog({
         <DialogHeader>
           <DialogTitle>{isEditing ? '编辑项目经验' : '新增项目经验'}</DialogTitle>
           <DialogDescription>
-            {isEditing
-              ? '修改后的经验会自动同步到当前工作区的本地经验库，后续会话按需生效。'
-              : '经验仅保存在当前工作区私有目录，不会自动写入业务代码仓库。'}
+            {isEditing ? '修改后的经验会自动同步到当前工作区的本地经验库，后续会话按需生效。' : '经验仅保存在当前工作区私有目录，不会自动写入业务代码仓库。'}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
@@ -134,18 +107,18 @@ export function ExperienceFormDialog({
               <div className="text-xs font-medium text-foreground">适用范围</div>
               <div className="flex items-center gap-2">
                 {(['shared', 'seat'] as const).map((s) => (
-                  <Button key={s} type="button" size="sm" variant={scope === s ? 'default' : 'outline'} aria-pressed={scope === s} data-testid={`exp-form-scope-${s}`} onClick={() => setScope(s)}>
+                  <Button key={s} type="button" size="sm" variant={draft.scope === s ? 'default' : 'outline'} aria-pressed={draft.scope === s} data-testid={`exp-form-scope-${s}`} onClick={() => patch({ scope: s })}>
                     {s === 'shared' ? '工作区公共' : '岗位专属'}
                   </Button>
                 ))}
               </div>
-              {scope === 'seat' && (
+              {draft.scope === 'seat' && (
                 <div className="space-y-1.5 pt-1">
-                  <Input aria-label="归属岗位" data-testid="exp-form-seat-input" value={seatHandle} onChange={(e) => setSeatHandle(e.target.value)} placeholder="输入或点选岗位名称（例如：主控、内核开发、界面审查）" />
+                  <Input aria-label="归属岗位" data-testid="exp-form-seat-input" value={draft.seatHandle} onChange={(e) => patch({ seatHandle: e.target.value })} placeholder="输入或点选岗位名称（例如：主控、内核开发、界面审查）" />
                   {seatHandleOptions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {seatHandleOptions.map((h) => (
-                        <button key={h} type="button" onClick={() => setSeatHandle(h)} className={cn('cursor-pointer rounded-full border px-2 py-0.5 text-2xs transition-colors', seatHandle === h ? 'border-primary bg-primary/10 text-foreground font-medium' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground')}>
+                        <button key={h} type="button" onClick={() => patch({ seatHandle: h })} className={cn('cursor-pointer rounded-full border px-2 py-0.5 text-2xs transition-colors', draft.seatHandle === h ? 'border-primary bg-primary/10 font-medium text-foreground' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground')}>
                           @{h}
                         </button>
                       ))}
@@ -157,7 +130,7 @@ export function ExperienceFormDialog({
           ) : (
             <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
               <span>归属范围：</span>
-              <span className="font-medium text-foreground">{scope === 'shared' ? '工作区公共' : `岗位专属 · @${seatHandle}`}</span>
+              <span className="font-medium text-foreground">{draft.scope === 'shared' ? '工作区公共' : `岗位专属 · @${draft.seatHandle}`}</span>
             </div>
           )}
 
@@ -165,7 +138,7 @@ export function ExperienceFormDialog({
             <div className="text-xs font-medium text-foreground">分类</div>
             <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="经验分类">
               {EXPERIENCE_CATEGORIES.map((cat) => (
-                <Button key={cat} type="button" role="radio" aria-checked={category === cat} size="sm" variant={category === cat ? 'default' : 'outline'} data-testid={`exp-form-cat-${cat}`} onClick={() => setCategory(cat)}>
+                <Button key={cat} type="button" role="radio" aria-checked={draft.category === cat} size="sm" variant={draft.category === cat ? 'default' : 'outline'} data-testid={`exp-form-cat-${cat}`} onClick={() => patch({ category: cat })}>
                   {EXPERIENCE_CATEGORY_LABEL[cat]}
                 </Button>
               ))}
@@ -174,15 +147,15 @@ export function ExperienceFormDialog({
 
           <div className="space-y-1">
             <FieldHeader htmlFor="exp-form-title" label="标题" count={titleLen} max={EXPERIENCE_LIMITS.TITLE_MAX_LEN} />
-            <Input id="exp-form-title" data-testid="exp-form-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="一句话概括经验，不限技术，也可记派活/协作/应急套路（≤ 60 字）" />
+            <Input id="exp-form-title" data-testid="exp-form-title" value={draft.title} onChange={(e) => patch({ title: e.target.value })} placeholder="一句话概括经验，不限技术，也可记派活/协作/应急套路（≤ 60 字）" />
           </div>
           <div className="space-y-1">
             <FieldHeader htmlFor="exp-form-detail" label="详细说明" count={detailLen} max={EXPERIENCE_LIMITS.DETAIL_MAX_LEN} />
-            <Textarea id="exp-form-detail" data-testid="exp-form-detail" rows={4} value={detail} onChange={(e) => setDetail(e.target.value)} placeholder="写清适用场景、具体做法、协调策略或避坑要点（不超过 600 字）" />
+            <Textarea id="exp-form-detail" data-testid="exp-form-detail" rows={4} value={draft.detail} onChange={(e) => patch({ detail: e.target.value })} placeholder="写清适用场景、具体做法、协调策略或避坑要点（不超过 600 字）" />
           </div>
           <div className="space-y-1">
             <FieldHeader htmlFor="exp-form-paths" label="关联路径（可选）" count={parsedPaths.length} max={EXPERIENCE_LIMITS.MAX_PATHS} suffix=" 条" />
-            <Textarea id="exp-form-paths" data-testid="exp-form-paths" rows={2} value={pathsText} onChange={(e) => setPathsText(e.target.value)} placeholder="可选，每行一个相对路径；派活、协调、流程类经验可留空" className="font-mono text-xs" />
+            <Textarea id="exp-form-paths" data-testid="exp-form-paths" rows={2} value={draft.pathsText} onChange={(e) => patch({ pathsText: e.target.value })} placeholder="可选，每行一个相对路径；派活、协调、流程类经验可留空" className="font-mono text-xs" />
           </div>
 
           <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2">
@@ -190,7 +163,7 @@ export function ExperienceFormDialog({
               <div className="text-xs font-medium text-foreground">置顶此条经验</div>
               <div className="text-2xs text-muted-foreground">置顶条目优先展示，且在一键整理时受保护不会被自动清理</div>
             </div>
-            <Switch aria-label="置顶此条经验" data-testid="exp-form-pinned" checked={pinned} onCheckedChange={setPinned} />
+            <Switch aria-label="置顶此条经验" data-testid="exp-form-pinned" checked={draft.pinned} onCheckedChange={(pinned) => patch({ pinned })} />
           </div>
 
           {error && <Alert variant="destructive" data-testid="exp-form-error"><AlertDescription>{error}</AlertDescription></Alert>}
@@ -198,8 +171,7 @@ export function ExperienceFormDialog({
           <DialogFooter>
             <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => onOpenChange(false)}>取消</Button>
             <Button type="submit" size="sm" disabled={submitting} data-testid="exp-form-submit">
-              {submitting && <Loader2 className="size-3.5 animate-spin" />}
-              {isEditing ? '保存修改' : '保存经验'}
+              {submitting && <Loader2 className="size-3.5 animate-spin" />}{isEditing ? '保存修改' : '保存经验'}
             </Button>
           </DialogFooter>
         </form>
@@ -208,18 +180,12 @@ export function ExperienceFormDialog({
   );
 }
 
-function isConflictError(err: unknown): boolean {
-  if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'conflict') return true;
-  return /整理预览已过期|计划已变更|conflict/i.test(err instanceof Error ? err.message : String(err));
-}
+const DRIFT_MSG = '整理计划已变更，已自动刷新最新预览，请重新确认。';
+const isConflictError = (err: unknown): boolean =>
+  (Boolean(err) && typeof err === 'object' && (err as { code?: unknown }).code === 'conflict') || /整理预览已过期|计划已变更|conflict/i.test(errorMessage(err));
 
-export function ExperienceCleanupDialog({
-  open, onOpenChange, scope, seatHandle,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  scope?: ExperienceScope;
-  seatHandle?: string | null;
+export function ExperienceCleanupDialog({ open, onOpenChange, scope, seatHandle }: {
+  open: boolean; onOpenChange: (open: boolean) => void; scope?: ExperienceScope; seatHandle?: string | null;
 }) {
   const { cleanupExperiences, pushNotice } = useSwarmActions();
   const [preview, setPreview] = useState<ExperienceCleanupResult | null>(null);
@@ -229,10 +195,7 @@ export function ExperienceCleanupDialog({
   const [driftWarning, setDriftWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const scopeParams = useMemo(
-    () => ({ ...(scope ? { scope } : {}), ...(seatHandle !== undefined ? { seatHandle } : {}) }),
-    [scope, seatHandle],
-  );
+  const scopeParams = useMemo(() => ({ ...(scope ? { scope } : {}), ...(seatHandle !== undefined ? { seatHandle } : {}) }), [scope, seatHandle]);
 
   const loadPreview = useCallback(async () => {
     setLoadingPreview(true);
@@ -243,7 +206,7 @@ export function ExperienceCleanupDialog({
     try {
       setPreview(await cleanupExperiences({ dryRun: true, ...scopeParams }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setLoadingPreview(false);
     }
@@ -261,29 +224,21 @@ export function ExperienceCleanupDialog({
         const fresh = await cleanupExperiences({ dryRun: true, ...scopeParams });
         if (cleanupResultSignature(fresh) !== cleanupResultSignature(preview)) {
           setPreview(fresh);
-          setDriftWarning('整理计划已变更，已自动刷新最新预览，请重新确认。');
+          setDriftWarning(DRIFT_MSG);
           return;
         }
       }
-      const res = await cleanupExperiences({
-        dryRun: false, ...scopeParams, ...(preview.planToken ? { expectedPlanToken: preview.planToken } : {}),
-      });
+      const res = await cleanupExperiences({ dryRun: false, ...scopeParams, ...(preview.planToken ? { expectedPlanToken: preview.planToken } : {}) });
       setApplied(res);
       pushNotice('info', `经验整理完成：合并 ${res.mergedCount} 条重复，清理 ${res.prunedExpiredCount} 条过期条目。`);
     } catch (err) {
       if (isConflictError(err)) {
-        try {
-          setPreview(await cleanupExperiences({ dryRun: true, ...scopeParams }));
-          setDriftWarning('整理计划已变更，已自动刷新最新预览，请重新确认。');
-        } catch (refreshErr) {
-          setError(refreshErr instanceof Error ? refreshErr.message : String(refreshErr));
-        }
+        try { setPreview(await cleanupExperiences({ dryRun: true, ...scopeParams })); setDriftWarning(DRIFT_MSG); }
+        catch (refreshErr) { setError(errorMessage(refreshErr)); }
         return;
       }
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setExecuting(false);
-    }
+      setError(errorMessage(err));
+    } finally { setExecuting(false); }
   };
 
   const scopeTitle = scope === 'seat' && seatHandle ? `@${seatHandle} 岗位经验` : scope === 'shared' ? '工作区公共经验' : '当前工作区全部经验';
@@ -304,11 +259,7 @@ export function ExperienceCleanupDialog({
             </div>
           )}
           {error && <Alert variant="destructive" data-testid="exp-cleanup-error"><AlertDescription>{error}</AlertDescription></Alert>}
-          {driftWarning && (
-            <Alert variant="warning" data-testid="exp-cleanup-drift-alert">
-              <AlertTriangle className="size-4" /><AlertDescription className="text-foreground">{driftWarning}</AlertDescription>
-            </Alert>
-          )}
+          {driftWarning && <Alert variant="warning" data-testid="exp-cleanup-drift-alert"><AlertTriangle className="size-4" /><AlertDescription className="text-foreground">{driftWarning}</AlertDescription></Alert>}
           {result && !loadingPreview && (
             <>
               {applied && (
@@ -321,20 +272,14 @@ export function ExperienceCleanupDialog({
                 </Alert>
               )}
               <div data-testid="exp-cleanup-stats" className="grid grid-cols-3 gap-2.5">
-                {[
-                  [applied ? '已合并重复' : '待合并重复', result.mergedCount, false],
-                  [applied ? '已清理过期' : '待清理过期', result.prunedExpiredCount, false],
-                  ['受保护置顶', result.protectedPinnedCount, true],
-                ].map(([label, val, shield]) => (
-                  <div key={String(label)} className="rounded-xl border border-border bg-card px-3 py-2.5">
-                    <div className="flex items-center gap-1 text-2xs text-muted-foreground">
-                      {shield && <Shield className="size-3" />}<span>{label}</span>
-                    </div>
+                {([[applied ? '已合并重复' : '待合并重复', result.mergedCount, false], [applied ? '已清理过期' : '待清理过期', result.prunedExpiredCount, false], ['受保护置顶', result.protectedPinnedCount, true]] as const).map(([label, val, shield]) => (
+                  <div key={label} className="rounded-xl border border-border bg-card px-3 py-2.5">
+                    <div className="flex items-center gap-1 text-2xs text-muted-foreground">{shield && <Shield className="size-3" />}<span>{label}</span></div>
                     <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{val}</div>
                   </div>
                 ))}
               </div>
-              {result.actions.length === 0 ? (
+              {!result.actions.length ? (
                 <div data-testid="exp-cleanup-empty" className="rounded-xl border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
                   当前经验库很整洁，暂无可合并的重复条目或可清理的过期条目。
                 </div>
@@ -409,20 +354,14 @@ export function ExperienceExportDialog({ open, onOpenChange }: { open: boolean; 
       const res = await exportExperiences({ targetSubdir: trimmed });
       setResult(res);
       pushNotice('info', `已导出 ${res.exportedEntries} 条经验到 ${res.relativeDir}（共 ${res.files.length} 个文件）。`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setExporting(false);
-    }
+    } catch (err) { setError(errorMessage(err)); }
+    finally { setExporting(false); }
   };
 
   const handleOpenExportDir = async () => {
     if (!result) return;
     setOpenDirError(null);
-    if (!window.swarmDesktop?.openInFinder) {
-      setOpenDirError('当前运行环境不支持直接打开本地文件夹，请手动前往目标路径查看。');
-      return;
-    }
+    if (!window.swarmDesktop?.openInFinder) { setOpenDirError('当前运行环境不支持直接打开本地文件夹，请手动前往目标路径查看。'); return; }
     const res = await window.swarmDesktop.openInFinder(result.exportDir);
     if (!res.ok) setOpenDirError(res.error ?? '打开导出目录失败');
   };
@@ -447,7 +386,7 @@ export function ExperienceExportDialog({ open, onOpenChange }: { open: boolean; 
               <div className="min-w-0 flex-1 space-y-1.5">
                 <AlertTitle>导出成功 · 共 {result.files.length} 个文件（{result.exportedEntries} 条经验）</AlertTitle>
                 <AlertDescription className="space-y-1">
-                  <div className="font-mono text-2xs text-foreground break-all">{result.relativeDir}</div>
+                  <div className="break-all font-mono text-2xs text-foreground">{result.relativeDir}</div>
                   {result.files.length > 0 && (
                     <ul className="max-h-[120px] space-y-0.5 overflow-y-auto font-mono text-2xs">
                       {result.files.map((f) => <li key={f} className="truncate" title={f}>{f}</li>)}

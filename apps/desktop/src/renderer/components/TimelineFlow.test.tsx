@@ -2,7 +2,7 @@ import { Profiler } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent, BoardSeq, SeatId, TaskId } from '@swarmide/shared';
+import type { BoardEvent, SeatId } from '@swarmide/shared';
 import { Tabs } from '@/components/ui';
 import { App } from '../App';
 import { SwarmProvider } from '../store/SwarmContext';
@@ -22,6 +22,7 @@ import {
   summarizeCollabRun,
   describeCollabChain,
 } from './timeline/mainline';
+import { makeBoardEvent, renderWithSwarm } from '../test/componentTestHelpers';
 
 const LEAD = 'seat-lead' as SeatId;
 const ENG = 'seat-eng' as SeatId;
@@ -30,90 +31,53 @@ const HANDLES: Record<string, string> = { [LEAD]: '主控', [ENG]: 'kernel-eng',
 const handleOf = (id: SeatId) => HANDLES[id];
 
 let n = 0;
-function ev(
-  kind: BoardEvent['kind'],
-  from: BoardEvent['from'],
-  body: string,
-  extra: Partial<BoardEvent> = {},
-): BoardEvent {
-  n += 1;
-  return {
-    taskId: 't' as TaskId,
-    seq: n as BoardSeq,
-    kind,
-    from,
-    to: [],
-    body,
-    refs: [],
-    fromSnapshot: null,
-    payload: null,
-    turnId: null,
-    createdAt: n,
-    ...extra,
-  };
-}
+const ev = (kind: BoardEvent['kind'], from: BoardEvent['from'], body: string, extra: Partial<BoardEvent> = {}) =>
+  makeBoardEvent({ seq: ++n, kind, from, body, createdAt: n, ...extra });
 const seat = (id: SeatId) => ({ kind: 'seat', seatId: id }) as const;
 
 describe('isMainlineTimelineEvent', () => {
-  it('keeps user messages, lead replies to the user and kernel notices', () => {
-    expect(isMainlineTimelineEvent(ev('user_message', { kind: 'user' }, 'hi'), LEAD)).toBe(true);
-    expect(isMainlineTimelineEvent(ev('agent_message', seat(LEAD), '结论', { to: [] }), LEAD)).toBe(true);
-    expect(isMainlineTimelineEvent(ev('system', { kind: 'kernel' }, '[额度受阻] @x'), LEAD)).toBe(true);
-    expect(
-      isMainlineTimelineEvent(ev('system', { kind: 'kernel' }, '[停滞] ...', { payload: { type: 'stall', stage: 1 } }), LEAD),
-    ).toBe(true);
-  });
-
-  it('keeps decision gates even when a member raises them', () => {
-    const gate = ev('gate', seat(ENG), 'q', {
-      payload: { type: 'ask_user', question: '选哪个？', options: [], status: 'pending', seatHandle: 'kernel-eng' },
-    });
-    expect(isMainlineTimelineEvent(gate, LEAD)).toBe(true);
-  });
-
-  it('excludes lead handoff, lead-to-member messages, member messages and review traffic', () => {
-    expect(isMainlineTimelineEvent(ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] x', { to: [ENG] }), LEAD)).toBe(false);
-    expect(isMainlineTimelineEvent(ev('agent_message', seat(LEAD), 'x', { to: [ENG] }), LEAD)).toBe(false);
-    expect(isMainlineTimelineEvent(ev('agent_message', seat(ENG), 'x'), LEAD)).toBe(false);
-    expect(isMainlineTimelineEvent(ev('review_request', seat(ENG), 'x', { to: [REV] }), LEAD)).toBe(false);
-    expect(isMainlineTimelineEvent(ev('review_verdict', seat(REV), 'x', { to: [ENG] }), LEAD)).toBe(false);
-    expect(isMainlineTimelineEvent(ev('handoff', seat(ENG), 'x', { to: [REV] }), LEAD)).toBe(false);
+  it.each([
+    ['user message', () => ev('user_message', { kind: 'user' }, 'hi'), true],
+    ['lead reply to user', () => ev('agent_message', seat(LEAD), '结论', { to: [] }), true],
+    ['kernel notice', () => ev('system', { kind: 'kernel' }, '[额度受阻] @x'), true],
+    ['stall system notice', () => ev('system', { kind: 'kernel' }, '[停滞] ...', { payload: { type: 'stall', stage: 1 } }), true],
+    ['member ask_user gate', () => ev('gate', seat(ENG), 'q', { payload: { type: 'ask_user', question: '选哪个？', options: [], status: 'pending', seatHandle: 'kernel-eng' } }), true],
+    ['lead handoff', () => ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] x', { to: [ENG] }), false],
+    ['lead directed message', () => ev('agent_message', seat(LEAD), 'x', { to: [ENG] }), false],
+    ['member message', () => ev('agent_message', seat(ENG), 'x'), false],
+    ['review_request', () => ev('review_request', seat(ENG), 'x', { to: [REV] }), false],
+    ['review_verdict', () => ev('review_verdict', seat(REV), 'x', { to: [ENG] }), false],
+    ['member handoff', () => ev('handoff', seat(ENG), 'x', { to: [REV] }), false],
+  ])('%s -> %s', (_label, makeEv, expected) => {
+    expect(isMainlineTimelineEvent(makeEv(), LEAD)).toBe(expected);
   });
 });
 
 describe('isEmptyAgentMessage', () => {
-  it('only treats blank messages without steps or tool calls as empty', () => {
-    expect(isEmptyAgentMessage(ev('agent_message', seat(ENG), '  '))).toBe(true);
-    expect(
-      isEmptyAgentMessage(ev('agent_message', seat(ENG), '', { payload: { steps: [{ kind: 'text', text: 'x' }] } })),
-    ).toBe(false);
-    expect(isEmptyAgentMessage(ev('agent_message', seat(ENG), '内容'))).toBe(false);
-    expect(isEmptyAgentMessage(ev('review_request', seat(ENG), ''))).toBe(false);
+  it.each([
+    ['blank agent_message', () => ev('agent_message', seat(ENG), '  '), true],
+    ['blank with steps', () => ev('agent_message', seat(ENG), '', { payload: { steps: [{ kind: 'text', text: 'x' }] } }), false],
+    ['non-empty text', () => ev('agent_message', seat(ENG), '内容'), false],
+    ['non-agent_message', () => ev('review_request', seat(ENG), ''), false],
+  ])('%s -> %s', (_label, makeEv, expected) => {
+    expect(isEmptyAgentMessage(makeEv())).toBe(expected);
   });
 });
 
 describe('groupTimelineItems + summarizeCollabRun', () => {
   const verdict = (round: number, blockers: number) =>
     ev('review_verdict', seat(REV), 'v', {
-      payload: {
-        round,
-        verdict: blockers > 0 ? 'changes_requested' : 'approve',
-        blockers: Array.from({ length: blockers }, () => ({})),
-        suggestions: [],
-      },
+      payload: { round, verdict: blockers > 0 ? 'changes_requested' : 'approve', blockers: Array.from({ length: blockers }, () => ({})), suggestions: [] },
     });
 
   it('merges consecutive collaboration events into one run and keeps mainline events in place', () => {
-    const items = groupTimelineItems(
-      [
-        ev('user_message', { kind: 'user' }, 'a'),
-        ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] t', { to: [ENG] }),
-        ev('agent_message', seat(ENG), 'w'),
-        ev('agent_message', seat(LEAD), '汇报'),
-        ev('agent_message', seat(ENG), 'w2'),
-      ],
-      LEAD,
-    );
+    const items = groupTimelineItems([
+      ev('user_message', { kind: 'user' }, 'a'),
+      ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] t', { to: [ENG] }),
+      ev('agent_message', seat(ENG), 'w'),
+      ev('agent_message', seat(LEAD), '汇报'),
+      ev('agent_message', seat(ENG), 'w2'),
+    ], LEAD);
     expect(items.map((i) => i.type)).toEqual(['event', 'collab', 'event', 'collab']);
     const run = items[1]!;
     expect(run.type === 'collab' && run.events).toHaveLength(2);
@@ -131,7 +95,6 @@ describe('groupTimelineItems + summarizeCollabRun', () => {
       ev('agent_message', seat(ENG), '总结2'),
       ev('agent_message', seat(ENG), '总结3'),
     ];
-    // 最新进展在前，完整链路进悬浮提示
     expect(summarizeCollabRun(events, handleOf)).toBe('reviewer 退回 · 累计 4 条阻断 · 共 6 条动态');
     expect(describeCollabChain(events, handleOf)).toBe('kernel-eng 提交第 2 轮审查 → reviewer 退回');
   });
@@ -148,9 +111,7 @@ describe('groupTimelineItems + summarizeCollabRun', () => {
 });
 
 describe('TimelineView information flow (review-replay scenario)', () => {
-  beforeEach(() => {
-    window.sessionStorage.clear();
-  });
+  beforeEach(() => { window.sessionStorage.clear(); });
 
   async function openReplay() {
     const user = userEvent.setup();
@@ -160,6 +121,12 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     await user.click((await screen.findAllByText('修复权限白名单并走审查（回放场景）'))[0]!);
     await waitFor(() => expect(screen.getByTestId('timeline-activity-mode-switcher')).toBeInTheDocument());
     return user;
+  }
+
+  async function searchAndJump(user: ReturnType<typeof userEvent.setup>, query: string) {
+    await user.click(screen.getByRole('button', { name: /搜索/ }));
+    await user.type(await screen.findByPlaceholderText(/搜索任务标题/), query);
+    await user.click(await screen.findByRole('option'));
   }
 
   it('defaults to mainline, hides handoff / review raw events and shows folded team progress bars', async () => {
@@ -245,68 +212,47 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const now = Date.now();
     const arbEv = h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'system',
-      from: { kind: 'seat', seatId: seed.leadId },
+      taskId: seed.taskUiId, kind: 'system', from: { kind: 'seat', seatId: seed.leadId },
       body: '主控仲裁（第 2 轮）：已将 1 条阻断项降级为建议\n仲裁理由：这是详细的仲裁说明正文。',
-      createdAt: now,
-      payload: { type: 'review_arbitration', round: 2 },
+      createdAt: now, payload: { type: 'review_arbitration', round: 2 },
     });
     h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'system',
-      from: { kind: 'kernel' },
+      taskId: seed.taskUiId, kind: 'system', from: { kind: 'kernel' },
       body: '审查复跑失败：npm run test (exit 1)\nFAIL detailed stack trace line',
       createdAt: now + 1,
       payload: {
-        type: 'review_check_result',
-        assignmentId: 'asg-1',
-        checkerSeatId: seed.reviewerId,
-        round: 2,
-        reviewedSha: 'abc1234',
-        script: 'test',
-        result: { command: 'npm run test', status: 'failed', exitCode: 1, output: 'FAIL detailed stack trace line' },
+        type: 'review_check_result', assignmentId: 'asg-1', checkerSeatId: seed.reviewerId, round: 2,
+        reviewedSha: 'abc1234', script: 'test', result: { command: 'npm run test', status: 'failed', exitCode: 1, output: 'FAIL detailed stack trace line' },
       },
     });
 
-    const { client } = wrapKernelClient(h.client, async (m, _p, fb) => {
-      if (m === 'search/query') {
-        return [{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: arbEv.seq, snippet: '主控仲裁（第 2 轮）' }] as never;
-      }
-      return fb();
-    });
+    const { client } = wrapKernelClient(h.client, async (m, _p, fb) =>
+      m === 'search/query' ? ([{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: arbEv.seq, snippet: '主控仲裁（第 2 轮）' }] as never) : fb(),
+    );
 
     const user = userEvent.setup();
     render(<App injectedClient={client} />);
     await screen.findByTestId('timeline-activity-mode-switcher');
 
-    // Mainline hides both internal collaboration receipts
     expect(screen.queryByTestId('review-arbitration-card')).not.toBeInTheDocument();
     expect(screen.queryByTestId('review-check-result-card')).not.toBeInTheDocument();
 
-    // Global search jump into collapsed collab group auto-expands and mounts #board-seq-<arbEv.seq>
-    await user.click(screen.getByRole('button', { name: /搜索/ }));
-    const searchInput = await screen.findByPlaceholderText(/搜索任务标题/);
-    await user.type(searchInput, '主控仲裁');
-    await user.click(await screen.findByRole('option'));
+    await searchAndJump(user, '主控仲裁');
     const jumpedArb = await screen.findByTestId('review-arbitration-card');
     expect(jumpedArb.id).toBe(`board-seq-${arbEv.seq}`);
     expect(jumpedArb.tagName).toBe('DETAILS');
     expect(jumpedArb.querySelector('summary')).toHaveTextContent('主控仲裁（第 2 轮）：已将 1 条阻断项降级为建议');
     expect(jumpedArb.querySelector('summary')).not.toHaveTextContent('这是详细的仲裁说明正文');
     expect(within(jumpedArb).queryByTestId('system-notice')).not.toBeInTheDocument();
-    // Stays persistently expanded even after the 1.8s highlight clears, and remains manually collapsible
     await waitFor(() => expect(jumpedArb.className).not.toContain('seq-highlight'), { timeout: 3000 });
     expect(screen.getByTestId('review-arbitration-card')).toBeInTheDocument();
 
-    // All-activity mode renders review_check_result with first-line summary only
     await user.click(screen.getByTestId('timeline-mode-all'));
     const chkCard = await screen.findByTestId('review-check-result-card');
     expect(chkCard.querySelector('summary')).toHaveTextContent('审查复跑失败：npm run test (exit 1)');
     expect(chkCard.querySelector('summary')).not.toHaveTextContent('FAIL detailed stack trace line');
     expect(chkCard.querySelector('pre')).toHaveTextContent('FAIL detailed stack trace line');
 
-    // Focusing the checker seat (@审查官) keeps review_check_result visible via payload.checkerSeatId
     await user.click(within(document.querySelectorAll('aside')[1]!).getByText('审查官'));
     expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@审查官 的会话');
     expect(screen.getByTestId('review-check-result-card')).toBeInTheDocument();
@@ -316,22 +262,16 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const recallEv = h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'system',
-      from: { kind: 'kernel' },
-      body: '已为 @审查官 主动召回 1 条工作区经验：「提审前跑 typecheck」',
-      createdAt: Date.now(),
+      taskId: seed.taskUiId, kind: 'system', from: { kind: 'kernel' },
+      body: '已为 @审查官 主动召回 1 条工作区经验：「提审前跑 typecheck」', createdAt: Date.now(),
       payload: {
         type: 'experience_recalled', projectDir: '/tmp/recall-repo', seatId: seed.reviewerId, seatHandle: '审查官', turnId: null,
         entries: [{ id: 'exp_recall_1', scope: 'shared', seatHandle: null, category: 'playbook', title: '提审前跑 typecheck', matchedBy: 'fts' }],
       },
     });
-    const { client } = wrapKernelClient(h.client, async (m, _p, fb) => {
-      if (m === 'search/query') {
-        return [{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: recallEv.seq, snippet: '主动召回 1 条工作区经验' }] as never;
-      }
-      return fb();
-    });
+    const { client } = wrapKernelClient(h.client, async (m, _p, fb) =>
+      m === 'search/query' ? ([{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: recallEv.seq, snippet: '主动召回 1 条工作区经验' }] as never) : fb(),
+    );
     const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
 
     const user = userEvent.setup();
@@ -339,9 +279,7 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     await screen.findByTestId('timeline-activity-mode-switcher');
     expect(screen.queryByTestId('experience-recalled-row')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /搜索/ }));
-    await user.type(await screen.findByPlaceholderText(/搜索任务标题/), '主动召回');
-    await user.click(await screen.findByRole('option'));
+    await searchAndJump(user, '主动召回');
     const row = await screen.findByTestId('experience-recalled-row');
     expect(row.id).toBe(`board-seq-${recallEv.seq}`);
     expect(row).toHaveTextContent('@审查官 命中 1 条经验');
@@ -411,77 +349,32 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const now = Date.now();
 
-    h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: seed.leadId },
-      body: '主控任务级检查点回复',
-      turnId: 'turn-lead-task' as never,
-      createdAt: now - 4000,
-      payload: {
-        turnEnd: { stopReason: 'end_turn', durationMs: 1200 },
-        checkpoint: { key: 'kt_lead_task', scope: 'task', contextBeforeSeq: 1, before: true, after: true },
-      },
-    });
-    h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: seed.leadId },
-      body: '主控旧版无 scope 历史检查点回复',
-      turnId: 'turn-lead-legacy' as never,
-      createdAt: now - 3000,
-      payload: {
-        turnEnd: { stopReason: 'end_turn', durationMs: 700 },
-        checkpoint: { key: 'kt_lead_legacy', contextBeforeSeq: 1, before: true, after: true },
-      },
-    });
-    h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: seed.leadId },
-      body: '主控成员级检查点回复',
-      turnId: 'turn-lead-seat' as never,
-      createdAt: now - 2000,
-      payload: {
-        turnEnd: { stopReason: 'end_turn', durationMs: 800 },
-        checkpoint: { key: 'kt_lead_seat', scope: 'seat', contextBeforeSeq: 1, before: true, after: true },
-      },
-    });
-    h.store.appendEvent({
-      taskId: seed.taskUiId,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: seed.backendId },
-      body: '成员带检查点的汇报',
-      turnId: 'turn-member-seat' as never,
-      createdAt: now - 1000,
-      payload: {
-        turnEnd: { stopReason: 'end_turn', durationMs: 900 },
-        checkpoint: { key: 'kt_member_seat', scope: 'seat', contextBeforeSeq: 2, before: true, after: true },
-      },
-    });
+    for (const [seatId, body, turnId, key, scope, contextBeforeSeq, offset, durationMs] of [
+      [seed.leadId, '主控任务级检查点回复', 'turn-lead-task', 'kt_lead_task', 'task', 1, 4000, 1200],
+      [seed.leadId, '主控旧版无 scope 历史检查点回复', 'turn-lead-legacy', 'kt_lead_legacy', undefined, 1, 3000, 700],
+      [seed.leadId, '主控成员级检查点回复', 'turn-lead-seat', 'kt_lead_seat', 'seat', 1, 2000, 800],
+      [seed.backendId, '成员带检查点的汇报', 'turn-member-seat', 'kt_member_seat', 'seat', 2, 1000, 900],
+    ] as const) {
+      h.store.appendEvent({
+        taskId: seed.taskUiId, kind: 'agent_message', from: { kind: 'seat', seatId }, body, turnId: turnId as never, createdAt: now - offset,
+        payload: { turnEnd: { stopReason: 'end_turn', durationMs }, checkpoint: { key, ...(scope ? { scope } : {}), contextBeforeSeq, before: true, after: true } },
+      });
+    }
 
-    render(
-      <SwarmProvider injectedClient={h.client}>
-        <TimelineView />
-        <RightPanel />
-      </SwarmProvider>,
-    );
+    renderWithSwarm(h.client, <><TimelineView /><RightPanel /></>);
 
-    // 主线视图：主控消息展示 1 组回退/分叉入口
     expect(await screen.findByText('主控任务级检查点回复')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: '分叉' })).toHaveLength(1);
 
-    // 切到「全部动态」：成员卡片不展示回退/分叉按钮，仍只有主控那 1 组
     await user.click(screen.getByTestId('timeline-mode-all'));
     expect(await screen.findByText('成员带检查点的汇报')).toBeInTheDocument();
-    const memberCard = screen.getByText('成员带检查点的汇报').closest('[data-testid^="member-work-card-"]')!;
-    expect(within(memberCard as HTMLElement).queryByRole('button', { name: '回退' })).not.toBeInTheDocument();
-    expect(within(memberCard as HTMLElement).queryByRole('button', { name: '分叉' })).not.toBeInTheDocument();
+    const memberCard = screen.getByText('成员带检查点的汇报').closest('[data-testid^="member-work-card-"]') as HTMLElement;
+    expect(within(memberCard).queryByRole('button', { name: '回退' })).not.toBeInTheDocument();
+    expect(within(memberCard).queryByRole('button', { name: '分叉' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: '分叉' })).toHaveLength(1);
 
-    // 切到成员聚焦视图：成员回合不显示回退/分叉按钮
     await user.click(within(document.querySelector('aside')!).getByText('后端大师'));
     expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@后端大师 的会话');
     expect(screen.getByText('成员带检查点的汇报')).toBeInTheDocument();

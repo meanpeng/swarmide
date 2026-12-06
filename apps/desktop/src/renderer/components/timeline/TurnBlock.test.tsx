@@ -1,26 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent, BoardSeq, SeatId, TaskId, TurnId, TurnStep } from '@swarmide/shared';
+import type { BoardEvent, SeatId, TurnId, TurnStep } from '@swarmide/shared';
 import { computeTurnTriggers, groupTimelineItems, isSilentTimelineEvent, selectShownTriggers, timelineGap, type TurnTimelineItem } from './mainline';
 import { TurnBlock } from './TurnBlock';
+import { makeBoardEvent, makeToolStep, type ToolStep } from '../../test/componentTestHelpers';
 
 const LEAD = 'seat_lead' as SeatId;
 const DEV = 'seat_dev' as SeatId;
 const TURN = 'turn-1' as TurnId;
 
-function ev(seq: number, partial: Partial<BoardEvent> & { kind: BoardEvent['kind'] }): BoardEvent {
-  return {
-    taskId: 'tsk' as TaskId, seq: seq as BoardSeq, from: { kind: 'kernel' }, to: [], body: '', refs: [],
-    fromSnapshot: null, payload: null, turnId: null, createdAt: seq * 1000, ...partial,
-  };
-}
-
-const shell = (id: string, command: string, status = 'completed', at = 0): TurnStep => ({
-  kind: 'tool', toolCallId: id, name: 'shell', toolKind: 'execute', title: command, status, input: { command },
-  startedAt: at, endedAt: at + 100,
-});
-
+const ev = (seq: number, partial: Partial<BoardEvent> & { kind: BoardEvent['kind'] }) => makeBoardEvent({ seq, ...partial });
+const shell = (id: string, command: string, status: ToolStep['status'] = 'completed', at = 0): ToolStep =>
+  makeToolStep({ toolCallId: id, title: command, status, input: { command }, startedAt: at, endedAt: at + 100 });
 const leadSegment = (seq: number, steps: TurnStep[], createdAt = seq * 1000) =>
   ev(seq, { kind: 'agent_message', from: { kind: 'seat', seatId: LEAD }, turnId: TURN, payload: { steps, segment: true }, createdAt });
 const leadFinal = (seq: number, steps: TurnStep[], durationMs: number, createdAt = seq * 1000) =>
@@ -57,7 +49,6 @@ describe('groupTimelineItems turn grouping', () => {
     expect(folds).toHaveLength(1);
     const texts = screen.getAllByTestId('turn-text');
     expect(texts.at(-1)).toHaveTextContent('完成');
-    // The receipt sits inside the turn's last process group, not after the answer.
     expect(folds[0]!.compareDocumentPosition(texts.at(-1)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -111,7 +102,7 @@ describe('TurnBlock', () => {
 
   it('shows lead progress posts as messages and drops the board_post tool step that produced them', () => {
     const post = (seq: number, body: string) => ev(seq, { kind: 'agent_message', from: { kind: 'seat', seatId: LEAD }, body, turnId: TURN });
-    const postTool: TurnStep = { kind: 'tool', toolCallId: 'p', name: 'swarm.board_post', toolKind: 'other', title: 'board_post', status: 'completed', input: {} };
+    const postTool: TurnStep = makeToolStep({ toolCallId: 'p', name: 'swarm.board_post', toolKind: 'other', title: 'board_post', input: {} });
     const seg = leadSegment(2, [shell('a', 'git status'), postTool]);
     const final = leadFinal(5, [shell('b', 'npm test'), { kind: 'text', text: '全部完成' }], 3000);
     const [turn] = groupTimelineItems([seg, post(3, '进度：路径已清理'), final], LEAD) as [TurnTimelineItem];
@@ -119,8 +110,7 @@ describe('TurnBlock', () => {
 
     render(<TurnBlock parts={turn.parts} final={turn.final} renderEvent={() => null} />);
     expect(screen.getAllByTestId('turn-text').map((t) => t.textContent)).toEqual(['进度：路径已清理', '全部完成']);
-    const toggles = screen.getAllByTestId('turn-process-toggle');
-    expect(toggles.map((t) => t.textContent)).toEqual(['已处理 · 运行 1 条命令', '已处理 · 运行 1 条命令']);
+    expect(screen.getAllByTestId('turn-process-toggle').map((t) => t.textContent)).toEqual(['已处理 · 运行 1 条命令', '已处理 · 运行 1 条命令']);
   });
 
   it('shows the running step and the latest rows while the turn streams', () => {
@@ -146,8 +136,6 @@ describe('TurnBlock', () => {
 describe('computeTurnTriggers', () => {
   const memberSeg = (seq: number, turnId: string, startedAt: number, extra: Record<string, unknown> = {}) =>
     ev(seq, { kind: 'agent_message', from: { kind: 'seat', seatId: DEV }, turnId: turnId as TurnId, payload: { steps: [shell(`s${seq}`, 'ls', 'completed', startedAt)], segment: true, ...extra }, createdAt: startedAt + 500 });
-  const memberFinal = (seq: number, turnId: string, createdAt: number, durationMs: number) =>
-    ev(seq, { kind: 'agent_message', from: { kind: 'seat', seatId: DEV }, turnId: turnId as TurnId, payload: { steps: [{ kind: 'text', text: 'ok' }], turnEnd: { stopReason: 'end_turn', durationMs } }, createdAt });
 
   it('prefers the trigger recorded by the kernel and skips turns the user started', () => {
     const user = ev(1, { kind: 'user_message', from: { kind: 'user' }, to: [LEAD], body: '开始' });
@@ -164,10 +152,8 @@ describe('computeTurnTriggers', () => {
     const other = ev(3, { kind: 'system', from: { kind: 'kernel' }, body: '无关提示' });
     const devTurn = memberSeg(4, 't9', 10_000, { triggerSeqs: [2] });
     const triggers = computeTurnTriggers([note, devTurn]);
-    const adjacent = groupTimelineItems([note, devTurn], DEV, { foldOutsideTurns: false });
-    expect(selectShownTriggers(adjacent, triggers).size).toBe(0);
-    const apart = groupTimelineItems([note, other, devTurn], DEV, { foldOutsideTurns: false });
-    expect(selectShownTriggers(apart, triggers).get(4)).toBe(note);
+    expect(selectShownTriggers(groupTimelineItems([note, devTurn], DEV, { foldOutsideTurns: false }), triggers).size).toBe(0);
+    expect(selectShownTriggers(groupTimelineItems([note, other, devTurn], DEV, { foldOutsideTurns: false }), triggers).get(4)).toBe(note);
   });
 
   it('still shows the trigger when the item right above it renders nothing', () => {

@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXPERIENCE_CATEGORY_LABEL, type AbsPath, type ExperienceEntry, type ExperienceExportResult } from '@swarmide/shared';
 import { KernelError } from '../errors';
+import { sha256 } from '../util/ids';
 import { normalizeProjectDir, seatMirrorFilename, workspaceKeyFor } from './similarity';
 
 export const DEFAULT_EXPORT_SUBDIR = '.swarmide/experience';
 const EXPORT_MANIFEST_RE = /<!--\s*swarmide-exported-files:\s*(\{[\s\S]*?\}|\[[\s\S]*?\])\s*-->/;
-const sha256Hex = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
+const sha256Buf = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 export const resolveMirrorDir = (dataDir: AbsPath, projectDir: AbsPath): AbsPath => path.join(path.resolve(dataDir), 'workspace-memory', workspaceKeyFor(projectDir));
 const isInsideOrEqual = (parent: AbsPath, child: AbsPath) => { const rel = path.relative(parent, child); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
 const hasGitSegment = (relPath: string) => relPath.replace(/\\/g, '/').split('/').filter(Boolean).some((s) => s.toLowerCase() === '.git');
@@ -84,7 +85,7 @@ function groupBySeat(entries: ExperienceEntry[]): Array<[string, string, Experie
   const used = new Set(['_shared.md', 'readme.md']), out: Array<[string, string, ExperienceEntry[]]> = [];
   for (const [handle, list] of [...bySeat.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     let file = seatMirrorFilename(handle);
-    if (used.has(file.toLowerCase())) file = `${file.replace(/\.md$/, '')}-${crypto.createHash('sha256').update(handle).digest('hex').slice(0, 8)}.md`;
+    if (used.has(file.toLowerCase())) file = `${file.replace(/\.md$/, '')}-${sha256(handle).slice(0, 8)}.md`;
     used.add(file.toLowerCase());
     out.push([handle, file, list]);
   }
@@ -161,16 +162,16 @@ export function exportWorkspaceExperience(projectDir: AbsPath, targetSubdir: str
     if (lst.isSymbolicLink() || !lst.isFile()) throw new KernelError('conflict', `导出目标 ${relativeDir}/${file} 不是普通文件，已中止导出`);
     if (!prev.files.has(file)) throw new KernelError('conflict', `导出目录已存在人工维护的同名文件 ${relativeDir}/${file}，已中止导出避免覆盖`);
     const recordedHash = prev.files.get(file);
-    if (recordedHash && sha256Hex(fs.readFileSync(target)) !== recordedHash)
+    if (recordedHash && sha256Buf(fs.readFileSync(target)) !== recordedHash)
       throw new KernelError('conflict', `文件 ${relativeDir}/${file} 已被人工修改，已中止导出避免覆盖你的编辑`);
   }
   fs.mkdirSync(exportDir, { recursive: true });
   const exportedFiles: string[] = [], nextManifest: Record<string, string> = {};
-  for (const [file, content] of planned) { atomicWrite(path.join(exportDir, file), content); nextManifest[file] = sha256Hex(content); exportedFiles.push(`${relativeDir}/${file}`); }
+  for (const [file, content] of planned) { atomicWrite(path.join(exportDir, file), content); nextManifest[file] = sha256(content); exportedFiles.push(`${relativeDir}/${file}`); }
   for (const [oldName, recordedHash] of prev.files) {
     if (oldName === 'README.md' || planned.has(oldName)) continue;
     const p = path.join(exportDir, oldName);
-    if (recordedHash && fs.existsSync(p) && !fs.lstatSync(p).isSymbolicLink() && fs.lstatSync(p).isFile() && sha256Hex(fs.readFileSync(p)) !== recordedHash) continue;
+    if (recordedHash && fs.existsSync(p) && !fs.lstatSync(p).isSymbolicLink() && fs.lstatSync(p).isFile() && sha256Buf(fs.readFileSync(p)) !== recordedHash) continue;
     unlinkIfPlainFile(p);
   }
   exportedFiles.unshift(`${relativeDir}/README.md`);

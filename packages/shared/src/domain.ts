@@ -172,6 +172,7 @@ export interface AgentMessagePayload {
     stopReason: 'end_turn' | 'interrupted' | 'max_tokens' | 'refusal' | 'error' | 'quota_exhausted';
     durationMs: number | null;
   };
+  checkpoint?: TurnCheckpointMarker;
 }
 
 export interface BoardEvent {
@@ -379,15 +380,10 @@ export interface UserMessagePayload {
   queuedAt?: EpochMs;
 }
 
-// Turn checkpoints
 export interface TurnCheckpointMarker {
   key: string;
   scope?: 'task' | 'seat';
   contextBeforeSeq: BoardSeq;
   before: boolean;
   after: boolean;
-}
-
-export interface AgentMessagePayload {
-  checkpoint?: TurnCheckpointMarker;
 }

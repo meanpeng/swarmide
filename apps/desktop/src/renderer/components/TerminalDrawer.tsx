@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { terminalDrawer, useTerminalDrawerOpen } from '../lib/terminalDrawer';
+import { errorMessage } from './shared';
 
 /** Exited tabs kept per task; mirrors the kernel's retention so the two lists stay in step. */
 const MAX_EXITED_TABS = 4;
@@ -134,7 +135,7 @@ export function TerminalDrawer() {
       setOrder((o) => [...o, session.id]);
       setActiveId(session.id);
     } catch (err) {
-      pushNotice('error', `打开终端失败：${err instanceof Error ? err.message : String(err)}`, taskId);
+      pushNotice('error', `打开终端失败：${errorMessage(err)}`, taskId);
     }
   };
 
@@ -146,6 +147,13 @@ export function TerminalDrawer() {
     setActiveId((cur) => (cur === id ? order.find((x) => x !== id) ?? null : cur));
   };
 
+  const fitActive = useCallback((focus = false) => {
+    const v = activeId ? views.current.get(activeId) : null;
+    if (!v?.opened) return;
+    try { v.fit.fit(); } catch { /* hidden or not laid out yet */ }
+    if (focus) v.term.focus();
+  }, [activeId]);
+
   // Mount xterm into its host once the host exists, and keep the active terminal fitted + focused.
   useEffect(() => {
     if (!open) return;
@@ -154,20 +162,16 @@ export function TerminalDrawer() {
       const host = hosts.current.get(id);
       if (v && host && !v.opened) { v.term.open(host); v.opened = true; }
     }
-    const active = activeId ? views.current.get(activeId) : null;
-    if (active?.opened) { try { active.fit.fit(); } catch { /* host not laid out yet */ } active.term.focus(); }
-  }, [open, order, activeId]);
+    fitActive(true);
+  }, [open, order, fitActive]);
 
   useEffect(() => {
     const el = areaRef.current;
     if (!open || !el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      const v = activeId ? views.current.get(activeId) : null;
-      if (v?.opened) { try { v.fit.fit(); } catch { /* hidden */ } }
-    });
+    const ro = new ResizeObserver(() => fitActive());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [open, activeId]);
+  }, [open, fitActive]);
 
   const seatOptions = useMemo(
     () => (snapshot?.seats ?? []).filter((s) => s.role === 'member' && s.lifecycle === 'active' && snapshot?.worktrees.some((w) => w.seatId === s.id)),

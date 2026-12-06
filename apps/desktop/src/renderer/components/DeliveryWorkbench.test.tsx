@@ -10,11 +10,12 @@ import {
   withRpcOverrides,
   type TempGitRepo,
 } from '../test/kernelTestHarness';
-import { SwarmProvider } from '../store/SwarmContext';
 import { MergePreviewCard } from './cards/MergePreviewCard';
 import { CodeDiffViewer } from './CodeDiffViewer';
 import { deriveSeatDoing } from './RightPanel';
 import { deliveryColumnOf, groupDeliveries } from '../lib/deliveryView';
+import { renderWithSwarm } from '../test/componentTestHelpers';
+import { SwarmProvider } from '../store/SwarmContext';
 
 interface SharedRepo {
   repo: TempGitRepo;
@@ -97,8 +98,7 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     expect(deliveryColumnOf('escalated')).toBe('changes_requested');
     const mk = (id: string, status: DeliverySummary['status'], updatedAt: number) => ({ assignmentId: id, status, updatedAt }) as DeliverySummary;
     expect(groupDeliveries([mk('a', 'working', 1), mk('b', 'escalated', 2), mk('c', 'changes_requested', 5)]).changes_requested.map((d) => d.assignmentId)).toEqual(['c', 'b']);
-    const seat = { id: 's1', runtime: 'idle' } as Seat;
-    expect(deriveSeatDoing(seat, undefined, [], { seatId: 's1', assignmentId: 'a1', title: '实现登录', state: 'in_review', reviewRound: 2, updatedAt: 1 } as never)).toBe('实现登录 · 第 2 轮审查中');
+    expect(deriveSeatDoing({ id: 's1', runtime: 'idle' } as Seat, undefined, [], { seatId: 's1', assignmentId: 'a1', title: '实现登录', state: 'in_review', reviewRound: 2, updatedAt: 1 } as never)).toBe('实现登录 · 第 2 轮审查中');
 
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
@@ -179,34 +179,26 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
 
     const h2 = createKernelTestHarness();
     const s2 = await seedStandardWorkspace(h2, { withoutPendingItems: true });
-    render(<SwarmProvider injectedClient={h2.client}><MergePreviewCard taskId={s2.taskSoloId} autoRefresh /></SwarmProvider>);
+    renderWithSwarm(h2.client, <MergePreviewCard taskId={s2.taskSoloId} autoRefresh />);
     expect(await screen.findByText('该任务尚未创建集成工作树，没有可合入的代码变更')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('CodeDiffViewer: expands past 600-row cap for lineNotes, preserves unchanged middle context in LCS edits, and highlights Go & lazy Ruby', async () => {
-    // 1) Blocker 1: 650-line added file with note at line 640 mounts immediately without clicking expand
     const lines650 = Array.from({ length: 650 }, (_, i) => `+const line${i + 1} = ${i + 1};`).join('\n');
     const { unmount } = render(
-      <CodeDiffViewer
-        filePath="src/big.ts"
-        unifiedDiff={`@@ -0,0 +1,650 @@\n${lines650}`}
-        lineNotes={[{ line: 640, text: '第 640 行阻断' }]}
-      />,
+      <CodeDiffViewer filePath="src/big.ts" unifiedDiff={`@@ -0,0 +1,650 @@\n${lines650}`} lineNotes={[{ line: 640, text: '第 640 行阻断' }]} />,
     );
     const note640 = screen.getByTestId('diff-line-note-640');
     expect(note640).toHaveTextContent('第 640 行阻断');
     expect(note640.previousElementSibling).toHaveAttribute('data-new-line', '640');
     unmount();
 
-    // 2) Blocker 2: 501-line edit changing only lines 1 & 501 keeps all 499 middle lines (incl. line 3) as ctx
     const old501 = Array.from({ length: 501 }, (_, i) => `const row_${i + 1} = ${i + 1};`);
     const new501 = [...old501];
     new501[0] = 'const row_1 = 999;';
     new501[500] = 'const row_501 = 999;';
-    const { container: c2, unmount: u2 } = render(
-      <CodeDiffViewer filePath="src/edit501.ts" oldContent={old501.join('\n')} newContent={new501.join('\n')} />,
-    );
+    const { container: c2, unmount: u2 } = render(<CodeDiffViewer filePath="src/edit501.ts" oldContent={old501.join('\n')} newContent={new501.join('\n')} />);
     const ctxRows = Array.from(c2.querySelectorAll('[data-diff-kind="ctx"]')).map((el) => el.textContent);
     const delRows = Array.from(c2.querySelectorAll('[data-diff-kind="del"]')).map((el) => el.textContent);
     expect(ctxRows.some((t) => t?.includes('row_3 = 3;'))).toBe(true);
@@ -214,28 +206,21 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     expect(delRows).toHaveLength(2);
     u2();
 
-    // 3) Blocker 3: Go, Terraform (.tf), HCL (.hcl), Bazel (.bzl), and lazy (.rb/.bat/.fs/.jl/.feature) all highlight
-    for (const [fp, patch] of [
-      ['internal/example.go', '@@ -1,2 +1,2 @@\n-package oldpkg\n+package main\n func Run() {}\n'],
-      ['infra/main.tf', '@@ -1,2 +1,2 @@\n-resource "aws_s3_bucket" "old" {}\n+resource "aws_s3_bucket" "prod" {}\n'],
-      ['cloud/outputs.hcl', '@@ -1,1 +1,1 @@\n-output "url" { value = "old" }\n+output "url" { value = "new" }\n'],
-      ['build/rules.bzl', '@@ -1,1 +1,1 @@\n-def old_rule(): pass\n+def new_rule(): return True\n'],
+    for (const [fp, patch, asyncWait] of [
+      ['internal/example.go', '@@ -1,2 +1,2 @@\n-package oldpkg\n+package main\n func Run() {}\n', false],
+      ['infra/main.tf', '@@ -1,2 +1,2 @@\n-resource "aws_s3_bucket" "old" {}\n+resource "aws_s3_bucket" "prod" {}\n', false],
+      ['cloud/outputs.hcl', '@@ -1,1 +1,1 @@\n-output "url" { value = "old" }\n+output "url" { value = "new" }\n', false],
+      ['build/rules.bzl', '@@ -1,1 +1,1 @@\n-def old_rule(): pass\n+def new_rule(): return True\n', false],
+      ['scripts/deploy.rb', '@@ -1,1 +1,1 @@\n-def old_run; end\n+def deploy_now; true; end\n', true],
+      ['scripts/script.bat', '@@ -1,1 +1,1 @@\n-echo off\n+if exist a.txt echo ok\n', true],
+      ['src/Main.fs', '@@ -1,1 +1,1 @@\n-let x = 1\n+let main () = 0\n', true],
+      ['src/demo.jl', '@@ -1,1 +1,1 @@\n-x = 1\n+function run(x) return x end\n', true],
+      ['specs/scenario.feature', '@@ -1,1 +1,1 @@\n-Feature: Old\n+Feature: Login\n', true],
     ] as const) {
-      const { container: cLang, unmount: uLang } = render(<CodeDiffViewer filePath={fp} unifiedDiff={patch} />);
-      expect(cLang.querySelector('.hljs-keyword')).not.toBeNull();
-      uLang();
-    }
-
-    for (const [fp, patch] of [
-      ['scripts/deploy.rb', '@@ -1,1 +1,1 @@\n-def old_run; end\n+def deploy_now; true; end\n'],
-      ['scripts/script.bat', '@@ -1,1 +1,1 @@\n-echo off\n+if exist a.txt echo ok\n'],
-      ['src/Main.fs', '@@ -1,1 +1,1 @@\n-let x = 1\n+let main () = 0\n'],
-      ['src/demo.jl', '@@ -1,1 +1,1 @@\n-x = 1\n+function run(x) return x end\n'],
-      ['specs/scenario.feature', '@@ -1,1 +1,1 @@\n-Feature: Old\n+Feature: Login\n'],
-    ] as const) {
-      const { container: cLazy, unmount: uLazy } = render(<CodeDiffViewer filePath={fp} unifiedDiff={patch} />);
-      await waitFor(() => expect(cLazy.querySelector('.hljs-keyword')).not.toBeNull());
-      uLazy();
+      const { container, unmount: u } = render(<CodeDiffViewer filePath={fp} unifiedDiff={patch} />);
+      if (asyncWait) await waitFor(() => expect(container.querySelector('.hljs-keyword')).not.toBeNull());
+      else expect(container.querySelector('.hljs-keyword')).not.toBeNull();
+      u();
     }
   });
 });

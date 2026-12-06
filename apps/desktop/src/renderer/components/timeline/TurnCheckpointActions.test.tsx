@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { BoardEvent, Seat, SeatId, TaskId, TaskSnapshot, TurnCheckpointInfo, TurnCheckpointMarker } from '@swarmide/shared';
 import { TurnCheckpointActions } from './TurnCheckpointActions';
+import { makeSeat } from '../../test/componentTestHelpers';
 
 const mocks = vi.hoisted(() => {
   const call = vi.fn();
@@ -47,7 +48,7 @@ function makeInfo(overrides: Partial<TurnCheckpointInfo> = {}): TurnCheckpointIn
 function makeSnapshot(seatHandles: Array<{ id: string; handle: string }>): TaskSnapshot {
   return {
     task: { id: 'task-a' as TaskId, status: 'active' } as TaskSnapshot['task'],
-    seats: seatHandles.map(({ id, handle }) => ({ id: id as SeatId, handle, lifecycle: 'active' }) as Seat),
+    seats: seatHandles.map(({ id, handle }) => makeSeat({ id: id as SeatId, handle }) as Seat),
     sessions: [],
     pendingApprovals: [],
     worktrees: [],
@@ -65,10 +66,9 @@ describe('TurnCheckpointActions', () => {
   it('loads rollback impact on open, shows affected members/hints, and sends the selected rollback mode', async () => {
     let resolveInfo!: (info: TurnCheckpointInfo) => void;
     const pendingInfo = new Promise<TurnCheckpointInfo>((resolve) => { resolveInfo = resolve; });
-    mocks.call.mockImplementation((method: string) => {
-      if (method === 'checkpoint/get') return pendingInfo;
-      return Promise.resolve({ receiptSeq: 99 });
-    });
+    mocks.call.mockImplementation((method: string) =>
+      method === 'checkpoint/get' ? pendingInfo : Promise.resolve({ receiptSeq: 99 }),
+    );
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await userEvent.click(screen.getByRole('button', { name: '回退' }));
@@ -82,136 +82,89 @@ describe('TurnCheckpointActions', () => {
 
     resolveInfo(makeInfo());
     const preview = await screen.findByTestId('rollback-impact');
-    expect(preview).toHaveTextContent('将还原到本回合开始前');
-    expect(preview).toHaveTextContent('@实现');
-    expect(preview).toHaveTextContent('@新招测试');
-    expect(preview).toHaveTextContent('无论是否还原文件，都会清理其独立工作树与会话');
-    expect(preview).toHaveTextContent('主工作区里的直接文件改动不会被自动覆盖');
+    for (const txt of ['将还原到本回合开始前', '@实现', '@新招测试', '无论是否还原文件，都会清理其独立工作树与会话', '主工作区里的直接文件改动不会被自动覆盖']) {
+      expect(preview).toHaveTextContent(txt);
+    }
 
     await userEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(mocks.call).toHaveBeenCalledTimes(1);
 
-    mocks.call.mockImplementation((method: string) => {
-      if (method === 'checkpoint/get') return Promise.resolve(makeInfo());
-      return Promise.resolve({ receiptSeq: 100 });
-    });
+    mocks.call.mockImplementation((method: string) =>
+      method === 'checkpoint/get' ? Promise.resolve(makeInfo()) : Promise.resolve({ receiptSeq: 100 }),
+    );
 
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    await screen.findByTestId('rollback-impact');
-    await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
-    expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', {
-      taskId: 'task-a', turnSeq: 42, mode: 'keep_changes', confirmed: true,
-    });
-    expect(mocks.pushNotice).toHaveBeenLastCalledWith('info', '已将任务回退到此回合开始前', 'task-a');
-
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    await screen.findByTestId('rollback-impact');
-    await userEvent.click(screen.getByRole('button', { name: '回退并还原文件' }));
-    expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', {
-      taskId: 'task-a', turnSeq: 42, mode: 'restore_files', confirmed: true,
-    });
+    for (const [btnName, mode] of [['回退并保留改动', 'keep_changes'], ['回退并还原文件', 'restore_files']] as const) {
+      mocks.pushNotice.mockClear();
+      await userEvent.click(screen.getByRole('button', { name: '回退' }));
+      await screen.findByTestId('rollback-impact');
+      await userEvent.click(screen.getByRole('button', { name: btnName }));
+      expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', {
+        taskId: 'task-a',
+        turnSeq: 42,
+        mode,
+        confirmed: true,
+      });
+      expect(mocks.pushNotice).toHaveBeenLastCalledWith('info', '已将任务回退到此回合开始前', 'task-a');
+    }
   });
 
   it('disables restore_files and displays reason when restoreBlockedReason is present', async () => {
     const reason = '任务在该检查点后已合入目标分支，请保留改动回退，或从此回合分叉';
     mocks.call.mockResolvedValue(makeInfo({
-      rollbackImpact: {
-        restoreMembers: [],
-        dismissMembers: [],
-        restoreIntegration: false,
-        leadUsesProjectDir: false,
-        mergedIntoTarget: true,
-        restoreBlockedReason: reason,
-      },
+      rollbackImpact: { restoreMembers: [], dismissMembers: [], restoreIntegration: false, leadUsesProjectDir: false, mergedIntoTarget: true, restoreBlockedReason: reason },
     }));
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    const preview = await screen.findByTestId('rollback-impact');
-    expect(preview).toHaveTextContent(reason);
+    expect(await screen.findByTestId('rollback-impact')).toHaveTextContent(reason);
     expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeEnabled();
   });
 
   it('rejects legacy non-task checkpoints and disables rollback when get fails or before is unavailable', async () => {
-    mocks.call.mockRejectedValueOnce(new Error('读取检查点失败'));
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('读取检查点失败');
-    expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
-    await userEvent.click(screen.getByRole('button', { name: '取消' }));
-
-    mocks.call.mockResolvedValueOnce(makeInfo({ scope: undefined, rollbackImpact: undefined }));
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('旧版单岗位检查点，不支持任务级回退');
-    expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
-    await userEvent.click(screen.getByRole('button', { name: '取消' }));
-
-    mocks.call.mockResolvedValueOnce(makeInfo({ before: false, rollbackImpact: undefined }));
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('缺少可用的任务开始检查点');
-    expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
+    const cases: Array<[() => void, string]> = [
+      [() => mocks.call.mockRejectedValueOnce(new Error('读取检查点失败')), '读取检查点失败'],
+      [() => mocks.call.mockResolvedValueOnce(makeInfo({ scope: undefined, rollbackImpact: undefined })), '旧版单岗位检查点，不支持任务级回退'],
+      [() => mocks.call.mockResolvedValueOnce(makeInfo({ before: false, rollbackImpact: undefined })), '缺少可用的任务开始检查点'],
+    ];
+    for (const [setupMock, msg] of cases) {
+      setupMock();
+      await userEvent.click(screen.getByRole('button', { name: '回退' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(msg);
+      expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
+      await userEvent.click(screen.getByRole('button', { name: '取消' }));
+    }
   });
 
   it('refreshes impact and requires re-confirmation when a new member is hired after preview opens', async () => {
-    const initialImpact = makeInfo({
-      rollbackImpact: {
-        restoreMembers: [{ id: 'seat-eng' as SeatId, handle: '实现' }],
-        dismissMembers: [],
-        restoreIntegration: true,
-        leadUsesProjectDir: false,
-        mergedIntoTarget: false,
-        restoreBlockedReason: null,
-      },
-    });
-    const updatedImpact = makeInfo({
-      rollbackImpact: {
-        restoreMembers: [{ id: 'seat-eng' as SeatId, handle: '实现' }],
-        dismissMembers: [{ id: 'seat-b' as SeatId, handle: '后招B' }],
-        restoreIntegration: true,
-        leadUsesProjectDir: false,
-        mergedIntoTarget: false,
-        restoreBlockedReason: null,
-      },
-    });
-
-    let currentImpact = initialImpact;
-    mocks.call.mockImplementation((method: string) => {
-      if (method === 'checkpoint/get') return Promise.resolve(currentImpact);
-      return Promise.resolve({ receiptSeq: 101 });
-    });
+    const baseImpact = { restoreMembers: [{ id: 'seat-eng' as SeatId, handle: '实现' }], restoreIntegration: true, leadUsesProjectDir: false, mergedIntoTarget: false, restoreBlockedReason: null };
+    let currentImpact = makeInfo({ rollbackImpact: { ...baseImpact, dismissMembers: [] } });
+    mocks.call.mockImplementation((method: string) =>
+      method === 'checkpoint/get' ? Promise.resolve(currentImpact) : Promise.resolve({ receiptSeq: 101 }),
+    );
 
     const { rerender } = render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await userEvent.click(screen.getByRole('button', { name: '回退' }));
-    const preview = await screen.findByTestId('rollback-impact');
-    expect(preview).not.toHaveTextContent('@后招B');
+    expect(await screen.findByTestId('rollback-impact')).not.toHaveTextContent('@后招B');
 
-    // 场景 1：弹窗未刷新前后台已招入 B，直接点确认时拦截执行并刷新预览，要求重新确认
-    currentImpact = updatedImpact;
+    currentImpact = makeInfo({ rollbackImpact: { ...baseImpact, dismissMembers: [{ id: 'seat-b' as SeatId, handle: '后招B' }] } });
     await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
     expect(await screen.findByTestId('rollback-impact-refreshed')).toBeInTheDocument();
     expect(screen.getByTestId('rollback-impact')).toHaveTextContent('@后招B');
     expect(mocks.call).not.toHaveBeenCalledWith('checkpoint/rollback', expect.anything());
 
-    // 场景 2：store 收到新成员变更后自动刷新预览；用户再次确认后才执行回退
-    const thirdImpact = makeInfo({
+    currentImpact = makeInfo({
       rollbackImpact: {
-        restoreMembers: [{ id: 'seat-eng' as SeatId, handle: '实现' }],
+        ...baseImpact,
         dismissMembers: [
           { id: 'seat-b' as SeatId, handle: '后招B' },
           { id: 'seat-c' as SeatId, handle: '后招C' },
         ],
-        restoreIntegration: true,
-        leadUsesProjectDir: false,
-        mergedIntoTarget: false,
-        restoreBlockedReason: null,
       },
     });
-    currentImpact = thirdImpact;
     mocks.snapshot = makeSnapshot([
       { id: 'seat-lead', handle: '主控' },
       { id: 'seat-eng', handle: '实现' },
@@ -223,9 +176,7 @@ describe('TurnCheckpointActions', () => {
     expect(screen.getByTestId('rollback-impact-refreshed')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
-    expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', {
-      taskId: 'task-a', turnSeq: 42, mode: 'keep_changes', confirmed: true,
-    });
+    expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', { taskId: 'task-a', turnSeq: 42, mode: 'keep_changes', confirmed: true });
   });
 
   it('opens the new task after forking from the selected phase', async () => {

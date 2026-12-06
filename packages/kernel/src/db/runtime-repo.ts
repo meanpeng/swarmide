@@ -39,20 +39,18 @@ export class RuntimeRepo {
   openSessions(): EngineSession[] { return this.db.all("SELECT * FROM engine_sessions WHERE state IN ('starting','ready')").map(toSession); }
 
   updateSession(id: EngineSessionId, patch: Partial<Pick<EngineSession, 'nativeId' | 'state' | 'context' | 'pid' | 'closedAt' | 'model' | 'cwd' | 'rate' | 'inputCache'>>): void {
-    const sets: string[] = [], vals: unknown[] = [];
-    if (patch.nativeId !== undefined) { sets.push('native_id = ?'); vals.push(patch.nativeId); }
-    if (patch.state !== undefined) { sets.push('state = ?'); vals.push(patch.state); }
-    if (patch.pid !== undefined) { sets.push('pid = ?'); vals.push(patch.pid); }
-    if (patch.closedAt !== undefined) { sets.push('closed_at = ?'); vals.push(patch.closedAt); }
-    if (patch.cwd !== undefined) { sets.push('cwd = ?'); vals.push(patch.cwd); }
-    if (patch.model !== undefined) { sets.push('model_id = ?', 'effort = ?'); vals.push(patch.model.modelId, patch.model.effort); }
-    if (patch.context !== undefined) { sets.push('ctx_used = ?', 'ctx_window = ?', 'ctx_used_prov = ?', 'ctx_window_prov = ?'); vals.push(patch.context?.usedTokens ?? null, patch.context?.windowTokens ?? null, patch.context?.usedProvenance ?? null, patch.context?.windowProvenance ?? null); }
-    if (patch.rate !== undefined) { sets.push('rate_json = ?'); vals.push(patch.rate ? j(patch.rate) : null); }
-    if (patch.inputCache !== undefined) {
-      sets.push('cache_input_tokens = ?', 'cached_input_tokens = ?');
-      vals.push(patch.inputCache?.inputTokens ?? 0, patch.inputCache?.cachedInputTokens ?? 0);
-    }
-    if (sets.length) this.db.run(`UPDATE engine_sessions SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
+    this.db.patch('engine_sessions', {
+      native_id: patch.nativeId, state: patch.state, pid: patch.pid, closed_at: patch.closedAt, cwd: patch.cwd,
+      ...(patch.model !== undefined ? { model_id: patch.model.modelId, effort: patch.model.effort } : {}),
+      ...(patch.context !== undefined ? {
+        ctx_used: patch.context?.usedTokens ?? null,
+        ctx_window: patch.context?.windowTokens ?? null,
+        ctx_used_prov: patch.context?.usedProvenance ?? null,
+        ctx_window_prov: patch.context?.windowProvenance ?? null,
+      } : {}),
+      ...(patch.rate !== undefined ? { rate_json: patch.rate ? j(patch.rate) : null } : {}),
+      ...(patch.inputCache !== undefined ? { cache_input_tokens: patch.inputCache?.inputTokens ?? 0, cached_input_tokens: patch.inputCache?.cachedInputTokens ?? 0 } : {}),
+    }, 'id = ?', id);
   }
 
   transferNativeId(backend: BackendKind, nativeId: string, newSessionId: EngineSessionId): void {
@@ -82,26 +80,27 @@ export class RuntimeRepo {
     this.db.run('INSERT INTO worktrees(task_id, seat_id, repo_root, path, branch, base_sha, head_sha, cloned_deps_json, state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       w.taskId, w.seatId, w.repoRoot, w.path, w.branch, w.baseSha, w.headSha, j(w.clonedDeps), w.state, w.createdAt);
   }
-  worktree(taskId: TaskId, seatId: SeatId | null): WorktreeInfo | null {
-    const r = seatId
-      ? this.db.get("SELECT * FROM worktrees WHERE task_id = ? AND seat_id = ? AND state <> 'removed'", taskId, seatId)
-      : this.db.get("SELECT * FROM worktrees WHERE task_id = ? AND seat_id IS NULL AND state <> 'removed'", taskId);
+  private findWorktree(taskId: TaskId, seatId: SeatId | null, activeOnly: boolean): WorktreeInfo | null {
+    const seatCond = seatId ? 'seat_id = ?' : 'seat_id IS NULL';
+    const sql = activeOnly
+      ? `SELECT * FROM worktrees WHERE task_id = ? AND ${seatCond} AND state <> 'removed'`
+      : `SELECT * FROM worktrees WHERE task_id = ? AND ${seatCond} ORDER BY created_at DESC, rowid DESC LIMIT 1`;
+    const r = seatId ? this.db.get(sql, taskId, seatId) : this.db.get(sql, taskId);
     return r ? toWorktree(r) : null;
   }
+  worktree(taskId: TaskId, seatId: SeatId | null): WorktreeInfo | null {
+    return this.findWorktree(taskId, seatId, true);
+  }
+
   worktreeAnyState(taskId: TaskId, seatId: SeatId | null): WorktreeInfo | null {
-    const r = seatId
-      ? this.db.get('SELECT * FROM worktrees WHERE task_id = ? AND seat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', taskId, seatId)
-      : this.db.get('SELECT * FROM worktrees WHERE task_id = ? AND seat_id IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1', taskId);
-    return r ? toWorktree(r) : null;
+    return this.findWorktree(taskId, seatId, false);
   }
   worktrees(taskId: TaskId): WorktreeInfo[] { return this.db.all("SELECT * FROM worktrees WHERE task_id = ? AND state <> 'removed' ORDER BY created_at", taskId).map(toWorktree); }
   updateWorktree(pathKey: AbsPath, patch: Partial<Pick<WorktreeInfo, 'headSha' | 'state' | 'clonedDeps' | 'baseSha'>>): void {
-    const sets: string[] = [], vals: unknown[] = [];
-    if (patch.headSha !== undefined) { sets.push('head_sha = ?'); vals.push(patch.headSha); }
-    if (patch.state !== undefined) { sets.push('state = ?'); vals.push(patch.state); }
-    if (patch.clonedDeps !== undefined) { sets.push('cloned_deps_json = ?'); vals.push(j(patch.clonedDeps)); }
-    if (patch.baseSha !== undefined) { sets.push('base_sha = ?'); vals.push(patch.baseSha); }
-    if (sets.length) this.db.run(`UPDATE worktrees SET ${sets.join(', ')} WHERE path = ?`, ...vals, pathKey);
+    this.db.patch('worktrees', {
+      head_sha: patch.headSha, state: patch.state, base_sha: patch.baseSha,
+      cloned_deps_json: patch.clonedDeps !== undefined ? j(patch.clonedDeps) : undefined,
+    }, 'path = ?', pathKey);
   }
   worktreeByPath(p: AbsPath): WorktreeInfo | null { const r = this.db.get('SELECT * FROM worktrees WHERE path = ?', p); return r ? toWorktree(r) : null; }
 

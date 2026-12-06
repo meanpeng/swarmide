@@ -13,7 +13,7 @@ import { newId } from '../util/ids';
 import { gitExec, gitOrThrow } from '../worktree/git';
 import type { BlindBrainstorm } from './brainstorm';
 import { forkOrigin } from './checkpoints';
-import { fromSnapshotOf, isLeadFullAccess, type OrchestratorContext } from './context';
+import { emitTask, fromSnapshotOf, isLeadFullAccess, parseIntegrationCheckNames, requireTask, type OrchestratorContext } from './context';
 import type { DeliveryReader } from './deliveries';
 import {
   clearPendingCheckFailures, formatVerification, preparationOf, readVerification, recordCheckFailure, replayVerification,
@@ -21,7 +21,6 @@ import {
 } from './delivery-verification';
 import type { DecisionGates } from './gates';
 import type { IntegrationChecks } from './integration-checks';
-import { isProjectCheckName } from './project-scripts';
 import { collectReviewBlockers, evaluateVerdictTransition, hasApprovalQuorum, sanitizeReviewFindings, type RawBlockerInput } from './review';
 import type { TurnStream } from './turn-stream';
 import type { WorktreeFlow } from './worktree-flow';
@@ -49,18 +48,15 @@ export class AssignmentFlow {
 
   setTaskContract(taskId: TaskId, args: Record<string, unknown>): { contract: TaskContract } {
     const strList = (v: unknown) => (Array.isArray(v) ? v.map(String).filter(Boolean) : []);
-    const current = this.ctx.store.getTask(taskId)?.contract;
-    const req = args.integrationChecks;
-    if (req !== undefined && (!Array.isArray(req) || req.length < 1 || req.length > 8 || !req.every((n) => typeof n === 'string' && isProjectCheckName(n)))) {
-      throw new KernelError('bad_request', '请填写 1 至 8 个已有的 npm 检查脚本名，例如 test 或 typecheck。');
-    }
-    const integrationChecks = req === undefined ? current?.integrationChecks : [...new Set(req as string[])];
+    const integrationChecks = args.integrationChecks === undefined
+      ? this.ctx.store.getTask(taskId)?.contract?.integrationChecks
+      : parseIntegrationCheckNames(args.integrationChecks);
     const contract: TaskContract = {
       doneCriteria: strList(args.doneCriteria), constraints: strList(args.constraints), outOfScope: strList(args.outOfScope),
       ...(integrationChecks ? { integrationChecks } : {}),
     };
     this.ctx.store.updateTask(taskId, { contract }, this.ctx.now());
-    this.ctx.emit('task/updated', { task: this.ctx.store.getTask(taskId)! });
+    emitTask(this.ctx, taskId);
     return { contract };
   }
 
@@ -216,6 +212,11 @@ export class AssignmentFlow {
     return this.submissions.run(`${taskId}:${author.id}`, () => this.submit(taskId, author, args));
   }
 
+  private assertNotFrozen(taskId: TaskId, seatId: SeatId, detail: (reason: string) => string): void {
+    const frozen = this.ctx.store.seatExt(taskId, seatId).frozenReason;
+    if (frozen) throw new KernelError('conflict', detail(frozen));
+  }
+
   private async submit(taskId: TaskId, authorSeat: Seat, args: Record<string, unknown>): Promise<CheckedDelivery> {
     const { store } = this.ctx;
     const task = store.getTask(taskId)!;
@@ -233,8 +234,7 @@ export class AssignmentFlow {
       }
     }
 
-    const frozen = store.seatExt(taskId, authorSeat.id).frozenReason;
-    if (frozen) throw new KernelError('conflict', `工作树写锁已冻结（${frozen}），禁止提交审查或代提交`);
+    this.assertNotFrozen(taskId, authorSeat.id, (r) => `工作树写锁已冻结（${r}），禁止提交审查或代提交`);
 
     const open = store.assignmentsOf(taskId, authorSeat.id).filter((a) => a.state !== 'accepted' && a.state !== 'cancelled');
     let latestOpen: Assignment | undefined;
@@ -426,10 +426,13 @@ export class AssignmentFlow {
           if (req && store.deliveriesFor(taskId, id, ['pending']).some((d) => d.seq === req.seq)) store.setDeliveryState(taskId, id, [req.seq], 'failed', now);
         }
       }
+      const formatFindings = (bs: ReviewVerdict['blockers'], ss: string[]) => [
+        ...bs.map((b) => `- [BLOCKER] ${b.file}:${b.line} | ${b.why} | 复现: ${b.repro}`),
+        ...ss.map((s) => `- [建议] ${s}`),
+      ];
       const lines = [
         `第 ${a.reviewRound} 轮审查结论：${verdictLabel}${nextState === 'in_review' ? '，等待其余审查人' : ''}（有效阻断 ${sanitized.blockers.length} 条${sanitized.demotedCount > 0 ? `，已自动降级 ${sanitized.demotedCount} 条缺项阻断为建议` : ''}）`,
-        ...sanitized.blockers.map((b) => `- [BLOCKER] ${b.file}:${b.line} | ${b.why} | 复现: ${b.repro}`),
-        ...sanitized.suggestions.map((s) => `- [建议] ${s}`),
+        ...formatFindings(sanitized.blockers, sanitized.suggestions),
       ];
       verdictEv = store.appendEvent({
         taskId, kind: 'review_verdict', from: { kind: 'seat', seatId: checkerSeat.id }, fromSnapshot: fromSnapshotOf(checkerSeat),
@@ -440,7 +443,7 @@ export class AssignmentFlow {
         if (verdicts.length > 1) {
           feedbackEv = store.appendEvent({
             taskId, kind: 'handoff', from: { kind: 'kernel' },
-            body: [`第 ${a.reviewRound} 轮审查退回。请一次处理以下阻断项再重新提审。`, ...blockers.map((b) => `- [BLOCKER] ${b.file}:${b.line} | ${b.why} | 复现: ${b.repro}`), ...suggestions.map((s) => `- [建议] ${s}`)].join('\n'),
+            body: [`第 ${a.reviewRound} 轮审查退回。请一次处理以下阻断项再重新提审。`, ...formatFindings(blockers, suggestions)].join('\n'),
             refs: store.assignmentEventRefs(taskId, a.id, a.reviewRound),
             payload: { type: 'review_round_feedback', assignmentId: a.id, round: a.reviewRound, deliverySha: reviewedSha, blockers, suggestions }, createdAt: now,
           });
@@ -484,8 +487,7 @@ export class AssignmentFlow {
     const { store } = this.ctx;
     const { taskId, gateSeq, decision } = params;
     if (decision !== 'reopen' && decision !== 'waive') throw new KernelError('bad_request', `invalid decision: ${String(decision)}`);
-    const task = store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
+    const task = requireTask(store, taskId);
     const gate = store.getEvent(taskId, gateSeq);
     const gp = gate?.payload as (Record<string, unknown> & { type?: string; status?: string; assignmentId?: AssignmentId }) | null;
     if (!gate || gate.kind !== 'gate' || gp?.type !== 'review_escalation' || !gp.assignmentId) throw new KernelError('not_found', `review escalation gate #${gateSeq} not found`);
@@ -533,7 +535,7 @@ export class AssignmentFlow {
 
   arbitrateReview(taskId: TaskId, leadSeat: Seat, args: Record<string, unknown>) {
     const { store } = this.ctx;
-    if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(store, taskId);
     const assignmentId = typeof args.assignmentId === 'string' ? (args.assignmentId.trim() as AssignmentId) : ('' as AssignmentId);
     const round = typeof args.round === 'number' ? args.round : NaN;
     const rationale = typeof args.rationale === 'string' ? args.rationale.trim() : '';
@@ -639,8 +641,7 @@ export class AssignmentFlow {
     const origin = fromSeat.role === 'lead' ? forkOrigin(store, taskId) : null;
     const ownsIntegration = origin !== null && origin.isolatedWorktree !== false;
     if (fromSeat.access === 'write' && (fromSeat.worktree || ownsIntegration)) {
-      const frozen = store.seatExt(taskId, fromSeat.id).frozenReason;
-      if (frozen) throw new KernelError('conflict', `工作树写锁已冻结（${frozen}），禁止代提交或汇报完成`);
+      this.assertNotFrozen(taskId, fromSeat.id, (r) => `工作树写锁已冻结（${r}），禁止代提交或汇报完成`);
       committedSha = (await this.commitAndEmit(taskId, fromSeat, summary, ownsIntegration ? null : fromSeat.id))?.sha ?? null;
     }
 
@@ -675,8 +676,7 @@ export class AssignmentFlow {
       assignment = store.assignmentsOf(taskId, targetSeat.id).reverse()[0] ?? null;
     }
     if (!targetSeat) throw new KernelError('not_found', 'target seat or assignment not found');
-    const frozen = store.seatExt(taskId, targetSeat.id).frozenReason;
-    if (frozen) throw new KernelError('conflict', `岗位 @${targetSeat.handle} 的工作树写锁已冻结（${frozen}），禁止验收或合入`);
+    this.assertNotFrozen(taskId, targetSeat.id, (r) => `岗位 @${targetSeat!.handle} 的工作树写锁已冻结（${r}），禁止验收或合入`);
     if (!assignment?.deliverySha || !this.hasReviewClearance(assignment)) throw new KernelError('conflict', '交付须由本轮指定审查人全部通过，或经裁决明确豁免，才能合入');
 
     const reviewedSha = assignment.deliverySha;
@@ -777,7 +777,7 @@ export class AssignmentFlow {
       store.updateTask(taskId, { status: 'completed' }, this.ctx.now());
       this.deps.gates.reconcileStale(taskId, (id) => this.reconcileEscalations(id));
       const cleanup = await this.deps.wtFlow.cleanupTask(taskId, (seat) => this.deps.dropSeatSession(seat));
-      this.ctx.emit('task/updated', { task: store.getTask(taskId)! });
+      emitTask(this.ctx, taskId);
       return { status: res.status, mergedSha: res.mergedSha, cleanup };
     }
     if (res.status === 'stale') this.ctx.emit('kernel/notice', { level: 'warn', message: '目标分支或候选提交在预览后已变化，请刷新预览后再次确认合入。', taskId });

@@ -1,11 +1,6 @@
 import type {
-  AbsPath,
-  ExperienceCleanupParams,
-  ExperienceCreateParams,
-  ExperienceEntry,
-  ExperienceExportParams,
-  ExperienceListParams,
-  ExperienceScopeAlert,
+  AbsPath, ExperienceCleanupParams, ExperienceCreateParams, ExperienceEntry,
+  ExperienceExportParams, ExperienceListParams, ExperienceScopeAlert,
 } from '@swarmide/shared';
 
 export interface WorkspaceExperienceState {
@@ -20,23 +15,18 @@ export interface WorkspaceExperienceState {
 }
 
 export const EMPTY_EXPERIENCE_STATE: WorkspaceExperienceState = {
-  workspaceKey: null,
-  canonicalKey: null,
-  entries: [],
-  mirrorDir: null,
-  seatHandles: [],
-  overThreshold: [],
-  loading: false,
-  error: null,
+  workspaceKey: null, canonicalKey: null, entries: [], mirrorDir: null,
+  seatHandles: [], overThreshold: [], loading: false, error: null,
 };
 
-export type ExperienceListQueryParams = Omit<ExperienceListParams, 'projectDir'> & { projectDir?: AbsPath };
-export type ExperienceCreateInput = Omit<ExperienceCreateParams, 'projectDir'> & { projectDir?: AbsPath };
-export type ExperienceCleanupInput = Omit<ExperienceCleanupParams, 'projectDir'> & { projectDir?: AbsPath };
-export type ExperienceExportInput = Omit<ExperienceExportParams, 'projectDir'> & { projectDir?: AbsPath };
+type OptionalProjectDir<T> = Omit<T, 'projectDir'> & { projectDir?: AbsPath };
+export type ExperienceListQueryParams = OptionalProjectDir<ExperienceListParams>;
+export type ExperienceCreateInput = OptionalProjectDir<ExperienceCreateParams>;
+export type ExperienceCleanupInput = OptionalProjectDir<ExperienceCleanupParams>;
+export type ExperienceExportInput = OptionalProjectDir<ExperienceExportParams>;
 
 export function normalizeWorkspacePath(dir: string | null | undefined): string | null {
-  if (typeof dir !== 'string' || dir.trim().length === 0) return null;
+  if (typeof dir !== 'string' || !dir.trim()) return null;
   if (/^\/+$/.test(dir)) return '/';
   if (/^[A-Za-z]:[\\/]+$/.test(dir)) return `${dir.slice(0, 2)}${dir[2]}`;
   if (/^[A-Za-z]:[\\/]/.test(dir) || dir.startsWith('\\\\')) return dir.replace(/[\\/]+$/, '');
@@ -45,17 +35,11 @@ export function normalizeWorkspacePath(dir: string | null | undefined): string |
 
 export function isSameWorkspacePath(a: string | null | undefined, b: string | null | undefined): boolean {
   const na = normalizeWorkspacePath(a);
-  const nb = normalizeWorkspacePath(b);
-  return na !== null && nb !== null && na === nb;
+  return na !== null && na === normalizeWorkspacePath(b);
 }
 
-export function matchesActiveWorkspace(
+export const matchesActiveWorkspace = (
   eventProjectDir: string | null | undefined,
   activeProjectDir: string | null | undefined,
   canonicalProjectDir: string | null | undefined,
-): boolean {
-  return (
-    isSameWorkspacePath(eventProjectDir, activeProjectDir) ||
-    isSameWorkspacePath(eventProjectDir, canonicalProjectDir)
-  );
-}
+): boolean => isSameWorkspacePath(eventProjectDir, activeProjectDir) || isSameWorkspacePath(eventProjectDir, canonicalProjectDir);

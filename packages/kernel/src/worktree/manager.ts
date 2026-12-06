@@ -60,9 +60,21 @@ const parsePorcelainPaths = (stdout: string): string[] =>
     return (raw.includes(' -> ') ? raw.split(' -> ').pop()!.trim() : raw).replace(/^"|"$/g, '');
   });
 
+const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const revParse = async (dir: AbsPath, ref = 'HEAD') => (await gitOrThrow(dir, ['rev-parse', ref])).trim();
 const isAncestor = async (dir: AbsPath, a: string, b: string) => (await gitExec(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
 const unmergedFiles = async (dir: AbsPath) => (await gitExec(dir, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+
+async function resolveTargetBranch(repoRoot: AbsPath, stored: string | null): Promise<{ branch: string; ref: string }> {
+  const branch = stored || (await gitExec(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim() || 'HEAD';
+  return { branch, ref: branch === 'HEAD' ? 'HEAD' : `refs/heads/${branch}` };
+}
+
+async function restoreStashedOnFailure(dir: AbsPath, fallbackHead: string): Promise<void> {
+  await gitExec(dir, ['reset', '--hard', fallbackHead]);
+  await gitExec(dir, ['clean', '-fd']);
+  await popStash(dir, true);
+}
 
 async function pushStash(dir: AbsPath, msg: string): Promise<{ ok: boolean; err: string }> {
   const before = (await gitExec(dir, ['rev-parse', '--verify', '--quiet', 'refs/stash'])).stdout.trim();
@@ -158,29 +170,37 @@ export class WorktreeManager {
       const taskShort = shortOf(taskId, 8);
       const branch = `swarm/${taskShort}/_integration`;
       const wtPath = path.join(this.rootDir, info.repoHash!, taskShort, '_integration');
-      fs.mkdirSync(path.dirname(wtPath), { recursive: true });
-      const exists = (await gitExec(info.repoRoot!, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
-      await gitOrThrow(info.repoRoot!, exists ? ['worktree', 'add', wtPath, branch] : ['worktree', 'add', '-b', branch, wtPath, info.baseSha!]);
-
-      const clonedDeps = await this.cloneDependencies(info.repoRoot!, wtPath);
-      const headSha = exists ? await revParse(wtPath) : info.baseSha!;
+      const { headSha, clonedDeps } = await this.checkoutWorktree(info.repoRoot!, branch, wtPath, info.baseSha!);
       const now = this.now();
-      const wt: WorktreeInfo = {
-        taskId, seatId: null, repoRoot: info.repoRoot!, path: wtPath, branch,
-        baseSha: info.baseSha!, headSha, dirty: false, clonedDeps, state: 'ready', createdAt: now,
-      };
       this.store.tx(() => {
         this.store.updateTask(taskId, { integrationBranch: branch, baseSha: info.baseSha! }, now);
         this.store.updateTaskExt(taskId, { repoRoot: info.repoRoot!, targetBranch: info.targetBranch ?? 'HEAD', nonGit: false, mainDirtyAtStart: info.dirty });
-        const prior = this.store.worktreeByPath(wtPath);
-        if (prior?.state === 'removed' && prior.taskId === taskId && prior.seatId === null) {
-          this.store.updateWorktree(wtPath, { headSha, baseSha: wt.baseSha, state: 'ready', clonedDeps });
-        } else {
-          this.store.insertWorktree(wt);
-        }
+        this.recordWorktree(taskId, null, info.repoRoot!, wtPath, branch, info.baseSha!, headSha, clonedDeps, now);
       });
       return this.store.worktree(taskId, null)!;
     });
+  }
+
+  private async checkoutWorktree(repoRoot: AbsPath, branch: string, wtPath: AbsPath, baseSha: string): Promise<{ headSha: string; clonedDeps: string[] }> {
+    fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+    const exists = (await gitExec(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
+    await gitOrThrow(repoRoot, exists ? ['worktree', 'add', wtPath, branch] : ['worktree', 'add', '-b', branch, wtPath, baseSha]);
+    const clonedDeps = await this.cloneDependencies(repoRoot, wtPath);
+    return { headSha: exists ? await revParse(wtPath) : baseSha, clonedDeps };
+  }
+
+  private recordWorktree(
+    taskId: TaskId, seatId: SeatId | null, repoRoot: AbsPath, wtPath: AbsPath, branch: string,
+    baseSha: string, headSha: string, clonedDeps: string[], createdAt: number,
+  ): WorktreeInfo {
+    const prior = this.store.worktreeByPath(wtPath);
+    if (prior?.state === 'removed' && prior.taskId === taskId && prior.seatId === seatId) {
+      this.store.updateWorktree(wtPath, { state: 'ready', baseSha, headSha, clonedDeps });
+      return this.store.worktreeByPath(wtPath)!;
+    }
+    const wt: WorktreeInfo = { taskId, seatId, repoRoot, path: wtPath, branch, baseSha, headSha, dirty: false, clonedDeps, state: 'ready', createdAt };
+    this.store.insertWorktree(wt);
+    return wt;
   }
 
   async captureTurnCheckpoint(wt: WorktreeInfo, projectDir: AbsPath, ref: string): Promise<void> {
@@ -204,7 +224,7 @@ export class WorktreeManager {
         // Protect accepted deliveries already present in the integration history.
         // An accepted delivery awaiting integration must not block an unrelated rewind.
         const deliveryShas = new Set(this.store.assignmentsOf(wt.taskId)
-          .filter((a) => a.state === 'accepted' && a.deliverySha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(a.deliverySha))
+          .filter((a) => a.state === 'accepted' && a.deliverySha && SHA_RE.test(a.deliverySha))
           .map((a) => a.deliverySha!));
         for (const sha of deliveryShas) {
           if (await isAncestor(current.path, sha, head) && !(await isAncestor(current.path, sha, checkpoint.head))) {
@@ -327,25 +347,9 @@ export class WorktreeManager {
       const seatSlug = slugifySeat(seat.handle, seat.id);
       const branch = `swarm/${taskShort}/${seatSlug}`;
       const wtPath = path.join(path.dirname(integration.path), seatSlug);
-      fs.mkdirSync(path.dirname(wtPath), { recursive: true });
-
       const baseSha = await revParse(integration.path);
-      const exists = (await gitExec(integration.repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
-      await gitOrThrow(integration.repoRoot, exists ? ['worktree', 'add', wtPath, branch] : ['worktree', 'add', '-b', branch, wtPath, baseSha]);
-
-      const clonedDeps = await this.cloneDependencies(integration.repoRoot, wtPath);
-      const headSha = exists ? await revParse(wtPath) : baseSha;
-      const prior = this.store.worktreeByPath(wtPath);
-      if (prior && prior.state === 'removed' && prior.taskId === taskId && prior.seatId === seat.id) {
-        this.store.updateWorktree(wtPath, { state: 'ready', baseSha, headSha, clonedDeps });
-        return this.store.worktreeByPath(wtPath)!;
-      }
-      const wt: WorktreeInfo = {
-        taskId, seatId: seat.id, repoRoot: integration.repoRoot, path: wtPath, branch,
-        baseSha, headSha, dirty: false, clonedDeps, state: 'ready', createdAt: this.now(),
-      };
-      this.store.insertWorktree(wt);
-      return wt;
+      const { headSha, clonedDeps } = await this.checkoutWorktree(integration.repoRoot, branch, wtPath, baseSha);
+      return this.recordWorktree(taskId, seat.id, integration.repoRoot, wtPath, branch, baseSha, headSha, clonedDeps, this.now());
     });
   }
 
@@ -422,7 +426,7 @@ export class WorktreeManager {
       this.assertSeatNotFrozen(taskId, seatId);
       const [seatHead, intHeadBefore] = await Promise.all([revParse(seatWt.path), revParse(integration.path)]);
       const source = reviewed?.sha ?? seatHead;
-      if (reviewed && (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(source) || !(await isAncestor(seatWt.path, source, seatHead)))) {
+      if (reviewed && (!SHA_RE.test(source) || !(await isAncestor(seatWt.path, source, seatHead)))) {
         throw new KernelError('conflict', '审查通过的提交已不在岗位工作树的提交历史中，请重新提审');
       }
       const seatState = source === seatHead ? 'merged' : 'ready';
@@ -462,10 +466,8 @@ export class WorktreeManager {
     if (!this.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
     const integration = this.store.worktree(taskId, null);
     if (!integration) throw new KernelError('conflict', '该任务尚未创建集成工作树，没有可合入的代码变更');
-    const ext = this.store.taskExt(taskId);
     const repoRoot = integration.repoRoot;
-    const targetBranch = ext.targetBranch || (await gitExec(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim() || 'HEAD';
-    const targetRef = targetBranch === 'HEAD' ? 'HEAD' : `refs/heads/${targetBranch}`;
+    const { branch: targetBranch, ref: targetRef } = await resolveTargetBranch(repoRoot, this.store.taskExt(taskId).targetBranch);
     const [targetHead, candidateSha, dirty] = await Promise.all([
       revParse(repoRoot, targetRef), revParse(integration.path), this.dirtyFiles(repoRoot),
     ]);
@@ -522,9 +524,7 @@ export class WorktreeManager {
       if (stashed) {
         const popped = await popStash(seatWt.path);
         if (!popped.ok) {
-          await gitExec(seatWt.path, ['reset', '--hard', seatHead]);
-          await gitExec(seatWt.path, ['clean', '-fd']);
-          await popStash(seatWt.path, true);
+          await restoreStashedOnFailure(seatWt.path, seatHead);
           return { status: 'conflict', head: seatHead, conflictFiles: popped.conflictFiles, reason: `暂存改动恢复时与集成分支冲突，已无损回滚至同步前状态${popped.err ? `（${popped.err}）` : ''}` };
         }
       }
@@ -674,8 +674,8 @@ export class WorktreeManager {
       this.assertTaskNotFrozen(taskId);
       const candidateSha = await revParse(integration.path);
       if (candidateSha !== expectedCandidateSha) return { status: 'stale', mergedSha: null };
-      const targetBranch = ext.targetBranch || (await gitExec(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim() || 'HEAD';
-      const currentTargetHead = await revParse(repoRoot, targetBranch === 'HEAD' ? 'HEAD' : `refs/heads/${targetBranch}`);
+      const { branch: targetBranch, ref: targetRef } = await resolveTargetBranch(repoRoot, ext.targetBranch);
+      const currentTargetHead = await revParse(repoRoot, targetRef);
       if (currentTargetHead !== expectedTargetHead) return this.reintegrateTarget(integration, targetBranch, currentTargetHead);
 
       const currentBranch = (await gitExec(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim();
@@ -714,9 +714,7 @@ export class WorktreeManager {
         return { status: 'conflict', mergedSha: null, conflictFiles };
       }
       if (stashedMain && !(await popStash(repoRoot, true)).ok) {
-        await gitExec(repoRoot, ['reset', '--hard', currentTargetHead]);
-        await gitExec(repoRoot, ['clean', '-fd']);
-        await popStash(repoRoot, true);
+        await restoreStashedOnFailure(repoRoot, currentTargetHead);
         return { status: 'conflict', mergedSha: null, conflictFiles: [] };
       }
       const mergedSha = await revParse(repoRoot);

@@ -4,7 +4,7 @@ import type {
 } from '@swarmide/shared';
 import { resolveRepoKey } from '../experience/repo-key';
 import { normalizeProjectDir } from '../experience/similarity';
-import { j, pj, type KernelDatabase, type Row } from './database';
+import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 
 export interface ExperienceUndoRecord {
   taskId: TaskId; seq: BoardSeq; entryId: ExperienceId; projectDir: AbsPath; actorHandle: string;
@@ -24,10 +24,30 @@ export class ExperienceRepo {
   constructor(private readonly db: KernelDatabase) {}
 
   private wsCond(prefix: string, projectDir: AbsPath, repoKey?: string | null): { sql: string; params: unknown[] } {
-    if (repoKey) {
-      return { sql: `(${prefix}repo_key = ? OR ${prefix}project_dir = ?)`, params: [repoKey, projectDir] };
+    return repoKey
+      ? { sql: `(${prefix}repo_key = ? OR ${prefix}project_dir = ?)`, params: [repoKey, projectDir] }
+      : { sql: `${prefix}project_dir = ?`, params: [projectDir] };
+  }
+
+  private scopeWhere(prefix: string, filter: Pick<ExperienceQueryFilter, 'projectDir' | 'repoKey' | 'scope' | 'seatHandle' | 'status' | 'category' | 'sourceTaskId'>) {
+    const ws = this.wsCond(prefix, filter.projectDir, filter.repoKey);
+    const where = [ws.sql], params: unknown[] = [...ws.params];
+    if (filter.scope) { where.push(`${prefix}scope = ?`); params.push(filter.scope); }
+    if (filter.seatHandle !== undefined) {
+      if (filter.seatHandle === null) where.push(`${prefix}seat_handle IS NULL`);
+      else { where.push(`${prefix}seat_handle = ?`); params.push(filter.seatHandle); }
     }
-    return { sql: `${prefix}project_dir = ?`, params: [projectDir] };
+    if (filter.status && filter.status !== 'all') { where.push(`${prefix}status = ?`); params.push(filter.status); }
+    if (filter.category) { where.push(`${prefix}category = ?`); params.push(filter.category); }
+    if (filter.sourceTaskId) {
+      where.push(
+        `(${prefix}source_task_id = ? OR EXISTS (`
+        + `SELECT 1 FROM experience_undo_log u`
+        + ` WHERE u.task_id = ? AND u.entry_id = ${prefix}id AND u.undone = 0 AND u.action IN ('created', 'updated')))`,
+      );
+      params.push(filter.sourceTaskId, filter.sourceTaskId);
+    }
+    return { where, params };
   }
 
   insert(e: ExperienceEntry, repoKey: string | null = null): ExperienceEntry {
@@ -65,7 +85,7 @@ export class ExperienceRepo {
 
   getMany(ids: ExperienceId[]): ExperienceEntry[] {
     if (ids.length === 0) return [];
-    const byId = new Map(this.db.all(`SELECT * FROM workspace_experiences WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map((r) => [String(r.id), this.toEntry(r)]));
+    const byId = new Map(this.db.all(`SELECT * FROM workspace_experiences WHERE id IN (${placeholders(ids.length)})`, ...ids).map((r) => [String(r.id), this.toEntry(r)]));
     return ids.map((id) => byId.get(id)).filter((e): e is ExperienceEntry => Boolean(e));
   }
 
@@ -100,7 +120,7 @@ export class ExperienceRepo {
   }
 
   incrementHits(ids: ExperienceId[]): void {
-    if (ids.length > 0) this.db.run(`UPDATE workspace_experiences SET hit_count = hit_count + 1 WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
+    if (ids.length > 0) this.db.run(`UPDATE workspace_experiences SET hit_count = hit_count + 1 WHERE id IN (${placeholders(ids.length)})`, ...ids);
   }
 
   list(filter: ExperienceQueryFilter): ExperienceEntry[] {
@@ -118,16 +138,7 @@ export class ExperienceRepo {
   }
 
   private buildListQuery(filter: ExperienceQueryFilter) {
-    const ws = this.wsCond('e.', filter.projectDir, filter.repoKey);
-    const where = [ws.sql], params: unknown[] = [...ws.params];
-    if (filter.scope) { where.push('e.scope = ?'); params.push(filter.scope); }
-    if (filter.seatHandle !== undefined) { if (filter.seatHandle === null) where.push('e.seat_handle IS NULL'); else { where.push('e.seat_handle = ?'); params.push(filter.seatHandle); } }
-    if (filter.status && filter.status !== 'all') { where.push('e.status = ?'); params.push(filter.status); }
-    if (filter.category) { where.push('e.category = ?'); params.push(filter.category); }
-    if (filter.sourceTaskId) {
-      where.push("(e.source_task_id = ? OR EXISTS (SELECT 1 FROM experience_undo_log u WHERE u.task_id = ? AND u.entry_id = e.id AND u.undone = 0 AND u.action IN ('created', 'updated')))");
-      params.push(filter.sourceTaskId, filter.sourceTaskId);
-    }
+    const { where, params } = this.scopeWhere('e.', filter);
     const limit = filter.limit ? Math.min(Math.max(Math.trunc(filter.limit), 1), 500) : 500;
     const offset = filter.offset ? Math.max(Math.trunc(filter.offset), 0) : 0;
     const tokens = (filter.query ?? '').trim().split(/\s+/).filter(Boolean);
@@ -156,44 +167,38 @@ export class ExperienceRepo {
 
   listActiveVisibleWithPaths(projectDir: AbsPath, seatHandle: string, excludeIds: readonly ExperienceId[] = [], repoKey?: string | null): ExperienceEntry[] {
     const ws = this.wsCond('', projectDir, repoKey);
-    const excludeClause = excludeIds.length > 0 ? ` AND id NOT IN (${excludeIds.map(() => '?').join(',')})` : '';
+    const excludeClause = excludeIds.length > 0 ? ` AND id NOT IN (${placeholders(excludeIds.length)})` : '';
     return this.db.all(
       `SELECT * FROM workspace_experiences
-       WHERE ${ws.sql} AND status = 'active' AND paths_json != '[]'
+       WHERE ${ws.sql}
+         AND status = 'active'
+         AND paths_json != '[]'
          AND (scope = 'shared' OR (scope = 'seat' AND seat_handle = ?))${excludeClause}
        ORDER BY pinned DESC, hit_count DESC, updated_at DESC, id ASC`,
       ...ws.params, seatHandle, ...excludeIds,
     ).map((r) => this.toEntry(r));
   }
 
-  searchRecallFts(params: {
-    projectDir: AbsPath;
-    repoKey?: string | null;
-    seatHandle: string;
-    keywords: readonly string[];
-    excludeIds?: readonly ExperienceId[];
-    limit: number;
-  }): ExperienceEntry[] {
+  searchRecallFts(params: { projectDir: AbsPath; repoKey?: string | null; seatHandle: string; keywords: readonly string[]; excludeIds?: readonly ExperienceId[]; limit: number }): ExperienceEntry[] {
     const tokens = params.keywords.map((k) => k.trim()).filter((k) => [...k].length >= 3);
     if (tokens.length === 0 || params.limit <= 0) return [];
     const matchExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' OR ');
     const ws = this.wsCond('e.', params.projectDir, params.repoKey);
     const excludeIds = params.excludeIds ?? [];
-    const excludeClause = excludeIds.length > 0 ? ` AND e.id NOT IN (${excludeIds.map(() => '?').join(',')})` : '';
+    const excludeClause = excludeIds.length > 0 ? ` AND e.id NOT IN (${placeholders(excludeIds.length)})` : '';
     try {
       return this.db.all(
         `SELECT e.* FROM experience_fts f
          JOIN workspace_experiences e ON e.id = f.entry_id
          WHERE experience_fts MATCH ?
-           AND ${ws.sql} AND e.status = 'active'
+           AND ${ws.sql}
+           AND e.status = 'active'
            AND (e.scope = 'shared' OR (e.scope = 'seat' AND e.seat_handle = ?))${excludeClause}
          ORDER BY bm25(experience_fts) ASC, e.pinned DESC, e.hit_count DESC, e.updated_at DESC, e.id ASC
          LIMIT ?`,
         matchExpr, ...ws.params, params.seatHandle, ...excludeIds, Math.trunc(params.limit),
       ).map((r) => this.toEntry(r));
-    } catch {
-      return [];
-    }
+    } catch { return []; }
   }
 
   listSeatHandles(projectDir: AbsPath, repoKey?: string | null): string[] {
@@ -208,46 +213,25 @@ export class ExperienceRepo {
   }
 
   hasActiveForTask(projectDir: AbsPath, taskId: TaskId, repoKey?: string | null): boolean {
-    const ws = this.wsCond('', projectDir, repoKey);
-    if (this.db.get(`SELECT 1 FROM workspace_experiences WHERE source_task_id = ? AND status = 'active' AND ${ws.sql} LIMIT 1`, taskId, ...ws.params)) return true;
-    const wsE = this.wsCond('e.', projectDir, repoKey);
-    return Boolean(this.db.get(
-      `SELECT 1 FROM experience_undo_log u
-       JOIN workspace_experiences e ON e.id = u.entry_id
-       WHERE u.task_id = ? AND u.undone = 0 AND u.action IN ('created', 'updated')
-         AND ${wsE.sql} AND e.status = 'active'
-       LIMIT 1`,
-      taskId, ...wsE.params,
-    ));
+    const { where, params } = this.scopeWhere('e.', { projectDir, repoKey, status: 'active', sourceTaskId: taskId });
+    return Boolean(this.db.get(`SELECT 1 FROM workspace_experiences e WHERE ${where.join(' AND ')} LIMIT 1`, ...params));
   }
 
   listActiveForTask(projectDir: AbsPath, taskId: TaskId, repoKey?: string | null): ExperienceEntry[] {
-    const idSet = new Set<ExperienceId>();
-    for (const r of this.db.all(
-      "SELECT DISTINCT entry_id FROM experience_undo_log WHERE task_id = ? AND undone = 0 AND action IN ('created', 'updated')",
-      taskId,
-    )) idSet.add(String(r.entry_id) as ExperienceId);
-    for (const r of this.db.all(
-      "SELECT id FROM workspace_experiences WHERE source_task_id = ? AND status = 'active'",
-      taskId,
-    )) idSet.add(String(r.id) as ExperienceId);
-    if (idSet.size === 0) return [];
-    const ids = [...idSet];
-    const ws = this.wsCond('', projectDir, repoKey);
+    const { where, params } = this.scopeWhere('e.', { projectDir, repoKey, status: 'active', sourceTaskId: taskId });
     return this.db.all(
-      `SELECT * FROM workspace_experiences
-       WHERE id IN (${ids.map(() => '?').join(',')}) AND ${ws.sql} AND status = 'active'
-       ORDER BY scope ASC, seat_handle ASC, updated_at DESC, id ASC`,
-      ...ids, ...ws.params,
+      `SELECT e.* FROM workspace_experiences e
+       WHERE ${where.join(' AND ')}
+       ORDER BY e.scope ASC, e.seat_handle ASC, e.updated_at DESC, e.id ASC`,
+      ...params,
     ).map((r) => this.toEntry(r));
   }
 
   listOverloadedScopesWithZeroHit(projectDir: AbsPath, excludeIds: ExperienceId[], threshold: number, repoKey?: string | null): OverloadedScopeZeroHit[] {
     const ws = this.wsCond('', projectDir, repoKey);
-    const excludeClause = excludeIds.length > 0 ? ` AND id NOT IN (${excludeIds.map(() => '?').join(',')})` : '';
+    const excludeClause = excludeIds.length > 0 ? ` AND id NOT IN (${placeholders(excludeIds.length)})` : '';
     return this.db.all(
-      `SELECT scope, seat_handle,
-              COUNT(*) AS active_cnt,
+      `SELECT scope, seat_handle, COUNT(*) AS active_cnt,
               SUM(CASE WHEN hit_count = 0 AND pinned = 0${excludeClause} THEN 1 ELSE 0 END) AS zero_hit_old_cnt
        FROM workspace_experiences
        WHERE ${ws.sql} AND status = 'active'
@@ -268,11 +252,7 @@ export class ExperienceRepo {
   }
 
   listAllInScope(filter: { projectDir: AbsPath; repoKey?: string | null; scope?: ExperienceScope; seatHandle?: string | null; status?: ExperienceStatus | 'all' }): ExperienceEntry[] {
-    const ws = this.wsCond('', filter.projectDir, filter.repoKey);
-    const where = [ws.sql], params: unknown[] = [...ws.params];
-    if (filter.scope) { where.push('scope = ?'); params.push(filter.scope); }
-    if (filter.seatHandle !== undefined) { if (filter.seatHandle === null) where.push('seat_handle IS NULL'); else { where.push('seat_handle = ?'); params.push(filter.seatHandle); } }
-    if (filter.status && filter.status !== 'all') { where.push('status = ?'); params.push(filter.status); }
+    const { where, params } = this.scopeWhere('', filter);
     return this.db.all(`SELECT * FROM workspace_experiences WHERE ${where.join(' AND ')} ORDER BY pinned DESC, updated_at DESC, hit_count DESC, created_at DESC`, ...params).map((r) => this.toEntry(r));
   }
 
@@ -347,7 +327,10 @@ export class ExperienceRepo {
     return [...seen];
   }
 
-  listMirrorDirtyDirs(): AbsPath[] { return this.db.all('SELECT project_dir FROM experience_mirror_state WHERE synced_gen < dirty_gen').map((r) => String(r.project_dir) as AbsPath); }
+  listMirrorDirtyDirs(): AbsPath[] {
+    return this.db.all('SELECT project_dir FROM experience_mirror_state WHERE synced_gen < dirty_gen')
+      .map((r) => String(r.project_dir) as AbsPath);
+  }
 
   migrateSeatHandle(projectDir: AbsPath, oldHandle: string, newHandle: string, updatedAt: number, repoKey?: string | null): number {
     if (oldHandle === newHandle) return 0;
@@ -356,35 +339,26 @@ export class ExperienceRepo {
     if (effectiveRepoKey) this.backfillRepoKey(normDir, effectiveRepoKey);
     const ws = this.wsCond('', normDir, effectiveRepoKey);
 
-    // Protect sibling clones that still have live/roster seats using oldHandle or newHandle
-    // (normalize both sides via normalizeProjectDir to handle macOS /var -> /private/var symlinks).
+    // Protect sibling clones that still have live/roster seats using oldHandle or newHandle.
     const protectedDirs: AbsPath[] = [];
     if (effectiveRepoKey) {
       const busyDirs = new Set<string>();
-      for (const r of this.db.all('SELECT DISTINCT project_dir FROM workspace_members WHERE handle IN (?, ?)', oldHandle, newHandle)) {
-        if (typeof r.project_dir === 'string' && r.project_dir) busyDirs.add(normalizeProjectDir(r.project_dir));
-      }
       for (const r of this.db.all(
-        "SELECT DISTINCT t.project_dir FROM seats s JOIN tasks t ON t.id = s.task_id WHERE t.project_dir IS NOT NULL AND t.status <> 'archived' AND s.lifecycle <> 'dismissed' AND s.handle IN (?, ?)",
-        oldHandle, newHandle,
-      )) {
-        if (typeof r.project_dir === 'string' && r.project_dir) busyDirs.add(normalizeProjectDir(r.project_dir));
-      }
+        `SELECT project_dir FROM workspace_members WHERE handle IN (?, ?)
+         UNION SELECT t.project_dir FROM seats s JOIN tasks t ON t.id = s.task_id WHERE t.project_dir IS NOT NULL AND t.status <> 'archived' AND s.lifecycle <> 'dismissed' AND s.handle IN (?, ?)`,
+        oldHandle, newHandle, oldHandle, newHandle,
+      )) if (typeof r.project_dir === 'string' && r.project_dir) busyDirs.add(normalizeProjectDir(r.project_dir));
       busyDirs.delete(normDir);
-      for (const d of busyDirs) protectedDirs.push(d as AbsPath);
+      protectedDirs.push(...(busyDirs as Set<AbsPath>));
     }
 
-    const protectClause = protectedDirs.length > 0 ? ` AND project_dir NOT IN (${protectedDirs.map(() => '?').join(',')})` : '';
-    return Number(
-      this.db.run(
-        `UPDATE workspace_experiences
-         SET seat_handle = ?, updated_at = ?
-         WHERE ${ws.sql}
-           AND scope = 'seat'
-           AND seat_handle = ?${protectClause}`,
-        newHandle, updatedAt, ...ws.params, oldHandle, ...protectedDirs,
-      ).changes ?? 0,
-    );
+    const protectClause = protectedDirs.length > 0 ? ` AND project_dir NOT IN (${placeholders(protectedDirs.length)})` : '';
+    return Number(this.db.run(
+      `UPDATE workspace_experiences
+       SET seat_handle = ?, updated_at = ?
+       WHERE ${ws.sql} AND scope = 'seat' AND seat_handle = ?${protectClause}`,
+      newHandle, updatedAt, ...ws.params, oldHandle, ...protectedDirs,
+    ).changes ?? 0);
   }
 
   private syncFts(e: ExperienceEntry): void {

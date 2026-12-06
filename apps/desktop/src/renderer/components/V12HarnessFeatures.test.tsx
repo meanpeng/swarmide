@@ -1,28 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import type { BoardEvent, BoardSeq, CommandParams, CommandResult, TaskId, TurnId } from '@swarmide/shared';
-import { App } from '../App';
-import { createKernelTestHarness, createTempGitRepo, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
+import { act, screen, waitFor } from '@testing-library/react';
+import type { BoardEvent, CommandParams, CommandResult, TaskId, TurnId } from '@swarmide/shared';
+import { createTempGitRepo } from '../test/kernelTestHarness';
 import { expandActionDock } from './actionDockTestUtils';
-
-const asSeq = (n: number) => n as BoardSeq;
+import { bootStandardApp, makeBoardEvent, makeStaffingRow } from '../test/componentTestHelpers';
 
 describe('V1.2 Harness core features suite', () => {
   it('# file picker attaches files & / slash command palette executes /diff', async () => {
     const repo = createTempGitRepo({ 'src/renderer/components/Composer.tsx': 'export const C = 1;\n', 'src/app.ts': 'export const a = 1;\n' });
     repo.writeFile('src/app.ts', 'export const a = 2;\n');
-    const h = createKernelTestHarness();
-    await seedStandardWorkspace(h, { projectDir: repo.repoDir, withoutPendingItems: true });
     const sent: CommandParams<'composer/send'>[] = [];
-    const { client } = wrapKernelClient(h.client, async (m, p, fb) => {
-      if (m === 'composer/send') sent.push(p as CommandParams<'composer/send'>);
-      return fb();
+    const { user } = await bootStandardApp({
+      projectDir: repo.repoDir, withoutPendingItems: true,
+      overrideCall: async (m, p, fb) => { if (m === 'composer/send') sent.push(p as CommandParams<'composer/send'>); return fb(); },
     });
-
-    const user = userEvent.setup();
-    render(<App injectedClient={client} />);
-    await screen.findByRole('heading', { name: '打开预览，我要调UI' });
 
     await user.click(await screen.findByTestId('composer-editor'));
     await user.keyboard('#Composer');
@@ -34,8 +25,6 @@ describe('V1.2 Harness core features suite', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.attachments?.[0]?.relativePath).toContain('Composer.tsx');
 
-    // Focus instead of clicking: jsdom reports every click at (0,0), so a second click within 500ms of the first
-    // one is read by ProseMirror as a double-click and selects outside the paragraph.
     await act(async () => { screen.getByTestId('composer-editor').focus(); });
     await user.keyboard('/di');
     const slashPopup = await screen.findByTestId('slash-command-popup');
@@ -47,12 +36,9 @@ describe('V1.2 Harness core features suite', () => {
   });
 
   it('running seat keeps Stop button and allows mid-turn Steer/Queue send', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
+    const { h, seed, client, user } = await bootStandardApp({ withoutPendingItems: true });
     await h.startRunningTurn(seed.taskUiId, seed.leadId, '开始执行长任务');
-    const spy = vi.spyOn(h.client, 'call');
-    const user = userEvent.setup();
-    render(<App injectedClient={h.client} />);
+    const spy = vi.spyOn(client, 'call');
     await screen.findByRole('button', { name: '停止当前回合' });
     await user.click(screen.getByTestId('composer-editor'));
     await user.keyboard('顺便跑单测');
@@ -65,31 +51,29 @@ describe('V1.2 Harness core features suite', () => {
     const repo = createTempGitRepo({ 'src/app.ts': 'export const a = 1;\n', 'src/other.ts': 'export const b = 1;\n' });
     repo.writeFile('src/app.ts', 'export const a = 2;\n');
     repo.writeFile('src/other.ts', 'export const b = 2;\n');
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { projectDir: repo.repoDir, withoutPendingItems: true });
-    const spy = vi.spyOn(h.client, 'call');
-    const { client } = wrapKernelClient(h.client, async (m, params, fb) => {
-      if (m === 'board/page') {
-        const page = (await fb()) as BoardEvent[];
-        const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
-        return [...page, {
-          taskId, seq: asSeq(997), kind: 'agent_message', from: { kind: 'seat', seatId: seed.leadId }, to: [],
-          body: '已完成检查与修改。', refs: [], fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-          payload: { steps: [
-            { kind: 'tool', toolCallId: 'r1', name: 'Read', toolKind: 'read', title: '读取 App.tsx', status: 'completed' },
-            { kind: 'tool', toolCallId: 'r2', name: 'Grep', toolKind: 'search', title: '检索 Composer', status: 'completed' },
-            { kind: 'tool', toolCallId: 'e1', name: 'Edit', toolKind: 'edit', title: 'Edit src/app.ts', input: { file_path: 'src/app.ts', old_string: 'const a = 1;', new_string: 'const a = 2;' }, status: 'completed' },
-            { kind: 'tool', toolCallId: 'b1', name: 'Bash', toolKind: 'execute', title: 'npm test', input: { command: 'npm test' }, output: 'All tests passed', status: 'completed' },
-            { kind: 'text', text: '已完成检查与修改。' },
-          ], turnEnd: { stopReason: 'end_turn', durationMs: 4000 } },
-          turnId: 'lead-turn' as TurnId, createdAt: Date.now(),
-        }] as CommandResult<typeof m>;
-      }
-      return fb();
+    const { client, user } = await bootStandardApp({
+      projectDir: repo.repoDir, withoutPendingItems: true,
+      overrideCall: async (m, params, fb, { seed }) => {
+        if (m === 'board/page') {
+          const page = (await fb()) as BoardEvent[];
+          const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
+          return [...page, makeBoardEvent({
+            taskId, seq: 997, kind: 'agent_message', from: { kind: 'seat', seatId: seed.leadId },
+            body: '已完成检查与修改。', fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+            payload: { steps: [
+              { kind: 'tool', toolCallId: 'r1', name: 'Read', toolKind: 'read', title: '读取 App.tsx', status: 'completed' },
+              { kind: 'tool', toolCallId: 'r2', name: 'Grep', toolKind: 'search', title: '检索 Composer', status: 'completed' },
+              { kind: 'tool', toolCallId: 'e1', name: 'Edit', toolKind: 'edit', title: 'Edit src/app.ts', input: { file_path: 'src/app.ts', old_string: 'const a = 1;', new_string: 'const a = 2;' }, status: 'completed' },
+              { kind: 'tool', toolCallId: 'b1', name: 'Bash', toolKind: 'execute', title: 'npm test', input: { command: 'npm test' }, output: 'All tests passed', status: 'completed' },
+              { kind: 'text', text: '已完成检查与修改。' },
+            ], turnEnd: { stopReason: 'end_turn', durationMs: 4000 } },
+            turnId: 'lead-turn' as TurnId, createdAt: Date.now(),
+          })] as CommandResult<typeof m>;
+        }
+        return fb();
+      },
     });
-
-    const user = userEvent.setup();
-    render(<App injectedClient={client} />);
+    const spy = vi.spyOn(client, 'call');
     await user.click(await screen.findByTestId('turn-process-toggle'));
     expect(screen.getByTestId('read-tool-list')).toHaveTextContent('读取 App.tsx');
     expect(screen.getByTestId('tool-card-shell')).toHaveTextContent('$ npm test');
@@ -111,29 +95,28 @@ describe('V1.2 Harness core features suite', () => {
   });
 
   it('ActionDock surfaces pending staffing and resolved staffing renders as 1-line receipt in chronological order', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     let decided = false;
-    const { client } = wrapKernelClient(h.client, async (m, params, fb) => {
-      if (m === 'task/get') {
-        const { pendingDecisionGates: _omit, ...legacy } = (await fb()) as CommandResult<'task/get'> & { pendingDecisionGates?: unknown };
-        return legacy as CommandResult<typeof m>;
-      }
-      if (m === 'staffing/decide') { decided = true; return { seats: [] } as CommandResult<typeof m>; }
-      if (m === 'board/page') {
-        const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
-        return [
-          { taskId, seq: asSeq(1), kind: 'user_message', from: { kind: 'user' }, to: [], body: '测试招聘', refs: [], fromSnapshot: null, payload: null, turnId: null, createdAt: 1000 },
-          { taskId, seq: asSeq(2), kind: 'gate', from: { kind: 'seat', seatId: seed.leadId }, to: [], body: '招聘计划', refs: [], fromSnapshot: { handle: '主控', modelId: 'opus', backend: 'claude-code' }, payload: { type: 'staffing_proposal', status: decided ? 'rejected' : 'pending', rationale: '招聘计划', rows: [{ handle: '调研员', charter: { responsibility: '调研', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, model: { backend: 'claude-code', modelId: 'claude-sonnet-5-5', effort: 'medium' }, permission: 'read_only', access: 'read', checks: [], candidateId: null }] }, turnId: null, createdAt: 1001 },
-          { taskId, seq: asSeq(3), kind: 'agent_message', from: { kind: 'seat', seatId: seed.leadId }, to: [], body: '我提议先招一名只读调研员，确认后开工。', refs: [], fromSnapshot: { handle: '主控', modelId: 'opus', backend: 'claude-code' }, payload: { steps: [{ kind: 'text', text: '我提议先招一名只读调研员，确认后开工。' }] }, turnId: null, createdAt: 1002 },
-          ...(decided ? [{ taskId, seq: asSeq(4), kind: 'system' as const, from: { kind: 'kernel' as const }, to: [], body: '用户拒绝了招聘计划 #2。', refs: [asSeq(2)], fromSnapshot: null, payload: { type: 'staffing_decision', proposalSeq: 2, decision: 'reject' }, turnId: null, createdAt: 1003 }] : []),
-        ] as CommandResult<typeof m>;
-      }
-      return fb();
+    const { user } = await bootStandardApp({
+      withoutPendingItems: true,
+      heading: null,
+      overrideCall: async (m, params, fb, { seed }) => {
+        if (m === 'task/get') {
+          const { pendingDecisionGates: _omit, ...legacy } = (await fb()) as CommandResult<'task/get'> & { pendingDecisionGates?: unknown };
+          return legacy as CommandResult<typeof m>;
+        }
+        if (m === 'staffing/decide') { decided = true; return { seats: [] } as CommandResult<typeof m>; }
+        if (m === 'board/page') {
+          const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
+          return [
+            makeBoardEvent({ taskId, seq: 1, kind: 'user_message', from: { kind: 'user' }, body: '测试招聘' }),
+            makeBoardEvent({ taskId, seq: 2, kind: 'gate', from: { kind: 'seat', seatId: seed.leadId }, body: '招聘计划', fromSnapshot: { handle: '主控', modelId: 'opus', backend: 'claude-code' }, payload: { type: 'staffing_proposal', status: decided ? 'rejected' : 'pending', rationale: '招聘计划', rows: [makeStaffingRow('调研员', { model: { backend: 'claude-code', modelId: 'claude-sonnet-5-5', effort: 'medium' } })] }, createdAt: 1001 }),
+            makeBoardEvent({ taskId, seq: 3, kind: 'agent_message', from: { kind: 'seat', seatId: seed.leadId }, body: '我提议先招一名只读调研员，确认后开工。', fromSnapshot: { handle: '主控', modelId: 'opus', backend: 'claude-code' }, payload: { steps: [{ kind: 'text', text: '我提议先招一名只读调研员，确认后开工。' }] }, createdAt: 1002 }),
+            ...(decided ? [makeBoardEvent({ taskId, seq: 4, kind: 'system', body: '用户拒绝了招聘计划 #2。', refs: [2 as never], payload: { type: 'staffing_decision', proposalSeq: 2, decision: 'reject' }, createdAt: 1003 })] : []),
+          ] as CommandResult<typeof m>;
+        }
+        return fb();
+      },
     });
-
-    const user = userEvent.setup();
-    render(<App injectedClient={client} />);
     const dock = await expandActionDock();
     expect(dock).toHaveTextContent('调研员');
     const leadMsg = screen.getByText('我提议先招一名只读调研员，确认后开工。');

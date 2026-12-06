@@ -23,22 +23,17 @@ const resetEvent = (seatId: string, createdAt: number, previousSessionId: string
 
 describe('getSeatSession', () => {
   it('resolves live session, newest native historical session, and context_reset invalidation rules', () => {
-    const noLive = { id: 'lead', currentSessionId: null } as unknown as Seat;
-    const snap1 = { sessions: [session('old', 1, 'n-old', 174_000), session('latest-native', 5, 'n-latest', 239_000), session('stuck', 9, null, null)] } as unknown as TaskSnapshot;
-    expect(getSeatSession(snap1, noLive, [])?.id).toBe('latest-native');
-    expect(getSeatSession({ sessions: [session('old', 1, 'n-old', 1), session('newer', 2, 'n-new', 2)] } as unknown as TaskSnapshot, { id: 'lead', currentSessionId: 'old' } as unknown as Seat)?.id).toBe('old');
+    const seat = (currentSessionId: string | null) => ({ id: 'lead', currentSessionId }) as unknown as Seat;
+    const snap = (...sessions: EngineSession[]) => ({ sessions }) as unknown as TaskSnapshot;
+    const s1 = session('s1', 100, 'n-1', 550_000), s2 = session('s2', 200, 'n-2', 42_000), reset150 = [resetEvent('lead', 150, 's1')];
 
-    const snapS1 = { sessions: [session('s1', 100, 'n-1', 550_000)] } as unknown as TaskSnapshot;
-    expect(getSeatSession(snapS1, noLive, [resetEvent('lead', 90, 's1')])).toBeNull();
-    expect(getSeatSession(snapS1, noLive, [resetEvent('lead', 100, null)])).toBeNull();
-
-    const snapS1S2 = { sessions: [session('s1', 100, 'n-1', 550_000), session('s2', 200, 'n-2', 42_000)] } as unknown as TaskSnapshot;
-    const reset150 = [resetEvent('lead', 150, 's1')];
-    expect(getSeatSession(snapS1S2, { id: 'lead', currentSessionId: 's2' } as unknown as Seat, reset150)?.id).toBe('s2');
-    expect(getSeatSession(snapS1S2, noLive, reset150)?.id).toBe('s2');
-
-    const snapTwo = { sessions: [session('s-lead', 100, 'n-lead', 220_000, 'lead'), session('s-other', 100, 'n-other', 330_000, 'worker-1')] } as unknown as TaskSnapshot;
-    expect(getSeatSession(snapTwo, noLive, [resetEvent('worker-1', 200, 's-other')])?.id).toBe('s-lead');
+    expect(getSeatSession(snap(session('old', 1, 'n-old', 174_000), session('latest-native', 5, 'n-latest', 239_000), session('stuck', 9, null, null)), seat(null), [])?.id).toBe('latest-native');
+    expect(getSeatSession(snap(session('old', 1, 'n-old', 1), session('newer', 2, 'n-new', 2)), seat('old'))?.id).toBe('old');
+    expect(getSeatSession(snap(s1), seat(null), [resetEvent('lead', 90, 's1')])).toBeNull();
+    expect(getSeatSession(snap(s1), seat(null), [resetEvent('lead', 100, null)])).toBeNull();
+    expect(getSeatSession(snap(s1, s2), seat('s2'), reset150)?.id).toBe('s2');
+    expect(getSeatSession(snap(s1, s2), seat(null), reset150)?.id).toBe('s2');
+    expect(getSeatSession(snap(session('s-lead', 100, 'n-lead', 220_000, 'lead'), session('s-other', 100, 'n-other', 330_000, 'worker-1')), seat(null), [resetEvent('worker-1', 200, 's-other')])?.id).toBe('s-lead');
   });
 
   it('backfills context_reset across 200+ subsequent board events when switching away and back to a task', async () => {

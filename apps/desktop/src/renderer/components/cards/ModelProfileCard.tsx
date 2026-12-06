@@ -2,28 +2,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, History, Loader2, RotateCcw } from 'lucide-react';
 import {
   BACKEND_LABEL, PROFILE_CLAIM_KIND_LABEL, PROFILE_LIMITS, ROLE_CATEGORY_LABEL, formatLocalDateTime,
-  type FieldRecord, type ModelProfileDetail, type ModelProfileSummary, type ProfileClaim, type ProfileClaimKind,
-  type ProfileRevisionInfo,
+  type FieldRecord, type ModelProfileDetail, type ModelProfileSummary, type ProfileClaim, type ProfileClaimKind, type ProfileRevisionInfo,
 } from '@swarmide/shared';
 import { Badge, Button, Card } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { BackendIcon, formatEffortLabel, formatModelShortName } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
+import { FeedbackLine } from './cardPrimitives';
 import { FieldRecordList } from './FieldRecordList';
-import {
-  CLAIM_STATUS_LABEL, confidenceBadge, errorText, formatMinutes, formatRatio, medianActiveMinutes, summarizeSlices,
-} from './talentShared';
+import { confidenceBadge, errorText, formatMinutes, formatRatio, medianActiveMinutes, summarizeSlices } from './talentShared';
 
 const FORMAL_KINDS: ProfileClaimKind[] = ['strengths', 'weaknesses', 'cautions'];
 const ACTOR_LABEL: Record<ProfileRevisionInfo['actor'], string> = { user: '用户', lead: '主控提议', kernel: '系统' };
+const STALE_DAYS = Math.round(PROFILE_LIMITS.STALE_AFTER_MS / 86_400_000);
 
 function MetricPill({ label, value, hint, testId }: { label: string; value: string; hint?: string; testId?: string }) {
-  const insufficient = value === '样本不足';
   return (
     <div data-testid={testId} className="min-w-0 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5">
       <div className="text-2xs text-muted-foreground">{label}</div>
-      <div className={cn('truncate text-ui font-medium tabular-nums', insufficient ? 'text-muted-foreground' : 'text-foreground')}>{value}</div>
+      <div className={cn('truncate text-ui font-medium tabular-nums', value === '样本不足' ? 'text-muted-foreground' : 'text-foreground')}>{value}</div>
       {hint && <div className="truncate text-2xs text-muted-foreground">{hint}</div>}
     </div>
   );
@@ -39,7 +37,7 @@ function ClaimRow({ claim, evidence, missingEvidence, weak }: { claim: ProfileCl
         className="group flex w-full min-w-0 items-start gap-1.5 rounded-md px-1 py-0.5 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60"
       >
         <ChevronRight aria-hidden="true" className={cn('mt-1 size-3 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
-        <span className={cn('min-w-0 flex-1 text-ui', weak ? 'text-muted-foreground' : 'text-foreground', stale && 'text-muted-foreground')}>{claim.text}</span>
+        <span className={cn('min-w-0 flex-1 text-ui', weak || stale ? 'text-muted-foreground' : 'text-foreground')}>{claim.text}</span>
         <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
           {stale && <Badge variant="warning">已过时</Badge>}
           {claim.status === 'observation' && <Badge variant="muted">观察期</Badge>}
@@ -50,9 +48,9 @@ function ClaimRow({ claim, evidence, missingEvidence, weak }: { claim: ProfileCl
       {open && (
         <div data-testid={`profile-claim-evidence-${claim.id}`} className="ml-[18px] mt-1 space-y-1.5 border-l border-border pl-3">
           {stale && claim.lastEvidenceAt && (
-            <p className="text-2xs text-muted-foreground">最近一次证据在 {formatLocalDateTime(claim.lastEvidenceAt)}，超过 {Math.round(PROFILE_LIMITS.STALE_AFTER_MS / 86_400_000)} 天没有新实测，需要复核。</p>
+            <p className="text-2xs text-muted-foreground">最近一次证据在 {formatLocalDateTime(claim.lastEvidenceAt)}，超过 {STALE_DAYS} 天没有新实测，需要复核。</p>
           )}
-          {evidence.length > 0 ? <FieldRecordList records={evidence} compact /> : null}
+          {evidence.length > 0 && <FieldRecordList records={evidence} compact />}
           {missingEvidence > 0 && <p className="text-2xs text-muted-foreground">另有 {missingEvidence} 条证据不在已加载的实测记录中（可能已撤销），展开详情可加载更多。</p>}
         </div>
       )}
@@ -67,13 +65,9 @@ function SliceTable({ profile }: { profile: Pick<ModelProfileSummary, 'slices'> 
       <table data-testid="profile-slice-table" className="w-full min-w-[560px] text-left text-2xs tabular-nums">
         <thead className="text-muted-foreground">
           <tr className="border-b border-border">
-            <th className="py-1 pr-2 font-medium">岗位类别</th>
-            <th className="py-1 pr-2 font-medium">推理强度</th>
-            <th className="py-1 pr-2 font-medium">记录 / 任务</th>
-            <th className="py-1 pr-2 font-medium">首次通过</th>
-            <th className="py-1 pr-2 font-medium">质量返工</th>
-            <th className="py-1 pr-2 font-medium">真实阻断成立</th>
-            <th className="py-1 font-medium">活跃工时</th>
+            {['岗位类别', '推理强度', '记录 / 任务', '首次通过', '质量返工', '真实阻断成立', '活跃工时'].map((h, i) => (
+              <th key={h} className={i < 6 ? 'py-1 pr-2 font-medium' : 'py-1 font-medium'}>{h}</th>
+            ))}
           </tr>
         </thead>
         <tbody className="text-foreground">
@@ -105,21 +99,16 @@ function RevisionList({ detail, onRolledBack }: { detail: ModelProfileDetail; on
 
   const rollback = async (rev: number) => {
     if (busyRev !== null) return;
-    setBusyRev(rev);
-    setFeedback(null);
+    setBusyRev(rev); setFeedback(null);
     try {
       const res = await rollbackProfileRevision(detail.profileKey, rev);
       setFeedback({ text: `已回滚到 r${res.restoredFromRev} 的画像内容，并生成新版本 r${res.rev}。`, ok: true });
       setConfirmRev(null);
       onRolledBack();
-    } catch (err) {
-      setFeedback({ text: errorText(err), ok: false });
-    } finally {
-      setBusyRev(null);
-    }
+    } catch (err) { setFeedback({ text: errorText(err), ok: false }); }
+    finally { setBusyRev(null); }
   };
 
-  // 内核不为 r0 存快照，但允许回滚到 r0（清空画像），这里补一行初始状态。
   const revisions: Array<Omit<ProfileRevisionInfo, 'createdAt'> & { createdAt: number | null }> = [...detail.revisions].sort((a, b) => b.rev - a.rev);
   if (!revisions.length) return <p className="text-2xs text-muted-foreground">画像尚无历史版本</p>;
   if (detail.latestRev > 0 && !revisions.some((r) => r.rev === 0)) {
@@ -145,10 +134,7 @@ function RevisionList({ detail, onRolledBack }: { detail: ModelProfileDetail; on
                   <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-2xs" disabled={busyRev !== null} onClick={() => setConfirmRev(null)}>取消</Button>
                 </span>
               ) : (
-                <Button
-                  type="button" variant="outline" size="sm" className="h-6 px-2 text-2xs" disabled={busyRev !== null}
-                  onClick={() => { setConfirmRev(r.rev); setFeedback(null); }} data-testid={`profile-rollback-${r.rev}`}
-                >
+                <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-2xs" disabled={busyRev !== null} onClick={() => { setConfirmRev(r.rev); setFeedback(null); }} data-testid={`profile-rollback-${r.rev}`}>
                   <RotateCcw className="size-3" />回滚到此版本
                 </Button>
               ))}
@@ -156,16 +142,31 @@ function RevisionList({ detail, onRolledBack }: { detail: ModelProfileDetail; on
           );
         })}
       </ul>
-      {feedback && (
-        <p role={feedback.ok ? 'status' : 'alert'} data-testid="profile-rollback-feedback" className={feedback.ok ? 'text-2xs text-success-subtle-foreground' : 'text-2xs text-destructive-subtle-foreground'}>
-          {feedback.text}
-        </p>
-      )}
+      <FeedbackLine text={feedback?.text} ok={feedback?.ok} testId="profile-rollback-feedback" />
     </div>
   );
 }
 
-/** 模型简历卡：L2 客观指标（带分母）、L3 凝练画像（可溯源证据）、外部先验折叠区，以及按切片的详情与版本回滚。 */
+function TaggedClaimBox({ testId, borderClass, title, claims, hideKind, renderClaim }: {
+  testId: string; borderClass: string; title: string; claims: ProfileClaim[]; hideKind?: ProfileClaimKind;
+  renderClaim: (c: ProfileClaim, weak?: boolean) => React.ReactNode;
+}) {
+  if (!claims.length) return null;
+  return (
+    <div data-testid={testId} className={`space-y-0.5 rounded-lg border border-dashed ${borderClass} px-2 py-1.5`}>
+      <div className="text-2xs font-medium text-muted-foreground">{title}</div>
+      <div className="space-y-0.5">
+        {claims.map((c) => (
+          <div key={c.id} className="flex items-start gap-1">
+            {c.kind !== hideKind && <Badge variant="muted" className="mt-1 shrink-0">{PROFILE_CLAIM_KIND_LABEL[c.kind]}</Badge>}
+            <div className="min-w-0 flex-1">{renderClaim(c, true)}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProfileSummary; fieldRecords: FieldRecord[] }) {
   const { getTalentProfile } = useSwarmActions();
   const [expanded, setExpanded] = useState(false);
@@ -178,8 +179,7 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
 
   const loadDetail = useCallback(async () => {
     const id = ++reqRef.current;
-    setLoading(true);
-    setDetailError(null);
+    setLoading(true); setDetailError(null);
     try {
       const d = await getTalentProfile(profile.profileKey);
       if (reqRef.current === id) setDetail(d);
@@ -190,7 +190,6 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
     }
   }, [getTalentProfile, profile.profileKey]);
 
-  // 展开时加载详情；画像版本或记录数变化（撤销、回滚、新实测）后重新拉取。
   useEffect(() => {
     if (expanded) void loadDetail();
   }, [expanded, loadDetail, profile.latestRev, profile.totals.records, profile.updatedAt]);
@@ -207,19 +206,17 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
     return map;
   }, [fieldRecords, detail]);
 
-  // 内核把超过 90 天无新证据的条款统一投影为 stale，原审批状态不可见，因此单独成区，不计入正式画像。
   const liveClaims = profile.claims.filter((c) => c.status !== 'archived');
   const formal = liveClaims.filter((c) => c.kind !== 'observations' && c.status === 'stable');
   const staleClaims = liveClaims.filter((c) => c.status === 'stale');
   const observing = liveClaims.filter((c) => !formal.includes(c) && !staleClaims.includes(c));
   const archivedCount = profile.claims.length - liveClaims.length;
+  const median = detail ? medianActiveMinutes(detail.recentRecords) : null;
 
   const renderClaim = (c: ProfileClaim, weak?: boolean) => {
     const evidence = c.evidenceRecordIds.map((id) => recordById.get(id)).filter((r): r is FieldRecord => Boolean(r));
     return <ClaimRow key={c.id} claim={c} evidence={evidence} missingEvidence={c.evidenceRecordIds.length - evidence.length} weak={weak} />;
   };
-
-  const median = detail ? medianActiveMinutes(detail.recentRecords) : null;
 
   return (
     <Card data-testid={`model-profile-${profile.profileKey}`} className="gap-3 rounded-xl p-4 shadow-none">
@@ -235,39 +232,22 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
             {profile.latestRev > 0 && <><span className="mx-1.5 text-muted-foreground/50">·</span>画像 r{profile.latestRev}</>}
           </div>
         </div>
-        <Button
-          type="button" variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}
-          data-testid={`model-profile-toggle-${profile.profileKey}`} className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
-        >
+        <Button type="button" variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} data-testid={`model-profile-toggle-${profile.profileKey}`} className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground">
           {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}{expanded ? '收起详情' : '切片与版本'}
         </Button>
       </div>
 
       <div data-testid="profile-metrics" className="grid grid-cols-2 gap-2 md:grid-cols-4">
-        <MetricPill
-          label="有效任务" testId="metric-tasks"
-          value={hasEvidence ? `${profile.totals.distinctTasks} 个任务` : '样本不足'}
-          hint={hasEvidence ? `${profile.totals.records} 条记录 · ${profile.totals.distinctProjects} 个项目` : undefined}
-        />
-        <MetricPill
-          label="质量首次通过" testId="metric-first-pass" value={formatRatio(head.firstPass)}
-          hint={head.firstPass.den > 0 ? `质量返工 ${head.qualityReworkRounds} 轮` : undefined}
-        />
-        <MetricPill
-          label="真实阻断成立" testId="metric-blockers" value={formatRatio(head.blockersUpheld)}
-          hint={head.blockersWaived > 0 ? `另有豁免 ${head.blockersWaived} 条（不计入分母）` : undefined}
-        />
+        <MetricPill label="有效任务" testId="metric-tasks" value={hasEvidence ? `${profile.totals.distinctTasks} 个任务` : '样本不足'} hint={hasEvidence ? `${profile.totals.records} 条记录 · ${profile.totals.distinctProjects} 个项目` : undefined} />
+        <MetricPill label="质量首次通过" testId="metric-first-pass" value={formatRatio(head.firstPass)} hint={head.firstPass.den > 0 ? `质量返工 ${head.qualityReworkRounds} 轮` : undefined} />
+        <MetricPill label="真实阻断成立" testId="metric-blockers" value={formatRatio(head.blockersUpheld)} hint={head.blockersWaived > 0 ? `另有豁免 ${head.blockersWaived} 条（不计入分母）` : undefined} />
         <MetricPill
           label="有效活跃工时" testId="metric-active"
           value={median && median.median !== null ? `中位 ${formatMinutes(median.median)}` : formatMinutes(head.activeWorkMinutes)}
-          hint={median && median.median !== null
-            ? `${median.samples} 个执行段（近 ${detail?.recentRecords.length ?? 0} 条记录）`
-            : head.activeWorkMinutes !== null ? '累计，展开详情看中位数' : undefined}
+          hint={median && median.median !== null ? `${median.samples} 个执行段（近 ${detail?.recentRecords.length ?? 0} 条记录）` : head.activeWorkMinutes !== null ? '累计，展开详情看中位数' : undefined}
         />
       </div>
-      {head.mixedExcluded > 0 && (
-        <p className="-mt-1 text-2xs text-muted-foreground">{head.mixedExcluded} 次交付因中途换模型或历史记录归属不清，未计入比率分母。</p>
-      )}
+      {head.mixedExcluded > 0 && <p className="-mt-1 text-2xs text-muted-foreground">{head.mixedExcluded} 次交付因中途换模型或历史记录归属不清，未计入比率分母。</p>}
 
       {(formal.length > 0 || observing.length > 0 || staleClaims.length > 0) ? (
         <div className="space-y-2" data-testid="profile-claims">
@@ -281,32 +261,8 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
               </div>
             );
           })}
-          {observing.length > 0 && (
-            <div data-testid="profile-observations" className="space-y-0.5 rounded-lg border border-dashed border-border px-2 py-1.5">
-              <div className="text-2xs font-medium text-muted-foreground">观察中（尚未经你批准晋升为稳定画像，仅供参考；晋升至少需要 {PROFILE_LIMITS.STABLE_MIN_DISTINCT_TASKS} 个不同任务的证据）</div>
-              <div className="space-y-0.5">
-                {observing.map((c) => (
-                  <div key={c.id} className="flex items-start gap-1">
-                    {c.kind !== 'observations' && <Badge variant="muted" className="mt-1 shrink-0">{PROFILE_CLAIM_KIND_LABEL[c.kind]}</Badge>}
-                    <div className="min-w-0 flex-1">{renderClaim(c, true)}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {staleClaims.length > 0 && (
-            <div data-testid="profile-stale-claims" className="space-y-0.5 rounded-lg border border-dashed border-warning/30 px-2 py-1.5">
-              <div className="text-2xs font-medium text-muted-foreground">已过时（超过 {Math.round(PROFILE_LIMITS.STALE_AFTER_MS / 86_400_000)} 天没有新实测，需复核后再作参考）</div>
-              <div className="space-y-0.5">
-                {staleClaims.map((c) => (
-                  <div key={c.id} className="flex items-start gap-1">
-                    <Badge variant="muted" className="mt-1 shrink-0">{PROFILE_CLAIM_KIND_LABEL[c.kind]}</Badge>
-                    <div className="min-w-0 flex-1">{renderClaim(c, true)}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <TaggedClaimBox testId="profile-observations" borderClass="border-border" title={`观察中（尚未经你批准晋升为稳定画像，仅供参考；晋升至少需要 ${PROFILE_LIMITS.STABLE_MIN_DISTINCT_TASKS} 个不同任务的证据）`} claims={observing} hideKind="observations" renderClaim={renderClaim} />
+          <TaggedClaimBox testId="profile-stale-claims" borderClass="border-warning/30" title={`已过时（超过 ${STALE_DAYS} 天没有新实测，需复核后再作参考）`} claims={staleClaims} renderClaim={renderClaim} />
           {archivedCount > 0 && <p className="text-2xs text-muted-foreground">{archivedCount} 条已归档画像未显示，可在版本历史中回滚恢复。</p>}
         </div>
       ) : hasEvidence ? (
@@ -315,10 +271,7 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
 
       {profile.prior && (
         <div data-testid="profile-prior" className="rounded-lg bg-muted/30">
-          <button
-            type="button" aria-expanded={priorOpen} onClick={() => setPriorOpen((v) => !v)} data-testid="profile-prior-toggle"
-            className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 rounded-lg"
-          >
+          <button type="button" aria-expanded={priorOpen} onClick={() => setPriorOpen((v) => !v)} data-testid="profile-prior-toggle" className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
             <ChevronRight aria-hidden="true" className={cn('size-3 transition-transform', priorOpen && 'rotate-90')} />
             外部先验（roster.md 原始调研）{hasEvidence ? '· 已有实测，仅供对照' : ''}
           </button>
@@ -334,21 +287,12 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
       {expanded && (
         <div data-testid={`model-profile-detail-${profile.profileKey}`} className="space-y-3 border-t border-border pt-3">
           {loading && !detail && <p className="flex items-center gap-1.5 text-2xs text-muted-foreground"><Loader2 className="size-3 animate-spin" />正在加载详情…</p>}
-          {detailError && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{detailError}</p>}
+          <FeedbackLine text={detailError} />
           {detail && (
             <>
-              <section className="space-y-1.5">
-                <div className="text-2xs font-medium text-muted-foreground">按岗位类别 × 推理强度切片</div>
-                <SliceTable profile={detail} />
-              </section>
-              <section className="space-y-1.5">
-                <div className="flex items-center gap-1 text-2xs font-medium text-muted-foreground"><History className="size-3" />画像版本</div>
-                <RevisionList detail={detail} onRolledBack={() => void loadDetail()} />
-              </section>
-              <section className="space-y-1.5">
-                <div className="text-2xs font-medium text-muted-foreground">近期实测（{detail.recentRecords.length}）</div>
-                <FieldRecordList records={detail.recentRecords} compact emptyText="暂无实测记录" />
-              </section>
+              <section className="space-y-1.5"><div className="text-2xs font-medium text-muted-foreground">按岗位类别 × 推理强度切片</div><SliceTable profile={detail} /></section>
+              <section className="space-y-1.5"><div className="flex items-center gap-1 text-2xs font-medium text-muted-foreground"><History className="size-3" />画像版本</div><RevisionList detail={detail} onRolledBack={() => void loadDetail()} /></section>
+              <section className="space-y-1.5"><div className="text-2xs font-medium text-muted-foreground">近期实测（{detail.recentRecords.length}）</div><FieldRecordList records={detail.recentRecords} compact emptyText="暂无实测记录" /></section>
             </>
           )}
         </div>

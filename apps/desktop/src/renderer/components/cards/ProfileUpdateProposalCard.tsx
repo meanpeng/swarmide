@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { CheckCircle2, RefreshCw, Sparkles, XCircle } from 'lucide-react';
-import {
-  PROFILE_CLAIM_KIND_LABEL,
-  type BoardSeq, type ProfileUpdateDiffLine, type ProfileUpdateProposalPayload, type TaskId,
-} from '@swarmide/shared';
+import { PROFILE_CLAIM_KIND_LABEL, type BoardSeq, type ProfileUpdateDiffLine, type ProfileUpdateProposalPayload, type TaskId } from '@swarmide/shared';
 import { Badge, Button } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
+import { useMountedRef } from '../shared';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
+import { CardIconBadge, CardShell, ReceiptDot } from './cardPrimitives';
 import { DIFF_OP_LABEL, errorText, formatDiffStatus, isRpcConflict } from './talentShared';
 import { useAuthoritativeTalentGate } from './useAuthoritativeTalentGate';
 
@@ -37,7 +36,6 @@ function DiffLines({ diff }: { diff: ProfileUpdateDiffLine[] }) {
   );
 }
 
-/** L3 画像审批卡：展示变更 diff、状态迁移与引用的实测证据数，用户批准后才写入画像。 */
 export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPayload }: { taskId: TaskId; gateSeq: BoardSeq; payload: ProfileUpdateProposalPayload }) {
   const { decideProfileProposal, refreshActiveSnapshot } = useSwarmActions();
   const { payload, refetch, applyResolved } = useAuthoritativeTalentGate(taskId, gateSeq, boardPayload);
@@ -45,11 +43,7 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
   const [error, setError] = useState<{ text: string; conflict: boolean } | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const lockRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+  const mountedRef = useMountedRef();
 
   const promotions = payload.diff.filter((d) => d.statusAfter === 'stable' && d.statusBefore !== 'stable').length;
   const evidenceCount = new Set(payload.evidenceRecordIds).size;
@@ -63,9 +57,9 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
         label={(
           <>
             <span className="text-foreground/85">{approved ? '画像变更已批准' : '画像变更已拒绝'}</span>
-            <span className="mx-1.5 text-muted-foreground/60">·</span><span className="font-mono">{payload.profileKey}</span>
-            <span className="mx-1.5 text-muted-foreground/60">·</span>{payload.diff.length} 项
-            {approved && typeof payload.appliedRev === 'number' && <><span className="mx-1.5 text-muted-foreground/60">·</span>版本 r{payload.appliedRev}</>}
+            <ReceiptDot /><span className="font-mono">{payload.profileKey}</span>
+            <ReceiptDot />{payload.diff.length} 项
+            {approved && typeof payload.appliedRev === 'number' && <><ReceiptDot />版本 r{payload.appliedRev}</>}
           </>
         )}
       >
@@ -83,9 +77,7 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
     try {
       const res = await decideProfileProposal({ taskId, gateSeq, decision });
       applyResolved({
-        ...payload,
-        status: res.decision === 'approve' ? 'approved' : 'rejected',
-        decidedAt: Date.now(),
+        ...payload, status: res.decision === 'approve' ? 'approved' : 'rejected', decidedAt: Date.now(),
         ...(typeof res.rev === 'number' ? { appliedRev: res.rev } : {}),
       });
     } catch (err) {
@@ -95,10 +87,7 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
         await refetch().catch(() => false);
       }
       if (!mountedRef.current) return;
-      setError({
-        conflict,
-        text: conflict ? `${errorText(err)}。画像在提议之后已有新版本，可拒绝后让主控基于最新画像重新提议。` : errorText(err),
-      });
+      setError({ conflict, text: conflict ? `${errorText(err)}。画像在提议之后已有新版本，可拒绝后让主控基于最新画像重新提议。` : errorText(err) });
     } finally {
       if (mountedRef.current) {
         lockRef.current = false;
@@ -108,10 +97,10 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
   };
 
   return (
-    <div data-testid={`profile-proposal-card-${gateSeq}`} className="space-y-2.5 rounded-xl border border-border bg-card p-3.5 shadow-xs">
+    <CardShell data-testid={`profile-proposal-card-${gateSeq}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-info/10 text-info-subtle-foreground"><Sparkles className="size-3.5" /></span>
+          <CardIconBadge tone="info"><Sparkles className="size-3.5" /></CardIconBadge>
           <span className="text-ui font-semibold text-foreground">模型画像变更审批</span>
           <span className="truncate font-mono text-2xs text-muted-foreground">{payload.profileKey}</span>
         </div>
@@ -137,6 +126,6 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
           {submitting === 'approve' ? '应用中…' : promotions > 0 ? '批准并晋升' : '批准变更'}
         </Button>
       </div>
-    </div>
+    </CardShell>
   );
 }

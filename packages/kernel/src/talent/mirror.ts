@@ -136,11 +136,9 @@ export function writeRosterMirror(store: Store, filePath: string, now: number, o
     const tampered = present ? hashBlocks(foundP!.inner, foundR!.inner) !== lastSha : lastSha !== null;
     const alreadyCurrent = present && hashBlocks(foundP!.inner, foundR!.inner) === hashBlocks(rendered.profiles, rendered.records);
     if ((partial || tampered) && !alreadyCurrent) {
-      const message = partial || !present
+      return recordMirrorConflict(store, filePath, now, partial || !present
         ? 'roster.md 的内核托管区块被删除或不完整，已暂停覆盖；可在应用内选择覆盖或导入。'
-        : 'roster.md 的内核托管区块在上次渲染后被手工修改，已暂停覆盖；可在应用内选择覆盖或导入。';
-      store.setMeta(metaKey(filePath, 'conflict'), JSON.stringify({ detectedAt: now, message }));
-      return { path: filePath, state: 'conflict', conflictDetectedAt: now, message };
+        : 'roster.md 的内核托管区块在上次渲染后被手工修改，已暂停覆盖；可在应用内选择覆盖或导入。');
     }
   }
   if (!foundP && !foundR && !rendered.hasData && !opts.force) {
@@ -276,58 +274,26 @@ const splitFlag = (mid: string) => {
  * returning ONLY lines whose summary actually changed on disk relative to the baseline.
  */
 export function diffRecordsFromBaseline(baseline: string | null, diskInner: string | null): RecordsBaselineDiff {
-  if (baseline === null || diskInner === null) {
-    return { ok: false, reason: '缺少上次渲染基线，无法安全导入 records 受控区块' };
-  }
-  const baseLines = normalize(baseline).split('\n');
-  const diskLines = normalize(diskInner).split('\n');
-  if (baseLines.length !== diskLines.length) {
-    return { ok: false, reason: 'records 受控区块包含增删行，无法自动导入；已保留原文件与冲突状态' };
-  }
+  const fail = (reason: string): RecordsBaselineDiff => ({ ok: false, reason });
+  if (baseline === null || diskInner === null) return fail('缺少上次渲染基线，无法安全导入 records 受控区块');
+  const baseLines = normalize(baseline).split('\n'), diskLines = normalize(diskInner).split('\n');
+  if (baseLines.length !== diskLines.length) return fail('records 受控区块包含增删行，无法自动导入；已保留原文件与冲突状态');
   const changed: Array<{ id: FieldRecordId; baseSummary: string; diskSummary: string }> = [];
   for (let i = 0; i < baseLines.length; i++) {
-    const bLine = baseLines[i]!;
-    const dLine = diskLines[i]!;
-    const bm = RECORD_LINE_RE.exec(bLine);
-    const dm = RECORD_LINE_RE.exec(dLine);
+    const bLine = baseLines[i]!, dLine = diskLines[i]!;
+    const bm = RECORD_LINE_RE.exec(bLine), dm = RECORD_LINE_RE.exec(dLine);
     if (!bm && !dm) {
-      if (bLine !== dLine) return { ok: false, reason: 'records 受控区块包含非摘要改动（如修改了标题或注释）；已保留原文件与冲突状态' };
+      if (bLine !== dLine) return fail('records 受控区块包含非摘要改动（如修改了标题或注释）；已保留原文件与冲突状态');
       continue;
     }
-    if (!bm || !dm) {
-      return { ok: false, reason: 'records 受控区块的记录行结构被修改；已保留原文件与冲突状态' };
-    }
-    if (bm[4] !== dm[4]) {
-      return { ok: false, reason: `records 受控区块第 ${i + 1} 行的记录标识（fr:${bm[4]}）与磁盘（fr:${dm[4]}）不一致；已拒绝导入并保留原文件` };
-    }
-    if (bm[1] !== dm[1] || bm[3] !== dm[3]) {
-      return { ok: false, reason: `records 受控区块记录 fr:${bm[4]} 的日期/任务/模型列或标记被修改；已保留原文件与冲突状态` };
-    }
-    const bParts = splitFlag(bm[2]!);
-    const dParts = splitFlag(dm[2]!);
-    if (bParts.flag !== dParts.flag) {
-      return { ok: false, reason: `records 受控区块记录 fr:${bm[4]} 的归属标记被修改；已保留原文件与冲突状态` };
-    }
-    if (dParts.summary !== bParts.summary) {
-      changed.push({ id: bm[4] as FieldRecordId, baseSummary: bParts.summary, diskSummary: dParts.summary });
-    }
+    if (!bm || !dm) return fail('records 受控区块的记录行结构被修改；已保留原文件与冲突状态');
+    if (bm[4] !== dm[4]) return fail(`records 受控区块第 ${i + 1} 行的记录标识（fr:${bm[4]}）与磁盘（fr:${dm[4]}）不一致；已拒绝导入并保留原文件`);
+    if (bm[1] !== dm[1] || bm[3] !== dm[3]) return fail(`records 受控区块记录 fr:${bm[4]} 的日期/任务/模型列或标记被修改；已保留原文件与冲突状态`);
+    const bParts = splitFlag(bm[2]!), dParts = splitFlag(dm[2]!);
+    if (bParts.flag !== dParts.flag) return fail(`records 受控区块记录 fr:${bm[4]} 的归属标记被修改；已保留原文件与冲突状态`);
+    if (dParts.summary !== bParts.summary) changed.push({ id: bm[4] as FieldRecordId, baseSummary: bParts.summary, diskSummary: dParts.summary });
   }
   return { ok: true, changed };
 }
 
 export const normalizeRecordSummaryForMirror = clean;
-
-/** Record-summary edits found inside the managed records block (identified by their `<!-- fr:ID -->` tag). */
-export function readManagedRecordEdits(filePath: string): { id: FieldRecordId; summary: string }[] {
-  if (!fs.existsSync(filePath)) return [];
-  const block = findBlock(fs.readFileSync(filePath, 'utf8'), 'records');
-  if (!block) return [];
-  const out: { id: FieldRecordId; summary: string }[] = [];
-  for (const line of normalize(block.inner).split('\n')) {
-    const m = /^-\s.*\|\s*([^|]*?)\s*<!--\s*fr:(\S+)\s*-->\s*$/.exec(line.trim());
-    if (!m) continue;
-    const summary = m[1]!.replace(/［中途换模型］$/, '').trim();
-    out.push({ id: m[2] as FieldRecordId, summary });
-  }
-  return out;
-}

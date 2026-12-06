@@ -6,7 +6,7 @@ import {
   AlertCircle, ArrowUp, AtSign, Check, ChevronDown, Eye, Hand, Hash,
   Image as ImageIcon, Paperclip, PencilLine, Plus, ShieldAlert, ShieldCheck, Slash, Square, type LucideIcon,
 } from 'lucide-react';
-import type { DraftMention, MentionRejection, ModelRef, PermissionProfile } from '@swarmide/shared';
+import type { DraftMention, ModelRef, PermissionProfile } from '@swarmide/shared';
 import {
   Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut,
@@ -25,6 +25,7 @@ import { useComposerAttachments } from './composer/useComposerAttachments';
 import { useComposerTriggers } from './composer/useComposerTriggers';
 import { useComposerSend } from './composer/useComposerSend';
 import { ComposerTriggerPopups } from './composer/ComposerPopups';
+import { formatMentionRejections } from './shared';
 
 export interface ComposerProps { initialDoc?: TipTapNodeLike; }
 
@@ -34,8 +35,6 @@ const PERMISSION_OPTIONS: { value: PermissionProfile; label: string; desc: strin
   { value: 'auto_edit', label: '自动编辑', desc: '工作区内的改动和沙箱命令自动放行，其余先问你', icon: PencilLine },
   { value: 'full_access', label: '完全放行', desc: '不再询问，直接执行（高风险，开启时需再确认一次）', agyNote: 'Antigravity 仍可能对个别操作要求确认', icon: ShieldAlert },
 ];
-
-const REJECTION_LABEL: Record<string, string> = { dismissed: '已解雇', not_in_task: '非本任务职位', not_active: '尚未激活' };
 
 function ContextRing({ percent }: { percent: number }) {
   const clamped = Math.max(0, Math.min(100, percent));
@@ -200,7 +199,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
             {sendState.rejections.length > 0 ? (
               <Badge data-testid="route-badge" variant="destructive" className="gap-1.5 px-2.5 py-0.5 text-xs">
                 <AlertCircle className="size-3.5" />
-                <span>草稿已保留：{sendState.rejections.map((r: MentionRejection) => `@${r.handle}（${REJECTION_LABEL[r.reason] ?? '未知职位'}）`).join('、')}</span>
+                <span>草稿已保留：{formatMentionRejections(sendState.rejections)}</span>
               </Badge>
             ) : sendState.routeInfo.kind === 'direct' ? (
               <Badge data-testid="route-badge" variant="default" className="bg-info text-info-foreground px-2.5 py-0.5 text-xs">{sendState.routeInfo.label}</Badge>

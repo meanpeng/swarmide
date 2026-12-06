@@ -12,31 +12,21 @@ const IMAGE_MIME: Record<string, string> = {
   '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
 };
 
+const insideRoot = (root: string, target: string): boolean => target === root || target.startsWith(root + path.sep);
+
 /**
  * 解析项目目录内的相对路径。拒绝绝对路径、`..` 越界、NUL，并对符号链接做 realpath 复核，
  * 防止仓库内的软链指向项目外的文件（如 ~/.ssh）。
  */
 export function resolveInsideProject(projectDir: string, relPath: string, opts: { allowRoot?: boolean } = {}): AbsPath {
-  if (typeof relPath !== 'string' || (relPath.length === 0 && !opts.allowRoot) || relPath.includes('\0')) {
-    throw new KernelError('bad_request', '非法路径');
-  }
+  if (typeof relPath !== 'string' || (relPath.length === 0 && !opts.allowRoot) || relPath.includes('\0')) throw new KernelError('bad_request', '非法路径');
   if (path.isAbsolute(relPath)) throw new KernelError('bad_request', `非法路径（需为项目内相对路径）: ${relPath}`);
-  const root = path.resolve(projectDir);
-  const target = path.resolve(root, relPath);
-  if ((target === root && !opts.allowRoot) || (target !== root && !target.startsWith(root + path.sep))) {
-    throw new KernelError('bad_request', `非法路径（越出项目目录）: ${relPath}`);
-  }
-  let realRoot: string;
-  let realTarget: string;
-  try {
-    realRoot = fs.realpathSync(root);
-    realTarget = fs.realpathSync(target);
-  } catch {
-    throw new KernelError('not_found', `文件不存在: ${relPath}`);
-  }
-  if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
-    throw new KernelError('bad_request', `非法路径（符号链接指向项目目录之外）: ${relPath}`);
-  }
+  const root = path.resolve(projectDir), target = path.resolve(root, relPath);
+  if ((target === root && !opts.allowRoot) || !insideRoot(root, target)) throw new KernelError('bad_request', `非法路径（越出项目目录）: ${relPath}`);
+  let realRoot: string, realTarget: string;
+  try { realRoot = fs.realpathSync(root); realTarget = fs.realpathSync(target); }
+  catch { throw new KernelError('not_found', `文件不存在: ${relPath}`); }
+  if (!insideRoot(realRoot, realTarget)) throw new KernelError('bad_request', `非法路径（符号链接指向项目目录之外）: ${relPath}`);
   return realTarget as AbsPath;
 }
 
@@ -44,27 +34,22 @@ export function readWorkspaceFilePreview(projectDir: AbsPath, relPath: string): 
   const abs = resolveInsideProject(projectDir, relPath);
   const stat = fs.statSync(abs);
   if (!stat.isFile()) throw new KernelError('bad_request', `不是文件: ${relPath}`);
-  const ext = path.extname(abs).toLowerCase();
-  const base = { path: relPath, sizeBytes: stat.size };
-  const imageMime = IMAGE_MIME[ext];
+  const base = { path: relPath, sizeBytes: stat.size }, imageMime = IMAGE_MIME[path.extname(abs).toLowerCase()];
   if (imageMime) {
-    if (stat.size > PREVIEW_IMAGE_MAX_BYTES) return { ...base, kind: 'too_large' };
-    return { ...base, kind: 'image', dataUrl: `data:${imageMime};base64,${fs.readFileSync(abs).toString('base64')}` };
+    return stat.size > PREVIEW_IMAGE_MAX_BYTES
+      ? { ...base, kind: 'too_large' }
+      : { ...base, kind: 'image', dataUrl: `data:${imageMime};base64,${fs.readFileSync(abs).toString('base64')}` };
   }
   if (stat.size > PREVIEW_TEXT_MAX_BYTES) return { ...base, kind: 'too_large' };
   const buf = fs.readFileSync(abs);
-  if (buf.includes(0)) return { ...base, kind: 'binary' };
-  return { ...base, kind: 'text', content: buf.toString('utf8') };
+  return buf.includes(0) ? { ...base, kind: 'binary' } : { ...base, kind: 'text', content: buf.toString('utf8') };
 }
 
 /** 目录树单层列出上限；超出时 truncated=true，由 UI 提示。 */
 export const LIST_DIR_MAX_ENTRIES = 5000;
 const HIDDEN_NAMES = new Set(['.git', '.DS_Store']);
 
-/**
- * 只读列出项目内一个目录的直接子项（目录优先、按名称排序）。`relDir` 为空或 `.` 表示项目根。
- * 与 readWorkspaceFilePreview 共用路径限制；指向项目外的符号链接条目直接隐藏。
- */
+/** 只读列出项目内一个目录的直接子项（目录优先、按名称排序）；指向项目外的符号链接条目直接隐藏。 */
 export function listWorkspaceDir(projectDir: AbsPath, relDir: string): WorkspaceDirListing {
   if (path.isAbsolute(relDir)) throw new KernelError('bad_request', `非法路径（需为项目内相对路径）: ${relDir}`);
   const rel = relDir === '.' ? '' : relDir.replace(/\/+$/, '');
@@ -78,11 +63,8 @@ export function listWorkspaceDir(projectDir: AbsPath, relDir: string): Workspace
     const full = path.join(abs, ent.name);
     let stat: fs.Stats;
     try {
-      if (ent.isSymbolicLink()) {
-        const real = fs.realpathSync(full);
-        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) continue;
-        stat = fs.statSync(full);
-      } else stat = fs.statSync(full);
+      if (ent.isSymbolicLink() && !insideRoot(realRoot, fs.realpathSync(full))) continue;
+      stat = fs.statSync(full);
     } catch { continue; }
     if (entries.length >= LIST_DIR_MAX_ENTRIES) { truncated = true; break; }
     if (stat.isDirectory()) entries.push({ name: ent.name, kind: 'dir' });

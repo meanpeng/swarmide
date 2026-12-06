@@ -9,6 +9,7 @@ const BACKEND_ORDER: readonly BackendKind[] = ['claude-code', 'codex', 'antigrav
 const PRIMARY_IDS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-neon-high', 'gemini-4-hydrogen-medium']);
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;
 const EFFORT_RANK: Record<string, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
+const segBtnCls = (active: boolean, extra = '') => cn('h-6 rounded-sm px-1 py-0 text-xs', extra, active ? 'bg-background font-medium text-foreground shadow-xs hover:bg-background' : 'text-muted-foreground hover:bg-transparent hover:text-foreground');
 
 interface NormalizedModelEntry {
   backend: BackendKind; modelId: string; label: string; efforts: Effort[]; isDefault: boolean; primary: boolean;
@@ -31,7 +32,7 @@ export function normalizeModelGroups(modelLists: BackendModelList[]): Normalized
       const suffix = backend === 'antigravity' ? EFFORT_SUFFIX_RE.exec(m.modelId) : null;
       const baseId = suffix ? m.modelId.slice(0, -suffix[0].length) : m.modelId;
       if (backend === 'antigravity' && baseId.toLowerCase().startsWith('claude-')) continue;
-      const rawEfforts: Effort[] = m.efforts.length > 0 ? [...m.efforts] : suffix ? [suffix[1] as Effort] : ['low', 'medium', 'high'];
+      const rawEfforts: Effort[] = m.efforts.length ? [...m.efforts] : suffix ? [suffix[1] as Effort] : ['low', 'medium', 'high'];
       const existing = collapsed.get(baseId);
       if (existing) {
         for (const e of rawEfforts) if (!existing.efforts.includes(e)) existing.efforts.push(e);
@@ -54,7 +55,6 @@ export function normalizeModelGroups(modelLists: BackendModelList[]): Normalized
 
 export interface BackendFollowUpCapability { supportsNativeSteer: boolean; }
 
-/** 后端能否把运行中发来的消息插进当前回合；队列的「立即插话」按钮据此决定。 */
 export function resolveBackendFollowUpCapability(backend: BackendKind, capabilities?: EngineCapabilities[]): BackendFollowUpCapability {
   const cap = capabilities?.find((c) => c.backend === backend);
   return { supportsNativeSteer: !cap || cap.steer === 'native' };
@@ -92,16 +92,14 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
     const isActive = item.backend === value.backend && item.modelId === activeBaseId;
     return (
       <Button key={`${item.backend}:${item.modelId}`} type="button" variant="ghost" aria-pressed={isActive} title={item.modelId} onClick={() => selectModel(item)} className={cn('h-auto w-full justify-between gap-2.5 rounded-md px-2.5 py-2 text-left font-normal', isActive ? 'bg-accent' : 'hover:bg-accent/60')}>
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex min-w-0 items-center gap-2.5">
           <BackendIcon backend={item.backend} size={15} />
           <div className="min-w-0">
-            <div className="text-ui font-medium text-foreground truncate">{item.label}</div>
-            <div className="text-2xs text-muted-foreground truncate">{BACKEND_LABEL[item.backend]}</div>
+            <div className="truncate text-ui font-medium text-foreground">{item.label}</div>
+            <div className="truncate text-2xs text-muted-foreground">{BACKEND_LABEL[item.backend]}</div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {isActive && <Check className="size-3.5 text-foreground shrink-0 stroke-[2.2]" />}
-        </div>
+        {isActive && <Check className="size-3.5 shrink-0 stroke-[2.2] text-foreground" />}
       </Button>
     );
   };
@@ -116,44 +114,29 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
           <ChevronDown className="size-3 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent data-testid="model-picker-popover" side="top" align="start" sideOffset={8} className="w-[372px] max-w-[92vw] rounded-xl p-0 overflow-hidden">
-        <div className="p-2.5 pb-2 border-b border-border space-y-2">
+      <PopoverContent data-testid="model-picker-popover" side="top" align="start" sideOffset={8} className="w-[372px] max-w-[92vw] overflow-hidden rounded-xl p-0">
+        <div className="space-y-2 border-b border-border p-2.5 pb-2">
           <div className="grid grid-cols-4 gap-1 rounded-md bg-muted p-0.5 text-xs">
             {([['all', '全部'], ['claude-code', 'Claude'], ['codex', 'Codex'], ['antigravity', 'AGY']] as const).map(([id, label]) => (
-              <Button
-                key={id}
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-pressed={backendFilter === id}
-                onClick={() => setBackendFilter(id)}
-                className={cn(
-                  'h-6 rounded-sm px-1 py-0 text-xs',
-                  backendFilter === id
-                    ? 'bg-background text-foreground font-medium shadow-xs hover:bg-background'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-transparent',
-                )}
-              >
-                {label}
-              </Button>
+              <Button key={id} type="button" variant="ghost" size="sm" aria-pressed={backendFilter === id} onClick={() => setBackendFilter(id)} className={segBtnCls(backendFilter === id)}>{label}</Button>
             ))}
           </div>
           {normalized.length > 8 && (
             <div className="relative">
-              <Search className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="筛选模型…" className="h-7 pl-8 pr-2.5 text-xs bg-secondary/60 border-transparent focus-visible:bg-background" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="筛选模型…" className="h-7 border-transparent bg-secondary/60 pl-8 pr-2.5 text-xs focus-visible:bg-background" />
             </div>
           )}
         </div>
 
-        <div className="max-h-[268px] overflow-y-auto p-1.5 space-y-0.5">
-          {primaryItems.length === 0 && extraItems.length === 0 ? (
+        <div className="max-h-[268px] space-y-0.5 overflow-y-auto p-1.5">
+          {!primaryItems.length && !extraItems.length ? (
             <div className="py-6 text-center text-xs text-muted-foreground">没有匹配的模型</div>
           ) : (
             <>
               {primaryItems.map(renderRow)}
               {extraItems.length > 0 && (
-                <div className="pt-1 mt-1 border-t border-border">
+                <div className="mt-1 border-t border-border pt-1">
                   {query.trim() ? extraItems.map(renderRow) : (
                     <>
                       <Button type="button" variant="ghost" size="sm" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)} className="h-7 w-full justify-between rounded-md px-2.5 text-xs text-muted-foreground hover:text-foreground">
@@ -168,31 +151,14 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
           )}
         </div>
 
-        <div className="border-t border-border bg-secondary/40 px-3 py-2.5 space-y-2">
+        <div className="space-y-2 border-t border-border bg-secondary/40 px-3 py-2.5">
           <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
             <span>推理档位</span>
             <span className="min-w-0 truncate font-medium text-foreground">{formatModelShortName(activeBaseId)}</span>
           </div>
           <div className="flex items-center gap-1 rounded-md bg-muted p-0.5">
             {availableEfforts.map((eff) => (
-              <Button
-                key={eff}
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-pressed={value.effort === eff}
-                data-testid={`effort-option-${eff}`}
-                onClick={() => {
-                  void onChange({ backend: value.backend, modelId: activeBaseId, effort: eff });
-                  onOpenChange(false);
-                }}
-                className={cn(
-                  'h-6 flex-1 rounded-sm px-1 py-0 text-xs',
-                  value.effort === eff
-                    ? 'bg-background text-foreground font-medium shadow-xs hover:bg-background'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-transparent',
-                )}
-              >
+              <Button key={eff} type="button" variant="ghost" size="sm" aria-pressed={value.effort === eff} data-testid={`effort-option-${eff}`} onClick={() => { void onChange({ backend: value.backend, modelId: activeBaseId, effort: eff }); onOpenChange(false); }} className={segBtnCls(value.effort === eff, 'flex-1')}>
                 {formatEffortLabel(eff) || eff}
               </Button>
             ))}

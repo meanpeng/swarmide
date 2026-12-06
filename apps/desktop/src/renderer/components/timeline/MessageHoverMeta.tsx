@@ -1,7 +1,7 @@
-import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatClockTime } from '../../lib/metricsFormat';
+import { useCopyFeedback } from '../shared';
 
 function fullTimestamp(ts: number): string {
   const d = new Date(ts);
@@ -10,15 +10,7 @@ function fullTimestamp(ts: number): string {
 }
 
 export function MessageHoverMeta({ at, copyText, className }: { at: number; copyText?: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    if (!copyText) return;
-    try {
-      await navigator.clipboard.writeText(copyText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch { /* clipboard unavailable */ }
-  };
+  const [copied, copy] = useCopyFeedback();
   return (
     <span
       data-testid="message-hover-meta"
@@ -30,10 +22,7 @@ export function MessageHoverMeta({ at, copyText, className }: { at: number; copy
       <time dateTime={new Date(at).toISOString()} title={fullTimestamp(at)}>{formatClockTime(at)}</time>
       {copyText?.trim() && (
         <button
-          type="button"
-          onClick={() => void copy()}
-          title="复制"
-          aria-label="复制消息"
+          type="button" onClick={() => copy(copyText)} title="复制" aria-label="复制消息"
           className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           {copied ? <Check className="size-3" /> : <Copy className="size-3" />}

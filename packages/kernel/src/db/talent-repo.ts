@@ -2,7 +2,7 @@ import type {
   AttributionQuality, BackendKind, BoardSeq, CandidateId, Effort, FieldRecord, FieldRecordConfounder, FieldRecordId, FieldRecordStatus,
   ModelSegment, ProfileClaimKind, ProfileClaimStoredStatus, RoleCategory, SeatId, TalentCandidate, TaskId,
 } from '@swarmide/shared';
-import { j, pj, type KernelDatabase, type Row } from './database';
+import { j, LEGACY_SOURCE_KEY_EXPR, pj, placeholders, type KernelDatabase, type Row } from './database';
 
 const toCandidate = (r: Row): TalentCandidate => ({
   id: r.id, name: r.name, model: { backend: r.backend, modelId: r.model_id, effort: (r.effort ?? null) as Effort | null },
@@ -47,6 +47,27 @@ const toClaim = (r: Row): StoredClaim => ({
   evidenceRecordIds: pj<FieldRecordId[]>(r.evidence_json, []), lastEvidenceAt: r.last_evidence_at ?? null,
   createdAt: r.created_at, updatedAt: r.updated_at,
 });
+
+const toRevision = (r: Row): StoredRevision => ({
+  profileKey: r.profile_key, rev: Number(r.rev), actor: r.actor, note: r.note,
+  taskId: r.task_id ?? null, proposalSeq: r.proposal_seq ?? null, snapshot: pj<StoredClaim[]>(r.snapshot_json, []), createdAt: r.created_at,
+});
+
+const LEGACY_SOURCE_SELECT = `SELECT f.seat_handle, f.summary, f.created_at, f.model_id, f.effort, f.legacy_source_key,
+  c.model_id AS cand_model_id, c.effort AS cand_effort, t.title AS task_title
+  FROM field_records f LEFT JOIN talent_candidates c ON c.id = f.candidate_id LEFT JOIN tasks t ON t.id = f.task_id`;
+
+const toLegacySource = (r: Row): LegacyRecordSource => {
+  const pinned = pj<Partial<LegacyRecordSource> | null>(r.legacy_source_key, null);
+  return {
+    seatHandle: typeof pinned?.seatHandle === 'string' ? pinned.seatHandle : String(r.seat_handle),
+    summary: typeof pinned?.summary === 'string' ? pinned.summary : String(r.summary),
+    createdAt: typeof pinned?.createdAt === 'number' ? pinned.createdAt : Number(r.created_at),
+    modelId: pinned?.modelId !== undefined ? (pinned.modelId ?? null) : ((r.model_id ?? r.cand_model_id ?? null) as string | null),
+    effort: pinned?.effort !== undefined ? (pinned.effort ?? null) : ((r.effort ?? r.cand_effort ?? null) as Effort | null),
+    taskTitle: pinned?.taskTitle !== undefined ? (pinned.taskTitle ?? null) : ((r.task_title ?? null) as string | null),
+  };
+};
 
 export interface StoredRevision {
   profileKey: string; rev: number; actor: 'user' | 'lead' | 'kernel'; note: string; taskId: TaskId | null;
@@ -119,20 +140,12 @@ export class TalentRepo {
   }
   /** Pin legacy_source_key for any unpinned records of a task right before task/rename mutates tasks.title. */
   pinLegacySourcesForTask(taskId: TaskId): void {
-    this.db.run(`UPDATE field_records SET legacy_source_key = json_object(
-      'seatHandle', seat_handle,
-      'summary', summary,
-      'createdAt', created_at,
-      'modelId', COALESCE(model_id, (SELECT model_id FROM talent_candidates WHERE id = field_records.candidate_id)),
-      'effort', COALESCE(effort, (SELECT effort FROM talent_candidates WHERE id = field_records.candidate_id)),
-      'taskTitle', (SELECT title FROM tasks WHERE id = field_records.task_id)
-    ) WHERE task_id = ? AND legacy_source_key IS NULL`, taskId);
+    this.db.run(`UPDATE field_records SET legacy_source_key = ${LEGACY_SOURCE_KEY_EXPR} WHERE task_id = ? AND legacy_source_key IS NULL`, taskId);
   }
   fieldRecord = (id: FieldRecordId): FieldRecord | null => { const r = this.db.get('SELECT * FROM field_records WHERE id = ?', id); return r ? toFieldRecord(r) : null; };
   fieldRecordByDedupeKey = (key: string): FieldRecord | null => { const r = this.db.get('SELECT * FROM field_records WHERE dedupe_key = ?', key); return r ? toFieldRecord(r) : null; };
   /** Unfiltered (all statuses); global consumers must use `fieldRecordsFiltered`. */
-  fieldRecords = (taskId?: TaskId): FieldRecord[] =>
-    (taskId ? this.db.all('SELECT * FROM field_records WHERE task_id = ? ORDER BY created_at, rowid', taskId) : this.db.all('SELECT * FROM field_records ORDER BY created_at, rowid')).map(toFieldRecord);
+  fieldRecords = (taskId?: TaskId): FieldRecord[] => this.fieldRecordsFiltered({ status: 'all', taskId });
   fieldRecordsFiltered(f: { status?: FieldRecordStatus | 'all'; taskId?: TaskId; profileKey?: string }): FieldRecord[] {
     const where: string[] = [], vals: unknown[] = [];
     const status = f.status ?? 'confirmed';
@@ -142,33 +155,18 @@ export class TalentRepo {
     return this.db.all(`SELECT * FROM field_records ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at, rowid`, ...vals).map(toFieldRecord);
   }
   fieldRecordProjectHashes(ids: FieldRecordId[]): Map<FieldRecordId, string | null> {
-    const out = new Map<FieldRecordId, string | null>();
-    for (const id of ids) out.set(id, (this.db.get('SELECT project_hash FROM field_records WHERE id = ?', id)?.project_hash ?? null) as string | null);
+    const out = new Map<FieldRecordId, string | null>(ids.map((id) => [id, null]));
+    const unique = [...out.keys()];
+    for (let i = 0; i < unique.length; i += 500) {
+      const batch = unique.slice(i, i + 500);
+      for (const r of this.db.all(`SELECT id, project_hash FROM field_records WHERE id IN (${placeholders(batch.length)})`, ...batch)) {
+        out.set(r.id as FieldRecordId, (r.project_hash ?? null) as string | null);
+      }
+    }
     return out;
   }
-  /**
-   * Immutable legacy source descriptors for every SQLite field record (all statuses),
-   * pinned before any post-upgrade summary edit so revoked/edited legacy rows never resurrect from roster.md.
-   */
   fieldRecordLegacySources(): LegacyRecordSource[] {
-    const rows = this.db.all(`
-      SELECT f.seat_handle, f.summary, f.created_at, f.model_id, f.effort, f.legacy_source_key,
-             c.model_id AS cand_model_id, c.effort AS cand_effort, t.title AS task_title
-      FROM field_records f
-      LEFT JOIN talent_candidates c ON c.id = f.candidate_id
-      LEFT JOIN tasks t ON t.id = f.task_id
-    `);
-    return rows.map((r) => {
-      const pinned = pj<Partial<LegacyRecordSource> | null>(r.legacy_source_key, null);
-      return {
-        seatHandle: typeof pinned?.seatHandle === 'string' ? pinned.seatHandle : String(r.seat_handle),
-        summary: typeof pinned?.summary === 'string' ? pinned.summary : String(r.summary),
-        createdAt: typeof pinned?.createdAt === 'number' ? pinned.createdAt : Number(r.created_at),
-        modelId: pinned?.modelId !== undefined ? (pinned.modelId ?? null) : ((r.model_id ?? r.cand_model_id ?? null) as string | null),
-        effort: pinned?.effort !== undefined ? (pinned.effort ?? null) : ((r.effort ?? r.cand_effort ?? null) as Effort | null),
-        taskTitle: pinned?.taskTitle !== undefined ? (pinned.taskTitle ?? null) : ((r.task_title ?? null) as string | null),
-      };
-    });
+    return this.db.all(LEGACY_SOURCE_SELECT).map(toLegacySource);
   }
   updateFieldRecord(id: FieldRecordId, patch: {
     summary?: string; confirmedByUser?: boolean; status?: FieldRecordStatus; decidedAt?: number | null;
@@ -176,40 +174,26 @@ export class TalentRepo {
     metrics?: FieldRecord['metrics']; confounders?: FieldRecordConfounder[]; roleCategory?: RoleCategory | null;
     attributionQuality?: AttributionQuality; taskLabel?: string | null;
   }): void {
+    const cols: Record<string, unknown> = {};
     if (patch.summary !== undefined) {
-      // Pin the original (pre-edit) source fingerprint once before summary mutates, so roster.md dedup stays stable across edits & revoke.
-      const cur = this.db.get(`
-        SELECT f.seat_handle, f.summary, f.created_at, f.model_id, f.effort, f.legacy_source_key,
-               c.model_id AS cand_model_id, c.effort AS cand_effort, t.title AS task_title
-        FROM field_records f
-        LEFT JOIN talent_candidates c ON c.id = f.candidate_id
-        LEFT JOIN tasks t ON t.id = f.task_id
-        WHERE f.id = ?
-      `, id);
+      const cur = this.db.get(`${LEGACY_SOURCE_SELECT} WHERE f.id = ?`, id);
       if (cur && cur.legacy_source_key == null && cur.summary !== patch.summary) {
-        const pinned: LegacyRecordSource = {
-          seatHandle: String(cur.seat_handle),
-          summary: String(cur.summary),
-          createdAt: Number(cur.created_at),
-          modelId: (cur.model_id ?? cur.cand_model_id ?? null) as string | null,
-          effort: (cur.effort ?? cur.cand_effort ?? null) as Effort | null,
-          taskTitle: (cur.task_title ?? null) as string | null,
-        };
-        this.db.run('UPDATE field_records SET legacy_source_key = ? WHERE id = ? AND legacy_source_key IS NULL', j(pinned), id);
+        cols.legacy_source_key = j(toLegacySource(cur));
       }
-      this.db.run('UPDATE field_records SET summary = ? WHERE id = ?', patch.summary, id);
+      cols.summary = patch.summary;
     }
     const status = patch.status ?? (patch.confirmedByUser === undefined ? undefined : patch.confirmedByUser ? 'confirmed' : 'draft');
-    if (status !== undefined) this.db.run('UPDATE field_records SET status = ?, confirmed_by_user = ? WHERE id = ?', status, status === 'confirmed' ? 1 : 0, id);
-    if (patch.decidedAt !== undefined) this.db.run('UPDATE field_records SET decided_at = ? WHERE id = ?', patch.decidedAt, id);
-    if (patch.revokedAt !== undefined) this.db.run('UPDATE field_records SET revoked_at = ? WHERE id = ?', patch.revokedAt, id);
-    if (patch.revokeReason !== undefined) this.db.run('UPDATE field_records SET revoke_reason = ? WHERE id = ?', patch.revokeReason, id);
-    if (patch.batchSeq !== undefined) this.db.run('UPDATE field_records SET batch_seq = ? WHERE id = ?', patch.batchSeq, id);
-    if (patch.metrics !== undefined) this.db.run('UPDATE field_records SET metrics_json = ? WHERE id = ?', j(patch.metrics), id);
-    if (patch.confounders !== undefined) this.db.run('UPDATE field_records SET confounders_json = ? WHERE id = ?', j(patch.confounders), id);
-    if (patch.roleCategory !== undefined) this.db.run('UPDATE field_records SET role_category = ? WHERE id = ?', patch.roleCategory, id);
-    if (patch.attributionQuality !== undefined) this.db.run('UPDATE field_records SET attribution_quality = ? WHERE id = ?', patch.attributionQuality, id);
-    if (patch.taskLabel !== undefined) this.db.run('UPDATE field_records SET task_label = ? WHERE id = ?', patch.taskLabel, id);
+    if (status !== undefined) { cols.status = status; cols.confirmed_by_user = status === 'confirmed' ? 1 : 0; }
+    cols.decided_at = patch.decidedAt;
+    cols.revoked_at = patch.revokedAt;
+    cols.revoke_reason = patch.revokeReason;
+    cols.batch_seq = patch.batchSeq;
+    cols.metrics_json = patch.metrics !== undefined ? j(patch.metrics) : undefined;
+    cols.confounders_json = patch.confounders !== undefined ? j(patch.confounders) : undefined;
+    cols.role_category = patch.roleCategory;
+    cols.attribution_quality = patch.attributionQuality;
+    cols.task_label = patch.taskLabel;
+    this.db.patch('field_records', cols, 'id = ?', id);
   }
 
   // ---- model segments ----
@@ -344,10 +328,9 @@ export class TalentRepo {
   }
   revision(profileKey: string, rev: number): StoredRevision | null {
     const r = this.db.get('SELECT * FROM model_profile_revisions WHERE profile_key = ? AND rev = ?', profileKey, rev);
-    return r ? { profileKey: r.profile_key, rev: Number(r.rev), actor: r.actor, note: r.note, taskId: r.task_id ?? null, proposalSeq: r.proposal_seq ?? null, snapshot: pj<StoredClaim[]>(r.snapshot_json, []), createdAt: r.created_at } : null;
+    return r ? toRevision(r) : null;
   }
   revisionsOf(profileKey: string): StoredRevision[] {
-    return this.db.all('SELECT * FROM model_profile_revisions WHERE profile_key = ? ORDER BY rev DESC', profileKey)
-      .map((r) => ({ profileKey: r.profile_key, rev: Number(r.rev), actor: r.actor, note: r.note, taskId: r.task_id ?? null, proposalSeq: r.proposal_seq ?? null, snapshot: pj<StoredClaim[]>(r.snapshot_json, []), createdAt: r.created_at }));
+    return this.db.all('SELECT * FROM model_profile_revisions WHERE profile_key = ? ORDER BY rev DESC', profileKey).map(toRevision);
   }
 }

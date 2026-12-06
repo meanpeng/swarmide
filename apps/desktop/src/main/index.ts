@@ -15,17 +15,22 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_VERSION = '0.1.0';
 const RENDERER_DIST_DIR = path.resolve(__dirname, '../renderer');
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL ?? null;
-const IMAGE_MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-};
+const IMAGE_MIME_BY_EXT = new Map<string, string>([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+]);
+const EXT_BY_IMAGE_MIME = new Map<string, string>([
+  ['image/jpeg', '.jpg'],
+  ['image/gif', '.gif'],
+  ['image/webp', '.webp'],
+]);
+const INVALID_PATH = { ok: false, error: '路径无效' };
+const makeAttId = () => `att_${crypto.randomBytes(6).toString('hex')}`;
 
-// The app is shown as "Tutti", but its data (SQLite, worktrees, attachments, Chromium state) has always
-// lived under "SwarmIDE". Electron derives userData from the product name, so pin it before `ready`
-// or a renamed install would start empty. Dev runs keep whatever --user-data-dir they pass.
+// Pin packaged userData to "SwarmIDE" so the renamed "Tutti" app keeps existing SQLite/worktrees/Chromium state.
 if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', path.join(app.getPath('appData'), 'SwarmIDE'));
 }
@@ -43,9 +48,8 @@ export function isTrustedRendererUrl(urlStr: string): boolean {
     if (DEV_SERVER_URL && isTrustedDevOrigin(urlStr, DEV_SERVER_URL)) return true;
     const parsed = new URL(urlStr);
     if (parsed.protocol !== 'file:') return false;
-    const resolved = path.resolve(fileURLToPath(parsed));
     const root = RENDERER_DIST_DIR.endsWith(path.sep) ? RENDERER_DIST_DIR : RENDERER_DIST_DIR + path.sep;
-    return resolved.startsWith(root);
+    return path.resolve(fileURLToPath(parsed)).startsWith(root);
   } catch {
     return false;
   }
@@ -67,16 +71,17 @@ function getSwarmDataDir(): string {
 }
 
 function findKernelEntry(): string | null {
+  const resEntry = process.resourcesPath ? path.join(process.resourcesPath, 'kernel/entry-electron.js') : null;
   const candidates = [
     process.env.SWARMIDE_KERNEL_ENTRY,
-    app.isPackaged && process.resourcesPath ? path.join(process.resourcesPath, 'kernel/entry-electron.js') : null,
+    app.isPackaged ? resEntry : null,
     path.resolve(__dirname, '../../../../packages/kernel/dist/entry-electron.js'),
     path.resolve(process.cwd(), '../../packages/kernel/dist/entry-electron.js'),
     path.resolve(process.cwd(), 'packages/kernel/dist/entry-electron.js'),
-    !app.isPackaged && process.resourcesPath ? path.join(process.resourcesPath, 'kernel/entry-electron.js') : null,
-  ].filter((c): c is string => Boolean(c));
-
+    !app.isPackaged ? resEntry : null,
+  ];
   for (const c of candidates) {
+    if (!c) continue;
     try {
       if (fs.existsSync(c)) return c;
     } catch {
@@ -99,10 +104,9 @@ const kernelController = new KernelProcessController({
   isAppQuitting: () => Boolean(app.isQuitting),
   onStatusChange: broadcastRuntimeInfo,
   spawn: (entry): LiveUtilityHandle => {
-    const cleanEnv: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (!/^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(k)) cleanEnv[k] = v;
-    }
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !/^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(k)),
+    );
     const child = utilityProcess.fork(entry, [], {
       serviceName: 'swarmide-kernel',
       stdio: 'pipe',
@@ -189,13 +193,13 @@ function registerIpcHandlers(): void {
   });
 
   handleTrusted('desktop:openInFinder', async (_win, targetPath: string) => {
-    if (!targetPath || typeof targetPath !== 'string') return { ok: false, error: '路径无效' };
+    if (!targetPath || typeof targetPath !== 'string') return INVALID_PATH;
     const err = await shell.openPath(targetPath);
     return err ? { ok: false, error: err } : { ok: true };
   });
 
   handleTrusted('desktop:revealInFolder', async (_win, targetPath: unknown) => {
-    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) return { ok: false, error: '路径无效' };
+    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) return INVALID_PATH;
     if (!fs.existsSync(targetPath)) return { ok: false, error: '路径不存在' };
     shell.showItemInFolder(targetPath);
     return { ok: true };
@@ -204,7 +208,7 @@ function registerIpcHandlers(): void {
   handleTrusted('desktop:openFileAt', (_win, targetPath: unknown, line?: unknown) => openFileAtLine(targetPath, line));
 
   handleTrusted('desktop:openInTerminal', async (_win, targetPath: string) => {
-    if (!targetPath || typeof targetPath !== 'string') return { ok: false, error: '路径无效' };
+    if (!targetPath || typeof targetPath !== 'string') return INVALID_PATH;
     return new Promise<{ ok: boolean; error?: string }>((resolve) => {
       execFile('open', ['-a', 'Terminal', targetPath], (error) =>
         resolve(error ? { ok: false, error: error.message } : { ok: true }),
@@ -225,11 +229,11 @@ function registerIpcHandlers(): void {
     });
     if (res.canceled || res.filePaths.length === 0) return [];
     return res.filePaths.map((filePath) => {
-      const mimeType = IMAGE_MIME_BY_EXT[path.extname(filePath).toLowerCase()];
+      const mimeType = IMAGE_MIME_BY_EXT.get(path.extname(filePath).toLowerCase());
       let sizeBytes: number | undefined;
       try { sizeBytes = fs.statSync(filePath).size; } catch { /* ignore */ }
       return {
-        id: `att_${crypto.randomBytes(6).toString('hex')}`,
+        id: makeAttId(),
         kind: mimeType ? 'image' : 'file',
         name: path.basename(filePath),
         path: filePath as AbsPath,
@@ -241,14 +245,10 @@ function registerIpcHandlers(): void {
 
   handleTrusted('desktop:saveClipboardImage', async (_win, opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null> => {
     if (!opts?.base64 || typeof opts.base64 !== 'string') return null;
-    const ext =
-      opts.mimeType === 'image/jpeg' ? '.jpg'
-      : opts.mimeType === 'image/gif' ? '.gif'
-      : opts.mimeType === 'image/webp' ? '.webp'
-      : '.png';
+    const ext = EXT_BY_IMAGE_MIME.get(opts.mimeType) ?? '.png';
     const attDir = path.join(getSwarmDataDir(), 'attachments');
     fs.mkdirSync(attDir, { recursive: true });
-    const id = `att_${crypto.randomBytes(6).toString('hex')}`;
+    const id = makeAttId();
     const diskPath = path.join(attDir, `${id}${ext}`) as AbsPath;
     const buf = Buffer.from(opts.base64, 'base64');
     if (buf.length === 0 || buf.length > 20 * 1024 * 1024) return null;
@@ -265,7 +265,7 @@ function registerIpcHandlers(): void {
 
   handleTrusted('desktop:readImageDataUrl', async (_win, filePath: string): Promise<string | null> => {
     if (!filePath || typeof filePath !== 'string') return null;
-    const mimeType = IMAGE_MIME_BY_EXT[path.extname(filePath).toLowerCase()];
+    const mimeType = IMAGE_MIME_BY_EXT.get(path.extname(filePath).toLowerCase());
     if (!mimeType) return null;
     try {
       const stat = fs.statSync(filePath);

@@ -42,26 +42,12 @@ export interface ExperienceEntry {
   updatedAt: EpochMs;
 }
 
-export interface ExperienceSnapshot {
-  scope: ExperienceScope;
-  seatHandle: string | null;
-  category: ExperienceCategory;
-  title: string;
-  detail: string;
-  paths: string[];
-  status: ExperienceStatus;
-  pinned: boolean;
-}
+export interface ExperienceSnapshot extends Pick<ExperienceEntry, 'scope' | 'seatHandle' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'> {}
 
-export interface ExperienceSystemEventPayload {
+export interface ExperienceSystemEventPayload extends Pick<ExperienceEntry, 'projectDir' | 'scope' | 'seatHandle' | 'category' | 'title'> {
   type: 'experience_recorded';
   action: 'created' | 'updated' | 'expired';
   entryId: ExperienceId;
-  projectDir: AbsPath;
-  scope: ExperienceScope;
-  seatHandle: string | null;
-  category: ExperienceCategory;
-  title: string;
   before?: ExperienceSnapshot | null;
   undone?: boolean;
   undoneAt?: EpochMs;
@@ -69,12 +55,7 @@ export interface ExperienceSystemEventPayload {
   actorHandle: string;
 }
 
-export interface ExperienceRecalledItem {
-  id: ExperienceId;
-  scope: ExperienceScope;
-  seatHandle: string | null;
-  category: ExperienceCategory;
-  title: string;
+export interface ExperienceRecalledItem extends Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle' | 'category' | 'title'> {
   matchedBy: 'path' | 'fts';
 }
 
@@ -115,27 +96,15 @@ export interface ExperienceListResult {
   hasMore?: boolean;
 }
 
-export interface ExperienceCreateParams {
-  projectDir: AbsPath;
-  scope: ExperienceScope;
+export interface ExperienceCreateParams extends Pick<ExperienceEntry, 'projectDir' | 'scope' | 'category' | 'title' | 'detail'> {
   seatHandle?: string | null;
-  category: ExperienceCategory;
-  title: string;
-  detail: string;
   paths?: string[];
   pinned?: boolean;
   sourceTaskId?: TaskId | null;
   sourceSeatHandle?: string | null;
 }
 
-export interface ExperienceUpdatePatch {
-  category?: ExperienceCategory;
-  title?: string;
-  detail?: string;
-  paths?: string[];
-  pinned?: boolean;
-  status?: ExperienceStatus;
-}
+export interface ExperienceUpdatePatch extends Partial<Pick<ExperienceEntry, 'category' | 'title' | 'detail' | 'paths' | 'pinned' | 'status'>> {}
 
 export interface ExperienceUndoResult {
   ok: true;

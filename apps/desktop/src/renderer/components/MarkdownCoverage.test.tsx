@@ -3,16 +3,12 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import userEvent from '@testing-library/user-event';
 import type {
-  ApprovalId,
-  ApprovalRequest,
   AskUserGatePayload,
   BoardEvent,
   BoardSeq,
   BrainstormPayload,
   CommandParams,
   CommandResult,
-  EngineSessionId,
-  FieldRecord,
   QueuedMessageId,
   QuotaBlockedPayload,
   ReviewEscalationPayload,
@@ -36,13 +32,10 @@ import { FieldRecordCard } from './cards/FieldRecordCard';
 import { QuotaBlockedCard } from './cards/QuotaBlockedCard';
 import { ApprovalCard } from './cards/ApprovalCard';
 import { deriveSeatDoing } from './RightPanel';
+import { makeApprovalRequest, makeBoardEvent, makeFieldRecord, makeStaffingRow } from '../test/componentTestHelpers';
 
-const asTaskId = (s: string) => s as TaskId;
-const asSeatId = (s: string) => s as SeatId;
-const asSeq = (n: number) => n as BoardSeq;
-const asApprovalId = (s: string) => s as ApprovalId;
-const asSessionId = (s: string) => s as EngineSessionId;
-const asQueueId = (s: string) => s as QueuedMessageId;
+const T1 = 't1' as TaskId;
+const S_LEAD = 's-lead' as SeatId;
 
 beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
 afterEach(() => { delete window.swarmDesktop; });
@@ -80,22 +73,22 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const taskId = seed.taskSoloId;
 
-    const userEv: BoardEvent = {
-      taskId, seq: asSeq(910), kind: 'user_message', from: { kind: 'user' }, to: [],
+    const userEv = makeBoardEvent({
+      taskId, seq: 910, kind: 'user_message', from: { kind: 'user' },
       body: '请 @ui-eng 检查 **缓存逻辑** 和 [cache.ts](file:///Users/x/cache.ts#L8)\n第二行保留换行\n\n- 清理过期键',
-      refs: [], fromSnapshot: null, payload: null, turnId: null, createdAt: Date.now(),
-    };
-    const askEv: BoardEvent = {
-      taskId, seq: asSeq(911), kind: 'gate', from: { kind: 'seat', seatId: seed.soloLeadId }, to: [], body: 'ask_user', refs: [],
+      createdAt: Date.now(),
+    });
+    const askEv = makeBoardEvent({
+      taskId, seq: 911, kind: 'gate', from: { kind: 'seat', seatId: seed.soloLeadId }, body: 'ask_user',
       fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
       payload: { type: 'ask_user', status: 'pending', question: '是否保留 **旧版** `LRU` 并更新 [cache.ts](file:///Users/x/cache.ts#L20)？', options: ['保留 **LRU**', '切换 `SQLite`'], seatHandle: '主理' },
-      turnId: null, createdAt: Date.now() + 10,
-    };
-    const sysEv: BoardEvent = {
-      taskId, seq: asSeq(912), kind: 'system', from: { kind: 'kernel' }, to: [],
+      createdAt: Date.now() + 10,
+    });
+    const sysEv = makeBoardEvent({
+      taskId, seq: 912, kind: 'system',
       body: '已通知 @ui-eng 查看 **构建日志** [build.log](file:///Users/x/build.log#L3)',
-      refs: [], fromSnapshot: null, payload: null, turnId: null, createdAt: Date.now() + 20,
-    };
+      createdAt: Date.now() + 20,
+    });
 
     const { client } = wrapKernelClient(h.client, async (m, params, fb) => {
       if (m === 'board/page' && (params as CommandParams<'board/page'>).taskId === taskId) {
@@ -120,7 +113,6 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
     await user.click(within(bubble).getByTestId('markdown-file-link'));
     expect(openFileAt).toHaveBeenCalledWith('/Users/x/cache.ts', 8);
 
-    // 待回答提问只在输入框上方的问答面板展示，时间线不重复渲染整张卡片。
     const askPanel = await screen.findByTestId('ask-user-panel');
     expect(document.getElementById('board-seq-911')).toBeNull();
     expect(within(askPanel).getByTestId('ask-user-question').querySelector('strong')).toHaveTextContent('旧版');
@@ -136,18 +128,18 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
 
   it('CompactCollabEvent and ReasoningBlock render Markdown (not raw <pre>)', async () => {
     const user = userEvent.setup();
-    const engId = asSeatId('seat-eng');
-    const revId = asSeatId('seat-rev');
+    const engId = 'seat-eng' as SeatId;
+    const revId = 'seat-rev' as SeatId;
     const handleOf = (id: SeatId) => (id === engId ? 'kernel-eng' : 'reviewer');
 
     render(
       <>
         <CompactCollabEvent
-          ev={{ taskId: asTaskId('t1'), seq: asSeq(10), kind: 'review_request', from: { kind: 'seat', seatId: engId }, to: [revId], body: '提交：**修复白名单**，详见 [policy.ts](file:///Users/x/policy.ts#L42)\n- `allowlist`', refs: [], fromSnapshot: { handle: 'kernel-eng', modelId: 'gpt-6.2', backend: 'codex' }, payload: { round: 1, deliverySha: 'abcdef1' }, turnId: null, createdAt: 1000 }}
+          ev={makeBoardEvent({ taskId: T1, seq: 10, kind: 'review_request', from: { kind: 'seat', seatId: engId }, to: [revId], body: '提交：**修复白名单**，详见 [policy.ts](file:///Users/x/policy.ts#L42)\n- `allowlist`', fromSnapshot: { handle: 'kernel-eng', modelId: 'gpt-6.2', backend: 'codex' }, payload: { round: 1, deliverySha: 'abcdef1' } })}
           handleOf={handleOf} isHighlighted={false}
         />
         <CompactCollabEvent
-          ev={{ taskId: asTaskId('t1'), seq: asSeq(11), kind: 'review_verdict', from: { kind: 'seat', seatId: revId }, to: [engId], body: '结论：**退回修改**\n- `shell-safety.ts`', refs: [], fromSnapshot: { handle: 'reviewer', modelId: 'claude-opus', backend: 'claude-code' }, payload: { round: 1, verdict: 'changes_requested', blockers: [{}], suggestions: [] }, turnId: null, createdAt: 2000 }}
+          ev={makeBoardEvent({ taskId: T1, seq: 11, kind: 'review_verdict', from: { kind: 'seat', seatId: revId }, to: [engId], body: '结论：**退回修改**\n- `shell-safety.ts`', fromSnapshot: { handle: 'reviewer', modelId: 'claude-opus', backend: 'claude-code' }, payload: { round: 1, verdict: 'changes_requested', blockers: [{}], suggestions: [] } })}
           handleOf={handleOf} isHighlighted={false}
         />
         <ReasoningBlock text={'先确认 **核心约束**：\n- 不修改 `packages/kernel`'} />
@@ -171,21 +163,21 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
   it('Decision cards, QueueBar, and ApprovalCard render Markdown vs literal shell commands cleanly', async () => {
     const user = userEvent.setup();
     const h = createKernelTestHarness();
-    const brainstorm: BrainstormPayload = { type: 'brainstorm', status: 'ready', topic: '重构 **渲染管线**', proposals: [{ id: 'p1', seatId: asSeatId('s1'), handle: 'ui-eng', backend: 'antigravity', modelId: 'gemini-4-neon', title: '复用 `MarkdownContent`', summary: '接入 **Streamdown**。', pros: ['保留 `@handle`'], tradeoffs: ['适配 **compact**'], status: 'submitted' }] };
+    const brainstorm: BrainstormPayload = { type: 'brainstorm', status: 'ready', topic: '重构 **渲染管线**', proposals: [{ id: 'p1', seatId: 's1' as SeatId, handle: 'ui-eng', backend: 'antigravity', modelId: 'gemini-4-neon', title: '复用 `MarkdownContent`', summary: '接入 **Streamdown**。', pros: ['保留 `@handle`'], tradeoffs: ['适配 **compact**'], status: 'submitted' }] };
     const escalation: ReviewEscalationPayload = { type: 'review_escalation', status: 'pending', assignmentId: 'asg-1', authorHandle: 'ui-eng', checkerHandle: 'reviewer', round: 2, reviewedSha: '1234567', blockers: [{ file: 'TimelineView.tsx', line: 10, why: '未渲染 **Markdown**', repro: '输入 `npm test`' }], suggestions: ['补充 `MarkdownCoverage`'] };
-    const staffing: StaffingProposalPayload = { type: 'staffing_proposal', status: 'pending', rationale: '拆分为 **前端渲染** 与 `独立审查`。', rows: [{ handle: 'ui-eng', charter: { responsibility: '负责 `apps/desktop/` 的 **Markdown**', deliverables: [], ownedPaths: ['apps/desktop/'], forbidden: [], autoApproveCommands: [] }, model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }, permission: 'auto_edit', access: 'write', checks: [], candidateId: null }] };
-    const fieldRecord: FieldRecord = { id: 'fr-1' as FieldRecord['id'], candidateId: 'cand-1' as FieldRecord['candidateId'], taskId: asTaskId('t1'), seatHandle: 'ui-eng', summary: '完成 **Markdown** 与 `vitest`。', metrics: { reviewRounds: 1, blockersRaised: 0, blockersUpheld: 0, wallMinutes: 10, outputTokens: 1200 }, confirmedByUser: true, createdAt: 1000 };
-    const quota: QuotaBlockedPayload = { type: 'quota_blocked', status: 'pending', seatId: asSeatId('s-lead'), seatHandle: '主理', backend: 'claude-code', modelId: 'claude-opus-5-5', resetsAt: null, reason: '**5 小时窗口** 已用尽。' };
-    const approval: ApprovalRequest = { id: asApprovalId('ap-raw'), taskId: asTaskId('t1'), seatId: asSeatId('s-lead'), sessionId: asSessionId('sess-1'), backend: 'claude-code', nativeRequestId: 'nr', kind: 'command', title: 'Run echo', command: 'echo "**literal_glob**" && ls *.ts', paths: [], cwd: '/tmp' as never, hardGate: false, rawInput: {}, state: 'pending', decidedBy: null, createdAt: 1000, decidedAt: null };
+    const staffing: StaffingProposalPayload = { type: 'staffing_proposal', status: 'pending', rationale: '拆分为 **前端渲染** 与 `独立审查`。', rows: [makeStaffingRow('ui-eng', { charter: { responsibility: '负责 `apps/desktop/` 的 **Markdown**', deliverables: [], ownedPaths: ['apps/desktop/'], forbidden: [], autoApproveCommands: [] }, model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }, permission: 'auto_edit', access: 'write' })] };
+    const fieldRecord = makeFieldRecord('fr-1', { taskId: T1, seatHandle: 'ui-eng', summary: '完成 **Markdown** 与 `vitest`。', metrics: { reviewRounds: 1, blockersRaised: 0, blockersUpheld: 0, wallMinutes: 10, outputTokens: 1200 } });
+    const quota: QuotaBlockedPayload = { type: 'quota_blocked', status: 'pending', seatId: S_LEAD, seatHandle: '主理', backend: 'claude-code', modelId: 'claude-opus-5-5', resetsAt: null, reason: '**5 小时窗口** 已用尽。' };
+    const approval = makeApprovalRequest('ap-raw', { taskId: T1, seatId: S_LEAD, title: 'Run echo', command: 'echo "**literal_glob**" && ls *.ts', cwd: '/tmp' as never, rawInput: {}, sessionPattern: undefined, sessionDisabledReason: undefined });
 
     const { container } = render(
       <SwarmProvider injectedClient={h.client}>
         <BrainstormCard payload={brainstorm} />
-        <ReviewEscalationCard taskId={asTaskId('t1')} gateSeq={asSeq(50)} payload={escalation} />
-        <StaffingCard taskId={asTaskId('t1')} proposalSeq={asSeq(51)} payload={staffing} />
+        <ReviewEscalationCard taskId={T1} gateSeq={50 as BoardSeq} payload={escalation} />
+        <StaffingCard taskId={T1} proposalSeq={51 as BoardSeq} payload={staffing} />
         <FieldRecordCard record={fieldRecord} />
-        <QuotaBlockedCard taskId={asTaskId('t1')} gateSeq={asSeq(52)} payload={quota} />
-        <QueueBar items={[{ id: asQueueId('q-1'), taskId: asTaskId('t1'), seatId: asSeatId('s-lead'), clientMessageId: 'cm-1', focusSeatId: null, reason: 'steer_unsupported', text: '修 **气泡样式** 并跑 `npm test`', mentions: [], attachments: [], route: { mode: 'lead', mentions: [] }, rejections: [], createdAt: 1000, updatedAt: 1000, sendNowAt: null }]} onEdit={vi.fn()} onDelete={vi.fn()} onSendNow={vi.fn()} />
+        <QuotaBlockedCard taskId={T1} gateSeq={52 as BoardSeq} payload={quota} />
+        <QueueBar items={[{ id: 'q-1' as QueuedMessageId, taskId: T1, seatId: S_LEAD, clientMessageId: 'cm-1', focusSeatId: null, reason: 'steer_unsupported', text: '修 **气泡样式** 并跑 `npm test`', mentions: [], attachments: [], route: { mode: 'lead', mentions: [] }, rejections: [], createdAt: 1000, updatedAt: 1000, sendNowAt: null }]} onEdit={vi.fn()} onDelete={vi.fn()} onSendNow={vi.fn()} />
         <ApprovalCard approval={approval} />
       </SwarmProvider>,
     );
@@ -200,7 +192,7 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
 
     const { container: rc } = render(
       <SwarmProvider injectedClient={h.client}>
-        <ReviewEscalationCard taskId={asTaskId('t1')} gateSeq={asSeq(53)} payload={{ ...escalation, status: 'resolved', resolution: '已 **退回重做** 并检查 `TimelineView.tsx`' }} />
+        <ReviewEscalationCard taskId={T1} gateSeq={53 as BoardSeq} payload={{ ...escalation, status: 'resolved', resolution: '已 **退回重做** 并检查 `TimelineView.tsx`' }} />
       </SwarmProvider>,
     );
     await user.click(within(rc).getByRole('button'));
@@ -223,7 +215,7 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
 
     const { container } = render(
       <QueueBar
-        items={[{ id: asQueueId('q-t'), taskId: asTaskId('t1'), seatId: asSeatId('s1'), clientMessageId: 'cm-t', focusSeatId: null, reason: 'steer_unsupported', text: '##### title\n\n| A | B |\n| - | - |\n| **v1** | `v2` |\n\n- [ ] todo\n\n```ts\nconst a = 1;\n```', mentions: [], attachments: [], route: { mode: 'lead', mentions: [] }, rejections: [], createdAt: 1000, updatedAt: 1000, sendNowAt: null }]}
+        items={[{ id: 'q-t' as QueuedMessageId, taskId: T1, seatId: 's1' as SeatId, clientMessageId: 'cm-t', focusSeatId: null, reason: 'steer_unsupported', text: '##### title\n\n| A | B |\n| - | - |\n| **v1** | `v2` |\n\n- [ ] todo\n\n```ts\nconst a = 1;\n```', mentions: [], attachments: [], route: { mode: 'lead', mentions: [] }, rejections: [], createdAt: 1000, updatedAt: 1000, sendNowAt: null }]}
         onEdit={vi.fn()} onDelete={vi.fn()} onSendNow={vi.fn()}
       />,
     );
@@ -233,6 +225,6 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
     expect(mdRoot).toHaveTextContent('const a = 1;');
 
     const longMd = '重构 `MarkdownContent.tsx` 的 **内联模式**';
-    expect(deriveSeatDoing({ id: asSeatId('s1'), runtime: 'running' } as never, undefined, [], { seatId: asSeatId('s1'), assignmentId: 'a1', title: longMd, state: 'working', reviewRound: 0 } as never)).toBe(longMd);
+    expect(deriveSeatDoing({ id: 's1' as SeatId, runtime: 'running' } as never, undefined, [], { seatId: 's1' as SeatId, assignmentId: 'a1', title: longMd, state: 'working', reviewRound: 0 } as never)).toBe(longMd);
   });
 });

@@ -10,18 +10,14 @@ import { validateOpenFileArgs } from '../../main/openFileAt';
 
 vi.mock('electron', () => ({ shell: { showItemInFolder: vi.fn() } }));
 
-const boardState = vi.hoisted(() => ({
-  value: null as unknown,
-}));
+const boardState = vi.hoisted(() => ({ value: null as unknown }));
 vi.mock('../store/SwarmContext', () => ({
   useSwarm: () => boardState.value,
   useSwarmActions: () => boardState.value,
   useSwarmSelector: (sel: (s: unknown) => unknown) => sel(boardState.value),
 }));
 
-afterEach(() => {
-  delete window.swarmDesktop;
-});
+afterEach(() => { delete window.swarmDesktop; });
 
 describe('local file links in markdown', () => {
   const href = 'file:///Users/xxx/swarmIDE/packages/kernel/src/orchestrator/orchestrator.ts#L1341-L1362';
@@ -32,9 +28,7 @@ describe('local file links in markdown', () => {
     const link = screen.getByTestId('markdown-file-link');
     expect(link.tagName).toBe('A');
     expect(link).toHaveTextContent('orchestrator.ts');
-    expect(link.getAttribute('title')).toBe(
-      '/Users/xxx/swarmIDE/packages/kernel/src/orchestrator/orchestrator.ts:1341',
-    );
+    expect(link.getAttribute('title')).toBe('/Users/xxx/swarmIDE/packages/kernel/src/orchestrator/orchestrator.ts:1341');
   });
 
   it('click calls openFileAt with decoded path and start line', async () => {
@@ -66,29 +60,27 @@ describe('local file links in markdown', () => {
   });
 
   it('parses line anchors', () => {
-    expect(parseLineAnchor('#L12')).toBe(12);
-    expect(parseLineAnchor('#L12-L30')).toBe(12);
-    expect(parseLineAnchor('#L12C3-L14C1')).toBe(12);
-    expect(parseLineAnchor('#section')).toBeUndefined();
-    expect(parseLineAnchor('#L0')).toBeUndefined();
-    expect(parseLocalFileLink('file:///a/b.ts#L5-L9')).toEqual({ path: '/a/b.ts', line: 5 });
-    expect(parseLocalFileLink('/a/b.ts')).toEqual({ path: '/a/b.ts' });
-    expect(parseLocalFileLink('javascript:alert(1)')).toBeNull();
-    expect(parseLocalFileLink('https://x.com/a')).toBeNull();
-    expect(parseLocalFileLink('relative/a.ts')).toBeNull();
-    expect(parseLocalFileLink('file://evil-host/a.ts')).toBeNull();
+    for (const [raw, expected] of [
+      ['#L12', 12], ['#L12-L30', 12], ['#L12C3-L14C1', 12], ['#section', undefined], ['#L0', undefined],
+    ] as const) expect(parseLineAnchor(raw)).toBe(expected);
+    for (const [hrefIn, expected] of [
+      ['file:///a/b.ts#L5-L9', { path: '/a/b.ts', line: 5 }],
+      ['/a/b.ts', { path: '/a/b.ts' }],
+      ['javascript:alert(1)', null],
+      ['https://x.com/a', null],
+      ['relative/a.ts', null],
+      ['file://evil-host/a.ts', null],
+    ] as const) expect(parseLocalFileLink(hrefIn)).toEqual(expected);
   });
 });
 
 describe('main-process openFileAt validation', () => {
   it('accepts only absolute existing files', () => {
-    expect(validateOpenFileArgs('relative.ts', 1).ok).toBe(false);
-    expect(validateOpenFileArgs('/definitely/not/here.ts', 1).ok).toBe(false);
-    expect(validateOpenFileArgs('/', 1).ok).toBe(false);
-    expect(validateOpenFileArgs(42, 1).ok).toBe(false);
+    for (const bad of ['relative.ts', '/definitely/not/here.ts', '/', 42]) {
+      expect(validateOpenFileArgs(bad, 1).ok).toBe(false);
+    }
     const selfPath = fileURLToPath(import.meta.url);
-    const ok = validateOpenFileArgs(selfPath, 7);
-    expect(ok).toMatchObject({ ok: true, line: 7 });
+    expect(validateOpenFileArgs(selfPath, 7)).toMatchObject({ ok: true, line: 7 });
     expect(validateOpenFileArgs(selfPath, -1)).not.toHaveProperty('line');
   });
 });
@@ -97,17 +89,10 @@ describe('BoardEventLog markdown body', () => {
   it('renders event bodies as markdown', () => {
     boardState.value = {
       snapshot: { seats: [] },
-      boardEvents: [
-        {
-          seq: 1,
-          kind: 'agent_message',
-          from: { kind: 'system' },
-          to: [],
-          refs: [],
-          createdAt: Date.now(),
-          body: '### 标题\n\n**加粗** 见 [x.ts](file:///Users/x/x.ts#L2)',
-        },
-      ],
+      boardEvents: [{
+        seq: 1, kind: 'agent_message', from: { kind: 'system' }, to: [], refs: [], createdAt: Date.now(),
+        body: '### 标题\n\n**加粗** 见 [x.ts](file:///Users/x/x.ts#L2)',
+      }],
       highlightedSeq: null,
       jumpToSeq: vi.fn(),
     };

@@ -3,6 +3,7 @@ import { FileWarning, Loader2 } from 'lucide-react';
 import type { RosterMirrorResolveResult, RosterMirrorStatus } from '@swarmide/shared';
 import { Button } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
+import { FeedbackLine } from './cardPrimitives';
 import { errorText } from './talentShared';
 
 type Strategy = 'import' | 'overwrite';
@@ -19,7 +20,6 @@ function describeResult(strategy: Strategy, res: RosterMirrorResolveResult): { t
     : { text: `已导入 ${res.imported} 条手工修改并重新生成镜像${skipped}。`, ok: true };
 }
 
-/** roster.md 受控区块被手工改动时的提示横幅：导入手工编辑或以数据库（唯一事实源）重建镜像。 */
 export function TalentMirrorBanner({ mirror }: { mirror: RosterMirrorStatus }) {
   const { resolveTalentMirrorConflict } = useSwarmActions();
   const [busy, setBusy] = useState<Strategy | null>(null);
@@ -27,25 +27,17 @@ export function TalentMirrorBanner({ mirror }: { mirror: RosterMirrorStatus }) {
 
   const resolve = async (strategy: Strategy) => {
     if (busy) return;
-    setBusy(strategy);
-    setFeedback(null);
-    try {
-      setFeedback(describeResult(strategy, await resolveTalentMirrorConflict(strategy)));
-    } catch (err) {
-      setFeedback({ text: errorText(err), ok: false });
-    } finally {
-      setBusy(null);
-    }
+    setBusy(strategy); setFeedback(null);
+    try { setFeedback(describeResult(strategy, await resolveTalentMirrorConflict(strategy))); }
+    catch (err) { setFeedback({ text: errorText(err), ok: false }); }
+    finally { setBusy(null); }
   };
 
   const conflict = mirror.state === 'conflict';
   if (!conflict && !feedback) return null;
 
   return (
-    <div
-      data-testid="talent-mirror-banner" data-state={mirror.state}
-      className={conflict ? 'space-y-2 rounded-xl border border-warning/30 bg-warning/8 px-4 py-3' : 'rounded-xl border border-border px-4 py-2'}
-    >
+    <div data-testid="talent-mirror-banner" data-state={mirror.state} className={conflict ? 'space-y-2 rounded-xl border border-warning/30 bg-warning/8 px-4 py-3' : 'rounded-xl border border-border px-4 py-2'}>
       {conflict && (
         <>
           <div className="flex items-start gap-2">
@@ -69,14 +61,7 @@ export function TalentMirrorBanner({ mirror }: { mirror: RosterMirrorStatus }) {
           </div>
         </>
       )}
-      {feedback && (
-        <p
-          role={feedback.ok ? 'status' : 'alert'} data-testid="talent-mirror-feedback"
-          className={feedback.ok ? 'text-xs text-success-subtle-foreground' : 'text-xs text-destructive-subtle-foreground'}
-        >
-          {feedback.text}
-        </p>
-      )}
+      <FeedbackLine text={feedback?.text} ok={feedback?.ok} size="xs" testId="talent-mirror-feedback" />
     </div>
   );
 }

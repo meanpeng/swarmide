@@ -3,7 +3,7 @@ import { ApprovalDeliveryError, isApprovalRaw, type ApprovalRaw } from '../adapt
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
 import type { AutoApprovalLedger } from './auto-approval-ledger';
-import { effectiveSeatPermission, isLeadFullAccess, type OrchestratorContext } from './context';
+import { effectiveSeatPermission, emitSeat, isLeadFullAccess, requireSeat, requireTask, type OrchestratorContext } from './context';
 import { reviewCommandWithTypeSafe, type AiCommandReviewer } from './decision-reviewer';
 import { readStoredPermissionSettings, resolveAiAutoApproval } from './permission-settings';
 import { describeSessionApproval, evaluatePolicy, isGitCommitCommand, isSandboxEscapeInput, NON_COMMAND_SESSION_REASON, withSessionHints } from './policy';
@@ -40,6 +40,27 @@ export class ApprovalDesk {
     return withHints;
   }
 
+  private async deliverPolicyDecision(
+    handle: SessionHandle | undefined,
+    taskId: TaskId,
+    seatId: SeatId,
+    nativeRequestId: string,
+    payload: ApprovalDecision,
+    allow: boolean,
+    ledgerEntry: { command: string | null; title: string; reason: string } | null,
+  ): Promise<ApprovalRequest['state']> {
+    let state: ApprovalRequest['state'] = allow ? 'approved' : 'denied';
+    try {
+      if (!handle) throw new Error('审批所属会话已关闭');
+      await this.ctx.adapters[handle.backend].respondApproval(handle, nativeRequestId, payload);
+    } catch (err) {
+      state = err instanceof ApprovalDeliveryError ? err.state : 'expired';
+      this.reportDeliveryError(taskId, seatId, err);
+    }
+    if (ledgerEntry && state !== 'approved') this.ledger.discardPolicy(seatId, ledgerEntry);
+    return state;
+  }
+
   handleRequest(taskId: TaskId, seatId: SeatId, ev: Extract<NormEvent, { type: 'approval_request' }>): void {
     const { ctx } = this;
     const seat = ctx.store.getSeat(taskId, seatId), task = ctx.store.getTask(taskId);
@@ -73,12 +94,7 @@ export class ApprovalDesk {
       if (!allow) ctx.emit('kernel/notice', { level: 'warn', message: `已拦截 @${seat.handle} 的操作：${decision.reason}`, taskId });
       const ledgerEntry = allow && !raw?.swarmTool ? this.ledger.recordPolicy(seatId, { command: ev.command, title: ev.title, reason: decision.reason }) : null;
       void (async () => {
-        let state: ApprovalRequest['state'] = allow ? 'approved' : 'denied';
-        try {
-          if (!handle) throw new Error('审批所属会话已关闭');
-          await ctx.adapters[handle.backend].respondApproval(handle, ev.nativeRequestId, allow ? { decision: 'allow', scope: 'once' } : { decision: 'deny', message: decision.reason });
-        } catch (err) { state = err instanceof ApprovalDeliveryError ? err.state : 'expired'; this.reportDeliveryError(taskId, seatId, err); }
-        if (ledgerEntry && state !== 'approved') this.ledger.discardPolicy(seatId, ledgerEntry);
+        const state = await this.deliverPolicyDecision(handle, taskId, seatId, ev.nativeRequestId, allow ? { decision: 'allow', scope: 'once' } : { decision: 'deny', message: decision.reason }, allow, ledgerEntry);
         this.record({ ...base, kind: decision.kind, rawInput, hardGate: decision.hardGate, state, decidedBy: decision.hardGate || state === 'expired' ? null : 'policy', decidedAt: ctx.now() });
       })();
       return;
@@ -92,7 +108,7 @@ export class ApprovalDesk {
     const emitPending = () => {
       this.record({ ...base, kind: decision.kind, rawInput, hardGate: decision.hardGate, state: 'pending', decidedBy: null, decidedAt: null });
       ctx.store.updateSeat(taskId, seatId, { runtime: 'awaiting_approval' });
-      ctx.emit('seat/updated', { seat: ctx.store.getSeat(taskId, seatId)! });
+      emitSeat(ctx, taskId, seatId);
     };
     if (!canAi) { emitPending(); return; }
 
@@ -108,10 +124,7 @@ export class ApprovalDesk {
       if (!liveFullAccess && !review.approve && livePermission === 'auto_edit') { emitPending(); return; }
       if (liveFullAccess || livePermission !== 'auto_edit') { this.handleRequest(taskId, seatId, ev); return; }
       const ledgerEntry = this.ledger.recordPolicy(seatId, { command: ev.command, title: ev.title, reason: review.reason });
-      let state: ApprovalRequest['state'] = 'approved';
-      try { await ctx.adapters[liveHandle.backend].respondApproval(liveHandle, ev.nativeRequestId, { decision: 'allow', scope: 'once' }); }
-      catch (err) { state = err instanceof ApprovalDeliveryError ? err.state : 'expired'; this.reportDeliveryError(taskId, seatId, err); }
-      if (state !== 'approved') this.ledger.discardPolicy(seatId, ledgerEntry);
+      const state = await this.deliverPolicyDecision(liveHandle, taskId, seatId, ev.nativeRequestId, { decision: 'allow', scope: 'once' }, true, ledgerEntry);
       this.record({ ...base, kind: decision.kind, rawInput, hardGate: false, state, decidedBy: state === 'expired' ? null : 'policy', decidedAt: ctx.now() });
     })();
   }
@@ -169,7 +182,7 @@ export class ApprovalDesk {
     ctx.emit('approval/updated', { approval: updated });
     if (seat && seat.runtime === 'awaiting_approval' && ctx.store.pendingApprovalsOfSession(req.sessionId).length === 0 && this.deps.hasActiveTurn(seat.id)) {
       ctx.store.updateSeat(req.taskId, req.seatId, { runtime: 'running' });
-      ctx.emit('seat/updated', { seat: ctx.store.getSeat(req.taskId, req.seatId)! });
+      emitSeat(ctx, req.taskId, req.seatId);
     }
     if (deliveryError !== null) throw new KernelError('conflict', deliveryError);
     return updated;
@@ -208,7 +221,7 @@ export class ApprovalDesk {
   }
 
   listTaskAllowlist(taskId: TaskId): TaskAllowEntry[] {
-    if (!this.ctx.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(this.ctx.store, taskId);
     return this.ctx.store.taskSessionAllow(taskId).map((e) => ({
       seatId: e.seatId, handle: this.ctx.store.getSeat(taskId, e.seatId)?.handle ?? e.seatId,
       pattern: e.pattern, display: displayPattern(e.pattern), createdAt: e.createdAt,
@@ -216,7 +229,7 @@ export class ApprovalDesk {
   }
 
   revokeTaskAllow(taskId: TaskId, seatId: SeatId, pattern: string): TaskAllowEntry[] {
-    if (!this.ctx.store.getSeat(taskId, seatId)) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
+    requireSeat(this.ctx.store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     this.ctx.store.removeSessionAllow(taskId, seatId, pattern);
     return this.listTaskAllowlist(taskId);
   }

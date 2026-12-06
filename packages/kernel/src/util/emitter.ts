@@ -4,25 +4,17 @@ export class Emitter<T> {
 
   on(listener: (value: T) => void): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   }
 
   emit(value: T): void {
     for (const l of [...this.listeners]) {
-      try {
-        l(value);
-      } catch (err) {
-        // Listener bugs must not corrupt protocol state machines; surface on stderr.
-        process.stderr.write(`[swarmide-kernel] listener error: ${(err as Error)?.stack ?? String(err)}\n`);
-      }
+      try { l(value); }
+      catch (err) { process.stderr.write(`[swarmide-kernel] listener error: ${(err as Error)?.stack ?? String(err)}\n`); }
     }
   }
 
-  get size(): number {
-    return this.listeners.size;
-  }
+  get size(): number { return this.listeners.size; }
 }
 
 /** Simple async mutex keyed by string (e.g. per-repo integration lock). */
@@ -32,22 +24,14 @@ export class KeyedMutex {
   async run<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.tails.get(key) ?? Promise.resolve();
     let release!: () => void;
-    const next = new Promise<void>((r) => {
-      release = r;
-    });
+    const next = new Promise<void>((r) => { release = r; });
     const tail = prev.then(() => next);
     this.tails.set(key, tail);
     await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.tails.get(key) === tail) this.tails.delete(key);
-    }
+    try { return await fn(); }
+    finally { release(); if (this.tails.get(key) === tail) this.tails.delete(key); }
   }
 }
 
-export function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return typeof err === 'string' ? err : JSON.stringify(err);
-}
+export const errorMessage = (err: unknown): string =>
+  err instanceof Error ? err.message : typeof err === 'string' ? err : JSON.stringify(err);

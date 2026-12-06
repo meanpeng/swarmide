@@ -1,3 +1,5 @@
+import { isRunningToolStatus } from '@swarmide/shared';
+import { truncateText } from '../shared';
 import type { ToolStep, ToolTiming } from './types';
 
 export type ToolCategory = 'read' | 'search' | 'shell' | 'edit' | 'swarm_mcp' | 'other';
@@ -15,7 +17,6 @@ export const SWARM_TOOL_LABELS: Record<string, string> = {
   submit_field_records: '提交实测记录', revoke_field_records: '撤销实测记录', propose_profile_update: '更新模型画像', talent_profile_get: '查阅模型简历',
 };
 
-/** 后端自带、名字不直观的工具（Antigravity 的标题统一写成「Run <name>」）。 */
 const BACKEND_TOOL_LABELS: Record<string, string> = { update_steps: '更新计划', manage_task: '管理后台任务', ToolSearch: '加载工具' };
 
 const EVENT_BACKED_SWARM_TOOLS = new Set([
@@ -29,6 +30,15 @@ export function isEventBackedSwarmStep(step: { kind: string; name?: string; stat
   if (step.kind !== 'tool' || !step.name || step.status !== 'completed') return false;
   const key = matchSwarmToolKey(step.name);
   return key !== null && EVENT_BACKED_SWARM_TOOLS.has(key);
+}
+
+export const isFailedToolStatus = (s: string): boolean => s === 'failed' || s === 'denied' || s === 'cancelled';
+
+export function getToolStatusLabel(status: string): string | null {
+  if (status === 'unconfirmed') return '结果未确认';
+  if (isRunningToolStatus(status)) return status === 'awaiting_approval' ? '待审批' : '执行中';
+  if (isFailedToolStatus(status)) return status === 'denied' ? '已拒绝' : status === 'cancelled' ? '已取消' : '失败';
+  return null;
 }
 
 export interface ExtractedEditDiff {
@@ -69,11 +79,7 @@ export function basenameOf(pathStr: string): string {
 }
 
 export function matchSwarmToolKey(name: string): string | null {
-  const m =
-    name.match(/(?:^|__)swarm__([a-z_]+)$/i) ??
-    name.match(/^mcp_swarm_([a-z_]+)$/i) ??
-    name.match(/^swarm\.([a-z_]+)$/i) ??
-    name.match(/^([a-z_]+)$/i);
+  const m = /(?:^|__)swarm__([a-z_]+)$/i.exec(name) ?? /^(?:mcp_swarm_|swarm\.)?([a-z_]+)$/i.exec(name);
   const key = m?.[1]?.toLowerCase();
   return key && SWARM_TOOL_LABELS[key] ? key : null;
 }
@@ -108,21 +114,22 @@ function countUnifiedDiffLines(unifiedDiff: string) {
   return { additions, deletions };
 }
 
-function makePairDiff(filePath: string, oldStr: string, newStr: string, extra?: Partial<ExtractedEditDiff>): ExtractedEditDiff {
-  const stats = countPairDiffLines(oldStr, newStr);
-  return { filePath, shortName: basenameOf(filePath), mode: 'pair', oldStr, newStr, ...stats, editCount: 1, ...extra };
-}
+const makePairDiff = (filePath: string, oldStr: string, newStr: string): ExtractedEditDiff => ({
+  filePath, shortName: basenameOf(filePath), mode: 'pair', oldStr, newStr, ...countPairDiffLines(oldStr, newStr), editCount: 1,
+});
 
-/** Codex 的 apply_patch：[{ path, kind: { type: add|update|delete }, diff }]，add 的 diff 是整个新文件内容。 */
+const makePatchDiff = (filePath: string, unifiedDiff: string): ExtractedEditDiff => ({
+  filePath, shortName: basenameOf(filePath), mode: 'patch', unifiedDiff, ...countUnifiedDiffLines(unifiedDiff), editCount: 1,
+});
+
 function extractPatchListDiff(list: unknown[]): ExtractedEditDiff | null {
   const files = list.map(asRecord).filter((f): f is Record<string, unknown> => Boolean(f && typeof f.path === 'string'));
-  if (files.length === 0 || files.length !== list.length) return null;
+  if (!files.length || files.length !== list.length) return null;
   let additions = 0, deletions = 0;
   const parts: string[] = [];
   for (const f of files) {
     const diff = typeof f.diff === 'string' ? f.diff : '';
-    const type = asRecord(f.kind)?.type;
-    if (type === 'add') {
+    if (asRecord(f.kind)?.type === 'add') {
       const lines = diff.replace(/\n$/, '').split('\n');
       additions += diff ? lines.length : 0;
       parts.push(`--- /dev/null\n+++ ${f.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`);
@@ -149,10 +156,7 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
       typeof tool.input === 'string' &&
       (tool.toolKind === 'edit' || /patch|diff|edit/i.test(tool.name)) &&
       (tool.input.includes('@@') || tool.input.includes('+++ ') || tool.input.includes('*** Begin Patch'))
-    ) {
-      const filePath = tool.title || 'patch.diff';
-      return { filePath, shortName: basenameOf(filePath), mode: 'patch', unifiedDiff: tool.input, ...countUnifiedDiffLines(tool.input), editCount: 1 };
-    }
+    ) return makePatchDiff(tool.title || 'patch.diff', tool.input);
     return null;
   }
 
@@ -185,9 +189,7 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
   if (typeof inp.Target === 'string' && typeof inp.Replacement === 'string') return makePairDiff(filePath, inp.Target, inp.Replacement);
 
   const patchText = getStr(inp, ['unifiedDiff', 'unified_diff', 'patch', 'diff']);
-  if (patchText) {
-    return { filePath, shortName: basenameOf(filePath), mode: 'patch', unifiedDiff: patchText, ...countUnifiedDiffLines(patchText), editCount: 1 };
-  }
+  if (patchText) return makePatchDiff(filePath, patchText);
 
   const writeContent = typeof inp.content === 'string' ? inp.content : typeof inp.Content === 'string' ? inp.Content : null;
   if (writeContent !== null && (tool.toolKind === 'edit' || /^(write|create)/i.test(tool.name))) {
@@ -200,11 +202,10 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
 }
 
 const SHELL_WRAPPER = /^\s*(?:\S*\/)?(?:zsh|bash|sh)\s+-(?:lc|cl|c)\s+/;
+const LEADING_CD = /^cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s;&|\\])+)\s*(?:&&|;)\s*/;
 
-/** 按 POSIX shell 规则读取一个完整参数（可由多段单引号、双引号和裸字符拼成）；后面还有别的参数时返回 null。 */
 function readShellWord(src: string): string | null {
-  let out = '';
-  let i = 0;
+  let out = '', i = 0;
   while (i < src.length) {
     const ch = src[i]!;
     if (ch === "'") {
@@ -232,25 +233,12 @@ function readShellWord(src: string): string | null {
   return out;
 }
 
-/** 去掉 Codex 这类后端包在命令外面的 `/bin/zsh -lc '…'`，只留真正执行的命令。 */
-const LEADING_CD = /^cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s;&|\\])+)\s*(?:&&|;)\s*/;
-
-/**
- * 去掉 Codex 这类后端包在命令外面的 `/bin/zsh -lc '…'`，以及开头切到工作目录的 `cd <路径> &&`，
- * 只留真正执行的命令。
- */
 export function unwrapShellCommand(command: string): string {
   const m = SHELL_WRAPPER.exec(command);
   const inner = m ? readShellWord(command.slice(m[0].length))?.trim() : command.trim();
   if (!inner) return command;
   const rest = inner.replace(LEADING_CD, '');
   return rest.trim() ? rest : inner;
-}
-
-export function extractRawShellCommand(tool: ToolStep): string | null {
-  if (tool.toolKind !== 'execute' && !/bash|shell|command|exec|terminal/i.test(tool.name)) return null;
-  const inp = asRecord(tool.input);
-  return (inp && getStr(inp, ['command', 'CommandLine', 'cmd', 'script'])) || tool.title || null;
 }
 
 export function extractShellCommand(tool: ToolStep): string | null {
@@ -290,17 +278,15 @@ export const isReadLikeTool = (tool: ToolStep): boolean => {
 };
 
 export function extractReadSearchSummary(tool: ToolStep): ReadSearchSummary {
-  const cat = classifyTool(tool);
   const inp = asRecord(tool.input);
-  if (cat === 'search') {
+  if (classifyTool(tool) === 'search') {
     const query = inp ? getStr(inp, ['pattern', 'query', 'Query', 'regex', 'glob', 'search']) : null;
     const scope = inp ? getStr(inp, ['path', 'Path', 'dir', 'directory', 'SearchPath']) : null;
     const outLines = tool.output ? tool.output.trim().split('\n').filter((l) => l.trim()) : [];
-    const parts: string[] = [];
-    if (scope) parts.push(basenameOf(scope));
-    if (outLines.length > 0 && tool.status === 'completed') {
-      parts.push(/glob|find|ls|list/i.test(tool.name) ? `${outLines.length} 个文件` : `${outLines.length} 条结果`);
-    }
+    const parts = [
+      scope ? basenameOf(scope) : '',
+      outLines.length > 0 && tool.status === 'completed' ? `${outLines.length} ${/glob|find|ls|list/i.test(tool.name) ? '个文件' : '条结果'}` : '',
+    ].filter(Boolean);
     const detail = parts.length ? parts.join(' · ') : undefined;
     return query
       ? { verb: /glob|find/i.test(tool.name) ? '查找' : '搜索', target: query, detail, fullTarget: scope ? `${query} (${scope})` : query }
@@ -313,14 +299,9 @@ export function extractReadSearchSummary(tool: ToolStep): ReadSearchSummary {
   const start = inp ? getNum(inp, ['StartLine', 'start_line', 'offset', 'startLine']) : null;
   const end = inp ? getNum(inp, ['EndLine', 'end_line', 'endLine']) : null;
   const limit = inp ? getNum(inp, ['limit']) : null;
-  const parts: string[] = [];
-  if (start !== null && end !== null) parts.push(`L${start}-${end}`);
-  else if (start !== null && limit !== null) parts.push(`L${start}-${start + limit - 1}`);
-  else if (start !== null) parts.push(`L${start}+`);
-  if (tool.output && tool.status === 'completed') {
-    const lineCount = tool.output.replace(/\n+$/, '').split('\n').length;
-    if (lineCount > 0) parts.push(`${lineCount} 行`);
-  }
+  const range = start === null ? '' : end !== null ? `L${start}-${end}` : limit !== null ? `L${start}-${start + limit - 1}` : `L${start}+`;
+  const lineCount = tool.output && tool.status === 'completed' ? tool.output.replace(/\n+$/, '').split('\n').length : 0;
+  const parts = [range, lineCount > 0 ? `${lineCount} 行` : ''].filter(Boolean);
   return {
     verb: isUrl ? '获取' : '读取',
     target: isUrl ? filePath.replace(/^https?:\/\//i, '').slice(0, 56) : basenameOf(filePath),
@@ -334,50 +315,48 @@ export function extractSwarmMcpSummary(tool: ToolStep): SwarmMcpSummary {
   const label = SWARM_TOOL_LABELS[actionKey] ?? (tool.title || tool.name);
   const inp = asRecord(tool.input);
   if (!inp) return { actionKey, label };
+  const at = (s: string) => (s.startsWith('@') ? s : `@${s}`);
+  let detail: string | undefined;
   if (actionKey === 'propose_staffing') {
     const rows = Array.isArray(inp.rows) ? inp.rows : [];
-    return { actionKey, label, detail: rows.length > 0 ? `${rows.length} 个职位` : undefined };
-  }
-  if (actionKey === 'assign' || actionKey === 'handoff' || actionKey === 'dismiss' || actionKey === 'switch_model') {
+    detail = rows.length > 0 ? `${rows.length} 个职位` : undefined;
+  } else if (actionKey === 'assign' || actionKey === 'handoff' || actionKey === 'dismiss' || actionKey === 'switch_model') {
     const t = getStr(inp, ['to', 'handle', 'seat', 'seatHandle', 'recipient']);
-    if (t) return { actionKey, label, detail: `→ ${t.startsWith('@') ? t : `@${t}`}` };
-  }
-  if (actionKey === 'board_post' && Array.isArray(inp.to) && inp.to.length > 0) {
-    const targets = inp.to.slice(0, 3).map((x) => { const s = String(x); return s.startsWith('@') ? s : `@${s}`; }).join('、');
-    return { actionKey, label, detail: `→ ${targets}` };
-  }
-  if (actionKey === 'review_verdict') {
+    if (t) detail = `→ ${at(t)}`;
+  } else if (actionKey === 'board_post' && Array.isArray(inp.to) && inp.to.length > 0) {
+    detail = `→ ${inp.to.slice(0, 3).map((x) => at(String(x))).join('、')}`;
+  } else if (actionKey === 'review_verdict') {
     const v = getStr(inp, ['verdict']);
-    if (v === 'approve') return { actionKey, label, detail: '批准通过' };
-    if (v === 'changes_requested') return { actionKey, label, detail: '需修改' };
-  }
-  if (actionKey === 'ask_user') {
+    if (v === 'approve') detail = '批准通过';
+    else if (v === 'changes_requested') detail = '需修改';
+  } else if (actionKey === 'ask_user') {
     const q = getStr(inp, ['question']);
-    if (q) return { actionKey, label, detail: q.length > 42 ? `${q.slice(0, 42)}…` : q };
+    if (q) detail = truncateText(q, 42);
   }
-  const summary = getStr(inp, ['summary', 'title', 'topic', 'toolSummary']);
-  return summary ? { actionKey, label, detail: summary.length > 48 ? `${summary.slice(0, 48)}…` : summary } : { actionKey, label };
+  if (!detail && actionKey !== 'propose_staffing') {
+    const summary = getStr(inp, ['summary', 'title', 'topic', 'toolSummary']);
+    if (summary) detail = truncateText(summary, 48);
+  }
+  return detail ? { actionKey, label, detail } : { actionKey, label };
 }
 
-/** 工具报错里给人看的那一句：内核工具的 JSON 错误取 error 字段，去掉标签和后端附加的长提示。 */
 export function summarizeToolError(error: string): string {
   let text = error.replace(/<\/?tool_use_error>/g, '').trim();
   const json = /^\{.*?\}(?=\s|$)/s.exec(text);
   if (json) {
     try {
-      const msg = (JSON.parse(json[0]) as { error?: unknown; message?: unknown });
+      const msg = JSON.parse(json[0]) as { error?: unknown; message?: unknown };
       const picked = typeof msg.error === 'string' ? msg.error : typeof msg.message === 'string' ? msg.message : null;
       if (picked) text = picked;
-    } catch { /* not JSON: keep the text */ }
+    } catch { /* not JSON */ }
   }
-  const first = text.split('\n')[0]!.trim();
-  return first.length > 80 ? `${first.slice(0, 80)}…` : first;
+  return truncateText(text.split('\n')[0]!.trim(), 80);
 }
 
 export function extractOtherToolPreview(tool: ToolStep): string | undefined {
   const inp = asRecord(tool.input);
   const p = inp ? getStr(inp, ['summary', 'query', 'path', 'file_path', 'url', 'title', 'name', 'target']) : null;
-  return p ? (p.length > 52 ? `${p.slice(0, 52)}…` : p) : undefined;
+  return p ? truncateText(p, 52) : undefined;
 }
 
 export function resolveToolTiming(tool: ToolStep, fallback?: ToolTiming): ToolTiming | undefined {

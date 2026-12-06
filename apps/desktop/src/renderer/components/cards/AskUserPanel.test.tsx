@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { parseGatePayload, type AskUserGatePayload, type BoardEvent, type BoardSeq, type TaskId } from '@swarmide/shared';
+import { parseGatePayload, type AskUserGatePayload, type TaskId } from '@swarmide/shared';
 import { AskUserWizard, selectPendingUserAsk } from './AskUserPanel';
 import { AskUserCard } from './AskUserCard';
+import { makeBoardEvent } from '../../test/componentTestHelpers';
 
 const multi = (extra: Partial<AskUserGatePayload> = {}): AskUserGatePayload => parseGatePayload({
   type: 'ask_user', status: 'pending', question: '部署区域？（等 3 个问题）', askerHandle: '主控',
@@ -30,14 +31,12 @@ describe('AskUserWizard', () => {
     const user = userEvent.setup();
     const { onSubmit } = setup(multi());
     expect(progress()).toBe('1/3');
-    // 推荐项只显示一次标识，不叠加原文前缀。
     const rec = screen.getByTestId('ask-user-option-1');
     expect(within(rec).getByTestId('ask-user-recommended')).toHaveTextContent('Recommended');
     expect(rec).not.toHaveTextContent('(Recommended)');
 
     await user.click(screen.getByRole('radio', { name: /华东/ }));
     expect(progress()).toBe('2/3');
-    // 多选不自动跳题。
     await user.click(screen.getByRole('checkbox', { name: /单测/ }));
     await user.click(screen.getByRole('checkbox', { name: /构建/ }));
     expect(progress()).toBe('2/3');
@@ -50,7 +49,6 @@ describe('AskUserWizard', () => {
     expect(screen.getByRole('radio', { name: /明早/ })).toHaveAttribute('aria-checked', 'true');
     expect(onSubmit).not.toHaveBeenCalled();
 
-    // 回到第 1 题改选，再切回末题。
     await user.click(screen.getByRole('button', { name: '上一题' }));
     await user.click(screen.getByRole('button', { name: '上一题' }));
     expect(progress()).toBe('1/3');
@@ -104,15 +102,12 @@ describe('AskUserWizard', () => {
     await user.keyboard('3');
     expect(screen.getByTestId('ask-user-custom-input')).toHaveFocus();
     await user.type(screen.getByTestId('ask-user-custom-input'), '周五{Enter}');
-    // 末题 Other 回车不提交，只把焦点交给「提交回答」。
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByTestId('ask-user-submit-btn')).toHaveFocus();
-    // 页面空白处回车同样不提交。
     act(() => { (document.activeElement as HTMLElement).blur(); });
     await user.keyboard('{Enter}');
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByTestId('ask-user-submit-btn')).toHaveFocus();
-    // 用户在按钮上按回车 = 显式激活提交按钮。
     await user.keyboard('{Enter}');
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith([
@@ -126,12 +121,7 @@ describe('AskUserWizard', () => {
     const user = userEvent.setup();
     const onOutside = vi.fn();
     const onSubmit = vi.fn();
-    render(
-      <>
-        <button type="button" onClick={onOutside}>搜索</button>
-        <AskUserWizard payload={multi()} onSubmit={onSubmit} onCancel={vi.fn()} />
-      </>,
-    );
+    render(<><button type="button" onClick={onOutside}>搜索</button><AskUserWizard payload={multi()} onSubmit={onSubmit} onCancel={vi.fn()} /></>);
     await user.click(screen.getByRole('radio', { name: /华东/ }));
     await user.click(screen.getByRole('checkbox', { name: /单测/ }));
     await user.click(screen.getByTestId('ask-user-next-btn'));
@@ -148,7 +138,7 @@ describe('AskUserWizard', () => {
 
   it('keeps header and footer outside a height-bounded scroll body so long questions stay submittable', () => {
     const options = Array.from({ length: 24 }, (_, i) => `选项 ${i + 1}`);
-    render(<AskUserWizard payload={parseGatePayload({ type: 'ask_user', status: 'pending', question: `${'很长的题干 '.repeat(200)}`, options, multiSelect: true }) as AskUserGatePayload} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    render(<AskUserWizard payload={parseGatePayload({ type: 'ask_user', status: 'pending', question: '很长的题干 '.repeat(200), options, multiSelect: true }) as AskUserGatePayload} onSubmit={vi.fn()} onCancel={vi.fn()} />);
     const panel = screen.getByTestId('ask-user-panel');
     expect(panel.className).toContain('flex-col');
     expect(panel.className).toContain('max-h-full');
@@ -174,7 +164,6 @@ describe('AskUserWizard', () => {
     await user.type(screen.getByTestId('ask-user-custom-input'), 'x');
     expect(onPauseTimeout).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('ask-user-countdown')).toHaveTextContent('已暂停自动提交');
-    // 内核回推 timeoutPaused 后保持暂停态，且不再重复请求。
     rerender(<AskUserWizard payload={multi({ autoResolveAt: null, timeoutPaused: true })} onSubmit={onSubmit} onCancel={onCancel} onPauseTimeout={onPauseTimeout} />);
     expect(screen.getByTestId('ask-user-countdown')).toHaveTextContent('已暂停自动提交');
     await user.click(screen.getByRole('button', { name: '下一题' }));
@@ -215,10 +204,8 @@ describe('AskUserWizard', () => {
 });
 
 describe('selectPendingUserAsk', () => {
-  const ev = (seq: number, payload: Record<string, unknown>): BoardEvent => ({
-    taskId: 't1' as TaskId, seq: seq as BoardSeq, kind: 'gate', from: { kind: 'kernel' }, to: [], body: 'q', refs: [],
-    fromSnapshot: null, payload, turnId: null, createdAt: seq,
-  }) as BoardEvent;
+  const ev = (seq: number, payload: Record<string, unknown>) =>
+    makeBoardEvent({ taskId: 't1' as TaskId, seq, kind: 'gate', body: 'q', payload, createdAt: seq });
 
   it('prefers authoritative pending gates, skips lead-owned and resolved asks, and picks the oldest', () => {
     const stale = ev(5, { type: 'ask_user', status: 'pending', question: 'old', options: [] });
@@ -250,13 +237,15 @@ describe('AskUserCard receipts', () => {
     expect(within(receipt).getByTestId('ask-user-receipt-q-1')).toHaveTextContent('另跑冒烟');
     expect(within(receipt).getByTestId('ask-user-receipt-q-2')).toHaveTextContent('（已跳过）');
 
-    rerender(<AskUserCard payload={resolved({ resolvedBy: 'timeout', answers })} askerHandle="主控" />);
-    expect(screen.getByTestId('ask-user-receipt')).toHaveTextContent(/已超时按推荐自动执行\s*·\s*华东/);
-    rerender(<AskUserCard payload={resolved({ resolvedBy: 'lead', answers })} askerHandle="内核开发" />);
-    expect(screen.getByTestId('ask-user-receipt')).toHaveTextContent('主控已回答 @内核开发');
-    rerender(<AskUserCard payload={resolved({ resolvedBy: 'cancelled', answer: '用户关闭了提问，任务已暂停' })} askerHandle="主控" />);
-    expect(screen.getByTestId('ask-user-receipt')).toHaveTextContent('已取消提问并暂停任务');
-    expect(screen.getByTestId('ask-user-receipt')).not.toHaveTextContent('（已跳过）');
+    for (const [extra, asker, pattern, absent] of [
+      [{ resolvedBy: 'timeout', answers }, '主控', /已超时按推荐自动执行\s*·\s*华东/, null],
+      [{ resolvedBy: 'lead', answers }, '内核开发', '主控已回答 @内核开发', null],
+      [{ resolvedBy: 'cancelled', answer: '用户关闭了提问，任务已暂停' }, '主控', '已取消提问并暂停任务', '（已跳过）'],
+    ] as const) {
+      rerender(<AskUserCard payload={resolved(extra)} askerHandle={asker} />);
+      expect(screen.getByTestId('ask-user-receipt')).toHaveTextContent(pattern);
+      if (absent) expect(screen.getByTestId('ask-user-receipt')).not.toHaveTextContent(absent);
+    }
   });
 
   it('keeps rendering historical single-question payloads without structured answers', async () => {

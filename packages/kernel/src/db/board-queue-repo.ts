@@ -1,7 +1,7 @@
 import type {
   BoardActor, BoardEvent, BoardEventKind, BoardSeq, CheckpointPhase, ComposerRoute, QueuedMessage, QueuedMessageId, SearchHit, SeatId, TaskId, TurnId,
 } from '@swarmide/shared';
-import { j, pj, type KernelDatabase, type Row } from './database';
+import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 import { scopedTurnActor, scopedTurnId } from '../util/turn-scope';
 
 export interface DeliveryRow { seq: BoardSeq; seatId: SeatId; mode: string; state: string; }
@@ -62,7 +62,11 @@ export class BoardQueueRepo {
   pendingGates(taskId: TaskId, types: readonly string[]): BoardEvent[] {
     if (!types.length) return [];
     return this.db.all(
-      `SELECT * FROM board_events WHERE task_id = ? AND kind = 'gate' AND json_extract(payload_json, '$.status') = 'pending' AND json_extract(payload_json, '$.type') IN (${types.map(() => '?').join(',')}) ORDER BY seq`,
+      `SELECT * FROM board_events
+       WHERE task_id = ? AND kind = 'gate'
+         AND json_extract(payload_json, '$.status') = 'pending'
+         AND json_extract(payload_json, '$.type') IN (${placeholders(types.length)})
+       ORDER BY seq`,
       taskId, ...types,
     ).map((r) => this.toEvent(r));
   }
@@ -160,7 +164,7 @@ export class BoardQueueRepo {
 
   eventsBySeqs(taskId: TaskId, seqs: number[]): BoardEvent[] {
     if (!seqs.length) return [];
-    return this.db.all(`SELECT * FROM board_events WHERE task_id = ? AND seq IN (${seqs.map(() => '?').join(',')}) ORDER BY seq`, taskId, ...seqs).map((r) => this.toEvent(r));
+    return this.db.all(`SELECT * FROM board_events WHERE task_id = ? AND seq IN (${placeholders(seqs.length)}) ORDER BY seq`, taskId, ...seqs).map((r) => this.toEvent(r));
   }
 
   private toEvent(r: Row): BoardEvent {
@@ -182,7 +186,7 @@ export class BoardQueueRepo {
     return this.db.all('SELECT seat_id, start_at, end_at FROM board_mentions WHERE task_id = ? AND seq = ? ORDER BY start_at', taskId, seq).map((r) => ({ seatId: r.seat_id, start: r.start_at, end: r.end_at }));
   }
   deliveriesFor(taskId: TaskId, seatId: SeatId, states: string[]): DeliveryRow[] {
-    return this.db.all(`SELECT seq, seat_id, mode, state FROM deliveries WHERE task_id = ? AND seat_id = ? AND state IN (${states.map(() => '?').join(',')}) ORDER BY seq`, taskId, seatId, ...states)
+    return this.db.all(`SELECT seq, seat_id, mode, state FROM deliveries WHERE task_id = ? AND seat_id = ? AND state IN (${placeholders(states.length)}) ORDER BY seq`, taskId, seatId, ...states)
       .map((r) => ({ seq: r.seq, seatId: r.seat_id, mode: r.mode, state: r.state }));
   }
   setDeliveryState(taskId: TaskId, seatId: SeatId, seqs: number[], state: 'pending' | 'delivered' | 'consumed' | 'failed' | 'unknown_outcome', now: number): void {

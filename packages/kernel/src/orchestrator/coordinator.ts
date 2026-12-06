@@ -24,7 +24,7 @@ import { AssignmentFlow } from './assignment-flow';
 import { AutoApprovalLedger } from './auto-approval-ledger';
 import { BlindBrainstorm } from './brainstorm';
 import { forkOrigin, TurnCheckpoints } from './checkpoints';
-import { assertLead, isLeadFullAccess, type OrchestratorContext, resolveActiveSeat } from './context';
+import { assertLead, emitSeat, isLeadFullAccess, requireTask, type OrchestratorContext, resolveActiveSeat } from './context';
 import type { AiCommandReviewer } from './decision-reviewer';
 import { DeliveryReader } from './deliveries';
 import { DecisionGates } from './gates';
@@ -101,15 +101,7 @@ export class Coordinator {
     });
     this.gates = new DecisionGates(this.ctx, this.turns, (tid, sid) => this.retrySeat(tid, sid), async (tid) => {
       // 先收口尚在启动（还没有 sessionId）的回合，避免用户已暂停任务后台仍启动模型；投递回到 pending，恢复后重投。
-      for (const seat of this.store.listSeats(tid)) this.mailbox.cancelSteer(seat.id);
-      for (const turn of this.turns.cancelPendingStartupTurns(tid)) {
-        this.mailbox.clearSteerLock(turn.seatId);
-        this.sessions.holdCancelledLaunch(turn);
-        // 尚未发给模型的投递回到 pending，恢复后重投；已发出的模型可能已收到，标记结果未知以免重复执行。
-        this.store.setDeliveryState(tid, turn.seatId, turn.deliveredSeqs, turn.launchState === 'sending' ? 'unknown_outcome' : 'pending', this.ctx.now());
-        this.store.updateSeat(tid, turn.seatId, { runtime: 'idle' });
-        this.ctx.emit('seat/updated', { seat: this.store.getSeat(tid, turn.seatId)! });
-      }
+      this.cancelPendingLaunches(tid, (t) => (t.launchState === 'sending' ? 'unknown_outcome' : 'pending'), true);
       for (const sessionId of this.turns.activeSessionIdsOfTask(tid)) await this.sessions.interruptHandle(sessionId).catch(() => false);
     });
     this.talent = new TalentService({
@@ -211,19 +203,24 @@ export class Coordinator {
     return this.wtFlow.trackOperation(taskId, apply);
   }
 
+  private cancelPendingLaunches(taskId: TaskId, stateFor: (turn: { launchState: 'preparing' | 'sending' | 'sent' }) => 'pending' | 'unknown_outcome', holdCancelled = false): void {
+    for (const seat of this.store.listSeats(taskId)) this.mailbox.cancelSteer(seat.id);
+    for (const turn of this.turns.cancelPendingStartupTurns(taskId)) {
+      this.mailbox.clearSteerLock(turn.seatId);
+      if (holdCancelled) this.sessions.holdCancelledLaunch(turn);
+      this.store.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, stateFor(turn), this.ctx.now());
+      this.store.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
+      emitSeat(this.ctx, taskId, turn.seatId);
+    }
+  }
+
   private async rollbackTask(params: CommandParams<'checkpoint/rollback'>) {
     const { taskId } = params;
     this.rewinding.add(taskId);
     try {
       const result = await this.checkpoints.rollbackTask(params, async () => {
         const seats = this.store.listSeats(taskId);
-        for (const seat of seats) this.mailbox.cancelSteer(seat.id);
-        for (const turn of this.turns.cancelPendingStartupTurns(taskId)) {
-          this.mailbox.clearSteerLock(turn.seatId);
-          this.store.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, 'unknown_outcome', this.ctx.now());
-          this.store.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
-          this.ctx.emit('seat/updated', { seat: this.store.getSeat(taskId, turn.seatId)! });
-        }
+        this.cancelPendingLaunches(taskId, () => 'unknown_outcome');
         await Promise.all([
           ...seats.map((seat) => this.sessions.stopForTaskRollback(seat)),
           this.wtFlow.settled(taskId),
@@ -258,8 +255,7 @@ export class Coordinator {
   }
 
   getTaskSnapshot(taskId: TaskId): TaskSnapshot {
-    const task = this.store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
+    const task = requireTask(this.store, taskId);
     return {
       task, seats: this.store.listSeats(taskId), sessions: this.store.sessionsOfTask(taskId),
       pendingApprovals: this.store.pendingApprovals(taskId).map(withSessionHints), worktrees: this.store.worktrees(taskId),
@@ -272,7 +268,7 @@ export class Coordinator {
   }
 
   boardPage(taskId: TaskId, beforeSeq: BoardSeq | undefined, limit: number) {
-    if (!this.store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    requireTask(this.store, taskId);
     return this.store.page(taskId, beforeSeq, Math.min(Math.max(limit, 1), 200));
   }
   search(query: string, limit = 50) { return this.store.search(query, Math.min(Math.max(limit, 1), 200)); }
@@ -342,8 +338,7 @@ export class Coordinator {
   revertWorkspaceFile(projectDir: AbsPath, relPath: string) { return revertWorkspaceFile(projectDir, relPath); }
   // ---- 终端与源码管理 ----
   openTerminal(p: { taskId: TaskId; seatId?: SeatId | null; cols?: number; rows?: number }) {
-    const task = this.store.getTask(p.taskId);
-    if (!task) throw new KernelError('not_found', `任务不存在：${p.taskId}`);
+    const task = requireTask(this.store, p.taskId, `任务不存在：${p.taskId}`);
     if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能打开终端');
     const seatId = p.seatId ?? null;
     if (seatId && !this.store.getSeat(p.taskId, seatId)) throw new KernelError('not_found', `成员不存在：${seatId}`);
@@ -474,18 +469,12 @@ export class Coordinator {
         assertLead(seat.role);
         const rows = (args.rows ?? []) as StaffingRow[];
         const hiring = this.sessions.getHiringModelSettings();
-        const hasDisabled = Array.isArray(rows) && rows.some((r) => {
-          const m = r?.model;
-          return m && typeof m.backend === 'string' && typeof m.modelId === 'string'
-            && isHiringModelDisabled(hiring, m.backend as BackendKind, m.modelId.trim());
-        });
-        const availableModels = hasDisabled ? await this.sessions.listModels() : undefined;
+        const hasDisabled = Array.isArray(rows) && rows.some((r) =>
+          typeof r?.model?.backend === 'string' && typeof r.model.modelId === 'string'
+          && isHiringModelDisabled(hiring, r.model.backend as BackendKind, r.model.modelId.trim()));
         const proposal = this.rosterService.proposeStaffing(
-          taskId,
-          seatId,
-          typeof args.rationale === 'string' ? args.rationale : undefined,
-          rows,
-          availableModels,
+          taskId, seatId, typeof args.rationale === 'string' ? args.rationale : undefined,
+          rows, hasDisabled ? await this.sessions.listModels() : undefined,
         );
         return isLeadFullAccess(this.store, taskId)
           ? { ...await this.rosterService.decideStaffing({ taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' }, 'lead'), proposalSeq: proposal.proposalSeq }

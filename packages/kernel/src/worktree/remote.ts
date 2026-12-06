@@ -1,25 +1,13 @@
-/**
- * Git remote operations: push, PR creation and CI checks via the local `gh` CLI.
- * Never reads or stores credentials: git / gh use whatever the user already configured. Everything here is only
- * reachable from explicit user RPC calls (git/push, git/prCreate, git/checks); nothing runs automatically.
- */
-import { execFile } from 'node:child_process';
 import path from 'node:path';
 import type { AbsPath, GitCheckBucket, GitCheckItem, GitChecksResult, GitPrCreateResult, GitPushResult } from '@swarmide/shared';
-import { augmentedPath } from '../adapters/bins';
 import { KernelError } from '../errors';
-import { gitEnv, gitExec, type GitResult } from './git';
+import { execCmd, gitEnv, gitExec, type GitResult } from './git';
 
 export type GhRunner = (cwd: string, args: string[], timeoutMs?: number) => Promise<GitResult>;
 
-export const runGh: GhRunner = (cwd, args, timeoutMs = 60_000) => new Promise((resolve) => {
-  const env: NodeJS.ProcessEnv = { ...gitEnv(), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' };
-  env.PATH = augmentedPath(env);
-  execFile('gh', args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env }, (err, stdout, stderr) => {
-    const enoent = (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
-    const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
-    resolve({ code, stdout: String(stdout), stderr: String(stderr), ...(enoent ? { enoent: true } : {}) });
-  });
+export const runGh: GhRunner = (cwd, args, timeoutMs = 60_000) => execCmd('gh', cwd, args, timeoutMs, {
+  maxBuffer: 8 * 1024 * 1024,
+  env: { ...gitEnv(), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' },
 });
 
 /** Strip credential-looking material from CLI output before it reaches the UI. */
@@ -115,24 +103,23 @@ async function pushedRemotes(root: string, branch: string): Promise<Array<{ name
   return out;
 }
 
-/**
- * Repository (with host) the PR is opened against, without guessing: the one chosen with `gh repo set-default`, else
- * the single repository all remotes point at. `set-default --view` prints host-less `owner/repo`, so the host comes from
- * the remote that points at that repository (or the only host in use). A failed lookup stops here with gh's own error;
- * only an explicit "no default repository" answer falls back.
- */
+async function collectUniqueSlugs(root: string, includePush: boolean): Promise<RepoSlug[]> {
+  const out: RepoSlug[] = [];
+  for (const name of await remoteNames(root)) {
+    const list = includePush ? [...await remoteSlugs(root, name, false), ...await remoteSlugs(root, name, true)] : await remoteSlugs(root, name, false);
+    for (const sl of list) if (sl && !out.some((x) => sameRepo(x, sl))) out.push(sl);
+  }
+  return out;
+}
+
 async function prBaseRepo(root: string, gh: GhRunner): Promise<RepoSlug> {
   const r = await gh(root, ['repo', 'set-default', '--view'], 30_000);
   if (r.enoent) throw new KernelError('backend_unavailable', ghFailure(r).message);
-  const slugs: RepoSlug[] = [];
-  for (const name of await remoteNames(root)) {
-    for (const sl of [...await remoteSlugs(root, name, false), ...await remoteSlugs(root, name, true)]) if (sl && !slugs.some((x) => sameRepo(x, sl))) slugs.push(sl);
-  }
   const set = r.code === 0 ? r.stdout.trim().match(/^([\w.-]+)\/([\w.-]+)$/) : null;
   if (set) {
+    const slugs = await collectUniqueSlugs(root, true);
     const same = slugs.filter((x) => x.owner.toLowerCase() === set[1]!.toLowerCase() && x.repo.toLowerCase() === set[2]!.toLowerCase());
     const matchHosts = [...new Set(same.map((x) => x.host))];
-    // gh's answer has no host, so it must be unambiguous: two hosts hosting the same owner/repo cannot be told apart.
     if (matchHosts.length > 1) throw new KernelError('conflict', `gh 默认仓库 ${set[0]} 同时存在于多个主机（${matchHosts.join('、')}），无法确定 PR 创建在哪一个。请只保留一个远端指向它，或在终端用 gh 明确选择。`);
     const hosts = [...new Set(slugs.map((x) => x.host))];
     const host = matchHosts[0] ?? (hosts.length === 1 ? hosts[0] : undefined);
@@ -141,9 +128,7 @@ async function prBaseRepo(root: string, gh: GhRunner): Promise<RepoSlug> {
   }
   const text = (r.stdout + r.stderr).trim();
   if (r.code !== 0 || !/no default repository/i.test(text)) throw new KernelError('conflict', `读取 gh 默认仓库失败：${redact(text).slice(0, 500) || `gh 退出码 ${r.code}`}`);
-  // Fetch and push URLs can legitimately differ (fork push); the base is then the fetch side, so only fetch URLs count.
-  const fetchOnly: RepoSlug[] = [];
-  for (const name of await remoteNames(root)) for (const sl of await remoteSlugs(root, name, false)) if (sl && !fetchOnly.some((x) => sameRepo(x, sl))) fetchOnly.push(sl);
+  const fetchOnly = await collectUniqueSlugs(root, false);
   if (fetchOnly.length === 1) return fetchOnly[0]!;
   throw new KernelError('conflict', '无法确定 PR 的目标仓库（有多个远端且未设置默认仓库）。请先在终端执行 gh repo set-default 选择目标仓库。');
 }

@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { App } from '../App';
-import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTestHarness';
+import { screen, waitFor, within } from '@testing-library/react';
+import { bootStandardApp } from '../test/componentTestHelpers';
 import {
   deriveSeatStatusLine,
   deriveTaskStatus,
@@ -14,31 +12,25 @@ import {
 describe('status helpers', () => {
   it('formats relative time and elapsed in plain Chinese', () => {
     const now = 1_000_000_000_000;
-    expect(formatRelativeTime(now - 20_000, now)).toBe('刚刚');
-    expect(formatRelativeTime(now - 3 * 60_000, now)).toBe('3 分钟前');
-    expect(formatRelativeTime(now - 5 * 3_600_000, now)).toBe('5 小时前');
-    expect(formatRelativeTime(now - 2 * 86_400_000, now)).toBe('2 天前');
+    for (const [offset, expected] of [
+      [20_000, '刚刚'], [3 * 60_000, '3 分钟前'], [5 * 3_600_000, '5 小时前'], [2 * 86_400_000, '2 天前'],
+    ] as const) expect(formatRelativeTime(now - offset, now)).toBe(expected);
     expect(formatElapsed(45_000)).toBe('45 秒');
     expect(formatElapsed(192_000)).toBe('3 分 12 秒');
   });
 
   it('derives seat status lines', () => {
     const now = new Date(2026, 0, 1, 12, 0, 0).getTime();
-    expect(deriveSeatStatusLine({ runtime: 'running', runningSince: now - 192_000, now }).text).toBe(
-      '运行中 · 3 分 12 秒',
-    );
-    expect(deriveSeatStatusLine({ runtime: 'running', runningSince: null, now }).text).toBe('运行中');
-    expect(deriveSeatStatusLine({ runtime: 'awaiting_approval', now }).text).toBe('等你审批');
-    expect(deriveSeatStatusLine({ runtime: 'idle', now }).text).toBe('空闲');
-    expect(deriveSeatStatusLine({ runtime: 'failed', now }).text).toBe('出错');
-    expect(
-      deriveSeatStatusLine({
-        runtime: 'quota_blocked',
-        now,
-        quotaResetsAt: new Date(2026, 0, 1, 14, 40).getTime(),
-      }).text,
-    ).toBe('额度受阻（预计 14:40 恢复）');
-    expect(deriveSeatStatusLine({ runtime: 'quota_blocked', now, quotaResetsAt: null }).text).toBe('额度受阻');
+    const resets = new Date(2026, 0, 1, 14, 40).getTime();
+    for (const [input, expected] of [
+      [{ runtime: 'running', runningSince: now - 192_000, now }, '运行中 · 3 分 12 秒'],
+      [{ runtime: 'running', runningSince: null, now }, '运行中'],
+      [{ runtime: 'awaiting_approval', now }, '等你审批'],
+      [{ runtime: 'idle', now }, '空闲'],
+      [{ runtime: 'failed', now }, '出错'],
+      [{ runtime: 'quota_blocked', now, quotaResetsAt: resets }, '额度受阻（预计 14:40 恢复）'],
+      [{ runtime: 'quota_blocked', now, quotaResetsAt: null }, '额度受阻'],
+    ] as const) expect(deriveSeatStatusLine(input as Parameters<typeof deriveSeatStatusLine>[0]).text).toBe(expected);
   });
 
   it('derives task status with error > attention > running priority', () => {
@@ -62,28 +54,25 @@ describe('status helpers', () => {
 
 describe('status clarity UI', () => {
   it('shows sidebar status dot and relative time, and drops the "N 个职位" text', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    render(<App injectedClient={h.client} />);
+    const { seed } = await bootStandardApp();
     const row = await screen.findByTestId(`sidebar-task-${seed.taskUiId}`);
     expect(within(row).getByTestId(`sidebar-task-status-${seed.taskUiId}`)).toHaveAttribute('data-status', 'attention');
-    // Relative time is moved to the row tooltip (no persistent timestamp crowding the title)
     expect(within(row).queryByTestId(`sidebar-task-time-${seed.taskUiId}`)).not.toBeInTheDocument();
     expect(row.getAttribute('title')).toMatch(/刚刚|分钟前|小时前|天前/);
     expect(row).not.toHaveTextContent('个职位');
   });
 
   it('shows cache hits and persisted turn_avg speed even when idle', async () => {
-    const user = userEvent.setup();
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    const lead = h.store.getSeat(seed.taskUiId, seed.leadId)!;
-    h.store.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'idle' });
-    h.store.updateSession(lead.currentSessionId!, {
-      inputCache: { inputTokens: 1000, cachedInputTokens: 820 },
-      rate: { tokensPerSecond: 46, basis: 'turn_avg', provenance: 'estimated', updatedAt: Date.now() - 60_000 },
+    const { user } = await bootStandardApp({
+      onSeed: ({ h, seed }) => {
+        const lead = h.store.getSeat(seed.taskUiId, seed.leadId)!;
+        h.store.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'idle' });
+        h.store.updateSession(lead.currentSessionId!, {
+          inputCache: { inputTokens: 1000, cachedInputTokens: 820 },
+          rate: { tokensPerSecond: 46, basis: 'turn_avg', provenance: 'estimated', updatedAt: Date.now() - 60_000 },
+        });
+      },
     });
-    render(<App injectedClient={h.client} />);
     expect(await screen.findByTestId('session-cache-rate')).toHaveTextContent('缓存命中 82%');
     expect(screen.getByTestId('token-rate-display')).toHaveTextContent('≈ 46 Token/s');
 
@@ -93,9 +82,7 @@ describe('status clarity UI', () => {
   });
 
   it('right panel member cards show status in plain words and no 本机 row', async () => {
-    const h = createKernelTestHarness();
-    const seed = await seedStandardWorkspace(h);
-    render(<App injectedClient={h.client} />);
+    const { seed } = await bootStandardApp();
     await screen.findByTestId('context-headline');
     expect(screen.queryByText('本机')).not.toBeInTheDocument();
 
@@ -105,10 +92,7 @@ describe('status clarity UI', () => {
   });
 
   it('shows member capsules in the top bar only when the right panel is closed, folding extras into +N', async () => {
-    const user = userEvent.setup();
-    const h = createKernelTestHarness();
-    await seedStandardWorkspace(h);
-    render(<App injectedClient={h.client} />);
+    const { user } = await bootStandardApp();
     await screen.findByTestId('context-headline');
     expect(screen.queryByTestId('topbar-member-capsules')).not.toBeInTheDocument();
 
@@ -118,10 +102,7 @@ describe('status clarity UI', () => {
   });
 
   it('hides follow-up capability badge when the target seat is idle and uses 完全放行 label', async () => {
-    const user = userEvent.setup();
-    const h = createKernelTestHarness();
-    await seedStandardWorkspace(h);
-    render(<App injectedClient={h.client} />);
+    const { user } = await bootStandardApp();
     await screen.findByTestId('context-headline');
     expect(screen.queryByTestId('composer-followup-capability')).not.toBeInTheDocument();
 
