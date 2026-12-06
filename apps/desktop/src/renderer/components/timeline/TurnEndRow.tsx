@@ -57,22 +57,22 @@ export function TurnEndRow({
         {LABEL[turnEnd.stopReason]}
         {duration && <span className="text-muted-foreground"> · 用时 {duration}</span>}
       </span>
-      <span className="tabular-nums text-muted-foreground/70 opacity-0 transition-opacity group-hover/turnend:opacity-100">
-        {formatClockTime(finishedAt)}
+      <span className="flex items-center gap-1 opacity-0 transition-opacity group-hover/turnend:opacity-100 group-hover/msg:opacity-100 focus-within:opacity-100">
+        <span className="tabular-nums text-muted-foreground/70">{formatClockTime(finishedAt)}</span>
+        {copyText.trim() && (
+          <button
+            type="button"
+            data-testid="turn-end-copy"
+            onClick={() => void copy()}
+            title="复制回复"
+            aria-label="复制回复"
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          </button>
+        )}
+        {actions}
       </span>
-      {copyText.trim() && (
-        <button
-          type="button"
-          data-testid="turn-end-copy"
-          onClick={() => void copy()}
-          title="复制回复"
-          aria-label="复制回复"
-          className="ml-0.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-md opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/turnend:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-        >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        </button>
-      )}
-      {actions}
     </div>
   );
 }

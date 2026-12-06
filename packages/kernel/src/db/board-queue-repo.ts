@@ -1,7 +1,8 @@
 import type {
-  BoardActor, BoardEvent, BoardEventKind, BoardSeq, ComposerRoute, QueuedMessage, QueuedMessageId, SearchHit, SeatId, TaskId, TurnId,
+  BoardActor, BoardEvent, BoardEventKind, BoardSeq, CheckpointPhase, ComposerRoute, QueuedMessage, QueuedMessageId, SearchHit, SeatId, TaskId, TurnId,
 } from '@swarmide/shared';
 import { j, pj, type KernelDatabase, type Row } from './database';
+import { scopedTurnActor, scopedTurnId } from '../util/turn-scope';
 
 export interface DeliveryRow { seq: BoardSeq; seatId: SeatId; mode: string; state: string; }
 
@@ -23,11 +24,24 @@ export class BoardQueueRepo {
     route?: ComposerRoute | null; clientMessageId?: string | null; createdAt: number;
   }): BoardEvent {
     const seq = ((this.headSeq(e.taskId) ?? 0) + 1) as BoardSeq;
+    const turnId = e.turnId !== undefined ? e.turnId : scopedTurnId(e);
+    let fromSnapshot = e.fromSnapshot ?? null;
+    if (e.from.kind === 'seat' && fromSnapshot) {
+      // Pin mid-turn events to the model & execution segment actually running this turn (even if seat.model changed mid-turn).
+      const actor = scopedTurnActor(e.taskId, e.from.seatId);
+      if (actor) {
+        fromSnapshot = {
+          ...fromSnapshot,
+          ...(actor.model ? { backend: actor.model.backend, modelId: actor.model.modelId, effort: actor.model.effort ?? null } : {}),
+          ...(actor.segmentId ? { segmentId: actor.segmentId } : {}),
+        };
+      }
+    }
     this.db.run(
       'INSERT INTO board_events(task_id, seq, kind, from_kind, from_seat_id, from_snapshot_json, body, refs_json, payload_json, route_json, client_message_id, turn_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
       e.taskId, seq, e.kind, e.from.kind, e.from.kind === 'seat' ? e.from.seatId : null,
-      e.fromSnapshot ? j(e.fromSnapshot) : null, e.body, j(e.refs ?? []),
-      e.payload === undefined ? null : j(e.payload), e.route ? j(e.route) : null, e.clientMessageId ?? null, e.turnId ?? null, e.createdAt,
+      fromSnapshot ? j(fromSnapshot) : null, e.body, j(e.refs ?? []),
+      e.payload === undefined ? null : j(e.payload), e.route ? j(e.route) : null, e.clientMessageId ?? null, turnId ?? null, e.createdAt,
     );
     if (e.body.trim()) {
       const title = (this.db.get('SELECT title FROM tasks WHERE id = ?', e.taskId)?.title as string) ?? '';
@@ -77,10 +91,23 @@ export class BoardQueueRepo {
 
   lastCheckpointRollback(taskId: TaskId, seatId: SeatId, beforeSeq: number): BoardEvent | null {
     const row = this.db.get(
-      "SELECT * FROM board_events WHERE task_id = ? AND seq < ? AND kind = 'system' AND json_extract(payload_json, '$.type') = 'checkpoint_rollback' AND json_extract(payload_json, '$.seatId') = ? ORDER BY seq DESC LIMIT 1",
-      taskId, beforeSeq, seatId,
+      `SELECT * FROM board_events WHERE task_id = ? AND seq < ? AND kind = 'system'
+        AND json_extract(payload_json, '$.type') = 'checkpoint_rollback'
+        AND (json_extract(payload_json, '$.seatId') = ?
+          OR EXISTS (SELECT 1 FROM json_each(payload_json, '$.seatIds') WHERE value = ?))
+        ORDER BY seq DESC LIMIT 1`,
+      taskId, beforeSeq, seatId, seatId,
     );
     return row ? this.toEvent(row) : null;
+  }
+
+  latestMemberCheckpoint(taskId: TaskId, seatId: SeatId, phase: CheckpointPhase): BoardSeq | null {
+    const row = this.db.get(
+      `SELECT seq FROM board_events WHERE task_id = ? AND kind = 'agent_message' AND from_seat_id = ?
+        AND json_extract(payload_json, ?) = 1 ORDER BY seq DESC LIMIT 1`,
+      taskId, seatId, `$.checkpoint.${phase}`,
+    );
+    return row ? row.seq as BoardSeq : null;
   }
 
   checkpointConversation(taskId: TaskId, seatId: SeatId, afterSeq: number, beforeSeq: number, limit: number): BoardEvent[] {

@@ -29,7 +29,7 @@ import { ComposerTriggerPopups } from './composer/ComposerPopups';
 export interface ComposerProps { initialDoc?: TipTapNodeLike; }
 
 const PERMISSION_OPTIONS: { value: PermissionProfile; label: string; desc: string; agyNote?: string; icon: LucideIcon }[] = [
-  { value: 'read_only', label: '只读模式', desc: '只读取和检索，不改文件', agyNote: 'Antigravity 由宿主保证只读', icon: Eye },
+  { value: 'read_only', label: '只读模式', desc: '只读取和检索，不改文件', icon: Eye },
   { value: 'ask', label: '每次确认', desc: '改文件、跑命令前都先问你', icon: Hand },
   { value: 'auto_edit', label: '自动编辑', desc: '工作区内的改动和沙箱命令自动放行，其余先问你', icon: PencilLine },
   { value: 'full_access', label: '完全放行', desc: '不再询问，直接执行（高风险，开启时需再确认一次）', agyNote: 'Antigravity 仍可能对个别操作要求确认', icon: ShieldAlert },
@@ -311,7 +311,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <ModelPicker value={effectiveModel} modelLists={modelLists} capabilities={capabilities} open={modelMenuOpen} onOpenChange={setModelMenuOpen} onChange={(m) => { if (activeSeat) stageSeatModel(activeSeat.id, m); else updateDraftConfig({ model: m }); }} />
+              <ModelPicker value={effectiveModel} modelLists={modelLists} open={modelMenuOpen} onOpenChange={setModelMenuOpen} onChange={(m) => { if (activeSeat) stageSeatModel(activeSeat.id, m); else updateDraftConfig({ model: m }); }} />
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">

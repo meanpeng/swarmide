@@ -1,5 +1,6 @@
 import type { ApprovalId, ApprovalRequest, Assignment, AssignmentCheckResult, AssignmentId, AssignmentState, EngineSessionId, ReviewVerdict, SeatId, TaskId } from '@swarmide/shared';
 import { j, pj, type KernelDatabase, type Row } from './database';
+import { scopedTurnActor } from '../util/turn-scope';
 
 export interface Brainstorm { id: string; taskId: TaskId; topic: string; state: 'open' | 'revealed' | 'cancelled'; createdAt: number; }
 
@@ -67,9 +68,12 @@ export class WorkflowRepo {
     };
   }
 
-  insertVerdict(id: string, v: ReviewVerdict): void {
-    this.db.run('INSERT INTO review_verdicts(id, task_id, assignment_id, checker_seat_id, round, reviewed_sha, verdict, blockers_json, suggestions_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      id, v.taskId, v.assignmentId, v.checkerSeatId, v.round, v.reviewedSha, v.verdict, j(v.blockers), j(v.suggestions), v.createdAt);
+  /** `counts.raw` is immutable after insert: arbitration later rewrites blockers_json but never this column. */
+  insertVerdict(id: string, v: ReviewVerdict, counts?: { raw: number; autoDemoted: number }): void {
+    const segId = scopedTurnActor(v.taskId, v.checkerSeatId)?.segmentId ?? null;
+    this.db.run('INSERT INTO review_verdicts(id, task_id, assignment_id, checker_seat_id, round, reviewed_sha, verdict, blockers_json, suggestions_json, created_at, raw_blockers_count, auto_demoted_count, segment_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, v.taskId, v.assignmentId, v.checkerSeatId, v.round, v.reviewedSha, v.verdict, j(v.blockers), j(v.suggestions), v.createdAt,
+      counts?.raw ?? v.blockers.length, counts?.autoDemoted ?? 0, segId);
   }
   updateVerdictFindings(taskId: TaskId, assignmentId: AssignmentId, checkerSeatId: SeatId, round: number, reviewedSha: string, verdict: 'approve' | 'changes_requested', blockers: ReviewVerdict['blockers'], suggestions: string[]): void {
     this.db.run('UPDATE review_verdicts SET verdict = ?, blockers_json = ?, suggestions_json = ? WHERE task_id = ? AND assignment_id = ? AND checker_seat_id = ? AND round = ? AND reviewed_sha = ?',
@@ -99,7 +103,11 @@ export class WorkflowRepo {
     return r ? { id: r.id, taskId: r.task_id, topic: r.topic, state: r.state, createdAt: r.created_at } : null;
   }
   brainstormEntries(id: string) { return this.db.all('SELECT seat_id, draft, submitted_at FROM brainstorm_entries WHERE brainstorm_id = ? ORDER BY seat_id', id).map((r) => ({ seatId: r.seat_id as SeatId, draft: (r.draft ?? null) as string | null, submittedAt: (r.submitted_at ?? null) as number | null })); }
-  submitBrainstorm(id: string, seatId: SeatId, draft: string, now: number): boolean { return Number(this.db.run('UPDATE brainstorm_entries SET draft = ?, submitted_at = ? WHERE brainstorm_id = ? AND seat_id = ? AND submitted_at IS NULL', draft, now, id, seatId).changes) > 0; }
+  submitBrainstorm(id: string, seatId: SeatId, draft: string, now: number): boolean {
+    const row = this.db.get('SELECT task_id FROM brainstorms WHERE id = ?', id);
+    const segId = row ? (scopedTurnActor(row.task_id as TaskId, seatId)?.segmentId ?? null) : null;
+    return Number(this.db.run('UPDATE brainstorm_entries SET draft = ?, submitted_at = ?, segment_id = ? WHERE brainstorm_id = ? AND seat_id = ? AND submitted_at IS NULL', draft, now, segId, id, seatId).changes) > 0;
+  }
   setBrainstormState(id: string, state: 'revealed' | 'cancelled', now: number): void { this.db.run('UPDATE brainstorms SET state = ?, revealed_at = ? WHERE id = ?', state, now, id); }
 
   insertApproval(a: ApprovalRequest): void {

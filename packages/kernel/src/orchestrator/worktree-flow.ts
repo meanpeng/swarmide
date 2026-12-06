@@ -27,6 +27,10 @@ export class WorktreeFlow {
 
   track<T>(taskId: TaskId, create: () => Promise<T>): Promise<T> {
     if (this.ctx.store.getTask(taskId)?.status === 'archived') return Promise.reject(new KernelError('conflict', '任务已归档，不再创建工作树'));
+    return this.trackOperation(taskId, create);
+  }
+
+  trackOperation<T>(taskId: TaskId, create: () => Promise<T>): Promise<T> {
     const p = create();
     const set = this.running.get(taskId) ?? new Set<Promise<unknown>>();
     set.add(p);

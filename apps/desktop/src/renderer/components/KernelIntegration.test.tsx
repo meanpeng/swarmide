@@ -55,13 +55,15 @@ it('connects the desktop approval, old question, and recovery cards to the real 
       await waitFor(() => expect(env.store.sessionAllow(taskId, leadId)).toHaveLength(1));
       expect(env.claude.approvalAnswers).toEqual([{ id: 'build', decision: { decision: 'allow', scope: 'once' } }]);
 
-      // Pending ask_user is answered directly inline in TimelineView (no duplicate card in ActionDock)
-      const timeline = within(screen.getByTestId('timeline-content'));
-      await user.click(timeline.getByRole('button', { name: '本地' }));
-      await user.click(timeline.getByRole('button', { name: '提交回答' }));
+      // 待回答 ask_user 在输入框上方的问答面板作答；时间线不重复渲染待答卡片，只在回答后保留回执。
+      const panel = within(await screen.findByTestId('ask-user-panel'));
+      expect(within(screen.getByTestId('timeline-content')).queryByTestId('ask-user-option-0')).toBeNull();
+      await user.click(panel.getByRole('radio', { name: /本地/ }));
+      await user.click(panel.getByRole('button', { name: /提交回答/ }));
       expect(await screen.findByTestId('ask-user-receipt')).toHaveTextContent('本地');
+      expect(screen.queryByTestId('ask-user-panel')).toBeNull();
       expect(frames.filter((frame) => frame.kind === 'req' && frame.method === 'gate/answerAskUser')).toEqual([
-        expect.objectContaining({ params: { taskId, gateSeq, answer: '', selectedOption: '本地' } }),
+        expect.objectContaining({ params: { taskId, gateSeq, answers: [{ questionIndex: 0, selectedOptions: ['本地'] }] } }),
       ]);
       const gate = env.store.getEvent(taskId, gateSeq)!.payload as AskUserGatePayload;
       const repeated = await client.call('gate/answerAskUser', { taskId, gateSeq, answer: '', selectedOption: '本地' });
@@ -83,13 +85,48 @@ it('connects the desktop approval, old question, and recovery cards to the real 
       await act(async () => {
         await env.orch.handleMcpTool(lead, 'ask_user', { question: '发布说明？' });
       });
-      const customTimeline = within(screen.getByTestId('timeline-content'));
-      await user.type(await customTimeline.findByPlaceholderText('输入你的回答…'), '只跑冒烟');
-      await user.click(customTimeline.getByRole('button', { name: '提交回答' }));
+      const customPanel = within(await screen.findByTestId('ask-user-panel'));
+      await user.type(customPanel.getByPlaceholderText('输入你的回答…'), '只跑冒烟');
+      await user.click(customPanel.getByRole('button', { name: /提交回答/ }));
       await waitFor(() => expect(env.orch.getTaskSnapshot(taskId).pendingDecisionGates).toEqual([]));
-      expect(screen.getAllByTestId('ask-user-receipt').map((receipt) => receipt.textContent)).toEqual(
+      await waitFor(() => expect(screen.getAllByTestId('ask-user-receipt').map((receipt) => receipt.textContent)).toEqual(
         expect.arrayContaining([expect.stringContaining('只跑冒烟')]),
-      );
+      ));
+
+      // 多题向导：单选点选自动跳题，末题手动提交结构化答案。
+      let multiSeq = 0;
+      await act(async () => {
+        ({ seq: multiSeq } = await env.orch.handleMcpTool(lead, 'ask_user', {
+          questions: [
+            { question: '部署区域？', options: ['华东', '华北'], recommendedIndex: 1 },
+            { question: '需要哪些检查？', options: ['单测', 'E2E', '构建'], multiSelect: true },
+          ],
+        }) as { seq: number });
+      });
+      const multiPanel = within(await screen.findByTestId('ask-user-panel'));
+      await user.click(multiPanel.getByRole('radio', { name: /华东/ }));
+      expect(multiPanel.getByTestId('ask-user-progress')).toHaveTextContent('2/2');
+      await user.click(multiPanel.getByRole('checkbox', { name: /单测/ }));
+      await user.click(multiPanel.getByRole('checkbox', { name: /构建/ }));
+      await user.click(multiPanel.getByRole('button', { name: /提交回答/ }));
+      await waitFor(() => expect((env.store.getEvent(taskId, multiSeq as never)!.payload as AskUserGatePayload).answers).toEqual([
+        { questionIndex: 0, selectedOptions: ['华东'] },
+        { questionIndex: 1, selectedOptions: ['单测', '构建'] },
+      ]));
+
+      // 关闭提问：内核暂停任务，时间线显示已取消回执。
+      let cancelSeq = 0;
+      await act(async () => {
+        ({ seq: cancelSeq } = await env.orch.handleMcpTool(lead, 'ask_user', { question: '还要继续吗？', options: ['继续', '停止'] }) as { seq: number });
+      });
+      await user.click(await screen.findByTestId('ask-user-close'));
+      await waitFor(() => expect(env.store.getTask(taskId)!.status).toBe('paused'));
+      expect((env.store.getEvent(taskId, cancelSeq as never)!.payload as AskUserGatePayload).resolvedBy).toBe('cancelled');
+      expect(frames.filter((frame) => frame.kind === 'req' && frame.method === 'gate/cancelAskUser')).toHaveLength(1);
+      await waitFor(() => expect(screen.getAllByTestId('ask-user-receipt').some((r) => r.textContent?.includes('已取消提问并暂停任务'))).toBe(true));
+      // 取消与回答的系统事件已并入各自回执，不再另起系统通知行。
+      expect(screen.queryAllByTestId('system-notice').filter((n) => /关闭提问|回答了/.test(n.textContent ?? ''))).toHaveLength(0);
+      expect(screen.queryByTestId('ask-user-panel')).toBeNull();
     } finally {
       view.unmount();
     }

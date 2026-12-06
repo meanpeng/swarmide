@@ -1,14 +1,15 @@
 import { useState, type ReactNode } from 'react';
+import { isRunningToolStatus as isRunningStatus } from '@swarmide/shared';
 import {
-  ArrowRightLeft, CircleCheck, CircleHelp, ClipboardList, Eye, FileDiff, FileSignature, FileText,
+  ArrowRightLeft, BookCheck, CircleCheck, Contact, CircleHelp, ClipboardList, Eye, FileDiff, FileSignature, FileText,
   GitMerge, GitPullRequestArrow, Lightbulb, Loader2, MessageSquare, RefreshCw, Search, SearchCheck,
-  Send, ShieldAlert, SquareTerminal, UserMinus, UserPlus, Users, Workflow, Wrench, XCircle, type LucideIcon,
+  Send, ShieldAlert, Sparkles, SquareTerminal, UserMinus, UserPlus, Users, Workflow, Wrench, XCircle, type LucideIcon,
 } from 'lucide-react';
 import { CodeDiffViewer } from '../CodeDiffViewer';
 import { ActivityButton, ActivityDetails, ActivityLine } from './ActivityRow';
 import {
   classifyTool, extractEditDiff, extractOtherToolPreview, extractReadSearchSummary, extractShellInfo,
-  extractSwarmMcpSummary, formatToolDuration, hasInspectableDetail, humanizeToolName, resolveToolTiming,
+  extractSwarmMcpSummary, formatToolDuration, hasInspectableDetail, humanizeToolName, resolveToolTiming, summarizeToolError,
 } from './toolMeta';
 import type { ToolStep, ToolTiming } from './types';
 
@@ -19,6 +20,7 @@ const SWARM_TOOL_ICONS: Record<string, LucideIcon> = {
   set_task_contract: FileSignature, draft_field_record: FileSignature, ask_user: CircleHelp,
   request_staff: UserPlus, dispute: ShieldAlert, accept_and_merge: GitMerge, dismiss: UserMinus,
   switch_model: RefreshCw, seat_context: Users, sync_worktree: RefreshCw,
+  submit_field_records: BookCheck, propose_profile_update: Sparkles, talent_profile_get: Contact,
 };
 
 export interface ToolRowProps {
@@ -28,10 +30,12 @@ export interface ToolRowProps {
   compact?: boolean;
 }
 
-const isRunningStatus = (s: string) => s === 'in_progress' || s === 'pending' || s === 'awaiting_approval';
 const isFailedStatus = (s: string) => s === 'failed' || s === 'denied' || s === 'cancelled';
 
 function StatusMeta({ status }: { status: string }) {
+  if (status === 'unconfirmed') {
+    return <span className="text-2xs text-muted-foreground">结果未确认</span>;
+  }
   if (isRunningStatus(status)) {
     return <span className="text-2xs font-medium text-info-subtle-foreground">{status === 'awaiting_approval' ? '待审批' : '执行中'}</span>;
   }
@@ -58,7 +62,7 @@ function HoverMeta({ status, duration, onInspect }: { status: string; duration: 
 }
 
 const statusIcon = (status: string, fallback: ReactNode): ReactNode =>
-  isRunningStatus(status) ? <Loader2 className="animate-spin text-muted-foreground" /> : isFailedStatus(status) ? <XCircle className="text-destructive" /> : fallback;
+  isRunningStatus(status) ? <Loader2 className="animate-spin text-muted-foreground" /> : isFailedStatus(status) ? <XCircle className="text-muted-foreground" /> : fallback;
 
 function ExpandableToolRow({
   testId, icon, label, meta, status, duration, onInspect, open, onToggle, children,
@@ -97,7 +101,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
   const handleInspect = Boolean(onInspect) && hasInspectableDetail(tool)
     ? (e: React.MouseEvent) => { e.stopPropagation(); onInspect?.(tool, resolvedTiming); }
     : undefined;
-  const errorText = tool.error ? <span className="truncate text-2xs text-destructive-subtle-foreground" title={tool.error}>· {tool.error}</span> : null;
+  const errorText = tool.error ? <span className="ml-1.5 truncate text-2xs text-destructive-subtle-foreground" title={tool.error}>· {summarizeToolError(tool.error)}</span> : null;
 
   if (category === 'shell') {
     const shell = extractShellInfo(tool);

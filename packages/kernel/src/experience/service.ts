@@ -14,13 +14,46 @@ import {
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
+import { sanitizeExperienceText } from '../util/redact';
 import { exportWorkspaceExperience, resolveMirrorDir, syncWorkspaceMirror } from './mirror';
+import {
+  DEFAULT_RECALL_LIMIT, EXPERIENCE_PRIORITY_NOTE, MAX_RECALL_LIMIT,
+  extractRecallKeywords, extractRelativePathsFromText, formatRecalledExperiences,
+  normalizeRecallPath, scorePathOverlap,
+} from './recall';
+import { resolveRepoKey } from './repo-key';
 import { isSimilarTitle, normalizeProjectDir } from './similarity';
 
 const CATEGORIES = new Set<ExperienceCategory>(['convention', 'pitfall', 'playbook', 'preference']);
 const SCOPES = new Set<ExperienceScope>(['shared', 'seat']);
 const STATUSES = new Set<ExperienceStatus>(['active', 'expired']);
 const MAX_PATH_LEN = 200;
+const GARDENER_PRUNE_THRESHOLD = 12;
+const GARDENER_MAX_LISTED = 20;
+
+export interface RecallTurnParams {
+  task: Pick<Task, 'projectDir'>;
+  seat: Pick<Seat, 'handle'> & { charter?: Pick<Seat['charter'], 'ownedPaths'> };
+  sessionId: string;
+  text: string;
+  paths?: readonly string[];
+  limit?: number;
+  /** When false, caller must invoke `result.commit()` after delivery succeeds to record dedup & hit_count. Default true. */
+  autoCommit?: boolean;
+}
+
+export interface RecalledExperienceEntry {
+  entry: ExperienceEntry;
+  matchedBy: 'path' | 'fts';
+}
+
+export interface RecallTurnResult {
+  entries: ExperienceEntry[];
+  items: RecalledExperienceEntry[];
+  projectDir: AbsPath;
+  text: string;
+  commit(opts?: { trackSession?: boolean }): boolean;
+}
 
 export interface ExperienceServiceDeps {
   readonly store: Store;
@@ -67,7 +100,8 @@ function checkEnum<T extends string>(v: unknown, set: Set<T>, label: string): T 
 }
 
 function checkText(raw: unknown, max: number, label: string, singleLine: boolean): string {
-  const s = typeof raw === 'string' ? (singleLine ? raw.replace(/\s+/g, ' ').trim() : raw.trim()) : '';
+  const sanitized = typeof raw === 'string' ? sanitizeExperienceText(raw) : '';
+  const s = singleLine ? sanitized.replace(/\s+/g, ' ').trim() : sanitized.trim();
   if (!s) throw new KernelError('bad_request', `${label}不能为空`);
   if ([...s].length > max) throw new KernelError('bad_request', `${label}不能超过 ${max} 字（当前 ${[...s].length} 字）`);
   return s;
@@ -82,23 +116,70 @@ function mergeDetailsLosslessly(keep: string, dup: string): { merged: string; di
 
 export class ExperienceService {
   private readonly turnWrites = new Map<string, number>();
+  private readonly sessionRecalled = new Map<string, Set<ExperienceId>>();
   constructor(private readonly deps: ExperienceServiceDeps) {}
 
   getMirrorDir(projectDir: AbsPath): AbsPath { return resolveMirrorDir(this.deps.dataDir, normalizeProjectDir(projectDir)); }
 
+  private resolveWorkspace(projectDir: AbsPath): { normDir: AbsPath; repoKey: string | null } {
+    const normDir = normalizeProjectDir(projectDir);
+    const repoKey = resolveRepoKey(normDir);
+    if (repoKey) {
+      this.deps.store.experience.backfillRepoKey(normDir, repoKey);
+      this.deps.store.experience.backfillMirrorRepoKey(normDir, repoKey);
+    }
+    return { normDir, repoKey };
+  }
+
+  private entryBelongsToWorkspace(entry: ExperienceEntry, normDir: AbsPath, repoKey: string | null): boolean {
+    if (entry.projectDir === normDir) return true;
+    if (repoKey && this.deps.store.experience.getRepoKey(entry.id) === repoKey) return true;
+    return false;
+  }
+
   private trySyncMirror(projectDir: AbsPath, taskId: TaskId | null = null): string | null {
-    const norm = normalizeProjectDir(projectDir);
-    if (this.deps.mirrorEnabled === false) { this.deps.store.experience.markMirrorSynced(norm); return null; }
+    const { normDir: norm, repoKey } = this.resolveWorkspace(projectDir);
+    if (this.deps.mirrorEnabled === false) { this.deps.store.experience.markMirrorSynced(norm, repoKey); return null; }
     try {
-      (this.deps.syncMirrorFn ?? syncWorkspaceMirror)(this.deps.dataDir, norm, this.deps.store.experience.listAllInWorkspace(norm));
-      this.deps.store.experience.markMirrorSynced(norm);
+      (this.deps.syncMirrorFn ?? syncWorkspaceMirror)(this.deps.dataDir, norm, this.deps.store.experience.listAllInWorkspace(norm, repoKey));
+      this.deps.store.experience.markMirrorSynced(norm, repoKey);
       return null;
     } catch (err) {
-      this.deps.store.experience.bumpMirrorDirtyGen(norm);
+      this.deps.store.experience.bumpMirrorDirtyGen(norm, repoKey);
       const msg = err instanceof Error ? err.message : String(err);
       this.deps.emit('kernel/notice', { level: 'warn', message: `经验已保存到本地数据库，但同步 Markdown 镜像失败（将在下次操作或重启时自动补写）：${msg}`, taskId });
       return msg;
     }
+  }
+
+  private markAffectedDirsDirty(
+    projectDir: AbsPath,
+    repoKey: string | null,
+    extraDirs: readonly AbsPath[] = [],
+    extraRepoKeys: readonly (string | null | undefined)[] = [],
+  ): AbsPath[] {
+    const norm = normalizeProjectDir(projectDir);
+    const baseDirs = [norm, ...extraDirs.map((d) => normalizeProjectDir(d))];
+    const dirs = this.deps.store.experience.listMirrorDirsForRepos(baseDirs, [repoKey, ...extraRepoKeys]);
+    for (const dir of dirs) {
+      this.deps.store.experience.bumpMirrorDirtyGen(dir, dir === norm ? repoKey : null);
+    }
+    return dirs;
+  }
+
+  private publishChange(
+    dirs: readonly AbsPath[],
+    reason: RpcEvents['experience/updated']['reason'],
+    entry?: Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle'> | null,
+    taskId: TaskId | null = null,
+  ): string | null {
+    let firstWarning: string | null = null;
+    for (const dir of dirs) {
+      this.emitUpdated(dir, reason, entry);
+      const warn = this.trySyncMirror(dir, taskId);
+      if (warn && !firstWarning) firstWarning = warn;
+    }
+    return firstWarning;
   }
 
   reconcilePendingMirrors(onlyProjectDir?: AbsPath): void {
@@ -108,9 +189,9 @@ export class ExperienceService {
   }
 
   afterSeatHandleMigration(projectDir: AbsPath, newHandle: string, taskId: TaskId | null = null): void {
-    const norm = normalizeProjectDir(projectDir);
-    this.trySyncMirror(norm, taskId);
-    this.emitUpdated(norm, 'updated', { id: '' as ExperienceId, scope: 'seat', seatHandle: newHandle });
+    const { normDir, repoKey } = this.resolveWorkspace(projectDir);
+    const dirs = this.markAffectedDirsDirty(normDir, repoKey);
+    this.publishChange(dirs, 'updated', { id: '' as ExperienceId, scope: 'seat', seatHandle: newHandle }, taskId);
   }
 
   private emitUpdated(projectDir: AbsPath, reason: RpcEvents['experience/updated']['reason'], entry?: Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle'> | null): void {
@@ -132,9 +213,9 @@ export class ExperienceService {
 
   buildPromptSection(task: Task, seat: Seat): string | null {
     if (!task.projectDir) return null;
-    const normDir = normalizeProjectDir(task.projectDir);
-    const shared = this.deps.store.experience.listForPrompt(normDir, 'shared', null, EXPERIENCE_LIMITS.SHARED_PROMPT_LIMIT);
-    const own = this.deps.store.experience.listForPrompt(normDir, 'seat', seat.handle, EXPERIENCE_LIMITS.SEAT_PROMPT_LIMIT);
+    const { normDir, repoKey } = this.resolveWorkspace(task.projectDir);
+    const shared = this.deps.store.experience.listForPrompt(normDir, 'shared', null, EXPERIENCE_LIMITS.SHARED_PROMPT_LIMIT, repoKey);
+    const own = this.deps.store.experience.listForPrompt(normDir, 'seat', seat.handle, EXPERIENCE_LIMITS.SEAT_PROMPT_LIMIT, repoKey);
     const lines = ['【工作区项目经验索引】'];
     const addBlock = (label: string, unit: string, block: { entries: ExperienceEntry[]; total: number }) => {
       if (block.entries.length === 0) return;
@@ -150,25 +231,139 @@ export class ExperienceService {
       : seat.access === 'read'
         ? '不限于代码细节，凡是能提升审查质量与效率的可复用经验都值得用 experience_record 沉淀（如高频真缺陷模式、假阳性/脱离前提避坑、只读复验技巧、项目架构红线与协作约定等）'
         : '不限于纯技术细节，凡是有利于高效交付的可复用经验都值得用 experience_record 沉淀（如排障踩坑、模块约定、验证提速套路、上下游接口对齐与防返工协作习惯、用户偏好等）';
-    lines.push(`经验使用与沉淀准则：遇到相似场景时先用 experience_get 按编号读详情或 experience_search 检索；${roleGuidance}。每条写清可复用的做法。`);
+    lines.push(EXPERIENCE_PRIORITY_NOTE);
+    lines.push(`经验使用与沉淀准则：遇到相似场景时先用 experience_get 按编号读详情或 experience_search 检索；${roleGuidance}。宁缺毋滥：局部实现细节留给注释和单测，只记跨任务可复用的做法。`);
     return lines.join('\n');
+  }
+
+  clearSessionRecall(sessionId: string): void {
+    this.sessionRecalled.delete(sessionId);
+  }
+
+  recallForTurn(params: RecallTurnParams): RecallTurnResult | null {
+    if (!params.task.projectDir) return null;
+    const { normDir, repoKey } = this.resolveWorkspace(params.task.projectDir);
+    const limit = Math.min(Math.max(Math.trunc(params.limit ?? DEFAULT_RECALL_LIMIT), 1), MAX_RECALL_LIMIT);
+    const seen = this.sessionRecalled.get(params.sessionId);
+    const excludeIds: ExperienceId[] = seen ? [...seen] : [];
+
+    const contextPathSet = new Set<string>();
+    const addPath = (raw: string) => {
+      const n = normalizeRecallPath(raw);
+      if (n) contextPathSet.add(n);
+    };
+    for (const p of params.paths ?? []) addPath(p);
+    for (const p of params.seat.charter?.ownedPaths ?? []) addPath(p);
+    for (const p of extractRelativePathsFromText(params.text)) contextPathSet.add(p);
+    const contextPaths = [...contextPathSet];
+
+    const matchedItems: RecalledExperienceEntry[] = [];
+    if (contextPaths.length > 0) {
+      const candidates = this.deps.store.experience.listActiveVisibleWithPaths(normDir, params.seat.handle, excludeIds, repoKey);
+      const scored = candidates
+        .map((entry) => ({ entry, score: scorePathOverlap(contextPaths, entry.paths) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) =>
+          b.score - a.score
+          || (a.entry.pinned !== b.entry.pinned ? (a.entry.pinned ? -1 : 1) : 0)
+          || b.entry.hitCount - a.entry.hitCount
+          || b.entry.updatedAt - a.entry.updatedAt
+          || a.entry.id.localeCompare(b.entry.id));
+      for (const item of scored.slice(0, limit)) matchedItems.push({ entry: item.entry, matchedBy: 'path' });
+    }
+
+    if (matchedItems.length < limit && params.text.trim()) {
+      const keywords = extractRecallKeywords(params.text);
+      if (keywords.length > 0) {
+        const ftsExclude = [...excludeIds, ...matchedItems.map((x) => x.entry.id)];
+        const ftsHits = this.deps.store.experience.searchRecallFts({
+          projectDir: normDir,
+          repoKey,
+          seatHandle: params.seat.handle,
+          keywords,
+          excludeIds: ftsExclude,
+          limit: limit - matchedItems.length,
+        });
+        for (const entry of ftsHits) matchedItems.push({ entry, matchedBy: 'fts' });
+      }
+    }
+
+    if (matchedItems.length === 0) return null;
+
+    const matched = matchedItems.map((x) => x.entry);
+    const matchedIds = matched.map((e) => e.id);
+    const updatedEntries = matched.map((e) => ({ ...e, hitCount: e.hitCount + 1 }));
+    const text = formatRecalledExperiences(updatedEntries);
+    if (!text) return null;
+
+    let committed = false;
+    const commit = (opts?: { trackSession?: boolean }): boolean => {
+      if (committed) return false;
+      committed = true;
+      if (opts?.trackSession !== false) {
+        let sessionSet = this.sessionRecalled.get(params.sessionId);
+        if (!sessionSet) {
+          sessionSet = new Set<ExperienceId>();
+          this.sessionRecalled.set(params.sessionId, sessionSet);
+        }
+        for (const id of matchedIds) sessionSet.add(id);
+      }
+      this.deps.store.experience.incrementHits(matchedIds);
+      return true;
+    };
+
+    if (params.autoCommit !== false) commit();
+    const outEntries = params.autoCommit === false ? matched : updatedEntries;
+    const outItems = matchedItems.map((item, idx) => ({ entry: outEntries[idx]!, matchedBy: item.matchedBy }));
+    return { entries: outEntries, items: outItems, projectDir: normDir, text, commit };
+  }
+
+  hasTaskSeatRecorded(taskId: TaskId, seatHandle: string): boolean {
+    return this.deps.store.experience.hasTaskSeatRecorded(taskId, seatHandle);
   }
 
   reflectionHintIfNeeded(task: Task, seatHandle: string, contextLabel: string): string | null {
     if (!task.projectDir || this.deps.store.experience.hasTaskSeatRecorded(task.id, seatHandle)) return null;
-    return `${contextLabel}；若本次有可跨会话复用的实战经验（不限技术，含派活协调、突发处置、排障踩坑、审查/验证套路或用户偏好），可按需用 experience_record 记录 1-2 条精炼经验（无新发现则忽略）。`;
+    return `${contextLabel}；宁缺毋滥：单次实现的局部时序或代码细节留给注释与单测，仅当遇到跨任务会反复踩的暗坑、架构规矩、协作/排障套路或用户偏好时，才用 experience_record 记 1 条精炼经验（无此类发现请直接忽略）。`;
+  }
+
+  hasClosingExperiences(task: Task): boolean {
+    if (!task.projectDir) return false;
+    const { normDir, repoKey } = this.resolveWorkspace(task.projectDir);
+    return this.deps.store.experience.hasActiveForTask(normDir, task.id, repoKey);
+  }
+
+  buildClosingGardenerHint(task: Task): string | null {
+    if (!task.projectDir) return null;
+    const { normDir, repoKey } = this.resolveWorkspace(task.projectDir);
+    const touched = this.deps.store.experience.listActiveForTask(normDir, task.id, repoKey);
+    if (touched.length === 0) return null;
+    const shown = touched.slice(0, GARDENER_MAX_LISTED);
+    const lines = [
+      `本任务已收尾，期间新增/更新了 ${touched.length} 条活跃经验，请做一次轻量园丁整理（删：局部细节/重复项用 experience_record(action="expire") → 合并升格：跨岗位暗坑/铁律用 experience_record(action="update") + experience_promote → 留：岗位专属套路）：`,
+      ...shown.map((e) => `- [${e.id}] ${e.scope === 'shared' ? '公共' : `@${e.seatHandle}`}｜${e.title}`),
+    ];
+    if (touched.length > shown.length) {
+      lines.push(`（另有 ${touched.length - shown.length} 条可用 experience_search(currentTaskOnly=true) 查看）`);
+    }
+    const overloaded = this.deps.store.experience.listOverloadedScopesWithZeroHit(normDir, touched.map((e) => e.id), GARDENER_PRUNE_THRESHOLD, repoKey);
+    if (overloaded.length > 0) {
+      const labels = overloaded.map((s) => `${s.scope === 'shared' ? '公共层' : `@${s.seatHandle}`}（${s.activeCount} 条，含 ${s.zeroHitOldCount} 条 0 命中旧条目）`);
+      lines.push(`剪枝提醒：${labels.join('、')}已超 ${GARDENER_PRUNE_THRESHOLD} 条，可顺带复核并淘汰长期 0 命中的陈旧条目。`);
+    }
+    return lines.join('\n');
   }
 
   list(params: ExperienceListParams): ExperienceListResult {
     if (!params?.projectDir?.trim()) throw new KernelError('bad_request', 'projectDir is required');
     if (params.offset !== undefined && (!Number.isSafeInteger(params.offset) || params.offset < 0)) throw new KernelError('bad_request', 'offset 必须为非负整数');
-    const normDir = normalizeProjectDir(params.projectDir);
+    const { normDir, repoKey } = this.resolveWorkspace(params.projectDir);
     this.reconcilePendingMirrors(normDir);
-    const page = this.deps.store.experience.listPage({ ...params, projectDir: normDir, status: params.status ?? 'all' });
-    const overThreshold: ExperienceScopeAlert[] = this.deps.store.experience.countActiveByScope(normDir)
+    const page = this.deps.store.experience.listPage({ ...params, projectDir: normDir, repoKey, status: params.status ?? 'all' });
+    const overThreshold: ExperienceScopeAlert[] = this.deps.store.experience.countActiveByScope(normDir, repoKey)
       .filter((c) => c.activeCount > EXPERIENCE_LIMITS.CLEANUP_THRESHOLD_PER_SCOPE)
       .map((c) => ({ ...c, threshold: EXPERIENCE_LIMITS.CLEANUP_THRESHOLD_PER_SCOPE }));
-    return { projectDir: normDir, mirrorDir: this.getMirrorDir(normDir), entries: page.entries, seatHandles: this.deps.store.experience.listSeatHandles(normDir), overThreshold, totalCount: page.totalCount, hasMore: page.hasMore };
+    return { projectDir: normDir, mirrorDir: this.getMirrorDir(normDir), entries: page.entries, seatHandles: this.deps.store.experience.listSeatHandles(normDir, repoKey), overThreshold, totalCount: page.totalCount, hasMore: page.hasMore };
   }
 
   get(id: ExperienceId): ExperienceEntry {
@@ -179,12 +374,12 @@ export class ExperienceService {
 
   create(params: ExperienceCreateParams): ExperienceEntry {
     if (!params?.projectDir?.trim()) throw new KernelError('bad_request', 'projectDir is required');
-    const normDir = normalizeProjectDir(params.projectDir);
+    const { normDir, repoKey } = this.resolveWorkspace(params.projectDir);
     const scope = checkEnum(params.scope, SCOPES, '经验作用域');
     const seatHandle = scope === 'shared' ? null : (params.seatHandle ?? '').trim();
     if (scope === 'seat' && !seatHandle) throw new KernelError('bad_request', '岗位经验必须指定 seatHandle');
     const now = this.deps.now();
-    const inserted = this.deps.store.tx(() => {
+    const { inserted, dirs } = this.deps.store.tx(() => {
       const row = this.deps.store.experience.insert({
         id: newId('exp') as ExperienceId, projectDir: normDir, scope, seatHandle,
         category: checkEnum(params.category, CATEGORIES, '经验分类'),
@@ -193,12 +388,10 @@ export class ExperienceService {
         paths: sanitizePaths(params.paths), status: 'active', pinned: Boolean(params.pinned),
         sourceTaskId: params.sourceTaskId ?? null, sourceSeatHandle: params.sourceSeatHandle ?? null,
         sourceModelId: null, sourceBackend: null, hitCount: 0, createdAt: now, updatedAt: now,
-      });
-      this.deps.store.experience.bumpMirrorDirtyGen(normDir);
-      return row;
+      }, repoKey);
+      return { inserted: row, dirs: this.markAffectedDirsDirty(normDir, repoKey) };
     });
-    this.emitUpdated(normDir, 'created', inserted);
-    this.trySyncMirror(normDir, params.sourceTaskId ?? null);
+    this.publishChange(dirs, 'created', inserted, params.sourceTaskId ?? null);
     return inserted;
   }
 
@@ -210,16 +403,17 @@ export class ExperienceService {
     if (patch.paths !== undefined) clean.paths = sanitizePaths(patch.paths);
     if (patch.status !== undefined) clean.status = checkEnum(patch.status, STATUSES, '经验状态');
     if (patch.pinned !== undefined) clean.pinned = Boolean(patch.pinned);
-    const { updated, reason } = this.deps.store.tx(() => {
+    const { updated, reason, dirs } = this.deps.store.tx(() => {
       const existing = this.deps.store.experience.get(id);
       if (!existing) throw new KernelError('not_found', `经验条目不存在：${id}`);
+      const existingRepoKey = this.deps.store.experience.getRepoKey(id);
+      const currentRepoKey = this.resolveWorkspace(existing.projectDir).repoKey;
       const next = this.deps.store.experience.update(id, clean, this.deps.now())!;
-      this.deps.store.experience.bumpMirrorDirtyGen(next.projectDir);
+      const affected = this.markAffectedDirsDirty(next.projectDir, currentRepoKey, [], [existingRepoKey]);
       const r: RpcEvents['experience/updated']['reason'] = patch.status === 'expired' && existing.status !== 'expired' ? 'expired' : patch.status === 'active' && existing.status !== 'active' ? 'restored' : 'updated';
-      return { updated: next, reason: r };
+      return { updated: next, reason: r, dirs: affected };
     });
-    this.emitUpdated(updated.projectDir, reason, updated);
-    this.trySyncMirror(updated.projectDir);
+    this.publishChange(dirs, reason, updated);
     return updated;
   }
 
@@ -227,28 +421,30 @@ export class ExperienceService {
   setStatus(id: ExperienceId, status: ExperienceStatus): ExperienceEntry { return this.update(id, { status: checkEnum(status, STATUSES, '经验状态') }); }
 
   delete(id: ExperienceId): { ok: true; id: ExperienceId } {
-    const existing = this.deps.store.tx(() => {
+    const { existing, dirs } = this.deps.store.tx(() => {
       const row = this.deps.store.experience.get(id);
       if (!row) throw new KernelError('not_found', `经验条目不存在：${id}`);
+      const existingRepoKey = this.deps.store.experience.getRepoKey(id);
+      const currentRepoKey = this.resolveWorkspace(row.projectDir).repoKey;
+      const affected = this.markAffectedDirsDirty(row.projectDir, currentRepoKey, [], [existingRepoKey]);
       this.deps.store.experience.delete(id);
-      this.deps.store.experience.bumpMirrorDirtyGen(row.projectDir);
-      return row;
+      return { existing: row, dirs: affected };
     });
-    this.emitUpdated(existing.projectDir, 'deleted', existing);
-    this.trySyncMirror(existing.projectDir);
+    this.publishChange(dirs, 'deleted', existing);
     return { ok: true, id };
   }
 
   promote(id: ExperienceId): ExperienceEntry {
-    const { updated, changed } = this.deps.store.tx(() => {
+    const { updated, changed, dirs } = this.deps.store.tx(() => {
       const existing = this.deps.store.experience.get(id);
       if (!existing) throw new KernelError('not_found', `经验条目不存在：${id}`);
-      if (existing.scope === 'shared') return { updated: existing, changed: false };
+      if (existing.scope === 'shared') return { updated: existing, changed: false, dirs: [] as AbsPath[] };
+      const existingRepoKey = this.deps.store.experience.getRepoKey(id);
+      const currentRepoKey = this.resolveWorkspace(existing.projectDir).repoKey;
       const next = this.deps.store.experience.update(id, { scope: 'shared', seatHandle: null }, this.deps.now())!;
-      this.deps.store.experience.bumpMirrorDirtyGen(next.projectDir);
-      return { updated: next, changed: true };
+      return { updated: next, changed: true, dirs: this.markAffectedDirsDirty(next.projectDir, currentRepoKey, [], [existingRepoKey]) };
     });
-    if (changed) { this.emitUpdated(updated.projectDir, 'promoted', updated); this.trySyncMirror(updated.projectDir); }
+    if (changed) this.publishChange(dirs, 'promoted', updated);
     return updated;
   }
 
@@ -267,6 +463,10 @@ export class ExperienceService {
       const currentVersion = store.experience.getVersion(payload.entryId);
       const versionMismatch = rec.afterVersion > 0 && currentVersion !== rec.afterVersion;
       if (versionMismatch || !snapsEqual(snapOf(current), rec.after)) throw new KernelError('conflict', '该经验条目在本次记录后已被修改、置顶或提升，已保留当前内容');
+      const projectDir = normalizeProjectDir(rec.projectDir);
+      const existingRepoKey = store.experience.getRepoKey(payload.entryId);
+      const currentRepoKey = this.resolveWorkspace(projectDir).repoKey;
+      const dirs = this.markAffectedDirsDirty(projectDir, currentRepoKey, [current.projectDir], [existingRepoKey]);
       let resultAction: 'deleted' | 'restored', finalEntry: ExperienceEntry | null = null;
       if (rec.action === 'created') { store.experience.delete(payload.entryId); resultAction = 'deleted'; }
       else {
@@ -274,31 +474,28 @@ export class ExperienceService {
         finalEntry = store.experience.update(payload.entryId, rec.before, now, rec.beforeVersion > 0 ? rec.beforeVersion : undefined);
         resultAction = 'restored';
       }
-      const projectDir = normalizeProjectDir(rec.projectDir);
       store.experience.markUndoLogUndone(taskId, seq, now);
       store.updateEventPayload(taskId, seq, {
         type: 'experience_recorded', action: rec.action, entryId: payload.entryId, projectDir, scope: payload.scope!,
         seatHandle: payload.seatHandle ?? null, category: payload.category!, title: payload.title!, undone: true, undoneAt: now,
         actorSeatId: payload.actorSeatId!, actorHandle: payload.actorHandle!,
       } satisfies ExperienceSystemEventPayload);
-      store.experience.bumpMirrorDirtyGen(projectDir);
-      return { already: false as const, entryId: payload.entryId, resultAction, finalEntry, projectDir, scope: payload.scope!, seatHandle: payload.seatHandle ?? null };
+      return { already: false as const, entryId: payload.entryId, resultAction, finalEntry, dirs, scope: payload.scope!, seatHandle: payload.seatHandle ?? null };
     });
     if (out.already) return { ok: true, undone: false, entryId: out.entryId, action: 'already_undone', entry: out.entry, seq };
     const updatedEv = store.getEvent(taskId, seq);
     if (updatedEv) this.deps.emit('board/updated', { event: updatedEv });
-    this.emitUpdated(out.projectDir, 'undo', out.finalEntry ?? { id: out.entryId, scope: out.scope, seatHandle: out.seatHandle });
-    this.trySyncMirror(out.projectDir, taskId);
+    this.publishChange(out.dirs, 'undo', out.finalEntry ?? { id: out.entryId, scope: out.scope, seatHandle: out.seatHandle }, taskId);
     return { ok: true, undone: true, entryId: out.entryId, action: out.resultAction, entry: out.finalEntry, seq };
   }
 
   cleanup(params: ExperienceCleanupParams): ExperienceCleanupResult {
     if (!params?.projectDir?.trim()) throw new KernelError('bad_request', 'projectDir is required');
-    const normDir = normalizeProjectDir(params.projectDir), dryRun = Boolean(params.dryRun);
+    const { normDir, repoKey } = this.resolveWorkspace(params.projectDir), dryRun = Boolean(params.dryRun);
     const minAgeMs = Math.max(0, Number(params.pruneExpiredOlderThanDays ?? 0)) * 86_400_000, now = this.deps.now();
     let mutated = false;
     const result = this.deps.store.tx(() => {
-      const candidates = this.deps.store.experience.listAllInScope({ projectDir: normDir, scope: params.scope, seatHandle: params.seatHandle, status: 'all' });
+      const candidates = this.deps.store.experience.listAllInScope({ projectDir: normDir, repoKey, scope: params.scope, seatHandle: params.seatHandle, status: 'all' });
       const groups = new Map<string, ExperienceEntry[]>();
       for (const e of candidates) { const k = `${e.scope}:${e.seatHandle ?? ''}`; (groups.get(k) ?? groups.set(k, []).get(k)!).push(e); }
       const actions: ExperienceCleanupAction[] = [], toDelete = new Set<ExperienceId>(), keepUpdates = new Map<ExperienceId, { detail: string; paths: string[] }>();
@@ -349,40 +546,49 @@ export class ExperienceService {
       })).digest('hex').slice(0, 32);
       if (!dryRun && params.expectedPlanToken !== undefined && params.expectedPlanToken !== planToken)
         throw new KernelError('conflict', '整理预览已过期（期间经验库已发生变化），已中止执行，请刷新预览后重新确认');
+      let affectedDirs: AbsPath[] = [];
       if (!dryRun && (toDelete.size > 0 || keepUpdates.size > 0)) {
+        const mutatedIds = [...new Set([...keepUpdates.keys(), ...toDelete])];
+        const extraDirs = mutatedIds.map((id) => byId.get(id)?.projectDir).filter((d): d is AbsPath => Boolean(d));
+        const extraRepoKeys = mutatedIds.map((id) => this.deps.store.experience.getRepoKey(id));
+        affectedDirs = this.markAffectedDirsDirty(normDir, repoKey, extraDirs, extraRepoKeys);
         for (const [id, upd] of keepUpdates) this.deps.store.experience.update(id, upd, now);
         for (const id of toDelete) this.deps.store.experience.delete(id);
-        this.deps.store.experience.bumpMirrorDirtyGen(normDir);
         mutated = true;
       }
-      return { projectDir: normDir, dryRun, mergedCount, prunedExpiredCount, protectedPinnedCount, actions, planToken };
+      return { res: { projectDir: normDir, dryRun, mergedCount, prunedExpiredCount, protectedPinnedCount, actions, planToken }, affectedDirs };
     });
-    if (mutated) { this.emitUpdated(normDir, 'cleanup'); this.trySyncMirror(normDir); }
-    return result;
+    if (mutated) this.publishChange(result.affectedDirs, 'cleanup');
+    return result.res;
   }
 
   exportToWorkspace(params: ExperienceExportParams): ExperienceExportResult {
     if (!params?.projectDir?.trim()) throw new KernelError('bad_request', 'projectDir is required');
-    const normDir = normalizeProjectDir(params.projectDir);
-    return exportWorkspaceExperience(normDir, params.targetSubdir, this.deps.store.experience.listAllInWorkspace(normDir));
+    const { normDir, repoKey } = this.resolveWorkspace(params.projectDir);
+    return exportWorkspaceExperience(normDir, params.targetSubdir, this.deps.store.experience.listAllInWorkspace(normDir, repoKey));
   }
 
   mcpSearch(taskId: TaskId, seat: Seat, args: Record<string, unknown>) {
     const task = this.deps.store.getTask(taskId);
     if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
     if (!task.projectDir) return { entries: [], note: '当前为纯单聊任务（未绑定工作区目录），无项目经验可检索。' };
-    const normDir = normalizeProjectDir(task.projectDir);
+    const { normDir, repoKey } = this.resolveWorkspace(task.projectDir);
     this.reconcilePendingMirrors(normDir);
     const scopeArg = typeof args.scope === 'string' ? args.scope : 'all';
     const category = typeof args.category === 'string' && args.category ? checkEnum(args.category, CATEGORIES, '经验分类') : undefined;
     const status = args.includeExpired ? 'all' as const : 'active' as const;
     const query = typeof args.query === 'string' ? args.query : '';
     const limit = typeof args.limit === 'number' ? Math.min(Math.max(Math.trunc(args.limit), 1), 50) : 20;
-    const targetHandle = seat.role === 'lead' && typeof args.seatHandle === 'string' && args.seatHandle.trim() ? args.seatHandle.trim() : seat.handle;
-    const listScope = (scope: ExperienceScope, seatHandle?: string) => this.deps.store.experience.list({ projectDir: normDir, scope, seatHandle, status, category, query, limit });
-    const results = scopeArg === 'shared' ? listScope('shared') : scopeArg === 'seat' ? listScope('seat', targetHandle)
-      : [...listScope('shared'), ...listScope('seat', targetHandle)].sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updatedAt - a.updatedAt)).slice(0, limit);
-    return { entries: results.map(({ id, scope, seatHandle, category: cat, title, paths, status: st, pinned, hitCount, updatedAt }) => ({ id, scope, seatHandle, category: cat, title, paths, status: st, pinned, hitCount, updatedAt })) };
+    const rawSourceTaskId = typeof args.sourceTaskId === 'string' && args.sourceTaskId.trim() ? (args.sourceTaskId.trim() as TaskId) : undefined;
+    const sourceTaskId = args.currentTaskOnly === true ? taskId : rawSourceTaskId;
+    const explicitHandle = seat.role === 'lead' && typeof args.seatHandle === 'string' && args.seatHandle.trim() ? args.seatHandle.trim() : undefined;
+    const targetHandle = explicitHandle ?? seat.handle;
+    const listScope = (scope?: ExperienceScope, seatHandle?: string) => this.deps.store.experience.list({ projectDir: normDir, repoKey, scope, seatHandle, status, category, sourceTaskId, query, limit });
+    const results = seat.role === 'lead' && sourceTaskId && !explicitHandle
+      ? (scopeArg === 'shared' ? listScope('shared') : scopeArg === 'seat' ? listScope('seat') : listScope())
+      : scopeArg === 'shared' ? listScope('shared') : scopeArg === 'seat' ? listScope('seat', targetHandle)
+        : [...listScope('shared'), ...listScope('seat', targetHandle)].sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updatedAt - a.updatedAt)).slice(0, limit);
+    return { entries: results.map(({ id, scope, seatHandle, category: cat, title, paths, status: st, pinned, hitCount, sourceTaskId: srcTaskId, updatedAt }) => ({ id, scope, seatHandle, category: cat, title, paths, status: st, pinned, hitCount, sourceTaskId: srcTaskId, updatedAt })) };
   }
 
   mcpGet(taskId: TaskId, seat: Seat, args: Record<string, unknown>): { entries: ExperienceEntry[]; note?: string } {
@@ -391,8 +597,8 @@ export class ExperienceService {
     if (!task.projectDir) return { entries: [], note: '当前为纯单聊任务（未绑定工作区目录），无项目经验可读取。' };
     const ids = (Array.isArray(args.ids) ? args.ids : []).filter((x): x is ExperienceId => typeof x === 'string' && x.trim().length > 0).slice(0, 10);
     if (ids.length === 0) throw new KernelError('bad_request', 'ids 至少需要包含 1 个经验编号');
-    const normDir = normalizeProjectDir(task.projectDir);
-    const visible = this.deps.store.experience.getMany(ids).filter((e) => e.projectDir === normDir && (seat.role === 'lead' || e.scope === 'shared' || e.seatHandle === seat.handle));
+    const { normDir, repoKey } = this.resolveWorkspace(task.projectDir);
+    const visible = this.deps.store.experience.getMany(ids).filter((e) => this.entryBelongsToWorkspace(e, normDir, repoKey) && (seat.role === 'lead' || e.scope === 'shared' || e.seatHandle === seat.handle));
     if (visible.length === 0) return { entries: [] };
     this.deps.store.experience.incrementHits(visible.map((e) => e.id));
     return { entries: this.deps.store.experience.getMany(visible.map((e) => e.id)) };
@@ -407,16 +613,15 @@ export class ExperienceService {
     if (!task.projectDir) return { ok: false, message: '当前为纯单聊任务（未绑定工作区目录），跳过项目经验沉淀。' };
     const action = args.action;
     if (action !== 'create' && action !== 'update' && action !== 'expire') throw new KernelError('bad_request', `无效的 action：${String(action)}（允许：create / update / expire）`);
-    const normDir = normalizeProjectDir(task.projectDir), { key: rateKey, used } = this.assertTurnQuota(taskId, seat.id), now = this.deps.now();
+    const { normDir, repoKey } = this.resolveWorkspace(task.projectDir), { key: rateKey, used } = this.assertTurnQuota(taskId, seat.id), now = this.deps.now();
     const dupResp = (d: ExperienceEntry, msg: string) => {
       this.reconcilePendingMirrors(normDir);
       return { ok: false, duplicate: true, existing: { id: d.id, title: d.title, category: d.category, detail: d.detail, paths: d.paths }, message: msg };
     };
-    const commit = (entry: ExperienceEntry, boardEv: BoardEvent, reason: 'created' | 'updated' | 'expired') => {
+    const commit = (entry: ExperienceEntry, boardEv: BoardEvent, reason: 'created' | 'updated' | 'expired', dirs: AbsPath[]) => {
       this.bumpTurnWrite(rateKey, used + 1);
       this.deps.emit('board/appended', { event: boardEv });
-      this.emitUpdated(normDir, reason, entry);
-      const mirrorWarning = this.trySyncMirror(normDir, taskId);
+      const mirrorWarning = this.publishChange(dirs, reason, entry, taskId);
       return { ok: true, entry, boardSeq: boardEv.seq, ...(mirrorWarning ? { mirrorWarning } : {}) };
     };
 
@@ -428,19 +633,19 @@ export class ExperienceService {
       const detail = checkText(args.detail, EXPERIENCE_LIMITS.DETAIL_MAX_LEN, '经验详细说明', false);
       const category = checkEnum(args.category, CATEGORIES, '经验分类'), paths = sanitizePaths(args.paths);
       const txRes = store.tx(() => {
-        const dup = store.experience.listAllInScope({ projectDir: normDir, scope, seatHandle, status: 'active' }).find((e) => isSimilarTitle(e.title, title));
+        const dup = store.experience.listAllInScope({ projectDir: normDir, repoKey, scope, seatHandle, status: 'active' }).find((e) => isSimilarTitle(e.title, title));
         if (dup) return { kind: 'dup' as const, dup };
         const entry = store.experience.insert({
           id: newId('exp') as ExperienceId, projectDir: normDir, scope, seatHandle, category, title, detail, paths, status: 'active', pinned: false,
           sourceTaskId: taskId, sourceSeatHandle: seat.handle, sourceModelId: seat.model.modelId, sourceBackend: seat.model.backend, hitCount: 0, createdAt: now, updatedAt: now,
-        });
+        }, repoKey);
         const boardEv = this.appendSystemNotice(taskId, seat, 'created', entry, null, 0, store.experience.getVersion(entry.id), now);
-        store.experience.bumpMirrorDirtyGen(normDir);
-        return { kind: 'ok' as const, entry, boardEv };
+        const dirs = this.markAffectedDirsDirty(normDir, repoKey);
+        return { kind: 'ok' as const, entry, boardEv, dirs };
       });
       return txRes.kind === 'dup'
         ? dupResp(txRes.dup, `已存在高度相似的经验条目 [${txRes.dup.id}]「${txRes.dup.title}」，请使用 action="update" 并传入 entryId="${txRes.dup.id}" 修订原条目，避免重复堆叠。`)
-        : commit(txRes.entry, txRes.boardEv, 'created');
+        : commit(txRes.entry, txRes.boardEv, 'created', txRes.dirs);
     }
 
     const entryId = typeof args.entryId === 'string' ? (args.entryId.trim() as ExperienceId) : ('' as ExperienceId);
@@ -455,22 +660,23 @@ export class ExperienceService {
     } else patch.status = 'expired';
     const txRes = store.tx(() => {
       const existing = store.experience.get(entryId);
-      if (!existing || existing.projectDir !== normDir) throw new KernelError('not_found', `当前工作区中未找到经验条目：${entryId}`);
-      if (!(existing.scope === 'shared' ? seat.role === 'lead' : existing.seatHandle === seat.handle))
-        throw new KernelError('bad_request', seat.role === 'lead' ? '主控只能通过 experience_record 维护工作区公共经验或主控自身经验；如需将其他岗位经验升级共享请使用 experience_promote' : '普通成员只能修订或失效本岗位经验，无权修改工作区公共经验或其他岗位经验');
+      if (!existing || !this.entryBelongsToWorkspace(existing, normDir, repoKey)) throw new KernelError('not_found', `当前工作区中未找到经验条目：${entryId}`);
+      if (seat.role !== 'lead' && (existing.scope !== 'seat' || existing.seatHandle !== seat.handle))
+        throw new KernelError('bad_request', '普通成员只能修订或失效本岗位经验，无权修改工作区公共经验或其他岗位经验');
       if (action === 'update' && patch.title !== undefined && existing.status === 'active') {
-        const dup = store.experience.listAllInScope({ projectDir: normDir, scope: existing.scope, seatHandle: existing.seatHandle, status: 'active' }).find((e) => e.id !== entryId && isSimilarTitle(e.title, patch.title!));
+        const dup = store.experience.listAllInScope({ projectDir: normDir, repoKey, scope: existing.scope, seatHandle: existing.seatHandle, status: 'active' }).find((e) => e.id !== entryId && isSimilarTitle(e.title, patch.title!));
         if (dup) return { kind: 'dup' as const, dup };
       }
+      const existingRepoKey = store.experience.getRepoKey(entryId);
       const beforeVersion = store.experience.getVersion(entryId);
       const updated = store.experience.update(entryId, patch, now)!;
       const boardEv = this.appendSystemNotice(taskId, seat, action === 'expire' ? 'expired' : 'updated', updated, snapOf(existing), beforeVersion, store.experience.getVersion(entryId), now);
-      store.experience.bumpMirrorDirtyGen(normDir);
-      return { kind: 'ok' as const, entry: updated, boardEv };
+      const dirs = this.markAffectedDirsDirty(normDir, repoKey, [existing.projectDir], [existingRepoKey]);
+      return { kind: 'ok' as const, entry: updated, boardEv, dirs };
     });
     return txRes.kind === 'dup'
       ? dupResp(txRes.dup, `目标标题与已有经验条目 [${txRes.dup.id}]「${txRes.dup.title}」高度相似，请避免产生重复标题。`)
-      : commit(txRes.entry, txRes.boardEv, action === 'expire' ? 'expired' : 'updated');
+      : commit(txRes.entry, txRes.boardEv, action === 'expire' ? 'expired' : 'updated', txRes.dirs);
   }
 
   mcpPromote(taskId: TaskId, seat: Seat, args: Record<string, unknown>): { ok: true; entry: ExperienceEntry; mirrorWarning?: string } {
@@ -480,19 +686,18 @@ export class ExperienceService {
     if (!task.projectDir) throw new KernelError('bad_request', '当前为纯单聊任务，不支持提升工作区公共经验');
     const entryId = typeof args.entryId === 'string' ? (args.entryId.trim() as ExperienceId) : ('' as ExperienceId);
     if (!entryId) throw new KernelError('bad_request', '请提供要提升的 entryId');
-    const { key: rateKey, used } = this.assertTurnQuota(taskId, seat.id), normDir = normalizeProjectDir(task.projectDir);
-    const { promoted, changed } = this.deps.store.tx(() => {
+    const { key: rateKey, used } = this.assertTurnQuota(taskId, seat.id), { normDir, repoKey } = this.resolveWorkspace(task.projectDir);
+    const { promoted, changed, dirs } = this.deps.store.tx(() => {
       const existing = this.deps.store.experience.get(entryId);
-      if (!existing || existing.projectDir !== normDir) throw new KernelError('not_found', `当前工作区中未找到经验条目：${entryId}`);
-      if (existing.scope === 'shared') return { promoted: existing, changed: false };
+      if (!existing || !this.entryBelongsToWorkspace(existing, normDir, repoKey)) throw new KernelError('not_found', `当前工作区中未找到经验条目：${entryId}`);
+      if (existing.scope === 'shared') return { promoted: existing, changed: false, dirs: [] as AbsPath[] };
+      const existingRepoKey = this.deps.store.experience.getRepoKey(entryId);
       const next = this.deps.store.experience.update(entryId, { scope: 'shared', seatHandle: null }, this.deps.now())!;
-      this.deps.store.experience.bumpMirrorDirtyGen(normDir);
-      return { promoted: next, changed: true };
+      return { promoted: next, changed: true, dirs: this.markAffectedDirsDirty(normDir, repoKey, [existing.projectDir], [existingRepoKey]) };
     });
     if (!changed) return { ok: true, entry: promoted };
     this.bumpTurnWrite(rateKey, used + 1);
-    this.emitUpdated(normDir, 'promoted', promoted);
-    const mirrorWarning = this.trySyncMirror(normDir, taskId);
+    const mirrorWarning = this.publishChange(dirs, 'promoted', promoted, taskId);
     return { ok: true, entry: promoted, ...(mirrorWarning ? { mirrorWarning } : {}) };
   }
 

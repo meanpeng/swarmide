@@ -1,11 +1,11 @@
 import {
   DECISION_GATE_KINDS,
-  type AbsPath, type BoardEvent, type BoardSeq, type CreatedTaskSnapshot, type EngineSessionId,
-  type FieldRecord, type FieldRecordId, type MentionCandidate, type ModelRef, type PermissionProfile,
+  type AbsPath, type BackendModelList, type BoardEvent, type BoardSeq, type ClearIdleRosterResult, type CreatedTaskSnapshot, type EngineSessionId,
+  type MentionCandidate, type ModelRef, type PermissionProfile,
   type ProjectId, type Seat, type SeatId, type StaffingRow, type TalentCandidate, type Task, type TaskId, type WorktreeInfo,
   type DecisionOwner, type TaskSnapshot, type TaskSummary,
 } from '@swarmide/shared';
-import { emptyCharter, type WorkspaceMember } from '../db/store';
+import { emptyCharter, type Store, type WorkspaceMember } from '../db/store';
 import { KernelError } from '../errors';
 import { normalizeProjectDir } from '../experience/similarity';
 import type { RosterSync } from '../roster/roster';
@@ -13,6 +13,7 @@ import { newId } from '../util/ids';
 import type { GitCheckpoint } from '../worktree/checkpoints';
 import type { CheckpointForkOrigin } from './checkpoints';
 import { fromSnapshotOf, isLeadFullAccess, type OrchestratorContext, RECOVERABLE_RUNTIMES, requeueStuckMail, stuckMailOfSeat } from './context';
+import { formatHiringModelDisabledError, isHiringModelDisabled, readStoredHiringModelSettings } from './hiring-models';
 import type { DecisionGates } from './gates';
 import type { TurnStream } from './turn-stream';
 import type { WorktreeFlow } from './worktree-flow';
@@ -39,6 +40,23 @@ export interface RosterServiceDeps {
   closeTerminals(taskId: TaskId, seatId?: SeatId): Promise<void>;
   afterExperienceMigration(projectDir: AbsPath, newHandle: string, taskId: TaskId | null): void;
 }
+
+export function taskParticipantIds(store: Store, taskId: TaskId): Set<SeatId> {
+  const rows = store.kernelDb.all(
+    `SELECT seat_id FROM assignments WHERE task_id = ?
+     UNION SELECT checker_seat_id AS seat_id FROM assignment_checkers WHERE task_id = ?
+     UNION SELECT checker_seat_id AS seat_id FROM review_verdicts WHERE task_id = ?
+     UNION SELECT d.seat_id FROM deliveries d JOIN board_events e ON e.task_id = d.task_id AND e.seq = d.seq
+       WHERE d.task_id = ? AND e.kind = 'review_request'
+     UNION SELECT from_seat_id AS seat_id FROM board_events
+       WHERE task_id = ? AND from_kind = 'seat' AND kind = 'agent_message' AND trim(body) <> ''
+     UNION SELECT seat_id FROM brainstorm_entries WHERE task_id = ?`,
+    taskId, taskId, taskId, taskId, taskId, taskId,
+  );
+  return new Set(rows.map((row) => row.seat_id as SeatId));
+}
+
+const IDLE_ROSTER_CLEARED = 'idle_roster_cleared';
 
 const rosterKey = (projectDir: AbsPath, handle: string) => `${projectDir}\u0000${handle}`;
 
@@ -82,7 +100,7 @@ export class RosterService {
 
   async createTask(
     params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile },
-    fork?: { checkpoint: GitCheckpoint; origin: CheckpointForkOrigin; repo: string },
+    fork?: { checkpoint: GitCheckpoint | null; origin: CheckpointForkOrigin; repo: string | null },
   ): Promise<CreatedTaskSnapshot> {
     const { store } = this.ctx;
     const proj = params.projectDir ? await this.ctx.worktrees.inspectProject(params.projectDir) : null;
@@ -113,18 +131,20 @@ export class RosterService {
       }
       if (proj) store.updateTaskExt(taskId, { repoRoot: proj.repoRoot, targetBranch: proj.targetBranch, nonGit: !proj.isGit, mainDirtyAtStart: proj.dirty });
       store.reindexTaskTitle(taskId, title);
-      if (worktree && fork) {
+      if (worktree) {
         store.updateTask(taskId, { integrationBranch: worktree.branch, baseSha: worktree.baseSha }, now);
         store.insertWorktree(worktree);
+      }
+      if (fork) {
         forkEvent = store.appendEvent({
           taskId, kind: 'system', from: { kind: 'kernel' }, createdAt: now,
-          body: `从历史任务第 #${fork.origin.sourceTurnSeq} 回合${fork.origin.phase === 'after' ? '结束后' : '开始前'}分叉，已建立独立工作树。`,
+          body: `从历史任务第 #${fork.origin.sourceTurnSeq} 回合${fork.origin.phase === 'after' ? '结束后' : '开始前'}分叉${worktree ? '，已建立独立工作树' : ''}。`,
           payload: fork.origin,
         });
       }
     });
-    if (fork && (!proj || proj.repoRoot !== fork.repo)) throw new KernelError('conflict', '源任务的工作区已离开检查点所在的仓库');
-    const forkWorktree = fork && proj
+    if (fork?.checkpoint && proj?.repoRoot !== fork.repo) throw new KernelError('conflict', '源任务的工作区已离开检查点所在的仓库');
+    const forkWorktree = fork?.checkpoint && proj
       ? await this.ctx.worktrees.createForkIntegration(taskId, proj, fork.checkpoint, register)
       : null;
     if (!forkWorktree) register();
@@ -149,7 +169,11 @@ export class RosterService {
     const clean = title.trim();
     if (!clean) throw new KernelError('bad_request', 'title must not be empty');
     if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
-    store.tx(() => { store.updateTask(taskId, { title: clean }, this.ctx.now()); store.reindexTaskTitle(taskId, clean); });
+    store.tx(() => {
+      store.pinLegacySourcesForTask(taskId);
+      store.updateTask(taskId, { title: clean }, this.ctx.now());
+      store.reindexTaskTitle(taskId, clean);
+    });
     const updated = store.getTask(taskId)!;
     this.ctx.emit('task/updated', { task: updated });
     return updated;
@@ -163,7 +187,7 @@ export class RosterService {
     this.deps.sessions.revokeTaskMcp(taskId);
     for (const turn of this.deps.turns.cancelPendingStartupTurns(taskId)) {
       this.deps.clearSteerLock(turn.seatId);
-      store.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, 'pending', this.ctx.now());
+      store.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, turn.launchState === 'sending' ? 'unknown_outcome' : 'pending', this.ctx.now());
       store.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
       this.ctx.emit('seat/updated', { seat: store.getSeat(taskId, turn.seatId)! });
     }
@@ -191,7 +215,13 @@ export class RosterService {
     }));
   }
 
-  proposeStaffing(taskId: TaskId, callerSeatId: SeatId, rationale: string | undefined, rows: StaffingRow[]): { proposalSeq: BoardSeq; proposedSeats: Seat[] } {
+  proposeStaffing(
+    taskId: TaskId,
+    callerSeatId: SeatId,
+    rationale: string | undefined,
+    rows: StaffingRow[],
+    availableModels?: readonly BackendModelList[],
+  ): { proposalSeq: BoardSeq; proposedSeats: Seat[] } {
     const { store } = this.ctx;
     if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
     const caller = store.getSeat(taskId, callerSeatId);
@@ -199,6 +229,7 @@ export class RosterService {
     if (!Array.isArray(rows) || rows.length === 0) throw new KernelError('bad_request', 'staffing proposal must include at least one row');
 
     const normalized = rows.map(normalizeStaffingRow);
+    const hiring = readStoredHiringModelSettings(store);
     const toLead = isLeadFullAccess(store, taskId);
     const seen = new Set<string>();
     for (const r of normalized) {
@@ -206,6 +237,9 @@ export class RosterService {
       if (seen.has(r.handle)) throw new KernelError('bad_request', `duplicate handle in proposal: ${r.handle}`);
       seen.add(r.handle);
       if (store.seatByHandle(taskId, r.handle)) throw new KernelError('conflict', `handle '${r.handle}' is already in use in this task`);
+      if (isHiringModelDisabled(hiring, r.model.backend, r.model.modelId)) {
+        throw new KernelError('bad_request', formatHiringModelDisabledError(r.model.backend, r.model.modelId, availableModels, hiring));
+      }
     }
 
     const now = this.ctx.now();
@@ -405,20 +439,88 @@ export class RosterService {
     return { seq: ev.seq };
   }
 
-  async dismissSeat(taskId: TaskId, seatId: SeatId, discardUnmergedWork: boolean): Promise<Seat> {
+  idleRosterSeatIds(task: Task): SeatId[] {
+    return this.ctx.store.listSeats(task.id)
+      .filter((seat) => this.idleRosterSeatReason(task, seat) === null)
+      .map((seat) => seat.id);
+  }
+
+  private idleRosterSeatReason(task: Task | null, seat: Seat): string | null {
+    const { store } = this.ctx;
+    const { taskId, id } = seat;
+    if (!task?.projectDir || task.status === 'archived') return '当前任务无可清理的工作区花名册';
+    if (seat.role !== 'member' || seat.lifecycle !== 'active') return '岗位不是在岗成员';
+    const origin = store.rosterOrigin(taskId, id);
+    if (!origin || origin === id) return '岗位并非来自其他任务的花名册副本';
+    if (seat.runtime !== 'idle' || this.deps.turns.has(id) || this.deps.isAssigning(id)
+        || this.deps.sessions.hasActiveContextAction(id)) return '岗位正在处理工作';
+    if (seat.currentSessionId || store.sessionsOfSeat(taskId, id).length) return '岗位已建立过会话';
+    if (seat.worktree || store.worktree(taskId, id)) return '岗位已有工作树';
+    if (seat.checks.length || store.checkersOf(taskId, id).length || store.verdictsByChecker(taskId, id).length
+        || store.assignmentsOf(taskId).some((a) => a.seatId === id || a.checkerSeatIds.includes(id))) return '岗位已有派活或审查关系';
+    if (store.listQueued(taskId).some((q) => q.seatId === id)) return '岗位有排队消息';
+    if (store.deliveriesFor(taskId, id, ['pending', 'delivered']).length) return '岗位有待投递消息';
+    if (store.pendingApprovals(taskId).some((a) => a.seatId === id)) return '岗位有待批审批';
+    const onBoard = store.kernelDb.get(
+      `SELECT 1 FROM board_events e WHERE e.task_id = ? AND (
+        e.from_seat_id = ?
+        OR EXISTS (SELECT 1 FROM deliveries d WHERE d.task_id = e.task_id AND d.seq = e.seq AND d.seat_id = ?)
+        OR EXISTS (SELECT 1 FROM board_mentions m WHERE m.task_id = e.task_id AND m.seq = e.seq AND m.seat_id = ?)
+        OR EXISTS (SELECT 1 FROM json_tree(e.payload_json) j WHERE j.value = ?)
+      ) LIMIT 1`,
+      taskId, id, id, id, id,
+    );
+    return onBoard ? '岗位已参与任务看板' : null;
+  }
+
+  async clearIdleRoster(taskId: TaskId, seatIds: SeatId[]): Promise<ClearIdleRosterResult> {
+    const { store } = this.ctx;
+    if (!store.getTask(taskId)) throw new KernelError('not_found', `task ${taskId} not found`);
+    if (!Array.isArray(seatIds) || !seatIds.every((id) => typeof id === 'string' && id.length > 0)) {
+      throw new KernelError('bad_request', '请提供有效的岗位 ID 列表');
+    }
+    const result: ClearIdleRosterResult = { removed: [], skipped: [] };
+    for (const seatId of new Set(seatIds)) {
+      const seat = store.getSeat(taskId, seatId);
+      try {
+        result.removed.push(await this.dismissSeat(taskId, seatId, false, {
+          cascadeWorkspaceRoster: false, requireIdleRoster: true,
+        }));
+      } catch (err) {
+        if (!(err instanceof KernelError)) throw err;
+        result.skipped.push({ seatId, handle: seat?.handle ?? seatId, reason: err.message });
+      }
+    }
+    return result;
+  }
+
+  async dismissSeat(
+    taskId: TaskId, seatId: SeatId, discardUnmergedWork: boolean, { cascadeWorkspaceRoster = true, preserveWorkspaceRoster = false, requireIdleRoster = false } = {},
+  ): Promise<Seat> {
     const { store } = this.ctx;
     const seat = store.getSeat(taskId, seatId);
     if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
     if (seat.role === 'lead') throw new KernelError('bad_request', 'cannot dismiss the lead seat');
-    if (seat.lifecycle === 'dismissed') return seat;
+    if (seat.lifecycle === 'dismissed' && !requireIdleRoster) return seat;
     const task = store.getTask(taskId);
     if (task?.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能解雇岗位');
     const run = async (): Promise<Seat> => {
       const cur = store.getSeat(taskId, seatId)!;
+      if (requireIdleRoster) {
+        const assertIdle = () => {
+          const reason = this.idleRosterSeatReason(store.getTask(taskId), store.getSeat(taskId, seatId)!);
+          if (reason) throw new KernelError('conflict', reason);
+        };
+        assertIdle();
+        await this.deps.closeTerminals(taskId, seatId);
+        // Messages and assignments can arrive while terminal closure is pending.
+        assertIdle();
+        return this.markDismissed(taskId, seatId, IDLE_ROSTER_CLEARED);
+      }
       if (cur.lifecycle === 'dismissed') return cur;
       if (store.getTask(taskId)?.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能解雇岗位');
       const updated = await this.retireSeat(cur, discardUnmergedWork);
-      await this.leaveWorkspaceRoster(cur);
+      if (!preserveWorkspaceRoster) await this.leaveWorkspaceRoster(cur, cascadeWorkspaceRoster);
       return updated;
     };
     const updated = task?.projectDir && seat.role === 'member' ? await this.withRosterLock(task.projectDir, seat.handle, run) : await run();
@@ -521,7 +623,7 @@ export class RosterService {
     return this.markDismissed(seat.taskId, seat.id);
   }
 
-  private markDismissed(taskId: TaskId, seatId: SeatId): Seat {
+  private markDismissed(taskId: TaskId, seatId: SeatId, statusReason?: string): Seat {
     const { store } = this.ctx;
     void this.deps.cancelReviewChecks(taskId, seatId);
     this.deps.sessions.revokeSeatMcp(seatId);
@@ -532,7 +634,7 @@ export class RosterService {
       const pending = store.deliveriesFor(taskId, seatId, ['pending', 'delivered']).map((d) => d.seq);
       if (pending.length) store.setDeliveryState(taskId, seatId, pending, 'failed', now);
       relinked = store.clearChecksOf(taskId, seatId);
-      store.updateSeat(taskId, seatId, { lifecycle: 'dismissed', runtime: 'idle', dismissedAt: now });
+      store.updateSeat(taskId, seatId, { lifecycle: 'dismissed', runtime: 'idle', dismissedAt: now, statusReason });
     });
     const updated = store.getSeat(taskId, seatId)!;
     this.ctx.emit('seat/updated', { seat: updated });
@@ -591,6 +693,11 @@ export class RosterService {
 
   private insertRosterCopy(taskId: TaskId, member: WorkspaceMember, roster: WorkspaceMember[], now: number): Seat[] {
     const { store } = this.ctx;
+    const cleared = store.kernelDb.get(
+      "SELECT 1 FROM seats WHERE task_id = ? AND roster_origin_seat_id = ? AND lifecycle = 'dismissed' AND status_reason = ? LIMIT 1",
+      taskId, member.sourceSeatId, IDLE_ROSTER_CLEARED,
+    );
+    if (cleared) return [];
     const copy = this.rosterSeat(taskId, member, now);
     store.insertSeat(copy);
     store.setRosterOrigin(taskId, copy.id, member.sourceSeatId);
@@ -664,13 +771,19 @@ export class RosterService {
     return null;
   }
 
-  private async leaveWorkspaceRoster(seat: Seat): Promise<void> {
+  private async leaveWorkspaceRoster(seat: Seat, cascade: boolean): Promise<void> {
     const { store } = this.ctx;
     const task = store.getTask(seat.taskId);
     if (!task?.projectDir || task.status === 'archived' || seat.role !== 'member' || seat.lifecycle === 'proposed') return;
     const projectDir = task.projectDir;
     const member = store.workspaceMembers(projectDir).find((m) => m.handle === seat.handle);
     if (!member) return;
+    if (!cascade) {
+      if (member.sourceTaskId === seat.taskId && member.sourceSeatId === seat.id) {
+        store.tx(() => store.removeWorkspaceMember(projectDir, seat.handle, this.ctx.now()));
+      }
+      return;
+    }
     const sameGen = (s: Seat) => { const o = store.rosterOrigin(s.taskId, s.id); return o === null || o === member.sourceSeatId; };
     if (!sameGen(seat)) {
       if (store.getTask(seat.taskId)?.status !== 'archived' && !store.seatByHandle(seat.taskId, seat.handle)) {
@@ -748,23 +861,6 @@ export class RosterService {
   }
 
   listTalent(): TalentCandidate[] { return this.deps.roster.syncFromFile(); }
-  listFieldRecords(): FieldRecord[] { this.deps.roster.syncFromFile(); return this.deps.roster.listFieldRecords(); }
-  confirmFieldRecord(id: FieldRecordId, edits?: Partial<Pick<FieldRecord, 'summary'>>): FieldRecord { return this.deps.roster.confirmFieldRecord(id, edits); }
-
-  draftFieldRecord(taskId: TaskId, leadSeat: Seat, args: Record<string, unknown>): FieldRecord {
-    const target = this.ctx.resolveTargetSeat(taskId, String(args.seatHandle ?? ''));
-    const summary = String(args.summary ?? '').trim();
-    if (!summary) throw new KernelError('bad_request', 'summary is required');
-    const record = this.deps.roster.draftFieldRecord(taskId, target.id, summary);
-    this.deps.turns.flushSegment(taskId, leadSeat.id);
-    this.ctx.emit('board/appended', {
-      event: this.ctx.store.appendEvent({
-        taskId, kind: 'gate', from: { kind: 'seat', seatId: leadSeat.id }, fromSnapshot: fromSnapshotOf(leadSeat),
-        body: `实测记录草稿（@${target.handle}）：${record.summary}`, payload: { type: 'field_record', record }, createdAt: this.ctx.now(),
-      }),
-    });
-    return record;
-  }
 }
 
 function normalizeStaffingRow(r: StaffingRow): StaffingRow {

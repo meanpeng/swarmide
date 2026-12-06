@@ -1,9 +1,10 @@
 import {
-  DECISION_GATE_KINDS,
+  CONCURRENCY_LIMIT_MAX, CONCURRENCY_LIMIT_MIN, DECISION_GATE_KINDS,
+  DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT,
   type BackendKind, type BoardEvent, type BoardSeq, type ComposerDraft, type ComposerRoute,
-  type ComposerSendResult, type DraftAttachment, type DraftMention, type EngineSessionId,
+  type ComposerSendResult, type ConcurrencySettings, type DraftAttachment, type DraftMention,
   type FollowUpMode, type MentionRejection, type QueuedMessage, type QueuedMessageId, type QueueReason,
-  type QueueSendNowResult, type Seat, type SeatId, type SessionHandle, type Task, type TaskId,
+  type QueueSendNowResult, type Seat, type SeatId, type Task, type TaskId,
   type TurnId, type UserMessagePayload,
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
@@ -11,10 +12,30 @@ import { newId } from '../util/ids';
 import { type ActiveTurnState, fromSnapshotOf, isLeadFullAccess, type OrchestratorContext } from './context';
 import { formatMailboxBatch } from './prompts';
 import { resolveRoute, type RouteResolution } from './router';
+import type { SessionPool } from './session-pool';
 import type { TurnStream } from './turn-stream';
 
-export const DEFAULT_MAX_GLOBAL_CONCURRENT = 4;
-export const DEFAULT_MAX_PER_BACKEND_CONCURRENT = 3;
+export { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT };
+export const CONCURRENCY_SETTINGS_KEY = 'concurrency_settings_v1';
+
+function isValidConcurrencyLimit(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= CONCURRENCY_LIMIT_MIN && value <= CONCURRENCY_LIMIT_MAX;
+}
+
+function readStoredConcurrencySettings(store: OrchestratorContext['store']): Partial<ConcurrencySettings> {
+  try {
+    const raw = store.getMeta(CONCURRENCY_SETTINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Partial<ConcurrencySettings> = {};
+    if (isValidConcurrencyLimit(parsed.maxGlobalConcurrent)) out.maxGlobalConcurrent = parsed.maxGlobalConcurrent;
+    if (isValidConcurrencyLimit(parsed.maxPerBackendConcurrent)) out.maxPerBackendConcurrent = parsed.maxPerBackendConcurrent;
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 export function resolveConcurrencyLimit(explicit: number | undefined, envName: string, fallback: number, env: Record<string, string | undefined> = process.env): number {
   if (typeof explicit === 'number' && Number.isInteger(explicit) && explicit > 0) return explicit;
@@ -26,20 +47,14 @@ export function resolveConcurrencyLimit(explicit: number | undefined, envName: s
 export interface MailboxSchedulerOptions { maxGlobalConcurrent?: number; maxPerBackendConcurrent?: number; pingpongLimit?: number; }
 export interface MailboxSchedulerDeps {
   readonly turns: TurnStream;
-  readonly sessions: {
-    getHandle(sessionId: EngineSessionId): SessionHandle | undefined;
-    canSteer(turn: ActiveTurnState): boolean;
-    isTurnActive(sessionId: EngineSessionId): boolean;
-    hasActiveContextAction(seatId: SeatId): boolean;
-    hasBackgroundTasks(sessionId: EngineSessionId): boolean;
-    interruptHandle(sessionId: EngineSessionId): Promise<boolean>;
-    executeTurn(seat: Seat, turnState: ActiveTurnState): Promise<void>;
-  };
+  readonly sessions: Pick<SessionPool, 'steerTarget' | 'isTurnActive' | 'hasActiveContextAction' | 'hasBackgroundTasks' | 'interruptHandle' | 'executeTurn' | 'hasCancelledLaunch'>;
   isRetiring(seatId: SeatId): boolean;
+  isRewinding?(taskId: TaskId): boolean;
   hasReviewChecks(taskId: TaskId): boolean;
 }
 
 type FollowUpPlan = { kind: 'board' } | { kind: 'steer'; turn: ActiveTurnState } | { kind: 'queue'; reason: QueueReason };
+type SteerOutcome = 'sent' | 'rejected' | 'cancelled';
 
 export const deriveTitle = (text: string): string | null => {
   const first = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0)?.replace(/\s+/g, ' ').trim();
@@ -48,18 +63,39 @@ export const deriveTitle = (text: string): string | null => {
 const recipientOf = (res: RouteResolution): SeatId => (res.route!.mode === 'lead' ? res.leadSeatId : res.route!.seatId);
 
 export class MailboxScheduler {
-  readonly maxGlobal: number;
-  readonly maxPerBackend: number;
+  maxGlobal: number;
+  maxPerBackend: number;
   private readonly pingpongLimit: number;
-  private readonly inFlightSteer = new Map<SeatId, symbol>();
+  private readonly inFlightSteer = new Map<SeatId, { done: Promise<void>; cancel: () => void }>();
 
   constructor(private readonly ctx: OrchestratorContext, private readonly deps: MailboxSchedulerDeps, opts: MailboxSchedulerOptions = {}) {
-    this.maxGlobal = resolveConcurrencyLimit(opts.maxGlobalConcurrent, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', DEFAULT_MAX_GLOBAL_CONCURRENT);
-    this.maxPerBackend = resolveConcurrencyLimit(opts.maxPerBackendConcurrent, 'SWARMIDE_MAX_PER_BACKEND_CONCURRENT', DEFAULT_MAX_PER_BACKEND_CONCURRENT);
+    const stored = readStoredConcurrencySettings(ctx.store);
+    this.maxGlobal = resolveConcurrencyLimit(opts.maxGlobalConcurrent ?? stored.maxGlobalConcurrent, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', DEFAULT_MAX_GLOBAL_CONCURRENT);
+    this.maxPerBackend = resolveConcurrencyLimit(opts.maxPerBackendConcurrent ?? stored.maxPerBackendConcurrent, 'SWARMIDE_MAX_PER_BACKEND_CONCURRENT', DEFAULT_MAX_PER_BACKEND_CONCURRENT);
     this.pingpongLimit = opts.pingpongLimit ?? 12;
   }
 
+  getConcurrencySettings(): ConcurrencySettings {
+    return { maxGlobalConcurrent: this.maxGlobal, maxPerBackendConcurrent: this.maxPerBackend };
+  }
+
+  setConcurrencySettings(patch: Partial<ConcurrencySettings>): ConcurrencySettings {
+    const nextGlobal = patch.maxGlobalConcurrent ?? this.maxGlobal;
+    const nextPerBackend = patch.maxPerBackendConcurrent ?? this.maxPerBackend;
+    if (!isValidConcurrencyLimit(nextGlobal) || !isValidConcurrencyLimit(nextPerBackend)) {
+      throw new KernelError('bad_request', `并发上限必须为 ${CONCURRENCY_LIMIT_MIN}–${CONCURRENCY_LIMIT_MAX} 的整数`);
+    }
+    const next: ConcurrencySettings = { maxGlobalConcurrent: nextGlobal, maxPerBackendConcurrent: nextPerBackend };
+    this.ctx.store.setMeta(CONCURRENCY_SETTINGS_KEY, JSON.stringify(next));
+    this.maxGlobal = next.maxGlobalConcurrent;
+    this.maxPerBackend = next.maxPerBackendConcurrent;
+    if (!this.ctx.isClosed()) this.drainQueue();
+    return next;
+  }
+
   clearSteerLock(seatId: SeatId): void { this.inFlightSteer.delete(seatId); }
+  pendingSteer(seatId: SeatId): Promise<void> | undefined { return this.inFlightSteer.get(seatId)?.done; }
+  cancelSteer(seatId: SeatId): void { this.inFlightSteer.get(seatId)?.cancel(); }
 
   previewRoute(draft: ComposerDraft): { route: ComposerRoute | null; rejections: MentionRejection[] } {
     const res = resolveRoute(this.ctx.store, draft);
@@ -118,7 +154,7 @@ export class MailboxScheduler {
         ? { kind: 'queue', reason: 'behind_queue' } : { kind: 'board' };
     }
     if (requested === 'queue') return { kind: 'queue', reason: 'requested' };
-    return this.deps.sessions.canSteer(turn)
+    return this.deps.sessions.steerTarget(turn)
       ? { kind: 'steer', turn }
       : { kind: 'queue', reason: this.ctx.adapters[turn.backend].capabilities.steer === 'native' ? 'turn_not_steerable' : 'steer_unsupported' };
   }
@@ -196,16 +232,16 @@ export class MailboxScheduler {
     if (!item) throw new KernelError('not_found', `queued message ${queueId} not found (already delivered or removed)`);
     const rawTurn = this.deps.turns.get(item.seatId);
     const turn = rawTurn && rawTurn.taskId === taskId ? rawTurn : null;
-    const steerable = turn ? this.deps.sessions.canSteer(turn) : false;
-    const chosen = turn ? (strategy ?? (steerable ? 'steer' : 'interrupt')) : null;
-    if (chosen === 'steer' && !steerable) throw new KernelError('conflict', '目标岗位当前回合不支持即时插话（后端无原生 Steer 或回合尚未开始），请改用 interrupt 或等待排队投递');
+    const steerable = turn && this.deps.sessions.steerTarget(turn);
+    if (turn && strategy === 'steer' && !steerable) throw new KernelError('conflict', '目标岗位当前回合暂时无法插话，请等待排队投递');
 
     const promoted: QueuedMessage = { ...item, sendNowAt: item.sendNowAt ?? this.ctx.now(), updatedAt: this.ctx.now() };
     store.updateQueued(promoted);
     this.emitQueue(taskId);
 
     if (!turn) { this.drainQueue(); return this.sendNowOutcome(taskId, promoted); }
-    if (chosen === 'steer') {
+    if (strategy !== 'interrupt') {
+      if (!steerable) return this.sendNowOutcome(taskId, promoted);
       if (this.deliverQueued(promoted, { deliveryMode: 'steer', steerTurnId: turn.turnId, queuedAt: item.createdAt }, true)) this.drainQueue();
       return this.sendNowOutcome(taskId, promoted);
     }
@@ -297,9 +333,30 @@ export class MailboxScheduler {
     events = events.flatMap((e) => {
       if (e.kind !== 'system' || !e.payload || typeof e.payload !== 'object') return [e];
       const p = e.payload as Record<string, unknown>;
-      if (p.type !== 'experience_recorded') return [e];
-      if (callerSeat.role !== 'lead' && p.scope === 'seat' && p.seatHandle !== callerSeat.handle) return [];
-      if ('before' in p) { const { before: _, ...rest } = p; return [{ ...e, payload: rest }]; }
+      if (p.type === 'experience_recorded') {
+        if (callerSeat.role !== 'lead' && p.scope === 'seat' && p.seatHandle !== callerSeat.handle) return [];
+        if ('before' in p) { const { before: _, ...rest } = p; return [{ ...e, payload: rest }]; }
+        return [e];
+      }
+      if (p.type === 'experience_recalled') {
+        if (callerSeat.role === 'lead') return [e];
+        const isTargetSeat = typeof p.seatId === 'string' && p.seatId === callerSeat.id;
+        const rawEntries = Array.isArray(p.entries) ? p.entries : [];
+        const visible = rawEntries.filter((item) => {
+          if (!item || typeof item !== 'object') return false;
+          const rec = item as { scope?: unknown };
+          return rec.scope === 'shared' || isTargetSeat;
+        });
+        if (visible.length === 0) return [];
+        if (visible.length === rawEntries.length) return [e];
+        const seatHandle = typeof p.seatHandle === 'string' ? p.seatHandle : '';
+        const titles = visible.map((item) => `「${String((item as { title?: unknown }).title ?? '')}」`).join('、');
+        return [{
+          ...e,
+          body: `已为 @${seatHandle} 主动召回 ${visible.length} 条工作区经验：${titles}`,
+          payload: { ...p, entries: visible },
+        }];
+      }
       return [e];
     });
     return {
@@ -316,9 +373,20 @@ export class MailboxScheduler {
     let changed = false;
     const steps = payload.steps.map((raw) => {
       const s = raw as Record<string, unknown> | null;
-      if (!s || s.kind !== 'tool' || typeof s.name !== 'string' || !s.name.toLowerCase().includes('experience_')) return raw;
-      changed = true;
-      return { ...s, title: s.name, input: undefined, output: '[经验详情受岗位作用域保护，已隐藏]' };
+      if (!s || s.kind !== 'tool' || typeof s.name !== 'string') return raw;
+      const lower = s.name.toLowerCase();
+      if (lower.includes('experience_')) {
+        changed = true;
+        return { ...s, title: s.name, input: undefined, output: '[经验详情受岗位作用域保护，已隐藏]' };
+      }
+      if ((lower.includes('accept_and_merge') || lower.includes('board_read')) && s.output !== undefined) {
+        const redacted = redactExperienceHintOutput(s.output);
+        if (redacted !== s.output) {
+          changed = true;
+          return { ...s, output: redacted };
+        }
+      }
+      return raw;
     });
     return changed ? { ...event, payload: { ...payload, steps } } : event;
   }
@@ -446,7 +514,7 @@ export class MailboxScheduler {
 
     for (const { seat, pending, queue } of runnable) {
       const task = store.getTask(seat.taskId);
-      if (!task || seat.runtime === 'quota_blocked' || seat.runtime === 'failed' || this.deps.isRetiring(seat.id)) continue;
+      if (!task || this.deps.isRewinding?.(task.id) || seat.runtime === 'quota_blocked' || seat.runtime === 'failed' || this.deps.isRetiring(seat.id) || this.deps.sessions.hasCancelledLaunch(seat.id)) continue;
       const canResolvePause = task.status === 'paused' && seat.id === task.leadSeatId && pending.length > 0 &&
         isLeadFullAccess(store, task.id) && store.taskExt(task.id).pauseReason === 'pingpong_circuit_breaker';
       if (task.status !== 'active' && !canResolvePause) continue;
@@ -457,29 +525,37 @@ export class MailboxScheduler {
 
       const activeTurn = this.deps.turns.get(seat.id);
       if (activeTurn) {
-        const handle = activeTurn.sessionId ? this.deps.sessions.getHandle(activeTurn.sessionId) : undefined;
-        const adapter = this.ctx.adapters[seat.model.backend];
+        const target = this.deps.sessions.steerTarget(activeTurn);
         const steerable = pending.filter((d) => !activeTurn.deferredSeqs.has(d.seq));
-        if (steerable.length && handle && adapter.capabilities.steer === 'native' && adapter.isTurnActive(handle) && !this.inFlightSteer.has(seat.id)) {
+        if (steerable.length && target && !this.inFlightSteer.has(seat.id)) {
           const seqs = steerable.map((d) => d.seq);
           const batch = formatMailboxBatch(store, seat.taskId, seqs, seat.role === 'lead');
-          const token = Symbol('steer');
-          this.inFlightSteer.set(seat.id, token);
-          const release = () => { if (this.inFlightSteer.get(seat.id) === token) this.inFlightSteer.delete(seat.id); };
           store.setDeliveryState(seat.taskId, seat.id, seqs, 'delivered', this.ctx.now());
-          void adapter.steer(handle, { text: batch.text, images: batch.images.length ? batch.images : undefined }).then(() => {
-            release();
-            if (this.deps.turns.isCurrent(seat.id, activeTurn)) {
+          const sent = Promise.resolve().then(() => {
+            if (this.deps.isRewinding?.(seat.taskId) || !this.deps.turns.isCurrent(seat.id, activeTurn)) throw new Error('steer target turn ended');
+            return target.adapter.steer(target.handle, { text: batch.text, images: batch.images.length ? batch.images : undefined });
+          }).then<SteerOutcome, SteerOutcome>(() => 'sent', () => 'rejected');
+          let cancel!: () => void;
+          const cancelled = new Promise<SteerOutcome>((resolve) => { cancel = () => resolve('cancelled'); });
+          const done = Promise.race([sent, cancelled]).then((outcome) => {
+            if (this.ctx.isClosed()) return;
+            const current = this.deps.turns.isCurrent(seat.id, activeTurn);
+            if (outcome === 'cancelled') {
+              store.setDeliveryState(seat.taskId, seat.id, seqs, 'unknown_outcome', this.ctx.now());
+            } else if (outcome === 'rejected') {
+              store.setDeliveryState(seat.taskId, seat.id, seqs, 'pending', this.ctx.now());
+              if (current) for (const q of seqs) activeTurn.deferredSeqs.add(q);
+              this.markSteerFallback(seat.taskId, seat.id, seqs);
+            } else if (current) {
               activeTurn.deliveredSeqs.push(...seqs);
-              if (store.deliveriesFor(seat.taskId, seat.id, ['pending']).some((d) => !activeTurn.deferredSeqs.has(d.seq))) queueMicrotask(() => this.drainQueue());
-            } else store.setDeliveryState(seat.taskId, seat.id, seqs, 'consumed', this.ctx.now());
-          }).catch(() => {
-            release();
-            store.setDeliveryState(seat.taskId, seat.id, seqs, 'pending', this.ctx.now());
-            if (this.deps.turns.isCurrent(seat.id, activeTurn)) for (const q of seqs) activeTurn.deferredSeqs.add(q);
-            this.markSteerFallback(seat.taskId, seat.id, seqs);
-            if (!this.deps.turns.has(seat.id)) queueMicrotask(() => this.drainQueue());
+            } else {
+              store.setDeliveryState(seat.taskId, seat.id, seqs, 'consumed', this.ctx.now());
+            }
+          }).finally(() => {
+            if (this.inFlightSteer.get(seat.id)?.done === done) this.inFlightSteer.delete(seat.id);
+            if (!this.ctx.isClosed() && store.deliveriesFor(seat.taskId, seat.id, ['pending']).some((d) => !activeTurn.deferredSeqs.has(d.seq))) queueMicrotask(() => this.drainQueue());
           });
+          this.inFlightSteer.set(seat.id, { done, cancel });
         }
         continue;
       }
@@ -487,7 +563,7 @@ export class MailboxScheduler {
       if (seat.runtime === 'awaiting_approval' || (seat.currentSessionId && this.deps.sessions.isTurnActive(seat.currentSessionId))) continue;
       if (store.seatExt(seat.taskId, seat.id).frozenReason) { this.markQueued(seat, '等待工作树写入解锁'); continue; }
       const isLead = seat.role === 'lead';
-      if (isLead && (leadByBackend.get(seat.model.backend) ?? 0) >= 1) { this.markQueued(seat, '等待同引擎的主控槽位'); continue; }
+      if (isLead && (leadByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend) { this.markQueued(seat, '等待同引擎的主控槽位'); continue; }
       if (!isLead && (memberByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend) { this.markQueued(seat, '等待同引擎的成员槽位'); continue; }
       if (!isLead && memberTotal >= this.maxGlobal) { this.markQueued(seat, '等待全局成员槽位'); continue; }
 
@@ -535,4 +611,53 @@ export class MailboxScheduler {
     }
     if (marked) this.ctx.emit('kernel/notice', { level: 'info', message: `@${store.getSeat(taskId, seatId)?.handle ?? seatId} 未能即时接收插话，已改为在其下一回合开始时投递。`, taskId });
   }
+}
+
+const EXPERIENCE_HINT_REDACTED = '[经验整理清单受岗位作用域保护，已隐藏]';
+
+function redactExperienceHintOutput(output: unknown): unknown {
+  if (typeof output === 'string') {
+    try {
+      const parsed = JSON.parse(output) as unknown;
+      const redacted = redactExperienceHintValue(parsed);
+      if (redacted !== parsed) return JSON.stringify(redacted);
+      return output;
+    } catch {
+      return /experienceHint|closingChecklist|轻量园丁整理|统一收尾清单|\[exp_/.test(output) ? EXPERIENCE_HINT_REDACTED : output;
+    }
+  }
+  return redactExperienceHintValue(output);
+}
+
+function redactExperienceHintValue(val: unknown): unknown {
+  if (typeof val === 'string') return redactExperienceHintOutput(val);
+  if (Array.isArray(val)) {
+    let changed = false;
+    const next = val.map((item) => {
+      const r = redactExperienceHintValue(item);
+      if (r !== item) changed = true;
+      return r;
+    });
+    return changed ? next : val;
+  }
+  if (!val || typeof val !== 'object') return val;
+  const obj = val as Record<string, unknown>;
+  if (obj.kind === 'tool' && typeof obj.name === 'string' && obj.name.toLowerCase().includes('experience_')) {
+    return { ...obj, title: obj.name, input: undefined, output: '[经验详情受岗位作用域保护，已隐藏]' };
+  }
+  let changed = false;
+  const next: Record<string, unknown> = { ...obj };
+  for (const [k, v] of Object.entries(obj)) {
+    if ((k === 'experienceHint' || k === 'closingChecklist') && v !== undefined) {
+      next[k] = EXPERIENCE_HINT_REDACTED;
+      changed = true;
+      continue;
+    }
+    const r = redactExperienceHintValue(v);
+    if (r !== v) {
+      next[k] = r;
+      changed = true;
+    }
+  }
+  return changed ? next : val;
 }

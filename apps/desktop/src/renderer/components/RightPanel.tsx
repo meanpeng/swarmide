@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Folder, GitBranch, UserMinus, X } from 'lucide-react';
 import { type BoardEvent, type EngineSession, type QuotaSnapshot, type Seat, type SeatAssignmentBrief } from '@swarmide/shared';
 import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Progress } from '@/components/ui';
@@ -8,6 +8,9 @@ import { useShallowSwarm } from './useShallowSelector';
 import { SeatAvatar, formatModelShortName, shortenPath } from '../lib/avatars';
 import { deriveSeatStatusLine, formatContextUsage, formatTokenRateForRuntime } from '../lib/metricsFormat';
 import { MarkdownContent } from './MarkdownContent';
+import { WrapUpReceiptCard } from './WrapUpReceiptCard';
+import { IdleSeatsGroup } from './IdleSeatsGroup';
+import { partitionMemberSeats } from './taskWrapUp';
 
 const CONTEXT_UNKNOWN_HINT = '该后端没有上报上下文窗口大小，所以算不出占用比例；已用量（如有）仍会照实显示。不影响正常使用。';
 const COMPACT_DISABLED_HINT = '首个回合结束后才有可压缩的上下文';
@@ -105,6 +108,7 @@ export function RightPanel() {
 
   const [compacting, setCompacting] = useState(false);
   const [confirmDismissSeat, setConfirmDismissSeat] = useState<Seat | null>(null);
+  const seatGroups = useMemo(() => (snapshot ? partitionMemberSeats(snapshot) : null), [snapshot]);
 
   if (!snapshot) {
     const draftProject = draftConfig.projectDir ? shortenPath(draftConfig.projectDir) : null;
@@ -163,7 +167,8 @@ export function RightPanel() {
   const task = snapshot.task;
   const projectInfo = task.projectDir ? shortenPath(task.projectDir) : null;
   const seatWorktree = activeSeat?.worktree ?? null;
-  const memberSeats = snapshot.seats.filter((s) => s.role === 'member' && s.lifecycle !== 'dismissed');
+  const memberSeats = seatGroups?.active ?? [];
+  const idleSeats = seatGroups?.idle ?? [];
 
   return (
     <aside className="w-[260px] shrink-0 h-full border-l border-border bg-sidebar/40 flex flex-col overflow-y-auto select-none">
@@ -193,6 +198,8 @@ export function RightPanel() {
         )}
       </section>
 
+      <WrapUpReceiptCard taskId={task.id} boardEvents={boardEvents} />
+
       <section className="px-4 py-3.5 space-y-2 border-b border-border">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-muted-foreground">上下文</span>
@@ -216,7 +223,7 @@ export function RightPanel() {
         {activeSeat && <SessionMetrics session={activeSession} running={activeSeat.runtime === 'running'} />}
       </section>
 
-      {memberSeats.length > 0 && (
+      {(memberSeats.length > 0 || idleSeats.length > 0) && (
         <section className="px-4 py-3.5 space-y-2.5 flex-1">
           <div className="text-xs font-medium text-muted-foreground">本任务职位 ({memberSeats.length})</div>
           <div className="-mx-1.5 space-y-0.5">
@@ -248,6 +255,7 @@ export function RightPanel() {
               );
             })}
           </div>
+          <IdleSeatsGroup seats={idleSeats} />
         </section>
       )}
 

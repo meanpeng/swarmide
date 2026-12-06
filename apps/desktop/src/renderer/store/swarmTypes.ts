@@ -1,10 +1,12 @@
 import type {
-  AbsPath, ApprovalBatchItem, ApprovalId, ApprovalRequest, AssignmentId, BackendModelList, BoardEvent, BoardSeq,
-  CommandResult, CreatedTaskSnapshot, DraftAttachment, DraftMention, EngineCapabilities, ExperienceCleanupResult,
-  ExperienceEntry, ExperienceExportResult, ExperienceId, ExperienceListResult, ExperienceScopeAlert, ExperienceStatus,
-  ExperienceUndoResult, ExperienceUpdatePatch, FieldRecord, FieldRecordId, KernelClient, MentionCandidate, ModelRef,
-  PermissionProfile, QueuedMessageId, QueueSendNowResult, QuotaSnapshot, ReviewEscalationDecision, SeatId, StaffingRow,
-  TalentCandidate, TaskId, TaskSnapshot, TaskSummary,
+  AbsPath, ApprovalBatchItem, ApprovalId, ApprovalRequest, AskUserQuestionAnswer, AssignmentId, BackendModelList, BoardEvent, BoardSeq, ClearIdleRosterResult,
+  CommandParams, CommandResult, CreatedTaskSnapshot, DraftAttachment, DraftMention, EngineCapabilities,
+  ExperienceCleanupResult, ExperienceEntry, ExperienceExportResult, ExperienceId, ExperienceListResult,
+  ExperienceScopeAlert, ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch, FieldRecord,
+  FieldRecordBatchDecisionResult, FieldRecordId, FieldRecordRevokeResult, KernelClient, MentionCandidate,
+  ModelProfileDetail, ModelRef, PermissionProfile, ProfileProposalDecisionResult, ProfileRollbackResult,
+  QueuedMessageId, QueueSendNowResult, QuotaSnapshot, ReviewEscalationDecision, RosterMirrorResolveResult,
+  SeatId, StaffingRow, TalentCandidate, TalentProfileListResult, TaskId, TaskSnapshot, TaskSummary,
 } from '@swarmide/shared';
 import type { DesktopRuntimeInfo } from '@shared-desktop/desktopApi';
 import type { InspectedToolTarget, QueuedMessageItem } from '../components/timeline/types';
@@ -27,6 +29,8 @@ export interface ExperienceSlice {
 export interface FileOpenRequest { path: string; abs: string; line?: number; nonce: number }
 
 export interface SwarmState extends ExperienceSlice {
+  /** 每收到一次内核 experience/updated（不限工作区）递增，供按编号缓存经验详情的视图失效重拉。 */
+  experienceChangeSeq: number;
   client: KernelClient | null;
   runtimeInfo: DesktopRuntimeInfo | null;
   connectionError: string | null;
@@ -48,6 +52,7 @@ export interface SwarmState extends ExperienceSlice {
   quotas: QuotaSnapshot[];
   talent: TalentCandidate[];
   fieldRecords: FieldRecord[];
+  talentProfiles: TalentProfileListResult | null;
   tasks: TaskSummary[];
   activeTaskId: TaskId | null;
   snapshot: TaskSnapshot | null;
@@ -109,12 +114,19 @@ export interface SwarmActions {
   decideStaffing: (taskId: TaskId, proposalSeq: BoardSeq, decision: 'approve' | 'reject', rows?: StaffingRow[]) => Promise<void>;
   respondApproval: (approvalId: ApprovalId, decision: 'allow_once' | 'allow_session' | 'deny') => Promise<void>;
   respondApprovalBatch: (approvalIds: ApprovalId[]) => Promise<ApprovalBatchItem[]>;
-  answerAskUser: (taskId: TaskId, gateSeq: BoardSeq, answer: string, selectedOption?: string) => Promise<void>;
+  /** 旧签名 `(answer, selectedOption)` 仍可用；传结构化 `answers` 数组时按多题协议逐题提交。 */
+  answerAskUser: (taskId: TaskId, gateSeq: BoardSeq, answer: string | AskUserQuestionAnswer[], selectedOption?: string) => Promise<void>;
+  /** 用户在问答面板产生交互时暂停主控提问的超时自动采纳。 */
+  pauseAskUserTimeout: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
+  /** 关闭提问：内核直接暂停任务，不唤醒主控。 */
+  cancelAskUser: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
   decideReviewEscalation: (taskId: TaskId, gateSeq: BoardSeq, decision: ReviewEscalationDecision) => Promise<void>;
   waitForQuotaReset: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
   retrySeat: (taskId: TaskId, seatId: SeatId) => Promise<void>;
   renameSeat: (seatId: SeatId, handle: string) => Promise<{ migratedExperiences: number }>;
   dismissSeat: (seatId: SeatId, discardUnmergedWork: boolean) => Promise<void>;
+  /** 仅从当前任务移除闲置的花名册副本（seat/clearIdleRoster）；内核逐个复核，不符合条件的进入 skipped。 */
+  clearIdleSeats: (seatIds: readonly SeatId[]) => Promise<ClearIdleRosterResult>;
   stageSeatModel: (seatId: SeatId, model: ModelRef) => void;
   setSeatModel: (seatId: SeatId, model: ModelRef) => Promise<void>;
   setSeatPermission: (seatId: SeatId, permission: PermissionProfile, confirmFullAccess?: boolean) => Promise<void>;
@@ -124,6 +136,14 @@ export interface SwarmActions {
   pushNotice: (level: 'info' | 'warn' | 'error', message: string, taskId?: TaskId | null) => void;
   refreshQuotas: () => Promise<void>;
   confirmFieldRecord: (id: FieldRecordId, summary: string) => Promise<void>;
+  refreshTalentProfiles: () => Promise<TalentProfileListResult | null>;
+  getTalentProfile: (profileKey: string) => Promise<ModelProfileDetail>;
+  decideFieldRecordBatch: (params: CommandParams<'fieldRecord/decideBatch'>) => Promise<FieldRecordBatchDecisionResult>;
+  revokeFieldRecords: (params: CommandParams<'fieldRecord/revoke'>) => Promise<FieldRecordRevokeResult>;
+  createUserFieldRecord: (params: CommandParams<'fieldRecord/userCreate'>) => Promise<FieldRecord>;
+  decideProfileProposal: (params: CommandParams<'talent/decideProfileProposal'>) => Promise<ProfileProposalDecisionResult>;
+  rollbackProfileRevision: (profileKey: string, rev: number) => Promise<ProfileRollbackResult>;
+  resolveTalentMirrorConflict: (strategy: 'overwrite' | 'import') => Promise<RosterMirrorResolveResult>;
   refreshExperiences: (params?: ExperienceListQueryParams) => Promise<ExperienceListResult | null>;
   listExperiences: (params?: ExperienceListQueryParams) => Promise<ExperienceListResult>;
   getExperience: (id: ExperienceId) => Promise<ExperienceEntry>;

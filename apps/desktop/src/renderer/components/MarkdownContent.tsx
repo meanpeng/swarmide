@@ -12,6 +12,7 @@ import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { formatLocalFileTitle, parseLocalFileLink } from '../lib/localFileLink';
 import { MarkdownImage } from './MarkdownImage';
+import { SeatMention } from './SeatMention';
 import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
 import { highlightCode, useHighlightLanguage } from './highlight';
 
@@ -56,7 +57,7 @@ const CodeBlock = memo(function CodeBlock({
   );
 });
 
-function renderTextWithMentions(text: string): React.ReactNode {
+function renderTextWithMentions(text: string, interactive: boolean): React.ReactNode {
   if (!text.includes('@')) return text;
   const regex = /(@[\u4e00-\u9fa5A-Za-z0-9_-]+)/g;
   const nodes: React.ReactNode[] = [];
@@ -66,7 +67,7 @@ function renderTextWithMentions(text: string): React.ReactNode {
     const start = match.index;
     if (start > 0 && /[A-Za-z0-9._-]/.test(text[start - 1] ?? '')) continue;
     if (start > lastIndex) nodes.push(<React.Fragment key={key++}>{text.slice(lastIndex, start)}</React.Fragment>);
-    nodes.push(<span key={key++} data-testid="markdown-mention" className="font-medium text-info-subtle-foreground">{match[0]}</span>);
+    nodes.push(<SeatMention key={key++} token={match[0]} interactive={interactive} />);
     lastIndex = start + match[0].length;
   }
   if (nodes.length === 0) return text;
@@ -74,8 +75,8 @@ function renderTextWithMentions(text: string): React.ReactNode {
   return nodes;
 }
 
-const decorate = (children: React.ReactNode): React.ReactNode =>
-  React.Children.map(children, (c) => (typeof c === 'string' ? renderTextWithMentions(c) : c));
+const createDecorator = (interactive: boolean) => (children: React.ReactNode): React.ReactNode =>
+  React.Children.map(children, (c) => (typeof c === 'string' ? renderTextWithMentions(c, interactive) : c));
 
 const LOCAL_IMAGE_PLACEHOLDER = 'https://swarmide.invalid/local-image';
 
@@ -106,6 +107,7 @@ function createLinkComponent(interactiveLinks: boolean): NonNullable<Components[
 }
 
 function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Components {
+  const decorate = createDecorator(interactiveLinks);
   return {
     p: ({ children }) => <p className={compact ? 'my-1 first:mt-0 last:mb-0 leading-[1.6]' : 'my-2 first:mt-0 last:mb-0 leading-[1.72]'}>{decorate(children)}</p>,
     h1: ({ children }) => <h1 className={compact ? 'mt-2.5 mb-1 first:mt-0 text-sm font-semibold tracking-tight' : 'mt-5 mb-2.5 first:mt-0 text-base font-semibold tracking-tight text-foreground'}>{decorate(children)}</h1>,
@@ -149,6 +151,7 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
 }
 
 function buildInlineComponents(interactiveLinks: boolean): Components {
+  const decorate = createDecorator(interactiveLinks);
   return {
     span: ({ children, className, title, ...rest }) => {
       const dataAttrs = Object.fromEntries(Object.entries(rest).filter(([k]) => k.startsWith('data-')));
@@ -193,12 +196,28 @@ type RemarkPlugins = NonNullable<StreamdownProps['remarkPlugins']>;
 const defaultRemarkList: RemarkPlugins = Object.values(defaultRemarkPlugins) as RemarkPlugins;
 const remarkWithBreaks: RemarkPlugins = [...defaultRemarkList, remarkSoftBreaks] as RemarkPlugins;
 
-function rehypeLocalRefs() {
+const IMAGE_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+
+const textOf = (node: AstLike): string =>
+  node.type === 'text' ? node.value ?? '' : (node.children ?? []).map(textOf).join('');
+
+/** imageLinks：把指向本机图片文件的链接 `[name](/abs/x.png)` 直接渲染成缩略图（行内模式保持为文字链接）。 */
+function createRehypeLocalRefs(imageLinks: boolean) {
   const walk = (node: AstLike): void => {
     if (node.type === 'element' && node.properties) {
-      if (node.tagName === 'a' && typeof node.properties.href === 'string' && /^file:/i.test(node.properties.href) && parseLocalFileLink(node.properties.href)) {
-        node.properties.dataLocalHref = node.properties.href;
-        node.properties.href = '#local-file';
+      const href = node.properties.href;
+      if (node.tagName === 'a' && typeof href === 'string') {
+        const local = parseLocalFileLink(href);
+        if (local && imageLinks && IMAGE_FILE_RE.test(local.path)) {
+          node.tagName = 'img';
+          node.properties = { src: LOCAL_IMAGE_PLACEHOLDER, dataLocalSrc: local.path, alt: textOf(node).trim() };
+          node.children = [];
+          return;
+        }
+        if (local && /^file:/i.test(href)) {
+          node.properties.dataLocalHref = href;
+          node.properties.href = '#local-file';
+        }
       } else if (node.tagName === 'img' && typeof node.properties.src === 'string') {
         const local = parseLocalFileLink(node.properties.src);
         if (local) {
@@ -209,7 +228,7 @@ function rehypeLocalRefs() {
     }
     node.children?.forEach(walk);
   };
-  return (tree: AstLike) => walk(tree);
+  return () => (tree: AstLike) => walk(tree);
 }
 
 const INLINE_DROP = new Set(['hr', 'select', 'textarea', 'iframe', 'video', 'audio', 'object', 'embed', 'script', 'style']);
@@ -265,14 +284,16 @@ function createRehypeInlinePhrasing(interactiveLinks: boolean) {
 }
 
 type RehypePlugins = NonNullable<StreamdownProps['rehypePlugins']>;
-const rehypePlugins: RehypePlugins = (() => {
+const buildRehypePlugins = (imageLinks: boolean): RehypePlugins => {
   const [sanitizePlugin, baseSchema] = defaultRehypePlugins.sanitize as [unknown, Record<string, unknown>];
   const protocols = (baseSchema.protocols ?? {}) as Record<string, string[]>;
   const schema = { ...baseSchema, protocols: { ...protocols, href: [...(protocols.href ?? []), 'file'], src: [...(protocols.src ?? ['http', 'https']), 'file'] } };
-  return [defaultRehypePlugins.raw, [sanitizePlugin, schema], defaultRehypePlugins.undoubleClobberPrefix, rehypeLocalRefs, defaultRehypePlugins.harden] as RehypePlugins;
-})();
-const inlineInteractiveRehype: RehypePlugins = [...rehypePlugins, createRehypeInlinePhrasing(true)] as RehypePlugins;
-const inlineStaticRehype: RehypePlugins = [...rehypePlugins, createRehypeInlinePhrasing(false)] as RehypePlugins;
+  return [defaultRehypePlugins.raw, [sanitizePlugin, schema], defaultRehypePlugins.undoubleClobberPrefix, createRehypeLocalRefs(imageLinks), defaultRehypePlugins.harden] as RehypePlugins;
+};
+const rehypePlugins = buildRehypePlugins(true);
+const inlineBaseRehype = buildRehypePlugins(false);
+const inlineInteractiveRehype: RehypePlugins = [...inlineBaseRehype, createRehypeInlinePhrasing(true)] as RehypePlugins;
+const inlineStaticRehype: RehypePlugins = [...inlineBaseRehype, createRehypeInlinePhrasing(false)] as RehypePlugins;
 
 export const MarkdownContent = memo(function MarkdownContent({
   content, streaming = false, compact = false, inline = false, preserveLineBreaks = false, interactiveLinks = true, className = '',

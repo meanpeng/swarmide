@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { BACKEND_LABEL, type BackendKind, type BackendModelList, type Effort, type EngineCapabilities, type ModelRef } from '@swarmide/shared';
-import { Badge, Button, Input, Popover, PopoverContent, PopoverTrigger } from '@/components/ui';
+import { Button, Input, Popover, PopoverContent, PopoverTrigger } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { BackendIcon, formatEffortLabel, formatModelShortName } from '../lib/avatars';
 
 const BACKEND_ORDER: readonly BackendKind[] = ['claude-code', 'codex', 'antigravity'];
-const PRIMARY_IDS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'opus', 'sonnet', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-neon-high', 'gemini-4-hydrogen-medium']);
+const PRIMARY_IDS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-neon-high', 'gemini-4-hydrogen-medium']);
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;
 const EFFORT_RANK: Record<string, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
 
@@ -52,21 +52,20 @@ export function normalizeModelGroups(modelLists: BackendModelList[]): Normalized
   return entries;
 }
 
-export interface BackendFollowUpCapability { supportsNativeSteer: boolean; shortLabel: string; detailLabel: string; }
+export interface BackendFollowUpCapability { supportsNativeSteer: boolean; }
 
+/** 后端能否把运行中发来的消息插进当前回合；队列的「立即插话」按钮据此决定。 */
 export function resolveBackendFollowUpCapability(backend: BackendKind, capabilities?: EngineCapabilities[]): BackendFollowUpCapability {
   const cap = capabilities?.find((c) => c.backend === backend);
-  const supportsNativeSteer = cap ? cap.steer === 'native' : backend !== 'antigravity';
-  const label = supportsNativeSteer ? '支持运行中插话' : '运行中发消息排队';
-  return { supportsNativeSteer, shortLabel: label, detailLabel: label };
+  return { supportsNativeSteer: !cap || cap.steer === 'native' };
 }
 
 export interface ModelPickerProps {
-  value: ModelRef; modelLists: BackendModelList[]; capabilities?: EngineCapabilities[];
+  value: ModelRef; modelLists: BackendModelList[];
   onChange: (next: ModelRef) => void | Promise<void>; open: boolean; onOpenChange: (open: boolean) => void;
 }
 
-export function ModelPicker({ value, modelLists, capabilities, onChange, open, onOpenChange }: ModelPickerProps) {
+export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }: ModelPickerProps) {
   const [backendFilter, setBackendFilter] = useState<'all' | BackendKind>('all');
   const [query, setQuery] = useState('');
   const [showMore, setShowMore] = useState(false);
@@ -75,7 +74,6 @@ export function ModelPicker({ value, modelLists, capabilities, onChange, open, o
   const activeBaseId = value.backend === 'antigravity' ? value.modelId.replace(EFFORT_SUFFIX_RE, '') : value.modelId;
   const currentEntry = useMemo(() => normalized.find((e) => e.backend === value.backend && e.modelId === activeBaseId) ?? normalized.find((e) => e.backend === value.backend) ?? null, [normalized, value.backend, activeBaseId]);
   const availableEfforts: Effort[] = currentEntry?.efforts.length ? currentEntry.efforts : ['low', 'medium', 'high'];
-  const activeFollowUpCap = useMemo(() => resolveBackendFollowUpCapability(value.backend, capabilities), [value.backend, capabilities]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -92,20 +90,16 @@ export function ModelPicker({ value, modelLists, capabilities, onChange, open, o
 
   const renderRow = (item: NormalizedModelEntry) => {
     const isActive = item.backend === value.backend && item.modelId === activeBaseId;
-    const followUp = resolveBackendFollowUpCapability(item.backend, capabilities);
     return (
-      <Button key={`${item.backend}:${item.modelId}`} type="button" variant="ghost" aria-pressed={isActive} onClick={() => selectModel(item)} className={cn('h-auto w-full justify-between gap-2.5 rounded-md px-2.5 py-2 text-left font-normal', isActive ? 'bg-accent' : 'hover:bg-accent/60')}>
+      <Button key={`${item.backend}:${item.modelId}`} type="button" variant="ghost" aria-pressed={isActive} title={item.modelId} onClick={() => selectModel(item)} className={cn('h-auto w-full justify-between gap-2.5 rounded-md px-2.5 py-2 text-left font-normal', isActive ? 'bg-accent' : 'hover:bg-accent/60')}>
         <div className="flex items-center gap-2.5 min-w-0">
           <BackendIcon backend={item.backend} size={15} />
           <div className="min-w-0">
             <div className="text-ui font-medium text-foreground truncate">{item.label}</div>
-            <div className="text-2xs text-muted-foreground truncate">
-              {BACKEND_LABEL[item.backend]}{item.label.toLowerCase() !== item.modelId.toLowerCase() ? ` · ${item.modelId}` : ''}
-            </div>
+            <div className="text-2xs text-muted-foreground truncate">{BACKEND_LABEL[item.backend]}</div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <Badge data-testid={`model-followup-badge-${item.backend}-${item.modelId}`} variant={followUp.supportsNativeSteer ? 'info' : 'muted'} title={followUp.detailLabel} className="px-1.5 py-0 text-2xs leading-snug">{followUp.shortLabel}</Badge>
           {isActive && <Check className="size-3.5 text-foreground shrink-0 stroke-[2.2]" />}
         </div>
       </Button>
@@ -115,7 +109,7 @@ export function ModelPicker({ value, modelLists, capabilities, onChange, open, o
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" data-testid="model-picker-trigger" title={`${BACKEND_LABEL[value.backend]} · ${activeFollowUpCap.detailLabel}`} className="h-7 gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground">
+        <Button type="button" variant="ghost" size="sm" data-testid="model-picker-trigger" title={`${BACKEND_LABEL[value.backend]} · ${value.modelId}`} className="h-7 gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground">
           <BackendIcon backend={value.backend} size={13} />
           <span className="font-medium text-foreground">{formatModelShortName(activeBaseId)}</span>
           {value.effort && <span className="text-muted-foreground">{formatEffortLabel(value.effort)}</span>}
@@ -177,10 +171,7 @@ export function ModelPicker({ value, modelLists, capabilities, onChange, open, o
         <div className="border-t border-border bg-secondary/40 px-3 py-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
             <span>推理档位</span>
-            <span className="flex items-center gap-1.5 min-w-0">
-              <span className="font-medium text-foreground truncate">{formatModelShortName(activeBaseId)}</span>
-              <Badge data-testid="model-picker-capability-note" variant={activeFollowUpCap.supportsNativeSteer ? 'info' : 'outline'} className="shrink-0 px-1.5 py-0 text-2xs leading-snug">{activeFollowUpCap.detailLabel}</Badge>
-            </span>
+            <span className="min-w-0 truncate font-medium text-foreground">{formatModelShortName(activeBaseId)}</span>
           </div>
           <div className="flex items-center gap-1 rounded-md bg-muted p-0.5">
             {availableEfforts.map((eff) => (

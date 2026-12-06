@@ -34,7 +34,7 @@ function StaffingSelect({ className = '', ...props }: ComponentPropsWithoutRef<'
 
 function summarizePerm(row: StaffingRow): { label: string; variant: NonNullable<BadgeProps['variant']> } {
   if (row.access === 'read' || row.permission === 'read_only') {
-    return row.model.backend === 'antigravity' ? { label: '宿主只读', variant: 'warning' } : { label: '只读', variant: 'muted' };
+    return { label: '只读', variant: 'muted' };
   }
   if (row.permission === 'full_access') return { label: '高危·跳过确认', variant: 'destructive' };
   if (row.permission === 'auto_edit') return { label: '写·自动编辑', variant: 'info' };
@@ -152,7 +152,6 @@ export function StaffingCard({
           const efforts: Effort[] = backendModels.find((m) => m.modelId === row.model.modelId)?.efforts ?? ['low', 'medium', 'high'];
           const selectedEffort = row.model.effort ?? (efforts.includes('medium') ? 'medium' : efforts[0]);
           const matchedTalent = talent.find((t) => t.id === row.candidateId || (t.model.backend === row.model.backend && t.model.modelId === row.model.modelId));
-          const isAgyReadOnly = row.model.backend === 'antigravity' && (row.permission === 'read_only' || row.access === 'read');
           const permBadge = summarizePerm(row);
           const effShort = shortEffort(row.model.effort);
 
@@ -180,7 +179,7 @@ export function StaffingCard({
                 </div>
               </div>
 
-              {(row.permission === 'full_access' || isAgyReadOnly || row.permission === 'auto_edit') && (
+              {(row.permission === 'full_access' || row.permission === 'auto_edit') && (
                 <div className="flex flex-wrap gap-1.5 px-3 pb-2">
                   <SandboxBadge backend={row.model.backend} permission={row.permission} />
                   {row.permission === 'full_access' && row.model.backend === 'antigravity' && (
@@ -188,9 +187,6 @@ export function StaffingCard({
                   )}
                   {row.permission === 'full_access' && (
                     <Badge variant="destructive" className="rounded-md"><ShieldAlert className="size-3 shrink-0" /><span>该职位请求「完全放行」，批准开工前将要求二次确认</span></Badge>
-                  )}
-                  {isAgyReadOnly && (
-                    <Badge variant="warning" className="rounded-md"><ShieldCheck className="size-3 shrink-0" /><span>Antigravity 无 CLI 层强制只读，本职位只读由宿主拒绝审批保证</span></Badge>
                   )}
                 </div>
               )}

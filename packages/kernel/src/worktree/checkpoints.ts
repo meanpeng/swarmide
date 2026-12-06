@@ -73,6 +73,12 @@ export async function readCheckpoint(repo: string, ref: string): Promise<GitChec
   return { head, indexTree, worktreeTree };
 }
 
+export async function readCheckpointBaseline(repo: string, ref: string): Promise<GitCheckpoint> {
+  const head = (await gitOrThrow(repo, ['rev-parse', '--verify', `${ref}^{commit}`])).trim();
+  const tree = (await gitOrThrow(repo, ['rev-parse', `${head}^{tree}`])).trim();
+  return { head, indexTree: tree, worktreeTree: tree };
+}
+
 async function assertSafeCheckout(dir: string, from: GitCheckpoint, to: GitCheckpoint, env: NodeJS.ProcessEnv): Promise<void> {
   const diff = await gitOrThrow(dir, [
     'diff', '--raw', '--no-renames', '--ignore-submodules=none', '-z', from.worktreeTree, to.worktreeTree,

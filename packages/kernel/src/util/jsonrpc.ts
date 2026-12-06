@@ -12,7 +12,8 @@ export class JsonRpcError extends Error {
   }
 }
 
-interface Pending { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout | null; }
+type RpcResponse<T> = { result: T } | { error: JsonRpcError };
+interface Pending { resolve: (v: unknown) => void; reject: (e: Error) => void; received?: (response: RpcResponse<unknown>) => void; timer: NodeJS.Timeout | null; }
 
 export class JsonRpcPeer {
   private nextId = 1;
@@ -33,13 +34,13 @@ export class JsonRpcPeer {
 
   get isClosed(): boolean { return this.closed; }
 
-  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, received?: (response: RpcResponse<T>) => void): Promise<T> {
     if (this.closed) return Promise.reject(new Error(`rpc closed: ${method}`));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = timeoutMs ? setTimeout(() => { this.pending.delete(id); reject(new Error(`rpc timeout: ${method} (${timeoutMs}ms)`)); }, timeoutMs) : null;
       timer?.unref?.();
-      this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer });
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, received: received as Pending['received'], timer });
       try { this.transport.write(params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params }); }
       catch (err) { if (timer) clearTimeout(timer); this.pending.delete(id); reject(err as Error); }
     });
@@ -57,8 +58,14 @@ export class JsonRpcPeer {
       if (!p) return this.unknown.emit(m);
       this.pending.delete(msg.id);
       if (p.timer) clearTimeout(p.timer);
-      if (msg.error) p.reject(new JsonRpcError(msg.error.message, msg.error.code, msg.error.data));
-      else p.resolve(msg.result);
+      if (msg.error) {
+        const error = new JsonRpcError(msg.error.message, msg.error.code, msg.error.data);
+        p.reject(error);
+        p.received?.({ error });
+      } else {
+        p.resolve(msg.result);
+        p.received?.({ result: msg.result });
+      }
       return;
     }
     if (typeof msg.method === 'string' && msg.id !== undefined) return this.requests.emit({ id: msg.id, method: msg.method, params: msg.params });

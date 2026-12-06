@@ -372,6 +372,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
 CREATE TABLE IF NOT EXISTS workspace_experiences (
   id                 TEXT PRIMARY KEY,
   project_dir        TEXT NOT NULL,
+  repo_key           TEXT,
   scope              TEXT NOT NULL CHECK (scope IN ('shared','seat')),
   seat_handle        TEXT,
   category           TEXT NOT NULL CHECK (category IN ('convention','pitfall','playbook','preference')),
@@ -391,6 +392,8 @@ CREATE TABLE IF NOT EXISTS workspace_experiences (
 );
 CREATE INDEX IF NOT EXISTS workspace_exp_lookup
   ON workspace_experiences(project_dir, scope, seat_handle, status, pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS workspace_exp_source_task
+  ON workspace_experiences(source_task_id, status) WHERE source_task_id IS NOT NULL;
 
 -- Full-text search for workspace experiences (trigram for CJK; short tokens < 3 chars fall back to bounded LIKE).
 CREATE VIRTUAL TABLE IF NOT EXISTS experience_fts USING fts5(
@@ -429,8 +432,65 @@ CREATE TABLE IF NOT EXISTS experience_versions (
 -- Per-workspace mirror generation state (coordinates cross-connection publish & self-healing).
 CREATE TABLE IF NOT EXISTS experience_mirror_state (
   project_dir TEXT PRIMARY KEY,
+  repo_key    TEXT,
   dirty_gen   INTEGER NOT NULL DEFAULT 0,
   synced_gen  INTEGER NOT NULL DEFAULT 0
+);
+
+-- Model résumé (additive on v2). field_records / review_verdicts gain columns via idempotent ALTERs in database.ts.
+-- Which model (and effort) a seat actually ran between two switches; L1 records are attributed to a segment.
+CREATE TABLE IF NOT EXISTS seat_model_segments (
+  id            TEXT PRIMARY KEY,
+  task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  seat_id       TEXT NOT NULL,
+  backend       TEXT NOT NULL,
+  model_id      TEXT NOT NULL,
+  effort        TEXT,
+  profile_key   TEXT NOT NULL,
+  reason        TEXT NOT NULL CHECK (reason IN ('hire','switch','legacy')),
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  output_turns  INTEGER NOT NULL DEFAULT 0,
+  started_at    INTEGER NOT NULL,
+  ended_at      INTEGER
+);
+CREATE INDEX IF NOT EXISTS seat_model_segments_seat ON seat_model_segments(task_id, seat_id, started_at);
+
+-- Actual turn execution spans (active work time); open spans (ended_at NULL) are ignored by metrics.
+CREATE TABLE IF NOT EXISTS seat_turn_spans (
+  id         TEXT PRIMARY KEY,
+  task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  seat_id    TEXT NOT NULL,
+  segment_id TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS seat_turn_spans_seat ON seat_turn_spans(task_id, seat_id, started_at);
+
+-- L3 structured profile claims (current state) per profile_key = backend::canonicalModelId.
+CREATE TABLE IF NOT EXISTS model_profile_claims (
+  id                    TEXT PRIMARY KEY,
+  profile_key           TEXT NOT NULL,
+  kind                  TEXT NOT NULL CHECK (kind IN ('strengths','weaknesses','cautions','observations')),
+  text                  TEXT NOT NULL,
+  status                TEXT NOT NULL CHECK (status IN ('observation','stable','archived')),
+  evidence_json         TEXT NOT NULL DEFAULT '[]',
+  last_evidence_at      INTEGER,
+  created_at            INTEGER NOT NULL,
+  updated_at            INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS model_profile_claims_key ON model_profile_claims(profile_key, status);
+
+-- Immutable L3 snapshots; rollback restores a snapshot and appends a new revision.
+CREATE TABLE IF NOT EXISTS model_profile_revisions (
+  profile_key   TEXT NOT NULL,
+  rev           INTEGER NOT NULL,
+  actor         TEXT NOT NULL CHECK (actor IN ('user','lead','kernel')),
+  note          TEXT NOT NULL DEFAULT '',
+  task_id       TEXT,
+  proposal_seq  INTEGER,
+  snapshot_json TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (profile_key, rev)
 );
 
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '2');

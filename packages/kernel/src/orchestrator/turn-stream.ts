@@ -1,4 +1,5 @@
-import type { ActiveTurnSnapshot, AgentMessagePayload, BoardEvent, EngineSessionId, NormEvent, Seat, SeatId, TaskId, TurnStep } from '@swarmide/shared';
+import type { ActiveTurnSnapshot, AgentMessagePayload, BoardEvent, BoardSeq, EngineSessionId, NormEvent, Seat, SeatId, TaskId, TurnStep } from '@swarmide/shared';
+import { finalizeToolSteps } from '@swarmide/shared';
 import { newId } from '../util/ids';
 import { type ActiveTurnState, fromSnapshotOf, type OrchestratorContext, TERMINAL_TOOL_STATUS } from './context';
 
@@ -15,45 +16,81 @@ const cleanSteps = (steps: TurnStep[]): TurnStep[] =>
 const textOf = (steps: TurnStep[]): string[] =>
   steps.filter((s): s is Extract<TurnStep, { kind: 'text' }> => s.kind === 'text').map((s) => s.text);
 
+const triggerOf = (turn: ActiveTurnState): Pick<AgentMessagePayload, 'triggerSeqs'> =>
+  turn.triggerSeqs.length ? { triggerSeqs: turn.triggerSeqs.map((s) => s as BoardSeq) } : {};
+
 export class TurnStream {
   private readonly activeTurns = new Map<SeatId, ActiveTurnState>();
+  /** Open active-work span per running turn (seat_turn_spans); closed on every exit path below. */
+  private readonly spans = new WeakMap<ActiveTurnState, string>();
   constructor(private readonly ctx: OrchestratorContext) {}
 
   get(seatId: SeatId) { return this.activeTurns.get(seatId); }
   has(seatId: SeatId) { return this.activeTurns.has(seatId); }
+  /** Active turn's pinned model, segment and live span ID for this process (never matches orphan DB spans from a crashed process). */
+  activeTurnIdentity(seatId: SeatId): { segmentId: string | null; model: ActiveTurnState['model']; spanId: string | null } | null {
+    const t = this.activeTurns.get(seatId);
+    if (!t) return null;
+    return { segmentId: t.segmentId, model: t.model, spanId: this.spans.get(t) ?? null };
+  }
   allActive() { return this.activeTurns.values(); }
   isCurrent(seatId: SeatId, turn: ActiveTurnState) { return this.activeTurns.get(seatId) === turn; }
-  delete(seatId: SeatId) { return this.activeTurns.delete(seatId); }
-  clear() { this.activeTurns.clear(); }
+  delete(seatId: SeatId) { this.closeSpan(this.activeTurns.get(seatId)); return this.activeTurns.delete(seatId); }
+  clear() { for (const t of this.activeTurns.values()) this.closeSpan(t); this.activeTurns.clear(); }
+
+  private openSpan(turn: ActiveTurnState): void {
+    try {
+      const id = newId('span');
+      this.ctx.store.openTurnSpan(id, turn.taskId, turn.seatId, turn.segmentId, turn.startedAt);
+      this.spans.set(turn, id);
+    } catch { /* metrics are best-effort and must never break a turn */ }
+  }
+
+  private closeSpan(turn: ActiveTurnState | undefined): void {
+    const id = turn ? this.spans.get(turn) : undefined;
+    if (!turn || !id) return;
+    this.spans.delete(turn);
+    try { this.ctx.store.closeTurnSpan(id, Math.max(turn.startedAt, this.ctx.now())); } catch { /* best-effort */ }
+  }
 
   begin(seat: Seat, deliveredSeqs: number[]): ActiveTurnState {
     const now = this.ctx.now();
+    let segmentId: string | null = null;
+    try { segmentId = this.ctx.store.openSegment(seat.taskId, seat.id)?.id ?? null; } catch { /* best-effort */ }
     const state: ActiveTurnState = {
       kernelTurnId: newId('kt'), taskId: seat.taskId, seatId: seat.id, role: seat.role,
       sessionId: seat.currentSessionId ?? ('' as EngineSessionId), backend: seat.model.backend,
-      deliveredSeqs, textChunks: [], steps: [], turnId: null, segmentSeqs: [],
-      deferredSeqs: new Set(), lastError: null, startedAt: now, updatedAt: now,
+      segmentId, model: { ...seat.model },
+      deliveredSeqs, triggerSeqs: [...deliveredSeqs], textChunks: [], steps: [], turnId: null, segmentSeqs: [],
+      deferredSeqs: new Set(), lastError: null, startedAt: now, updatedAt: now, launchState: 'preparing',
     };
+    this.closeSpan(this.activeTurns.get(seat.id));
     this.activeTurns.set(seat.id, state);
+    this.openSpan(state);
     return state;
   }
 
   take(seatId: SeatId): ActiveTurnState | undefined {
     const t = this.activeTurns.get(seatId);
-    if (t) this.activeTurns.delete(seatId);
+    if (t) { this.closeSpan(t); this.activeTurns.delete(seatId); }
     return t;
   }
 
   cancelIfCurrent(seatId: SeatId, turn: ActiveTurnState): boolean {
     if (this.activeTurns.get(seatId) !== turn) return false;
+    this.closeSpan(turn);
     this.activeTurns.delete(seatId);
     return true;
   }
 
+  /**
+   * 取消尚未确认启动的回合：绑定会话前、等待检查点、或 send 已发出但尚未返回。
+   * 调用方按 `launchState` 决定投递回收方式（sending 的消息模型可能已收到，不可重投）。
+   */
   cancelPendingStartupTurns(taskId: TaskId): ActiveTurnState[] {
     const out: ActiveTurnState[] = [];
     for (const [sid, t] of [...this.activeTurns]) {
-      if (t.taskId === taskId && !t.sessionId) { this.activeTurns.delete(sid); out.push(t); }
+      if (t.taskId === taskId && t.launchState !== 'sent') { t.cancelled = true; this.closeSpan(t); this.activeTurns.delete(sid); out.push(t); }
     }
     return out;
   }
@@ -61,6 +98,7 @@ export class TurnStream {
   releaseForSession(seatId: SeatId, sessionId: EngineSessionId): ActiveTurnState | null {
     const a = this.activeTurns.get(seatId);
     if (!a || (a.sessionId !== sessionId && a.sessionId !== ('' as EngineSessionId))) return null;
+    this.closeSpan(a);
     this.activeTurns.delete(seatId);
     return a;
   }
@@ -137,8 +175,8 @@ export class TurnStream {
     turn.steps = turn.steps.filter(isOpen);
     turn.textChunks = [];
     const ev = this.ctx.store.appendEvent({
-      taskId, kind: 'agent_message', from: { kind: 'seat', seatId }, fromSnapshot: fromSnapshotOf(seat),
-      body: textOf(steps).join('\n\n'), payload: { steps, segment: true } satisfies AgentMessagePayload,
+      taskId, kind: 'agent_message', from: { kind: 'seat', seatId }, fromSnapshot: fromSnapshotOf(seat, turn),
+      body: textOf(steps).join('\n\n'), payload: { steps, segment: true, ...triggerOf(turn) } satisfies AgentMessagePayload,
       turnId: turn.turnId, createdAt: this.ctx.now(),
     });
     turn.segmentSeqs.push(ev.seq);
@@ -146,16 +184,18 @@ export class TurnStream {
   }
 
   appendFinal(turn: ActiveTurnState, seat: Seat, ev: Extract<NormEvent, { type: 'turn_end' }>): BoardEvent | null {
-    const steps = cleanSteps(turn.steps);
-    const texts = textOf(steps);
-    const assembled = texts.length ? texts.join('\n\n') : turn.textChunks.join('').trim();
     const checkpoint = turn.checkpoint?.before || turn.checkpoint?.after ? turn.checkpoint : undefined;
-    if ((!assembled && !steps.length && !checkpoint) || this.ctx.isSeatInOpenBrainstorm(seat.taskId, seat.id)) return null;
+    const drafting = this.ctx.isSeatInOpenBrainstorm(seat.taskId, seat.id);
+    if (drafting && checkpoint?.scope !== 'task') return null;
+    const steps = drafting ? [] : finalizeToolSteps(cleanSteps(turn.steps));
+    const texts = textOf(steps);
+    const assembled = drafting ? '' : texts.length ? texts.join('\n\n') : turn.textChunks.join('').trim();
+    if (!assembled && !steps.length && !checkpoint) return null;
     const durationMs = typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) ? ev.durationMs : Number.isFinite(turn.startedAt) ? Math.max(0, ev.at - turn.startedAt) : null;
     const msgEv = this.ctx.store.appendEvent({
-      taskId: seat.taskId, kind: 'agent_message', from: { kind: 'seat', seatId: seat.id }, fromSnapshot: fromSnapshotOf(seat),
+      taskId: seat.taskId, kind: 'agent_message', from: { kind: 'seat', seatId: seat.id }, fromSnapshot: fromSnapshotOf(seat, turn),
       body: assembled,
-      payload: { ...(steps.length ? { steps } : {}), ...(checkpoint ? { checkpoint } : {}), turnEnd: { stopReason: ev.stopReason, durationMs } } satisfies AgentMessagePayload,
+      payload: { ...(steps.length ? { steps } : {}), ...(checkpoint ? { checkpoint } : {}), ...triggerOf(turn), turnEnd: { stopReason: ev.stopReason, durationMs } } satisfies AgentMessagePayload,
       turnId: ev.turnId, createdAt: ev.at,
     });
     this.ctx.emit('board/appended', { event: msgEv });

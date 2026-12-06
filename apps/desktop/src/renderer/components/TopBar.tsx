@@ -99,7 +99,7 @@ export function TopBar() {
                   )}
                   title={isFocused ? `@${seat.handle}：点击返回全局对话` : `@${seat.handle}：点击切入聚焦视角`}
                 >
-                  <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} />
+                  <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} shape="circle" />
                   <span className="hidden xl:inline max-w-[72px] truncate">{seat.handle}</span>
                 </Button>
               );

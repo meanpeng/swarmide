@@ -56,7 +56,10 @@ export class FlowAdapter implements KernelAdapter {
   async probe(): Promise<EngineCapabilities> {
     return this.capabilities;
   }
+  /** When set, `open()` waits for it — lets tests hold a turn in its startup window. */
+  openHold?: Promise<void>;
   async open(opts: SessionOpenOptions): Promise<SessionHandle> {
+    if (this.openHold) await this.openHold;
     const handle: SessionHandle = { sessionId: opts.sessionId, backend: this.backend, nativeId: opts.resumeNativeId ?? `${this.backend}_n${this.nextNative++}`, pid: 4000 };
     this.opened.push({ opts, handle });
     return handle;
@@ -133,7 +136,7 @@ export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pi
   const store = new Store(':memory:');
   const claude = new FlowAdapter('claude-code', 'native');
   const codex = new FlowAdapter('codex', 'native');
-  const agy = new FlowAdapter('antigravity', 'queued_next_turn');
+  const agy = new FlowAdapter('antigravity', 'native');
   const worktrees = new WorktreeManager(store, { worktreeRoot: path.join(tmpDir, 'wt') });
   const roster = new RosterSync(store, { rosterPath: path.join(tmpDir, 'roster.md') });
   const orch = new Orchestrator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, roster, null, {
@@ -182,7 +185,7 @@ export function queueEvents(env: Env, taskId: TaskId): QueuedMessage[][] {
 export function makeFakeAdapters(autoFinish = true): Record<BackendKind, FlowAdapter> {
   const claude = new FlowAdapter('claude-code', 'native');
   const codex = new FlowAdapter('codex', 'native');
-  const agy = new FlowAdapter('antigravity', 'queued_next_turn');
+  const agy = new FlowAdapter('antigravity', 'native');
   claude.autoFinish = codex.autoFinish = agy.autoFinish = autoFinish;
   return { 'claude-code': claude, codex, antigravity: agy };
 }

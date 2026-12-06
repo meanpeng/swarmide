@@ -143,9 +143,14 @@ test('roster.md parser + live model merge + lossless field record write-back on 
     assert.equal(confirmed.summary, '第 1 轮抓出 2 个真实并发 bug');
 
     const after = fs.readFileSync(rosterCopy, 'utf8');
-    // Lossless guarantee: original text is an exact prefix!
+    // Lossless guarantee: original text is an exact prefix, and kernel writes only inside its managed blocks
     assert.ok(after.startsWith(SAMPLE_ROSTER), 'original roster.md content must be preserved byte-for-byte');
-    assert.ok(after.includes('- 2026-12-04 | SwarmIDE 内核开发 | 审查官 | gpt-6.2-astra（high） | 第 1 轮抓出 2 个真实并发 bug'));
+    assert.ok(after.includes('<!-- swarmide:managed:profiles:start -->'));
+    assert.ok(after.includes('<!-- swarmide:managed:records:start -->'));
+    assert.ok(after.includes('gpt-6.2-astra（high） | 第 1 轮抓出 2 个真实并发 bug'));
+    // Global mirror uses generalized task label instead of exposing raw task title
+    assert.ok(!after.includes('SwarmIDE 内核开发'));
+    assert.ok(confirmed.taskLabel && after.includes(confirmed.taskLabel));
 
     // Appending when another heading follows `## 实测记录` inserts before next heading
     const altFile = path.join(tmpDir, 'alt.md');

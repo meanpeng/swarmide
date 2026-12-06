@@ -2,6 +2,7 @@ import { Fragment, memo, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
 import { formatLocalFileTitle, parseLocalFileLink } from '../lib/localFileLink';
+import { SeatMention } from './SeatMention';
 
 const TOKEN_RE =
   /\[([^\]\n]+)\]\(((?:file:\/\/|https?:\/\/|\/)[^\s)]+)\)|((?:https?|file):\/\/[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]*[A-Za-z0-9\-_~/#@$&*+=%])|(@[一-龥A-Za-z0-9_-]+)/g;
@@ -41,7 +42,7 @@ export function tokenizePlainMessage(text: string): ReactNode[] {
     if (start > last) out.push(<Fragment key={key++}>{text.slice(last, start)}</Fragment>);
     if (m[1] && m[2]) out.push(<LinkToken key={key++} href={m[2]} label={m[1]} />);
     else if (m[3]) out.push(<LinkToken key={key++} href={m[3]} label={m[3]} />);
-    else if (m[4]) out.push(<span key={key++} data-testid="markdown-mention" className="font-medium text-info-subtle-foreground">{m[4]}</span>);
+    else if (m[4]) out.push(<SeatMention key={key++} token={m[4]} />);
     last = start + m[0].length;
   }
   if (last < text.length) out.push(<Fragment key={key++}>{text.slice(last)}</Fragment>);

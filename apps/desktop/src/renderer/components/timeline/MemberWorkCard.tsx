@@ -19,12 +19,14 @@ export function summarizeDiffStatBadge(diffStat?: string): string {
 }
 
 export function MemberWorkCard({
-  ev, senderSeatId, handle, backend, modelId, runtime, diffStat, liveLine, isHighlighted, onOpenDrawer, recipientHandle, incoming = false, checkpointActions,
+  ev, senderSeatId, handle, backend, modelId, runtime, diffStat, liveLine, isHighlighted, onOpenDrawer, recipientHandle, incoming = false, content,
 }: {
   ev: BoardEvent; senderSeatId: SeatId; handle: string; backend: 'claude-code' | 'codex' | 'antigravity';
   modelId: string; runtime: 'idle' | 'running' | 'queued' | 'awaiting_approval' | 'quota_blocked' | 'interrupted' | 'failed';
   diffStat?: string; liveLine?: string; isHighlighted: boolean; onOpenDrawer: (id: SeatId) => void;
-  recipientHandle?: string; incoming?: boolean; checkpointActions?: ReactNode;
+  recipientHandle?: string; incoming?: boolean;
+  /** 有过程步骤的回合用回合块代替纯正文。 */
+  content?: ReactNode;
 }) {
   const isLong = ev.body.length > 360 || ev.body.split('\n').length > 6;
   const [expanded, setExpanded] = useState(!isLong);
@@ -50,7 +52,7 @@ export function MemberWorkCard({
 
       <div className={incoming ? 'w-fit min-w-0 max-w-[76%] rounded-2xl border border-border bg-card px-4 py-2 shadow-xs' : 'pl-[26px]'}>
         <div className={`min-w-0 text-ui text-foreground ${!expanded ? 'relative max-h-[120px] overflow-hidden' : ''}`}>
-          <MarkdownContent content={ev.body} compact />
+          {content ?? <MarkdownContent content={ev.body} compact />}
           {!expanded && <div className={cn('pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent', incoming ? 'from-card' : 'from-background')} />}
         </div>
         {isLong && (
@@ -59,7 +61,6 @@ export function MemberWorkCard({
           </button>
         )}
         {runtime === 'running' && liveLine && <div className="mt-1.5 truncate font-mono text-2xs text-muted-foreground activity-shimmer">{liveLine}</div>}
-        {checkpointActions}
       </div>
     </div>
   );

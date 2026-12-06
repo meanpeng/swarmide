@@ -298,3 +298,23 @@ test('codex-steer: turn/steer with expectedTurnId merges into the running turn',
   assert.match(lastMessage(evs), /BANANA/);
   assert.equal(ofType(evs, 'steer_accepted').length, 1);
 });
+
+test('codex-steer: a receipt after turn/completed still confirms delivery', async () => {
+  const frames = loadFixture('codex', 'codex-steer');
+  const request = frames.find((frame) => frame.dir === 'out' && frame.msg?.method === 'turn/steer')!;
+  const receipt = frames.find((frame) => frame.dir === 'in' && frame.msg?.id === request.msg.id)!;
+  const completion = frames.find((frame) => frame.msg?.method === 'turn/completed')!;
+  frames.splice(frames.indexOf(receipt), 1);
+  frames.splice(frames.indexOf(completion) + 1, 0, receipt);
+  const { deps, transport } = replayRig(frames, 'jsonrpc');
+  const adapter = new CodexAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const handle = await adapter.open(openOpts({ modelId: 'gpt-6.2-astra', effort: 'low', permission: 'full_access' }));
+    const turnId = await adapter.send(handle, { text: 'sleep 10' });
+    await transport.idle();
+    await adapter.steer(handle, { text: 'follow-up' });
+    assert.deepEqual(ofType(events, 'turn_end').map((ev) => ev.turnId), [turnId]);
+    assert.equal(ofType(events, 'steer_accepted').length, 0);
+  } finally { await adapter.shutdown(); }
+});

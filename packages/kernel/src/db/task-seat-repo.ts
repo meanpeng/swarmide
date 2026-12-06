@@ -3,6 +3,10 @@ import type {
 } from '@swarmide/shared';
 import { j, pj, type KernelDatabase, type Row } from './database';
 import { toWorktree } from './runtime-repo';
+import { extractEffortSuffix, profileKeyOf } from '../talent/keys';
+import { newId } from '../util/ids';
+
+const PRE_ACTIVE: ReadonlySet<string> = new Set(['proposed', 'approved', 'provisioning', 'failed_provisioning']);
 
 export interface TaskExt {
   targetBranch: string | null; repoRoot: string | null; nonGit: boolean;
@@ -104,6 +108,39 @@ export class TaskSeatRepo {
       s.id, s.taskId, s.handle, s.role, j(s.charter), s.model.backend, s.model.modelId, s.model.effort, s.permission, s.access,
       s.lifecycle, s.runtime, s.candidateId, s.currentSessionId, s.lastReadSeq, s.statusReason, ext.proposalSeq ?? null, s.createdAt, s.dismissedAt,
     );
+    // Every seat starts its first model segment at hire time; L1 records are attributed to segments, never to candidateId.
+    const eff = s.model.effort ?? extractEffortSuffix(s.model.modelId);
+    this.db.run('INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      newId('seg'), s.taskId, s.id, s.model.backend, s.model.modelId, eff, profileKeyOf(s.model.backend, s.model.modelId), 'hire', s.createdAt);
+  }
+
+  /** Close the seat's open model segment and open a new one (explicit switch_model / quota switch). No-op if the model is unchanged. */
+  switchModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, at: number): void {
+    const eff = model.effort ?? extractEffortSuffix(model.modelId);
+    const total = Number(this.db.get('SELECT COUNT(*) AS n FROM seat_model_segments WHERE task_id = ? AND seat_id = ?', taskId, seatId)?.n ?? 0);
+    if (total === 0) {
+      // Upgraded legacy seat with no segments yet: backfill its pre-switch legacy segment before opening the switch segment.
+      const prev = this.db.get('SELECT backend, model_id, effort, created_at FROM seats WHERE task_id = ? AND id = ?', taskId, seatId);
+      if (prev) {
+        const prevEff = (prev.effort as string | null) ?? extractEffortSuffix(String(prev.model_id));
+        const prevStart = Number(prev.created_at);
+        const same = prev.backend === model.backend && prev.model_id === model.modelId && (prevEff ?? null) === (eff ?? null);
+        this.db.run(
+          'INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          newId('seg'), taskId, seatId, prev.backend, prev.model_id, prevEff, profileKeyOf(prev.backend, prev.model_id), 'legacy',
+          prevStart, same ? null : Math.max(at, prevStart),
+        );
+        if (same) return;
+      }
+      this.db.run('INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        newId('seg'), taskId, seatId, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), 'switch', at);
+      return;
+    }
+    const open = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
+    if (open && open.backend === model.backend && open.model_id === model.modelId && (open.effort ?? null) === (eff ?? null)) return;
+    if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', Math.max(at, Number(open.started_at)), open.id);
+    this.db.run('INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      newId('seg'), taskId, seatId, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), 'switch', at);
   }
 
   getSeat(taskId: TaskId, seatId: SeatId): Seat | null { const r = this.db.get('SELECT * FROM seats WHERE task_id = ? AND id = ?', taskId, seatId); return r ? this.toSeat(r) : null; }
@@ -129,7 +166,16 @@ export class TaskSeatRepo {
       if ((patch as any)[k] !== undefined) { sets.push(`${col} = ?`); vals.push((patch as any)[k]); }
     }
     if (patch.charter !== undefined) { sets.push('charter_json = ?'); vals.push(j(patch.charter)); }
-    if (patch.model !== undefined) { sets.push('backend = ?', 'model_id = ?', 'effort = ?'); vals.push(patch.model.backend, patch.model.modelId, patch.model.effort); }
+    if (patch.model !== undefined) {
+      sets.push('backend = ?', 'model_id = ?', 'effort = ?'); vals.push(patch.model.backend, patch.model.modelId, patch.model.effort);
+      // Before the seat ever ran (proposal edits on approval), the hire segment simply follows the approved model.
+      const lifecycle = this.db.get('SELECT lifecycle FROM seats WHERE task_id = ? AND id = ?', taskId, seatId)?.lifecycle;
+      if (lifecycle && PRE_ACTIVE.has(String(lifecycle))) {
+        const eff = patch.model.effort ?? extractEffortSuffix(patch.model.modelId);
+        this.db.run('UPDATE seat_model_segments SET backend = ?, model_id = ?, effort = ?, profile_key = ? WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL',
+          patch.model.backend, patch.model.modelId, eff, profileKeyOf(patch.model.backend, patch.model.modelId), taskId, seatId);
+      }
+    }
     if (sets.length) this.db.run(`UPDATE seats SET ${sets.join(', ')} WHERE task_id = ? AND id = ?`, ...vals, taskId, seatId);
   }
 

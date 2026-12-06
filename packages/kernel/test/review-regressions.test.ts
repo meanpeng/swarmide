@@ -3,10 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import type { Assignment, BoardEvent, ReviewCheckResultPayload } from '@swarmide/shared';
 import { resolveNodeBin } from '../src/adapters/bins';
 import { evaluatePolicy } from '../src/orchestrator/policy';
+import { detectSandboxLimitation, isSafeReviewCheckFilter, runReviewCheck, type ExtendedReviewCheckResult } from '../src/orchestrator/review-check-runner';
 import { createKernel } from '../src/kernel';
-import { FlowAdapter, flush, hireSeats, makeFakeAdapters } from './helpers/flow';
+import { gitOrThrow } from '../src/worktree/git';
+import { FlowAdapter, flush, hireSeats, makeEnv, makeFakeAdapters } from './helpers/flow';
 
 test('regressions: resolveNodeBin avoids Electron Helper & policy blocks single-&, env prefixes, git commit, permission_escalation', () => {
   const bin = resolveNodeBin({}, os.homedir(), '/Applications/SwarmIDE.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper');
@@ -96,4 +99,142 @@ test('regressions: Codex D1 write_lock freeze blocks submit_for_review and close
     codex.emitControl({ type: 'write_lock', sessionId: handle.sessionId, frozen: false, reason: '已释放' });
     assert.equal(k.store.seatExt(taskId, dev!.id).frozenReason, null);
   } finally { await k.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('run_review_check filter validation, targeted forwarding, and sandbox limitation detection', async (t) => {
+  // Unit assertions for filter whitelist
+  for (const ok of ['test/foo.test.ts', 'packages/kernel/test/agent-prompts.test.ts', 'foo bar', 'a/b/c.spec.ts']) {
+    assert.equal(isSafeReviewCheckFilter(ok), true, `expected safe filter: ${ok}`);
+  }
+  for (const bad of ['', '   ', '--eval', '-e foo', '../secret', '/etc/passwd', '~/x', 'foo; rm -rf /', 'foo && id', '$(whoami)', 'a | b', 'a\nb']) {
+    assert.equal(isSafeReviewCheckFilter(bad), false, `expected unsafe filter rejected: ${bad}`);
+  }
+
+  // Unit assertions for sandbox limitation detection
+  const xcrunHit = detectSandboxLimitation('xcrun: error: sh -c /usr/bin/xcode-select failed: dlopen(/Library/Developer/CommandLineTools/usr/lib/libxcrun.dylib): sandbox blocked');
+  assert.equal(xcrunHit?.sandboxLimited, true);
+  assert.match(xcrunHit!.sandboxNotice, /libxcrun/);
+
+  const localhostHit = detectSandboxLimitation('Error: getaddrinfo ENOTFOUND localhost');
+  assert.equal(localhostHit?.sandboxLimited, true);
+  assert.match(localhostHit!.sandboxNotice, /localhost/);
+
+  assert.equal(detectSandboxLimitation('AssertionError: expected 1 to equal 2'), null);
+
+  // End-to-end run_review_check with filter and sandboxLimited annotation
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-review-filter-'));
+  const env = makeEnv();
+  t.after(async () => {
+    await env.cleanup();
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  await gitOrThrow(repo, ['init', '-b', 'main']);
+  await gitOrThrow(repo, ['config', 'user.name', 'Test']);
+  await gitOrThrow(repo, ['config', 'user.email', 'test@example.invalid']);
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({
+    scripts: {
+      test: 'node runner.cjs',
+      'test:sandbox': 'node -e "console.error(\'Error: getaddrinfo ENOTFOUND localhost\'); process.exit(1)"',
+    },
+  }));
+  fs.writeFileSync(path.join(repo, 'runner.cjs'), [
+    'const args = process.argv.slice(2);',
+    "if (args[0] === 'only-passing') { console.log('filtered ok: ' + args.join(',')); process.exit(0); }",
+    "console.error('unfiltered failed'); process.exit(2);",
+  ].join('\n'));
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'v1\n');
+  await gitOrThrow(repo, ['add', '-A']);
+  await gitOrThrow(repo, ['commit', '-m', 'base']);
+
+  const { task } = await env.orch.createTask({
+    title: '复跑过滤与沙箱提示', projectDir: repo, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'auto_edit',
+  });
+  const lead = { taskId: task.id, seatId: task.leadSeatId, role: 'lead' as const };
+  const [dev, rev] = await hireSeats(env.orch, task.id, task.leadSeatId, [
+    { handle: '开发', access: 'write', backend: 'codex', modelId: 'm' },
+    { handle: '审查', access: 'read', backend: 'antigravity', modelId: 'm', checks: ['开发'] },
+  ]);
+  const { assignment } = await env.orch.handleMcpTool(lead, 'assign', { seatHandle: '开发', brief: '修改文件', checkers: ['审查'] }) as { assignment: Assignment };
+  const wt = env.store.worktree(task.id, dev!.id)!.path;
+  fs.writeFileSync(path.join(wt, 'file.txt'), 'v2\n');
+  const sub = await env.orch.handleMcpTool({ taskId: task.id, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
+    assignmentId: assignment.id, summary: '更新',
+  }) as { deliverySha: string; reviewRound: number };
+  const reviewer = { taskId: task.id, seatId: rev!.id, role: 'member' as const };
+  const baseArgs = { assignmentId: assignment.id, round: sub.reviewRound, reviewedSha: sub.deliverySha };
+
+  await assert.rejects(env.orch.handleMcpTool(reviewer, 'run_review_check', { ...baseArgs, script: 'test', filter: '--eval' }), /filter/);
+  await assert.rejects(env.orch.handleMcpTool(reviewer, 'run_review_check', { ...baseArgs, script: 'test', filter: 'a; whoami' }), /filter/);
+  await assert.rejects(env.orch.handleMcpTool(reviewer, 'run_review_check', { ...baseArgs, filter: 'only-passing' }), /script/);
+
+  if (process.platform === 'darwin') {
+    const runAndWait = async (script: string, filter?: string) => {
+      let resolve!: (ev: BoardEvent | null) => void;
+      const done = new Promise<BoardEvent | null>((r) => { resolve = r; });
+      const off = env.orch.onEvent((event, payload) => {
+        if (event !== 'board/appended') return;
+        const row = (payload as { event: BoardEvent }).event;
+        if ((row.payload as ReviewCheckResultPayload | null)?.type === 'review_check_result') resolve(row);
+      });
+      const timer = setTimeout(() => resolve(null), 15_000);
+      try {
+        await env.orch.handleMcpTool(reviewer, 'run_review_check', { ...baseArgs, script, ...(filter ? { filter } : {}) });
+        const row = await done;
+        assert.ok(row, 'review check result event missing');
+        return row;
+      } finally {
+        clearTimeout(timer);
+        off();
+      }
+    };
+
+    const filteredEv = await runAndWait('test', 'only-passing');
+    const filteredRes = (filteredEv.payload as ReviewCheckResultPayload).result as ExtendedReviewCheckResult;
+    assert.equal(filteredRes.status, 'passed', filteredRes.output);
+    assert.equal(filteredRes.command, 'npm run test -- only-passing');
+    assert.match(filteredRes.output, /filtered ok: only-passing/);
+    assert.equal(filteredRes.sandboxLimited, undefined);
+
+    const sandboxEv = await runAndWait('test:sandbox');
+    const sandboxRes = (sandboxEv.payload as ReviewCheckResultPayload).result as ExtendedReviewCheckResult;
+    assert.equal(sandboxRes.status, 'failed');
+    assert.equal(sandboxRes.sandboxLimited, true);
+    assert.ok(sandboxRes.sandboxNotice);
+    assert.match(sandboxRes.output, /沙箱环境限制/);
+    assert.match(sandboxEv.body, /检测到沙箱环境限制/);
+  }
+});
+
+test('review-check sandbox allows read-only CommandLineTools git init while keeping network isolated', async () => {
+  if (process.platform !== 'darwin') return;
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-sb-git-'));
+  try {
+    await gitOrThrow(repo, ['init', '-b', 'main', '--quiet']);
+    await gitOrThrow(repo, ['config', 'user.email', 't@t.local']);
+    await gitOrThrow(repo, ['config', 'user.name', 't']);
+    fs.writeFileSync(path.join(repo, 'check.mjs'), `
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-git-'));
+execFileSync('git', ['init', '--quiet'], { cwd: dir, stdio: 'pipe' });
+fs.rmSync(dir, { recursive: true, force: true });
+console.log('sandbox-git-init-ok');
+`);
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({
+      name: 'sb-git-test',
+      scripts: { test: 'node check.mjs' },
+    }));
+    await gitOrThrow(repo, ['add', '.']);
+    await gitOrThrow(repo, ['commit', '-m', 'init', '--quiet']);
+    const sha = (await gitOrThrow(repo, ['rev-parse', 'HEAD'])).trim();
+    const res = await runReviewCheck(repo, sha, 'test', new AbortController().signal, async () => []);
+    assert.equal(res.status, 'passed', res.output);
+    assert.match(res.output, /sandbox-git-init-ok/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

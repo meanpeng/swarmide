@@ -96,9 +96,9 @@ export function PermissionNoiseSettings() {
 
         <div className="flex items-start justify-between gap-4 px-4 py-3.5">
           <div className="space-y-0.5">
-            <div className="text-ui font-medium text-foreground">无沙箱后端：自动放行未被改动的项目验证脚本</div>
+            <div className="text-ui font-medium text-foreground">无沙箱时：自动放行未被改动的项目验证脚本</div>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              适用于 {BACKEND_LABEL.antigravity} 等没有可靠沙箱的后端：<code className="font-mono">npm test</code>、<code className="font-mono">npm run typecheck/lint/build</code>、<code className="font-mono">npx tsc --noEmit</code>、<code className="font-mono">node --test</code> 等，且 package.json 里的脚本体不含联网、推送、删除、提权，并且自任务开始后没有被改动过。
+              适用于沙箱兜底关闭或本机沙箱不可用的自动编辑岗位：<code className="font-mono">npm test</code>、<code className="font-mono">npm run typecheck/lint/build</code>、<code className="font-mono">npx tsc --noEmit</code>、<code className="font-mono">node --test</code> 等，且 package.json 里的脚本体不含联网、推送、删除、提权，并且自任务开始后没有被改动过。
             </p>
           </div>
           <Switch className="mt-0.5" checked={settings.projectScripts} disabled={busy} data-testid="project-scripts-toggle" aria-label="自动放行未被改动的项目验证脚本" onCheckedChange={(checked) => void update({ projectScripts: checked })} />

@@ -3,13 +3,16 @@
  * Mutable runtime state is strictly private to each owning service (TurnStream, SessionPool,
  * RosterService, MailboxScheduler, AssignmentFlow) — never exposed as shared maps here.
  */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import type {
-  BackendKind, BoardSeq, EngineSessionId, EventName, PermissionProfile, RpcEvents, Seat, SeatId, TaskId, TurnCheckpointMarker, TurnId, TurnStep,
+  BackendKind, BoardSeq, EngineSessionId, EventName, ModelRef, PermissionProfile, RpcEvents, Seat, SeatId, TaskId, TurnId, TurnStep,
 } from '@swarmide/shared';
 import type { KernelAdapter } from '../adapters/types';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import type { WorktreeManager } from '../worktree/manager';
+import type { StoredCheckpointMarker } from './checkpoints';
 
 export interface ActiveTurnState {
   /** Immutable kernel-assigned turn identifier (allocated at TurnStream.begin, never changes on backend turnId backfill). */
@@ -19,7 +22,12 @@ export interface ActiveTurnState {
   role: Seat['role'];
   sessionId: EngineSessionId;
   backend: BackendKind;
+  /** Model execution segment & model active when this turn started (for per-segment attribution even if seat.model switches mid-turn). */
+  segmentId: string | null;
+  model: ModelRef;
   deliveredSeqs: number[];
+  /** Snapshot of deliveredSeqs at turn start: the messages that woke the seat. */
+  readonly triggerSeqs: readonly number[];
   textChunks: string[];
   steps: TurnStep[];
   turnId: TurnId | null;
@@ -31,7 +39,11 @@ export interface ActiveTurnState {
   lastError: string | null;
   startedAt: number;
   updatedAt: number;
-  checkpoint?: TurnCheckpointMarker;
+  /** 启动阶段：preparing（会话/检查点准备中）→ sending（已调用 adapter.send、未确认）→ sent（send 已返回）。 */
+  launchState: 'preparing' | 'sending' | 'sent';
+  /** 启动阶段被取消（如用户关闭提问暂停任务）；send 返回后须补发中断。 */
+  cancelled?: boolean;
+  checkpoint?: StoredCheckpointMarker;
 }
 
 export interface OrchestratorContext {
@@ -62,8 +74,18 @@ export function effectiveSeatPermission(seat: Seat, leadFullAccess: boolean, for
   return leadFullAccess ? 'full_access' : seat.permission;
 }
 
-export function fromSnapshotOf(seat: Seat): { handle: string; modelId: string; backend: BackendKind } {
-  return { handle: seat.handle, modelId: seat.model.modelId, backend: seat.model.backend };
+export function fromSnapshotOf(
+  seat: Seat,
+  pinned?: { model: ModelRef; segmentId: string | null } | null,
+): { handle: string; modelId: string; backend: BackendKind; effort: Seat['model']['effort']; segmentId?: string | null } {
+  const m = pinned?.model ?? seat.model;
+  return {
+    handle: seat.handle,
+    modelId: m.modelId,
+    backend: m.backend,
+    effort: m.effort ?? null,
+    ...(pinned?.segmentId ? { segmentId: pinned.segmentId } : {}),
+  };
 }
 
 export function assertLead(role: string): void {
@@ -81,7 +103,8 @@ export function resolveActiveSeat(store: Store, taskId: TaskId, handleOrId: stri
 
 /** Mail of a seat stuck after a failed / interrupted turn (after its read cursor). */
 export function stuckMailOfSeat(store: Store, taskId: TaskId, seatId: SeatId): BoardSeq[] {
-  const cursor = store.getSeat(taskId, seatId)?.lastReadSeq ?? 0;
+  const cursor = Math.max(store.getSeat(taskId, seatId)?.lastReadSeq ?? 0,
+    store.lastCheckpointRollback(taskId, seatId, (store.headSeq(taskId) ?? 0) + 1)?.seq ?? 0);
   return store.stuckDeliveries(taskId, seatId).filter((s) => s > cursor);
 }
 
@@ -91,4 +114,20 @@ export function requeueStuckMail(store: Store, taskId: TaskId, seatId: SeatId, n
   store.updateSeatExt(taskId, seatId, { crashCount: 0 });
   if (requeued.length > 0) store.setDeliveryState(taskId, seatId, requeued, 'pending', now);
   return requeued;
+}
+
+/** 轻量读取写岗工作树的未提交改动摘要，供 quota_blocked 提示与 switch_model 跨模接力使用（失败静默返回 null）。 */
+export function summarizeSeatWorktree(store: Store, taskId: TaskId, seatId: SeatId): { dirty: boolean; files: string[]; summary: string } | null {
+  const wt = store.worktree(taskId, seatId);
+  if (!wt?.path || !fs.existsSync(wt.path)) return null;
+  try {
+    const out = execFileSync('git', ['-C', wt.path, 'status', '--porcelain'], { encoding: 'utf8', timeout: 1_500, stdio: ['ignore', 'pipe', 'ignore'] });
+    const files = out.split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line.length >= 4).map((line) => line.slice(3).trim()).filter(Boolean);
+    if (files.length === 0) return { dirty: false, files: [], summary: '工作树干净（无未提交改动）' };
+    const shown = files.slice(0, 5);
+    const preview = files.length > 5 ? `${shown.join('、')} 等 ${files.length} 个文件` : shown.join('、');
+    return { dirty: true, files, summary: `工作树有 ${files.length} 个未提交改动（${preview}）` };
+  } catch {
+    return null;
+  }
 }

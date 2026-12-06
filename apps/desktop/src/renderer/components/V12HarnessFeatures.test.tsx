@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent, BoardSeq, CommandParams, CommandResult, TaskId } from '@swarmide/shared';
+import type { BoardEvent, BoardSeq, CommandParams, CommandResult, TaskId, TurnId } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, createTempGitRepo, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { expandActionDock } from './actionDockTestUtils';
@@ -34,9 +34,13 @@ describe('V1.2 Harness core features suite', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.attachments?.[0]?.relativePath).toContain('Composer.tsx');
 
-    await user.click(screen.getByTestId('composer-editor'));
+    // Focus instead of clicking: jsdom reports every click at (0,0), so a second click within 500ms of the first
+    // one is read by ProseMirror as a double-click and selects outside the paragraph.
+    await act(async () => { screen.getByTestId('composer-editor').focus(); });
     await user.keyboard('/di');
-    expect(screen.getByTestId('slash-command-popup')).toContainElement(await screen.findByRole('option', { name: /^\/diff\b/, selected: true }));
+    const slashPopup = await screen.findByTestId('slash-command-popup');
+    const diffOption = await screen.findByRole('option', { name: /^\/diff\b/, selected: true });
+    expect(slashPopup).toContainElement(diffOption);
     await user.keyboard('{Enter}');
     await user.click(await screen.findByTestId('delivery-item-workspace'));
     expect(await screen.findByTestId('git-commit-bar')).toBeInTheDocument();
@@ -77,8 +81,8 @@ describe('V1.2 Harness core features suite', () => {
             { kind: 'tool', toolCallId: 'e1', name: 'Edit', toolKind: 'edit', title: 'Edit src/app.ts', input: { file_path: 'src/app.ts', old_string: 'const a = 1;', new_string: 'const a = 2;' }, status: 'completed' },
             { kind: 'tool', toolCallId: 'b1', name: 'Bash', toolKind: 'execute', title: 'npm test', input: { command: 'npm test' }, output: 'All tests passed', status: 'completed' },
             { kind: 'text', text: '已完成检查与修改。' },
-          ] },
-          turnId: null, createdAt: Date.now(),
+          ], turnEnd: { stopReason: 'end_turn', durationMs: 4000 } },
+          turnId: 'lead-turn' as TurnId, createdAt: Date.now(),
         }] as CommandResult<typeof m>;
       }
       return fb();
@@ -86,7 +90,7 @@ describe('V1.2 Harness core features suite', () => {
 
     const user = userEvent.setup();
     render(<App injectedClient={client} />);
-    await user.click(await screen.findByTestId('work-log-toggle'));
+    await user.click(await screen.findByTestId('turn-process-toggle'));
     expect(screen.getByTestId('read-tool-list')).toHaveTextContent('读取 App.tsx');
     expect(screen.getByTestId('tool-card-shell')).toHaveTextContent('$ npm test');
     await user.click(screen.getByTestId('tool-card-edit').querySelector('button')!);

@@ -91,19 +91,24 @@ test('lead can wait for a member quota reset and the member resumes without a us
   }
 });
 
-test('startup hands an existing full-access task’s previously user-owned questions to the lead', async () => {
+test('startup hands a member’s previously user-owned questions to the lead but keeps the lead’s own question with the user', async () => {
   const env = makeEnv();
   try {
     const { taskId, leadId } = await newTask(env, 'claude-code');
     const caller = { taskId, seatId: leadId, role: 'lead' as const };
-    const question = await env.orch.handleMcpTool(caller, 'ask_user', { question: '旧版本留下的问题' }) as { seq: BoardSeq };
+    const proposal = await env.orch.handleMcpTool(caller, 'propose_staffing', { rows: [rows[0]] }) as { proposalSeq: BoardSeq };
+    const { seats: [dev] } = await env.orch.decideStaffing({ taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' });
+    const memberQ = await env.orch.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'ask_user', { question: '旧版本留下的问题' }) as { seq: BoardSeq };
+    const leadQ = await env.orch.handleMcpTool(caller, 'ask_user', { question: '主控问用户的问题' }) as { seq: BoardSeq };
     env.store.updateSeat(taskId, leadId, { permission: 'full_access' });
     await env.orch.reconcileOnStartup();
-    assert.deepEqual(env.orch.getTaskSnapshot(taskId).pendingDecisionGates, []);
+    assert.deepEqual(env.orch.getTaskSnapshot(taskId).pendingDecisionGates?.map((g) => g.seq), [leadQ.seq]);
+    assert.equal((env.store.getEvent(taskId, leadQ.seq)?.payload as { decisionOwner?: string }).decisionOwner, undefined);
     const gates = await env.orch.handleMcpTool(caller, 'pending_decisions', {}) as PendingDecisionGate[];
-    assert.equal(gates[0]?.seq, question.seq);
-    await waitFor(() => !!env.claude.sent[0], 'lead receives recovered decision');
-    assert.match(env.claude.sent[0]!.input.text, /resolve_decision/);
+    assert.deepEqual(gates.map((g) => g.seq), [memberQ.seq]);
+    const leadInputs = () => [...env.claude.sent, ...env.claude.steered].map((s) => s.input.text);
+    await waitFor(() => leadInputs().some((text) => /resolve_decision/.test(text)), 'lead receives recovered decision');
+    assert.ok(!leadInputs().some((text) => text.includes(`gateSeq=${leadQ.seq}`)), 'lead question is not delegated back to the lead');
   } finally {
     await env.cleanup();
   }
@@ -118,7 +123,24 @@ test('full-access lead can staff, answer a member and arbitrate review without u
     const { seats: [dev, reviewer] } = await call(lead, 'propose_staffing', { rows }) as { seats: Seat[] };
     assert.equal(dev?.lifecycle, 'active');
     assert.equal(reviewer?.lifecycle, 'active');
-    assert.equal((await call(lead, 'ask_user', { question: '用哪个方案？' }) as { status: string }).status, 'decide_as_lead');
+    // 完全放行下主控自己的提问面向用户（多题 + 推荐项），不再返回 decide_as_lead，也不会被 syncDecisionOwnership 误抢。
+    const leadAsk = await call(lead, 'ask_user', {
+      questions: [
+        { question: '侧重点？', options: ['(Recommended) 稳定', '速度'], recommendedIndex: 0 },
+        { question: '要哪些交付？', options: ['文档', '代码'], multiSelect: true },
+      ],
+    }) as { seq: BoardSeq; status: string; autoResolveAt: number };
+    assert.equal(leadAsk.status, 'pending');
+    assert.ok(leadAsk.autoResolveAt > Date.now());
+    const leadGate = env.store.getEvent(taskId, leadAsk.seq)!;
+    assert.equal((leadGate.payload as { decisionOwner?: string }).decisionOwner, undefined);
+    assert.equal((leadGate.payload as { questions: unknown[] }).questions.length, 2);
+    assert.deepEqual(env.orch.getTaskSnapshot(taskId).pendingDecisionGates?.map((g) => g.seq), [leadAsk.seq]);
+    await env.orch.setSeatPermission(taskId, lead, 'ask');
+    assert.equal((env.store.getEvent(taskId, leadAsk.seq)?.payload as { autoResolveAt: number | null }).autoResolveAt, null, 'leaving full access clears the countdown');
+    await env.orch.setSeatPermission(taskId, lead, 'full_access', true);
+    assert.equal((env.store.getEvent(taskId, leadAsk.seq)?.payload as { decisionOwner?: string }).decisionOwner, undefined, 'sync keeps the lead question user-owned');
+    env.orch.answerAskUser({ taskId, gateSeq: leadAsk.seq, answers: [{ questionIndex: 0, selectedOptions: ['速度'] }, { questionIndex: 1, selectedOptions: [], skipped: true }] });
     const question = await call(dev!.id, 'ask_user', { question: '选哪个？', options: ['一', '二'] }) as { seq: BoardSeq };
     assert.deepEqual(env.orch.getTaskSnapshot(taskId).pendingDecisionGates, []);
     assert.deepEqual(env.store.getEvent(taskId, question.seq)?.to, [lead]);

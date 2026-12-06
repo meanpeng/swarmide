@@ -73,8 +73,8 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
         const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
         return [
           ...page,
-          { taskId, seq: asSeq(990), kind: 'agent_message', from: { kind: 'seat', seatId: asSeatId('seat-t1-lead') }, to: [], body: '已完成全部排查与改动。', refs: [], fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, payload: { steps: leadSteps }, turnId: null, createdAt: Date.now() },
-          { taskId, seq: asSeq(991), kind: 'agent_message', from: { kind: 'seat', seatId: asSeatId('seat-t1-backend') }, to: [], body: '后端契约检查完毕', refs: [], fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { steps: memberSteps }, turnId: null, createdAt: Date.now() + 10 },
+          { taskId, seq: asSeq(990), kind: 'agent_message', from: { kind: 'seat', seatId: asSeatId('seat-t1-lead') }, to: [], body: '已完成全部排查与改动。', refs: [], fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, payload: { steps: leadSteps, turnEnd: { stopReason: 'end_turn', durationMs: 6000 } }, turnId: asTurnId('lead-turn'), createdAt: Date.now() },
+          { taskId, seq: asSeq(991), kind: 'agent_message', from: { kind: 'seat', seatId: asSeatId('seat-t1-backend') }, to: [], body: '后端契约检查完毕', refs: [], fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { steps: memberSteps, turnEnd: { stopReason: 'end_turn', durationMs: 1500 } }, turnId: asTurnId('member-turn'), createdAt: Date.now() + 10 },
         ] as CommandResult<typeof m>;
       }
       return fb();
@@ -82,9 +82,9 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
 
     const user = userEvent.setup();
     render(<App injectedClient={client} />);
-    await screen.findByTestId('work-log-toggle');
+    await screen.findAllByTestId('turn-process-toggle');
     await user.click(screen.getByTestId('timeline-mode-all'));
-    await user.click(screen.getByTestId('work-log-toggle'));
+    await user.click(screen.getAllByTestId('turn-process-toggle')[0]!);
 
     const readList = screen.getByTestId('read-tool-list');
     expect(readList).toHaveTextContent('App.tsx');
@@ -121,15 +121,15 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
 
     await user.click(within(document.querySelectorAll('aside')[1]!).getByText('后端大师'));
     const focused = screen.getByTestId('timeline-content');
+    await user.click(await within(focused).findByTestId('turn-process-toggle'));
     const mRow = await within(focused).findByTestId('tool-row-read');
     expect(mRow).toHaveTextContent('1.5s');
     await user.click(within(mRow).getByTestId('tool-inspect-btn'));
     expect(await screen.findByTestId('tool-inspector-output')).toHaveTextContent('port = 3000');
   });
 
-  it('Queue 0.2.0 E2E: explicit followUpMode=queue, snapshot restore, queue/update, queue/sendNow, auto-queue & queue/remove', async () => {
+  it('Queue E2E: explicit queue, snapshot restore, edit, send now, and remove across engines', async () => {
     const h = createKernelTestHarness();
-    h.agy.autoFinishInterrupt = false;
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     await h.startRunningTurn(seed.taskUiId, seed.leadId, '主理运行中');
     await h.startRunningTurn(seed.taskUiId, seed.ideaId, '点子王运行中');
@@ -182,17 +182,21 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
     });
     expect(rpcLog.filter((r) => r.method === 'composer/send')).toHaveLength(sendsBefore);
 
-    // Auto-queue on Antigravity seat -> sendNow -> delete
     await user.click(within(document.querySelectorAll('aside')[1]!).getByText('点子王'));
     await waitFor(() => expect(screen.getByTestId('focus-seat-header')).toHaveTextContent('@点子王 的会话'));
     await user.click(screen.getByTestId('composer-editor'));
-    await user.keyboard('给点子王的自动排队消息');
-    expect(screen.getByTestId('steer-mode-badge')).toHaveTextContent('自动排队到下一轮');
+    await user.keyboard('给点子王的插话');
+    expect(screen.getByTestId('steer-mode-badge')).toHaveTextContent('直接插话');
     await user.click(screen.getByTestId('composer-send-btn'));
-    await waitFor(() => expect(screen.getByTestId('composer-queue-bar')).toHaveTextContent('给点子王的自动排队消息'));
+    await waitFor(() => expect(h.agy.steered.some(({ input }) => input.text.includes('给点子王的插话'))).toBe(true));
+    expect(h.agy.interrupts).toHaveLength(0);
+
+    await user.click(screen.getByTestId('composer-editor'));
+    await user.keyboard('给点子王的排队消息');
+    await user.click(screen.getByTestId('followup-mode-toggle'));
+    await user.click(screen.getByTestId('composer-send-btn'));
+    await waitFor(() => expect(screen.getByTestId('composer-queue-bar')).toHaveTextContent('给点子王的排队消息'));
     const qId2 = screen.getByTestId('composer-queue-bar').querySelector('li[data-testid^="queue-item-"]')!.getAttribute('data-testid')!.replace('queue-item-', '');
-    await user.click(screen.getByTestId(`queue-send-now-btn-${qId2}`));
-    await waitFor(() => expect(screen.getByTestId(`queue-promoted-tag-${qId2}`)).toHaveTextContent('即将优先发送'));
     await user.click(screen.getByTestId(`queue-delete-btn-${qId2}`));
     await waitFor(() => expect(screen.queryByTestId('composer-queue-bar')).not.toBeInTheDocument());
     expect(rpcLog.some((r) => r.method === 'queue/remove')).toBe(true);
@@ -254,9 +258,11 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
     await waitFor(() => {
       const live = screen.getByTestId(`live-stream-${leadB}`);
       expect(live).toHaveTextContent('before after');
-      expect(live).toHaveTextContent('650ms');
       expect(live).not.toHaveTextContent('STALE_DUPE');
     });
+    // Once the lead writes, the tools before it fold away; their timing survives inside the fold.
+    await user.click(within(screen.getByTestId(`live-stream-${leadB}`)).getByTestId('turn-process-toggle'));
+    expect(screen.getByTestId(`live-stream-${leadB}`)).toHaveTextContent('650ms');
 
     // C) segment flush strips flushed text while keeping open tool and post-segment tail
     await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
@@ -275,11 +281,15 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
         }],
       });
     });
+    // The open lead turn renders in place: the flushed segment and the live tail share one turn block.
     await waitFor(() => {
-      const live = screen.getByTestId(`live-stream-${leadB}`);
-      expect(live).toHaveTextContent('still-open.ts');
-      expect(live).toHaveTextContent('post-segment-tail');
-      expect(live).not.toHaveTextContent('flushed-prefix');
+      expect(screen.queryByTestId(`live-stream-${leadB}`)).not.toBeInTheDocument();
+      const turn = screen.getAllByTestId('timeline-turn').at(-1)!;
+      expect(within(turn).getByTestId('turn-process-tail')).toHaveTextContent('still-open.ts');
+      const texts = within(turn).getAllByTestId('turn-text');
+      expect(texts.at(-1)).toHaveTextContent('post-segment-tail');
+      expect(texts.at(-1)).not.toHaveTextContent('flushed-prefix');
+      expect(within(turn).getAllByText('flushed-prefix')).toHaveLength(1);
     });
   });
 
@@ -334,10 +344,10 @@ describe('V1.3 Session Flow, Tool Disclosure, Stream Persistence, Queue 0.2.0 & 
     omitActiveOnce = true;
     await user.click(screen.getByTestId('sidebar-task-task-ui-polish'));
     await waitFor(() => {
-      const live = screen.getByTestId(`live-stream-${seed.leadId}`);
-      expect(live).toHaveTextContent('350ms');
-      expect(live).toHaveTextContent('后台增量回复已保留');
+      expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent('后台增量回复已保留');
     });
+    await user.click(within(screen.getByTestId(`live-stream-${seed.leadId}`)).getByTestId('turn-process-toggle'));
+    expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent('350ms');
     await user.click(within(screen.getByTestId(`live-stream-${seed.leadId}`)).getByTestId('tool-inspect-btn'));
     expect(await screen.findByTestId('tool-inspector-output')).toHaveTextContent('alphaResult');
   });

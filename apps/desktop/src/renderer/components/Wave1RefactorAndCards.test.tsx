@@ -29,7 +29,7 @@ import { Composer } from './Composer';
 import { isMainlineTimelineEvent } from './TimelineView';
 import { MemberWorkCard, summarizeDiffStatBadge } from './timeline/MemberWorkCard';
 import { ModelPicker, resolveBackendFollowUpCapability } from './ModelPicker';
-import { AskUserCard } from './cards/AskUserCard';
+import { AskUserWizard } from './cards/AskUserPanel';
 import { SeatRecoveryBanner } from './cards/SeatRecoveryBanner';
 
 const asTaskId = (s: string) => s as TaskId;
@@ -55,7 +55,7 @@ const makeSeat = (overrides: Partial<Seat> = {}): Seat => ({
 });
 
 const SAMPLE_MODEL_LISTS: BackendModelList[] = [
-  { backend: 'claude-code', fetchedAt: 1000, error: null, models: [{ modelId: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], isDefault: true }] },
+  { backend: 'claude-code', fetchedAt: 1000, error: null, models: [{ modelId: 'claude-opus-5-5', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], isDefault: true }] },
   { backend: 'codex', fetchedAt: 1000, error: null, models: [{ modelId: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high'], isDefault: true }] },
   { backend: 'antigravity', fetchedAt: 1000, error: null, models: [{ modelId: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['medium', 'high'], isDefault: true }] },
 ];
@@ -64,10 +64,10 @@ const capBase = { streaming: true, interrupt: true, interruptKillsTools: true, c
 const SAMPLE_CAPABILITIES: EngineCapabilities[] = [
   { ...capBase, backend: 'claude-code', cliVersion: '2.0.0', protocolVersion: null, steer: 'native', contextUsage: 'reported', contextWindow: 'reported', quota: 'push', readOnlyEnforcement: 'cli' },
   { ...capBase, backend: 'codex', cliVersion: '0.5.0', protocolVersion: '2', steer: 'native', interruptKillsTools: false, contextUsage: 'reported', contextWindow: 'reported', quota: 'poll', readOnlyEnforcement: 'cli' },
-  { ...capBase, backend: 'antigravity', cliVersion: '1.0.0', protocolVersion: '1', steer: 'queued_next_turn', contextUsage: 'estimated', contextWindow: 'table', quota: 'poll', readOnlyEnforcement: 'host_only' },
+  { ...capBase, backend: 'antigravity', cliVersion: '1.5.25', protocolVersion: '1', steer: 'native', contextUsage: 'estimated', contextWindow: 'table', quota: 'poll', readOnlyEnforcement: 'host_only' },
 ];
 
-describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, AskUserCard, SeatRecoveryBanner & Notices', () => {
+describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, AskUserWizard, SeatRecoveryBanner & Notices', () => {
   beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
 
   it('SwarmContext preserves state & stream re-exports with exact pure behavior', () => {
@@ -164,19 +164,19 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     expect(screen.getByTestId('timeline-mode-main')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('ModelPicker annotates steer vs queue capabilities and MemberWorkCard summarizes diff stat cleanly', () => {
+  it('ModelPicker shows plain model versions without steer badges and MemberWorkCard summarizes diff stat cleanly', () => {
     expect(resolveBackendFollowUpCapability('claude-code', SAMPLE_CAPABILITIES).supportsNativeSteer).toBe(true);
-    expect(resolveBackendFollowUpCapability('antigravity', SAMPLE_CAPABILITIES).supportsNativeSteer).toBe(false);
-    expect(resolveBackendFollowUpCapability('antigravity').detailLabel).toBe('运行中发消息排队');
+    expect(resolveBackendFollowUpCapability('antigravity', SAMPLE_CAPABILITIES).supportsNativeSteer).toBe(true);
 
     const { rerender, unmount } = render(
-      <ModelPicker value={{ backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }} modelLists={SAMPLE_MODEL_LISTS} capabilities={SAMPLE_CAPABILITIES} open onOpenChange={() => {}} onChange={() => {}} />,
+      <ModelPicker value={{ backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }} modelLists={SAMPLE_MODEL_LISTS} open onOpenChange={() => {}} onChange={() => {}} />,
     );
-    expect(screen.getByTestId('model-followup-badge-claude-code-claude-opus-5-5')).toHaveTextContent('支持运行中插话');
-    expect(screen.getByTestId('model-followup-badge-antigravity-gemini-4-neon')).toHaveTextContent('运行中发消息排队');
-    expect(screen.getByTestId('model-picker-capability-note')).toHaveTextContent('运行中发消息排队');
-    rerender(<ModelPicker value={{ backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }} modelLists={SAMPLE_MODEL_LISTS} capabilities={SAMPLE_CAPABILITIES} open onOpenChange={() => {}} onChange={() => {}} />);
-    expect(screen.getByTestId('model-picker-capability-note')).toHaveTextContent('支持运行中插话');
+    const popover = screen.getByTestId('model-picker-popover');
+    expect(popover).not.toHaveTextContent('插话');
+    expect(within(popover).getByRole('button', { name: /^Opus 5\.5\s*Claude Code$/ })).toBeInTheDocument();
+    rerender(<ModelPicker value={{ backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }} modelLists={SAMPLE_MODEL_LISTS} open onOpenChange={() => {}} onChange={() => {}} />);
+    expect(screen.getByTestId('model-picker-trigger')).toHaveTextContent('Opus 5.5');
+    expect(within(screen.getByTestId('model-picker-popover')).getByRole('button', { name: /^Opus 5\.5/ })).toHaveAttribute('aria-pressed', 'true');
     unmount();
 
     const raw = ' a.ts | 25 +-\n 3 files changed, 72 insertions(+), 12 deletions(-)';
@@ -189,7 +189,7 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
     expect(badge.closest('#board-seq-960')?.className).toContain('overflow-hidden');
   });
 
-  it('AskUserCard supports single/multi-select, supplement, busy lock, error recovery, receipt, and parseGatePayload', async () => {
+  it('AskUserWizard supports single/multi-select, Other input, busy lock, error recovery, and parseGatePayload', async () => {
     const user = userEvent.setup();
     const deferred = createDeferred<void>();
     let attempt = 0;
@@ -197,33 +197,34 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
       if (++attempt === 1) { await deferred.promise; throw new Error('网络暂不可用'); }
     });
     const { unmount } = render(
-      <AskUserCard payload={{ type: 'ask_user', status: 'pending', question: '要使用哪种缓存方案？', options: ['内存 LRU', 'SQLite 持久化'] }} askerHandle="kernel-eng" onSubmit={onSubmit} />,
+      <AskUserWizard payload={{ type: 'ask_user', status: 'pending', question: '要使用哪种缓存方案？', options: ['内存 LRU', 'SQLite 持久化'] }} askerHandle="kernel-eng" onSubmit={onSubmit} onCancel={vi.fn()} />,
     );
     expect(screen.getByTestId('ask-user-submit-btn')).toBeDisabled();
     await user.click(screen.getByTestId('ask-user-option-0'));
     await user.click(screen.getByTestId('ask-user-option-1'));
-    expect(screen.getByTestId('ask-user-option-0')).toHaveAttribute('aria-pressed', 'false');
-    await user.type(screen.getByTestId('ask-user-custom-input'), '并保留 7 天 TTL');
+    expect(screen.getByTestId('ask-user-option-0')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('ask-user-option-1')).toHaveAttribute('aria-checked', 'true');
     await user.click(screen.getByTestId('ask-user-submit-btn'));
     await user.click(screen.getByTestId('ask-user-submit-btn'));
     expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith([{ questionIndex: 0, selectedOptions: ['SQLite 持久化'] }]);
 
     await act(async () => { deferred.resolve(); });
     expect(await screen.findByTestId('ask-user-error')).toHaveTextContent('网络暂不可用');
+    await user.type(screen.getByTestId('ask-user-custom-input'), '并保留 7 天 TTL');
+    expect(screen.getByTestId('ask-user-option-1')).toHaveAttribute('aria-checked', 'false');
     await user.click(screen.getByTestId('ask-user-submit-btn'));
-    const receipt = await screen.findByTestId('ask-user-receipt');
-    expect(receipt).toHaveTextContent('已回答 @kernel-eng');
-    await user.click(within(receipt).getByRole('button'));
-    expect(receipt).toHaveTextContent('要使用哪种缓存方案？');
+    expect(onSubmit).toHaveBeenLastCalledWith([{ questionIndex: 0, selectedOptions: [], customText: '并保留 7 天 TTL' }]);
     unmount();
 
     const parsed = parseGatePayload({ type: 'ask_user', question: '覆盖平台？', options: ['macOS', 'Windows', 'Linux'], multiSelect: true }) as AskUserGatePayload;
     const onMulti = vi.fn();
-    render(<AskUserCard payload={parsed} askerHandle="主控" inDock onSubmit={onMulti} />);
+    render(<AskUserWizard payload={parsed} askerHandle="主控" onSubmit={onMulti} onCancel={vi.fn()} />);
     await user.click(screen.getByTestId('ask-user-option-0'));
     await user.click(screen.getByTestId('ask-user-option-2'));
+    await user.type(screen.getByTestId('ask-user-custom-input'), 'FreeBSD');
     await user.click(screen.getByTestId('ask-user-submit-btn'));
-    await waitFor(() => expect(onMulti).toHaveBeenCalledWith({ answer: 'macOS、Linux', selectedOptions: ['macOS', 'Linux'], customText: '' }));
+    await waitFor(() => expect(onMulti).toHaveBeenCalledWith([{ questionIndex: 0, selectedOptions: ['macOS', 'Linux'], customText: 'FreeBSD' }]));
   });
 
   it('SeatRecoveryBanner renders only for failed/quota_blocked seats and wires retry + inline model switch', async () => {
@@ -246,9 +247,9 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
 
     const onSelectModel = vi.fn(async (_s: Seat, _m: ModelRef) => {});
     const quota = makeSeat({ id: asSeatId('seat-q'), runtime: 'quota_blocked', statusReason: '5 小时额度已用尽' });
-    rerender(<SeatRecoveryBanner seat={quota} compact modelLists={SAMPLE_MODEL_LISTS} capabilities={SAMPLE_CAPABILITIES} onSelectModel={onSelectModel} />);
+    rerender(<SeatRecoveryBanner seat={quota} compact modelLists={SAMPLE_MODEL_LISTS} onSelectModel={onSelectModel} />);
     await user.click(screen.getByTestId('seat-switch-model-btn-seat-q'));
-    await user.click(within(await screen.findByTestId('model-picker-popover')).getByText('Claude Opus 5.5'));
+    await user.click(within(await screen.findByTestId('model-picker-popover')).getByText('Opus 5.5'));
     await waitFor(() => expect(onSelectModel).toHaveBeenCalledWith(quota, { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }));
   });
 
@@ -275,7 +276,7 @@ describe('Wave 1: SwarmContext split, TimelineView activityMode, ModelPicker, As
         <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: 'seat-t1-idea', label: '点子王' } }, { type: 'text', text: ' 草稿' }] }] }} />
       </SwarmContextMod.SwarmProvider>,
     );
-    await waitFor(() => expect(screen.getByTestId('steer-mode-badge')).toHaveTextContent('自动排队'));
+    await waitFor(() => expect(screen.getByTestId('steer-mode-badge')).toHaveTextContent('直接插话'));
 
     await user.click(screen.getByTestId('composer-editor'));
     await user.keyboard('{Control>}a{/Control}{Meta>}a{/Meta}{Backspace}');

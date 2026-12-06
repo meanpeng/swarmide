@@ -72,7 +72,7 @@ export const DEFAULT_TALENT: TalentCandidate[] = [
   { id: asCandidateId('cand-sonnet'), name: 'Sonnet 5.5', model: { backend: 'claude-code', modelId: 'claude-sonnet-5-5', effort: 'medium' }, strengths: '前端组件与日常编码性价比高、工具链稳定、CLI 原生只读可靠', weaknesses: '极复杂跨模块推理弱于 Opus 5.5', available: true, rosterAnchor: 'claude-sonnet-5-5' },
   { id: asCandidateId('cand-astra'), name: 'GPT-6.2-Astra', model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, strengths: '后端系统工程、代码审查抓真 bug 精准、边界推理扎实', weaknesses: '审查偏细报告较多；长编码偶有提前收工倾向', available: true, rosterAnchor: 'gpt-6.2-astra' },
   { id: asCandidateId('cand-sol'), name: 'GPT-6.2-Sol', model: { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium' }, strengths: '中速高命中率静态分析与单测补齐、seatbelt 沙箱只读硬隔离', weaknesses: '超大上下文长程规划弱于 Astra high', available: true, rosterAnchor: 'gpt-6.2-sol' },
-  { id: asCandidateId('cand-neon'), name: 'Gemini 4 Neon', model: { backend: 'antigravity', modelId: 'gemini-4-neon-high', effort: 'high' }, strengths: '发散创意、交互动效头脑风暴、视觉与文案丰富，1M 窗口', weaknesses: '无 CLI 层强制只读（需宿主拒绝审批保障），无回合内原生插话', available: true, rosterAnchor: 'gemini-4-neon' },
+  { id: asCandidateId('cand-neon'), name: 'Gemini 4 Neon', model: { backend: 'antigravity', modelId: 'gemini-4-neon-high', effort: 'high' }, strengths: '发散创意、交互动效头脑风暴、视觉与文案丰富，1M 窗口', weaknesses: '复杂重构的稳定性不如主力模型', available: true, rosterAnchor: 'gemini-4-neon' },
   { id: asCandidateId('cand-hydrogen'), name: 'Gemini 4 Hydrogen', model: { backend: 'antigravity', modelId: 'gemini-4-hydrogen-medium', effort: 'medium' }, strengths: '快速检索与文档归纳、成本极低、大文件速览快', weaknesses: '复杂代码写入不如主力模型稳定', available: true, rosterAnchor: 'gemini-4-hydrogen' },
 ];
 
@@ -94,16 +94,15 @@ export class FakeKernelAdapter implements KernelAdapter {
   quotas: QuotaSnapshot[];
 
   constructor(readonly backend: BackendKind, capOverrides: Partial<EngineCapabilities> = {}) {
-    const isAgy = backend === 'antigravity';
     this.capabilities = {
       backend,
       cliVersion: backend === 'claude-code' ? '2.1.330' : backend === 'codex' ? '0.172.0' : '1.5.23',
       protocolVersion: backend === 'claude-code' ? 'stream-json' : backend === 'codex' ? 'app-server' : 'ACP v1',
-      streaming: true, steer: isAgy ? 'queued_next_turn' : 'native', interrupt: true,
+      streaming: true, steer: 'native', interrupt: true,
       interruptKillsTools: backend !== 'codex', compact: 'native', resume: true, hostApprovals: true,
       mcpInjection: true, contextUsage: 'reported', contextWindow: 'reported',
       quota: backend === 'claude-code' ? 'push' : 'poll', liveModelSwitch: backend !== 'claude-code',
-      readOnlyEnforcement: isAgy ? 'host_only' : 'cli', sandbox: isAgy ? 'none' : 'cli',
+      readOnlyEnforcement: 'cli', sandbox: 'cli',
       ...capOverrides,
     };
     this.models = DEFAULT_MODEL_LISTS[backend].map((m) => ({ ...m, efforts: [...m.efforts] }));

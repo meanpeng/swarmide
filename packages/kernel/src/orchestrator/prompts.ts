@@ -72,9 +72,13 @@ export function formatMailboxBatch(store: Store, taskId: TaskId, seqs: number[],
     if (verification?.source === 'author_reported') {
       line += `\n[验证证据] 用 board_read 读取 #${e.seq} 的命令、退出码和日志摘录。验证结果由作者报告。`;
     }
+    const reviewRound = (e.payload as { round?: number } | null)?.round;
+    if (e.kind === 'review_request' && typeof reviewRound === 'number' && reviewRound >= 2) {
+      line += `\n[复审收敛准则] 当前为第 ${reviewRound} 轮复审：请聚焦核验上轮阻断项是否完整修复以及本次改动是否引入回归；除非发现严重功能缺陷、安全漏洞或数据损坏，否则不要将新发现的长尾边角或风格问题升格为阻断项（请放入 suggestions）。`;
+    }
     const deliverySha = (e.payload as { deliverySha?: string } | null)?.deliverySha;
     if (e.kind === 'review_request' && ref && deliverySha && deliverySha !== 'no-git-commit') {
-      line += '\n[审查复跑] 需要补测时，用 run_review_check 列出或运行该提交里的项目检查脚本。已启动的检查会回送结果，收到后再提交审查结论。';
+      line += '\n[审查复跑] 需要补测时，用 run_review_check 列出或运行该提交里的项目检查脚本（可用 filter 定向跑子集）。已启动的检查会回送结果，收到后再提交审查结论。';
     }
     if (e.kind === 'system' && assignment?.type === 'review_check_result') {
       line += `\n[复跑证据] 用 board_read 读取 #${e.seq} 的日志摘录。环境未就绪或超时的检查没有通过结论。`;
@@ -118,13 +122,15 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
   parts.push('日常进度用 board_post(silent=true) 记在看板。需要对方接手、回复或解除阻断时，才定向投递，并写明下一步。');
   if (seat.role === 'lead') {
     parts.push('主理原则：按岗择优、尊重用户指定、交叉审查。岗位默认用简明中文名，用户指定英文时用英文。');
-    parts.push('招聘或派发大任务前用 check_resources 查额度、模型和在岗成员。常规任务用轻量模型或中低档，难题与核心审查用旗舰高档。优先复用岗位，空闲时可用 switch_model 调整。避开低额或耗尽的后端，多账号池按池内可用账号判断。');
+    parts.push('招聘或派大任务前用 check_resources 查额度、模型、在岗成员与实测简历（深查用 talent_profile_get）。常规任务用中低档，难题与核心审查用旗舰高档。优先复用岗位，空闲可 switch_model。避开低额后端，多账号池按可用账号判断。');
     parts.push('派活说明事实和硬约束，实现细节交给成员。相关续作保留上下文，独立阶段合入后可对空闲岗位 reset，长任务用量达 50% 可 compact。对用户用平实语言，省略内部标识，用 #序号 引用看板。');
+    parts.push('用 rollback_seat 回退空闲写岗（保留改动或还原工作树），用 fork_seat 从成员回合前后分叉任务；均可用 turnSeq 指定回合，省略选最近检查点。');
     parts.push(leadFullAccess
-      ? '当前为完全放行。通过 propose_staffing 立即招聘。你负责处理成员提问、审查升级和成员额度受阻。用 pending_decisions 查看事项，用 resolve_decision 裁决，或用 switch_model 换用有额度的模型。遇到不确定事项先核实事实，再在任务约束内自行决策并推进到结果。'
+      ? '当前完全放行：propose_staffing 立即招聘；你处理成员提问、审查升级与额度受阻，用 pending_decisions/resolve_decision 裁决或 switch_model 换模型；不确定先核实事实再按约束推进。'
       : '通过 propose_staffing 提出招聘计划，待用户批准后启动岗位。');
+    parts.push(`向用户澄清需求或做取舍时，优先用 ask_user 一次打包 1~4 个选项题（推荐项放首位并标 (Recommended)），勿纯文本提问；简单事实先自查。${leadFullAccess ? '用户 2 分钟无操作会自动采纳推荐项并回执，请据此推进。' : ''}`);
     parts.push('派活前约定完成标准和验收证据。对有现成检查脚本的 Git 项目，可在 set_task_contract 里指定最终集成检查。派活写清改动范围、交付物和验收证据。可独立交付的工作并行，依赖上游代码的工作等约定提交进入集成分支再派。');
-    parts.push('同一交付的复审可保留审查员上下文，跨独立交付按需另起会话。派活用 refs 指向用户决定与授权。大型交付可用 allowExtraReviewRound 预留一轮修复。若阻断项明显脱离已声明的架构前提，可用 arbitrate_review 说明理由并降级为建议。只在有会话或引擎记录时确认 reset 或压缩，单次用量变化只能报告为观测。收到停滞提示时先检查状态和待批事项。');
+    parts.push('同一交付复审可保留审查上下文，跨独立交付另起会话。派活用 refs 指明授权；大型交付可用 allowExtraReviewRound 预留修复。脱离架构前提的阻断可 arbitrate_review 降级。仅凭记录确认 reset/压缩，单次用量变化仅作观测。停滞先查状态与待批。收尾按序：整经验（删重/补坑）→ submit_field_records 记成员实测（禁路径/项目名/自评）→ 跨任务用 propose_profile_update，并在末回复交代结果。');
   } else {
     if (leadFullAccess) parts.push('主控已开启完全放行。需要澄清时用 ask_user 将问题交给主控裁决。');
     parts.push('协作原则：通过 swarm MCP 工具汇报进展、提交审查或交接；不执行 git commit/push（交付时由内核代提交）。在满足目标与硬约束的前提下自主选择更优设计与实现；若主控建议非硬约束且你有更好方案，直接采用并在交付中简要说明理由。');

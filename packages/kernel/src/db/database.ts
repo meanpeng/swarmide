@@ -147,7 +147,67 @@ export class KernelDatabase {
       for (const column of ['cache_input_tokens', 'cached_input_tokens']) {
         if (!columns.has(column)) this.run(`ALTER TABLE engine_sessions ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
       }
+      if (!columns.has('output_reported_turns')) {
+        this.run('ALTER TABLE engine_sessions ADD COLUMN output_reported_turns INTEGER NOT NULL DEFAULT 0');
+        // Historical sessions with non-zero output_tokens clearly reported output; zero-token rows may be unreported.
+        this.run('UPDATE engine_sessions SET output_reported_turns = turns WHERE output_tokens > 0');
+      }
+      const expCols = new Set(this.all('PRAGMA table_info(workspace_experiences)').map((row) => row.name));
+      if (!expCols.has('repo_key')) {
+        this.run('ALTER TABLE workspace_experiences ADD COLUMN repo_key TEXT');
+      }
+      this.run('CREATE INDEX IF NOT EXISTS workspace_exp_repo_key ON workspace_experiences(repo_key, scope, seat_handle, status, pinned DESC, updated_at DESC) WHERE repo_key IS NOT NULL');
+      const mirrorCols = new Set(this.all('PRAGMA table_info(experience_mirror_state)').map((row) => row.name));
+      if (!mirrorCols.has('repo_key')) {
+        this.run('ALTER TABLE experience_mirror_state ADD COLUMN repo_key TEXT');
+      }
+      this.migrateTalentColumns();
     });
+  }
+
+  /** Additive, idempotent model-résumé columns; legacy rows keep working and are backfilled losslessly. */
+  private migrateTalentColumns(): void {
+    const addColumns = (table: string, defs: [string, string][]) => {
+      const have = new Set(this.all(`PRAGMA table_info(${table})`).map((row) => row.name));
+      for (const [name, def] of defs) if (!have.has(name)) this.run(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+    };
+    addColumns('field_records', [
+      ['status', 'TEXT'], ['profile_key', 'TEXT'], ['backend', 'TEXT'], ['model_id', 'TEXT'], ['effort', 'TEXT'],
+      ['role_category', 'TEXT'], ['seat_id', 'TEXT'], ['segment_id', 'TEXT'], ['evaluator', 'TEXT'],
+      ['attribution_quality', 'TEXT'], ['confounders_json', "TEXT NOT NULL DEFAULT '[]'"], ['task_label', 'TEXT'],
+      ['project_hash', 'TEXT'], ['dedupe_key', 'TEXT'], ['batch_seq', 'INTEGER'], ['decided_at', 'INTEGER'],
+      ['revoked_at', 'INTEGER'], ['revoke_reason', 'TEXT'], ['legacy_source_key', 'TEXT'],
+    ]);
+    this.run("UPDATE field_records SET status = CASE WHEN confirmed_by_user = 1 THEN 'confirmed' ELSE 'draft' END WHERE status IS NULL");
+    this.run("UPDATE field_records SET attribution_quality = 'legacy' WHERE attribution_quality IS NULL");
+    // Pin immutable legacy source fingerprints for all pre-existing records on open/migration so later task/rename or summary edits cannot break roster.md dedup.
+    this.run(`UPDATE field_records SET legacy_source_key = json_object(
+      'seatHandle', seat_handle,
+      'summary', summary,
+      'createdAt', created_at,
+      'modelId', COALESCE(model_id, (SELECT model_id FROM talent_candidates WHERE id = field_records.candidate_id)),
+      'effort', COALESCE(effort, (SELECT effort FROM talent_candidates WHERE id = field_records.candidate_id)),
+      'taskTitle', (SELECT title FROM tasks WHERE id = field_records.task_id)
+    ) WHERE legacy_source_key IS NULL`);
+    this.run('CREATE UNIQUE INDEX IF NOT EXISTS field_records_dedupe ON field_records(dedupe_key) WHERE dedupe_key IS NOT NULL');
+    this.run('CREATE INDEX IF NOT EXISTS field_records_profile ON field_records(profile_key, status)');
+    this.run('CREATE INDEX IF NOT EXISTS field_records_task ON field_records(task_id, status)');
+
+    addColumns('seat_model_segments', [
+      ['output_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+      ['output_turns', 'INTEGER NOT NULL DEFAULT 0'],
+    ]);
+
+    addColumns('review_verdicts', [['raw_blockers_count', 'INTEGER'], ['auto_demoted_count', 'INTEGER NOT NULL DEFAULT 0'], ['segment_id', 'TEXT']]);
+    addColumns('brainstorm_entries', [['segment_id', 'TEXT']]);
+    // Legacy verdicts: raw = surviving blockers + blockers demoted by arbitration or by the missing-field sanitizer
+    // (both were recorded as tagged suggestions), so the backfill loses nothing that the old rows still carry.
+    this.run(`UPDATE review_verdicts SET
+      auto_demoted_count = (SELECT COUNT(*) FROM json_each(review_verdicts.suggestions_json) WHERE json_each.value LIKE '[降级为建议·缺%'),
+      raw_blockers_count = json_array_length(blockers_json) + (
+        SELECT COUNT(*) FROM json_each(review_verdicts.suggestions_json)
+        WHERE json_each.value LIKE '[主控仲裁降级]%' OR json_each.value LIKE '[降级为建议·缺%'
+      ) WHERE raw_blockers_count IS NULL`);
   }
 
   private stmt(sql: string): StatementSync {

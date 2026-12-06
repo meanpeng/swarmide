@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { GitPullRequestArrow, SearchCheck, Send } from 'lucide-react';
+import { GitPullRequestArrow, MessageSquare, SearchCheck, Send } from 'lucide-react';
 import type { BoardEvent } from '@swarmide/shared';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { ActivityButton, ActivityDetails, type ActivityTone } from './ActivityRow';
 import { MarkdownContent } from '../MarkdownContent';
 import {
-  handoffTargets, handoffTitle, readReviewRequest, readReviewVerdict, summarizeReviewEvent, type HandleOf,
+  handoffTargets, handoffTitle, readReviewRequest, readReviewVerdict, recipientHandles, senderHandle, summarizeReviewEvent, type HandleOf,
 } from './mainline';
 
 export function isCompactCollabKind(ev: BoardEvent): boolean {
@@ -27,7 +27,12 @@ export function CompactCollabEvent({
   let tone: ActivityTone = 'default';
   const chips: string[] = [];
 
-  if (ev.kind === 'handoff') {
+  if (ev.kind === 'agent_message') {
+    icon = <MessageSquare className="text-muted-foreground" />;
+    const targets = recipientHandles(ev, handleOf);
+    const title = handoffTitle(ev.body);
+    label = `${senderHandle(ev, handleOf)} → ${targets.length > 0 ? targets.map((t) => `@${t}`).join('、') : '成员'}${title ? `：${title}` : ''}`;
+  } else if (ev.kind === 'handoff') {
     icon = <Send className="text-muted-foreground" />;
     const targets = handoffTargets(ev, handleOf);
     const title = handoffTitle(ev.body);

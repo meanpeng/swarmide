@@ -3,6 +3,9 @@ import type {
   FieldRecordId, ModelRef, PermissionProfile, ProjectId, QueuedMessageId, SeatAccess, SeatId, TaskId, TurnId,
 } from './core';
 import type { ContextUsage, InputCacheUsage, TokenRate } from './metrics';
+import type {
+  AttributionQuality, FieldRecordConfounder, FieldRecordEvaluator, FieldRecordMetricsV2, FieldRecordStatus, RoleCategory,
+} from './talent';
 
 export type TaskStatus = 'active' | 'paused' | 'completed' | 'archived';
 
@@ -117,6 +120,16 @@ export type TurnStep =
       error?: string;
     } & TurnStepTiming);
 
+export function isRunningToolStatus(status: string): boolean {
+  return status === 'pending' || status === 'awaiting_approval' || status === 'in_progress';
+}
+
+export function finalizeToolSteps(steps: TurnStep[]): TurnStep[] {
+  return steps.map((step) => step.kind === 'tool' && isRunningToolStatus(step.status)
+    ? { ...step, status: 'unconfirmed' }
+    : step);
+}
+
 export interface ActiveTurnSnapshot {
   taskId: TaskId;
   seatId: SeatId;
@@ -152,8 +165,9 @@ export interface QueuedMessage {
 
 export interface AgentMessagePayload {
   steps?: TurnStep[];
-  toolCalls?: Extract<TurnStep, { kind: 'tool' }>[];
   segment?: boolean;
+  /** Board messages whose delivery started this turn (not ones steered in later). */
+  triggerSeqs?: BoardSeq[];
   turnEnd?: {
     stopReason: 'end_turn' | 'interrupted' | 'max_tokens' | 'refusal' | 'error' | 'quota_exhausted';
     durationMs: number | null;
@@ -168,7 +182,8 @@ export interface BoardEvent {
   to: SeatId[];
   body: string;
   refs: BoardSeq[];
-  fromSnapshot: { handle: string; modelId: string; backend: BackendKind } | null;
+  /** Seat identity at send time; `effort` and `segmentId` bind in-flight turns to their actual model segment. */
+  fromSnapshot: { handle: string; modelId: string; backend: BackendKind; effort?: Effort | null; segmentId?: string | null } | null;
   payload: unknown;
   turnId: TurnId | null;
   createdAt: EpochMs;
@@ -317,12 +332,31 @@ export interface FieldRecord {
   metrics: {
     reviewRounds: number | null;
     blockersRaised: number | null;
+    /** Raised minus auto-demoted, arbitrated and waived blockers (waived are reported separately). */
     blockersUpheld: number | null;
     wallMinutes: number | null;
     outputTokens: number | null;
-  };
+  } & FieldRecordMetricsV2;
+  /** Mirrors `status === 'confirmed'` (kept for older clients). */
   confirmedByUser: boolean;
   createdAt: EpochMs;
+  status?: FieldRecordStatus;
+  /** `${backend}::${canonicalModelId}` of the model segment that actually did the work. */
+  profileKey?: string | null;
+  backend?: BackendKind | null;
+  modelId?: string | null;
+  effort?: Effort | null;
+  roleCategory?: RoleCategory | null;
+  seatId?: SeatId | null;
+  segmentId?: string | null;
+  evaluator?: FieldRecordEvaluator | null;
+  attributionQuality?: AttributionQuality;
+  confounders?: FieldRecordConfounder[];
+  /** Generalized task label used in global mirrors (role category + short task hash; never the raw title). */
+  taskLabel?: string | null;
+  batchSeq?: BoardSeq | null;
+  decidedAt?: EpochMs | null;
+  revokedAt?: EpochMs | null;
 }
 
 export interface DraftAttachment {
@@ -348,6 +382,7 @@ export interface UserMessagePayload {
 // Turn checkpoints
 export interface TurnCheckpointMarker {
   key: string;
+  scope?: 'task' | 'seat';
   contextBeforeSeq: BoardSeq;
   before: boolean;
   after: boolean;

@@ -8,12 +8,21 @@ export const SWARM_TOOL_LABELS: Record<string, string> = {
   start_brainstorm: '发起头脑风暴', submit_brainstorm: '提交头脑风暴方案', set_task_contract: '更新任务约定',
   draft_field_record: '起草实测记录', ask_user: '向你提问', request_staff: '申请增援', dispute: '提出异议',
   accept_and_merge: '验收合入', dismiss: '解雇', switch_model: '切换模型', seat_context: '查看成员状态',
-  check_resources: '探测额度与资源', sync_worktree: '同步工作树',
+  check_resources: '探测额度与资源', sync_worktree: '同步工作树', arbitrate_review: '仲裁审查',
+  experience_get: '查阅经验', experience_search: '搜索经验', experience_record: '记录经验', experience_promote: '推广经验',
+  pending_decisions: '查看待决事项', resolve_decision: '处理决策', prepare_delivery_check: '准备交付检查',
+  run_review_check: '复跑审查检查', rename_seat: '岗位改名', retry_seat: '重试岗位', resume_collaboration: '恢复协作',
+  submit_field_records: '提交实测记录', revoke_field_records: '撤销实测记录', propose_profile_update: '更新模型画像', talent_profile_get: '查阅模型简历',
 };
+
+/** 后端自带、名字不直观的工具（Antigravity 的标题统一写成「Run <name>」）。 */
+const BACKEND_TOOL_LABELS: Record<string, string> = { update_steps: '更新计划', manage_task: '管理后台任务', ToolSearch: '加载工具' };
 
 const EVENT_BACKED_SWARM_TOOLS = new Set([
   'assign', 'handoff', 'submit_for_review', 'review_verdict', 'board_post',
   'propose_staffing', 'ask_user', 'dispute', 'request_staff', 'start_brainstorm', 'draft_field_record',
+  'prepare_delivery_check', 'run_review_check', 'experience_record', 'arbitrate_review',
+  'submit_field_records', 'propose_profile_update',
 ]);
 
 export function isEventBackedSwarmStep(step: { kind: string; name?: string; status?: string }): boolean {
@@ -71,7 +80,9 @@ export function matchSwarmToolKey(name: string): string | null {
 
 export function humanizeToolName(name: string, title: string): { label: string; isInternalSwarm: boolean } {
   const swarmKey = matchSwarmToolKey(name);
-  return swarmKey ? { label: SWARM_TOOL_LABELS[swarmKey]!, isInternalSwarm: true } : { label: title || name, isInternalSwarm: false };
+  if (swarmKey) return { label: SWARM_TOOL_LABELS[swarmKey]!, isInternalSwarm: true };
+  if (BACKEND_TOOL_LABELS[name]) return { label: BACKEND_TOOL_LABELS[name]!, isInternalSwarm: false };
+  return { label: title === `Run ${name}` ? name : title || name, isInternalSwarm: false };
 }
 
 function countPairDiffLines(oldStr: string, newStr: string) {
@@ -102,7 +113,36 @@ function makePairDiff(filePath: string, oldStr: string, newStr: string, extra?: 
   return { filePath, shortName: basenameOf(filePath), mode: 'pair', oldStr, newStr, ...stats, editCount: 1, ...extra };
 }
 
+/** Codex 的 apply_patch：[{ path, kind: { type: add|update|delete }, diff }]，add 的 diff 是整个新文件内容。 */
+function extractPatchListDiff(list: unknown[]): ExtractedEditDiff | null {
+  const files = list.map(asRecord).filter((f): f is Record<string, unknown> => Boolean(f && typeof f.path === 'string'));
+  if (files.length === 0 || files.length !== list.length) return null;
+  let additions = 0, deletions = 0;
+  const parts: string[] = [];
+  for (const f of files) {
+    const diff = typeof f.diff === 'string' ? f.diff : '';
+    const type = asRecord(f.kind)?.type;
+    if (type === 'add') {
+      const lines = diff.replace(/\n$/, '').split('\n');
+      additions += diff ? lines.length : 0;
+      parts.push(`--- /dev/null\n+++ ${f.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`);
+    } else {
+      const c = countUnifiedDiffLines(diff);
+      additions += c.additions; deletions += c.deletions;
+      parts.push(`--- ${f.path}\n+++ ${f.path}\n${diff}`);
+    }
+  }
+  const first = files[0]!.path as string;
+  const single = files.length === 1;
+  return {
+    filePath: first, shortName: single ? basenameOf(first) : `${basenameOf(first)} 等 ${files.length} 个文件`,
+    mode: 'patch', unifiedDiff: parts.join('\n'), additions, deletions, editCount: files.length,
+    isNewFile: single && asRecord(files[0]!.kind)?.type === 'add',
+  };
+}
+
 export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
+  if (Array.isArray(tool.input) && (tool.toolKind === 'edit' || /patch|edit/i.test(tool.name))) return extractPatchListDiff(tool.input);
   const inp = asRecord(tool.input);
   if (!inp) {
     if (
@@ -159,10 +199,65 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
   return null;
 }
 
-export function extractShellCommand(tool: ToolStep): string | null {
+const SHELL_WRAPPER = /^\s*(?:\S*\/)?(?:zsh|bash|sh)\s+-(?:lc|cl|c)\s+/;
+
+/** 按 POSIX shell 规则读取一个完整参数（可由多段单引号、双引号和裸字符拼成）；后面还有别的参数时返回 null。 */
+function readShellWord(src: string): string | null {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === "'") {
+      const end = src.indexOf("'", i + 1);
+      if (end < 0) return null;
+      out += src.slice(i + 1, end);
+      i = end + 1;
+    } else if (ch === '"') {
+      i++;
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === '\\' && i + 1 < src.length && '"\\$`\n'.includes(src[i + 1]!)) {
+          if (src[i + 1] !== '\n') out += src[i + 1];
+          i += 2;
+        } else out += src[i++];
+      }
+      if (i >= src.length) return null;
+      i++;
+    } else if (ch === '\\' && i + 1 < src.length) {
+      out += src[i + 1];
+      i += 2;
+    } else if (/\s/.test(ch)) {
+      return src.slice(i).trim() ? null : out;
+    } else out += src[i++];
+  }
+  return out;
+}
+
+/** 去掉 Codex 这类后端包在命令外面的 `/bin/zsh -lc '…'`，只留真正执行的命令。 */
+const LEADING_CD = /^cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s;&|\\])+)\s*(?:&&|;)\s*/;
+
+/**
+ * 去掉 Codex 这类后端包在命令外面的 `/bin/zsh -lc '…'`，以及开头切到工作目录的 `cd <路径> &&`，
+ * 只留真正执行的命令。
+ */
+export function unwrapShellCommand(command: string): string {
+  const m = SHELL_WRAPPER.exec(command);
+  const inner = m ? readShellWord(command.slice(m[0].length))?.trim() : command.trim();
+  if (!inner) return command;
+  const rest = inner.replace(LEADING_CD, '');
+  return rest.trim() ? rest : inner;
+}
+
+export function extractRawShellCommand(tool: ToolStep): string | null {
   if (tool.toolKind !== 'execute' && !/bash|shell|command|exec|terminal/i.test(tool.name)) return null;
   const inp = asRecord(tool.input);
   return (inp && getStr(inp, ['command', 'CommandLine', 'cmd', 'script'])) || tool.title || null;
+}
+
+export function extractShellCommand(tool: ToolStep): string | null {
+  if (tool.toolKind !== 'execute' && !/bash|shell|command|exec|terminal/i.test(tool.name)) return null;
+  const inp = asRecord(tool.input);
+  const raw = (inp && getStr(inp, ['command', 'CommandLine', 'cmd', 'script'])) || tool.title || null;
+  return raw ? unwrapShellCommand(raw) : null;
 }
 
 export function extractShellInfo(tool: ToolStep, maxLines = 8): ExtractedShellInfo | null {
@@ -262,6 +357,21 @@ export function extractSwarmMcpSummary(tool: ToolStep): SwarmMcpSummary {
   }
   const summary = getStr(inp, ['summary', 'title', 'topic', 'toolSummary']);
   return summary ? { actionKey, label, detail: summary.length > 48 ? `${summary.slice(0, 48)}…` : summary } : { actionKey, label };
+}
+
+/** 工具报错里给人看的那一句：内核工具的 JSON 错误取 error 字段，去掉标签和后端附加的长提示。 */
+export function summarizeToolError(error: string): string {
+  let text = error.replace(/<\/?tool_use_error>/g, '').trim();
+  const json = /^\{.*?\}(?=\s|$)/s.exec(text);
+  if (json) {
+    try {
+      const msg = (JSON.parse(json[0]) as { error?: unknown; message?: unknown });
+      const picked = typeof msg.error === 'string' ? msg.error : typeof msg.message === 'string' ? msg.message : null;
+      if (picked) text = picked;
+    } catch { /* not JSON: keep the text */ }
+  }
+  const first = text.split('\n')[0]!.trim();
+  return first.length > 80 ? `${first.slice(0, 80)}…` : first;
 }
 
 export function extractOtherToolPreview(tool: ToolStep): string | undefined {

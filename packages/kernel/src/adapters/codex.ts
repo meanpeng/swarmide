@@ -233,10 +233,10 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
   }
 
   async steer(handle: SessionHandle, input: UserTurnInput): Promise<void> {
-    const s = this.get(handle);
-    if (!s.turn || s.turn.compact) throw new AdapterError('not_running', 'no running turn to steer');
-    await s.server.peer.request('turn/steer', { threadId: s.threadId, expectedTurnId: s.turn.id, input: this.input(input) } as v2.TurnSteerParams, 60000);
-    this.emitEv(s.handle.sessionId, s.turn.id, { type: 'steer_accepted', text: input.text });
+    const s = this.get(handle), turn = s.turn;
+    if (!turn || turn.compact) throw new AdapterError('not_running', 'no running turn to steer');
+    await s.server.peer.request('turn/steer', { threadId: s.threadId, expectedTurnId: turn.id, input: this.input(input) } as v2.TurnSteerParams, 60000);
+    if (s.turn === turn) this.emitEv(s.handle.sessionId, turn.id, { type: 'steer_accepted', text: input.text });
   }
 
   async interrupt(handle: SessionHandle): Promise<void> {

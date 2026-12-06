@@ -17,10 +17,49 @@ const READY = 'swarmide-review-check-ready\n';
 const TOOL_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const RUNTIME_READS = [
   ...TOOL_PATHS, '/usr/lib', '/usr/share', '/usr/local/lib', '/opt/homebrew/lib', '/opt/homebrew/Cellar',
-  '/System/Library', '/System/Volumes/Preboot/Cryptexes/OS', '/Library/Apple', '/private/var/db/timezone',
+  '/System/Library', '/System/Volumes/Preboot/Cryptexes/OS', '/Library/Apple', '/Library/Developer/CommandLineTools',
+  '/private/var/db/timezone',
 ];
 
-function findNpm(): { node: string; cli: string } {
+export interface ExtendedReviewCheckResult extends ReviewCheckResult {
+  sandboxLimited?: true;
+  sandboxNotice?: string;
+}
+
+const SAFE_FILTER_TOKEN = /^[\w@.+:,/*-]+$/;
+
+export function splitReviewCheckFilter(filter?: string): string[] {
+  if (typeof filter !== 'string') return [];
+  return filter.trim().split(/\s+/).filter(Boolean);
+}
+
+export function isSafeReviewCheckFilter(filter: string): boolean {
+  if (typeof filter !== 'string') return false;
+  const trimmed = filter.trim();
+  if (!trimmed || trimmed.length > 200 || /[\r\n\0]/.test(trimmed)) return false;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 8) return false;
+  return tokens.every((tok) =>
+    !tok.startsWith('-') && !tok.startsWith('/') && !tok.startsWith('~') &&
+    !tok.split(/[\\/]/).includes('..') && SAFE_FILTER_TOKEN.test(tok));
+}
+
+const XCRUN_SANDBOX_RE = /(?:libxcrun\.dylib.*(?:not permitted|sandbox|blocked|failed|cannot)|xcrun:\s*error:.*(?:sandbox|not permitted|dlopen|CommandLineTools|unable to find utility)|dlopen\([^)]*(?:libxcrun|CommandLineTools)[^)]*\))/i;
+const LOCALHOST_SANDBOX_RE = /(?:getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)\s+localhost\b|\bENOTFOUND\s+localhost\b|\b(?:EACCES|EPERM)\b.*\b(?:127\.0\.0\.1|::1|localhost)\b|\blisten\s+(?:EACCES|EPERM)\b)/i;
+
+export function detectSandboxLimitation(logs: string): { sandboxLimited: true; sandboxNotice: string } | null {
+  if (!logs) return null;
+  const reasons: string[] = [];
+  if (XCRUN_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱屏蔽了 macOS CommandLineTools / libxcrun（例如用例调用了 git）');
+  if (LOCALHOST_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱禁用了网络与 localhost 解析（例如 vitest 或本地端口用例）');
+  if (reasons.length === 0) return null;
+  return {
+    sandboxLimited: true,
+    sandboxNotice: `检测到隔离沙箱环境限制（${reasons.join('；')}），此类失败通常属沙箱限制而非代码回归；可用 filter 参数定向复跑无沙箱依赖的用例，或结合源码与作者验证日志综合判断。`,
+  };
+}
+
+export function findNpm(): { node: string; cli: string } {
   const node = fs.realpathSync(resolveNodeBin());
   for (const dir of new Set([path.dirname(node), ...augmentedPath().split(path.delimiter).filter((d) => path.isAbsolute(d))])) {
     const npm = path.join(dir, 'npm');
@@ -60,17 +99,28 @@ async function hasMatchingDependencies(repo: string, snapshot: string): Promise<
   return Boolean(local && candidate && local.equals(candidate));
 }
 
-function excerpt(output: string): string {
+export function excerpt(output: string): string {
   const clean = stripVTControlCharacters(output).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
   return clean.length > 4_000 ? '…（仅保留末尾 4000 字符）\n' + clean.slice(-4_000) : clean;
 }
 
 const missingTool = (logs: string) => /(?:^|\n)(?:sh: .*: (?:command )?not found|Error: Cannot find (?:module|package) ['"](?:@?[\w][\w./-]*)['"])/m.test(logs);
 
-function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, script: string, signal: AbortSignal): Promise<ReviewCheckResult> {
-  const command = 'npm run ' + script;
+function withSandboxNotice(result: ExtendedReviewCheckResult, logs: string): ExtendedReviewCheckResult {
+  if (result.status === 'passed') return result;
+  const limit = detectSandboxLimitation(logs);
+  if (!limit) return result;
+  const output = result.output.includes(limit.sandboxNotice)
+    ? result.output
+    : [result.output, `[沙箱环境限制] ${limit.sandboxNotice}`].filter(Boolean).join('\n');
+  return { ...result, ...limit, output };
+}
+
+function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, script: string, filterTokens: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
+  const npmArgs = filterTokens.length > 0 ? ['run', script, '--', ...filterTokens] : ['run', script];
+  const command = filterTokens.length > 0 ? `npm run ${script} -- ${filterTokens.join(' ')}` : `npm run ${script}`;
   return new Promise((resolve) => {
-    const child = spawn(SANDBOX, ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, 'run', script], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(SANDBOX, ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, ...npmArgs], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let output: Buffer<ArrayBufferLike> = Buffer.alloc(0), prefix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let ready = false, timedOut = false, startupError: string | null = null;
     const capture = (data: Buffer) => { output = Buffer.concat([output, data]).subarray(-OUTPUT_BYTES); };
@@ -93,9 +143,16 @@ function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string
       signal.removeEventListener('abort', stop);
       const logs = excerpt(output.toString('utf8'));
       if (timedOut) resolve({ command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') });
-      else if (!ready || signal.aborted || exitCode === null || exitCode === 126 || exitCode === 127 || (exitCode !== 0 && missingTool(logs)))
-        resolve({ command, status: 'unavailable', exitCode: ready ? exitCode : null, output: [signal.aborted ? '检查已取消。' : startupError ?? '沙箱或检查命令未能正常运行。', logs].filter(Boolean).join('\n') });
-      else resolve({ command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs });
+      else if (!ready || signal.aborted || exitCode === null || exitCode === 126 || exitCode === 127 || (exitCode !== 0 && missingTool(logs))) {
+        const base: ExtendedReviewCheckResult = {
+          command, status: 'unavailable', exitCode: ready ? exitCode : null,
+          output: [signal.aborted ? '检查已取消。' : startupError ?? '沙箱或检查命令未能正常运行。', logs].filter(Boolean).join('\n'),
+        };
+        resolve(signal.aborted ? base : withSandboxNotice(base, logs));
+      } else {
+        const base: ExtendedReviewCheckResult = { command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs };
+        resolve(withSandboxNotice(base, logs));
+      }
     });
   });
 }
@@ -115,8 +172,12 @@ export async function removeDirTree(dir: string): Promise<void> {
   finally { proc.noAsar = prev; }
 }
 
-export async function runReviewCheck(repo: string, sha: string, script: string, signal: AbortSignal, cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>): Promise<ReviewCheckResult> {
-  const command = 'npm run ' + script;
+export async function runReviewCheck(repo: string, sha: string, script: string, signal: AbortSignal, cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>, filter?: string): Promise<ExtendedReviewCheckResult> {
+  if (filter !== undefined && !isSafeReviewCheckFilter(filter)) {
+    return { command: 'npm run ' + script, status: 'unavailable', exitCode: null, output: '无效的 filter 参数。' };
+  }
+  const filterTokens = splitReviewCheckFilter(filter);
+  const command = filterTokens.length > 0 ? `npm run ${script} -- ${filterTokens.join(' ')}` : `npm run ${script}`;
   let root: string | undefined;
   try {
     if (process.platform !== 'darwin') throw new Error('审查复跑需要 macOS 沙箱。');
@@ -138,7 +199,7 @@ export async function runReviewCheck(repo: string, sha: string, script: string, 
     signal.throwIfAborted();
     const reused = await hasMatchingDependencies(repo, cwd) ? await cloneDependencies(repo, cwd) : [];
     signal.throwIfAborted();
-    const result = await execute(root, cwd, env, node, cli, script, signal);
+    const result = await execute(root, cwd, env, node, cli, script, filterTokens, signal);
     if (result.status !== 'passed' && reused.length === 0) result.output += '\n未复用本机依赖。若日志提示依赖缺失，请先在项目目录准备与这次提交匹配的依赖。';
     return result;
   } catch (error) {

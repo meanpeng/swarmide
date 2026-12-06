@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, ArrowLeftRight, Loader2, RotateCcw } from 'lucide-react';
-import { BACKEND_LABEL, type BackendModelList, type EngineCapabilities, type ModelRef, type Seat } from '@swarmide/shared';
+import { BACKEND_LABEL, type BackendModelList, type ModelRef, type Seat } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button } from '@/components/ui';
 import { BackendIcon, SeatAvatar, formatModelShortName } from '../../lib/avatars';
 import { ModelPicker } from '../ModelPicker';
@@ -18,11 +18,11 @@ export interface SeatRecoveryBannerProps {
   seat: Seat; compact?: boolean;
   onRetry?: (seat: Seat) => Promise<void> | void;
   onSwitchModel?: (seat: Seat) => void;
-  modelLists?: BackendModelList[]; capabilities?: EngineCapabilities[];
+  modelLists?: BackendModelList[];
   onSelectModel?: (seat: Seat, model: ModelRef) => Promise<void> | void;
 }
 
-export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchModel, modelLists, capabilities, onSelectModel }: SeatRecoveryBannerProps) {
+export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchModel, modelLists, onSelectModel }: SeatRecoveryBannerProps) {
   const [retrying, setRetrying] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -72,7 +72,6 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
             <ModelPicker
               value={seat.model}
               modelLists={modelLists!}
-              capabilities={capabilities}
               open={pickerOpen}
               onOpenChange={setPickerOpen}
               onChange={(m) => run(setSwitching, '切换模型失败', async () => { await onSelectModel!(seat, m); setPickerOpen(false); })}

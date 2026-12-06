@@ -1,4 +1,4 @@
-import type { BoardSeq, EngineSessionId, Seat, SeatId, TaskId } from '@swarmide/shared';
+import type { BoardEvent, BoardSeq, EngineSessionId, Seat, SeatId, TaskId } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
 import { fromSnapshotOf, type OrchestratorContext } from './context';
@@ -14,6 +14,8 @@ export class BlindBrainstorm {
       resolveSeat(taskId: TaskId, handleOrId: string): Seat;
       hasLiveSession(sessionId: EngineSessionId): boolean;
       dropSession(seat: Seat): Promise<void>;
+      /** Runs inside the reveal transaction; may append a lead-delivered event so it lands in the same mailbox batch. */
+      onRevealed?(taskId: TaskId): BoardEvent | null;
     },
   ) {}
 
@@ -77,6 +79,7 @@ export class BlindBrainstorm {
       try { parsed = JSON.parse(e.draft ?? '{}') as BrainstormDraftBlob; } catch { /* raw text */ }
       return { id: `${bs.id}_${s.id}`, seatId: s.id, handle: s.handle, backend: s.model.backend, modelId: s.model.modelId, title: parsed.title || `${s.handle} 方案`, summary: parsed.draft, pros: parsed.pros ?? [], tradeoffs: parsed.tradeoffs ?? [], status: 'submitted' as const };
     });
+    let closingEv: BoardEvent | null = null;
     const revealEv = store.tx(() => {
       store.setBrainstormState(bs.id, 'revealed', now);
       const e = store.appendEvent({
@@ -86,9 +89,11 @@ export class BlindBrainstorm {
         createdAt: now,
       });
       store.insertDelivery(taskId, e.seq, task.leadSeatId, 'lead');
+      closingEv = this.deps.onRevealed?.(taskId) ?? null;
       return store.getEvent(taskId, e.seq)!;
     });
     ctx.emit('board/appended', { event: revealEv });
+    if (closingEv) ctx.emit('board/appended', { event: closingEv });
     ctx.drainQueue();
     return { brainstormId: bs.id, status: 'revealed', remaining: 0 };
   }

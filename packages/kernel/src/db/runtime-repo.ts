@@ -67,13 +67,14 @@ export class RuntimeRepo {
   }
 
   addSessionStats(id: EngineSessionId, input: number | null, output: number | null, cache?: InputCacheUsage | null): void {
+    const outputReported = typeof output === 'number' && Number.isFinite(output) ? 1 : 0;
     this.db.run(
-      'UPDATE engine_sessions SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, turns = turns + 1, cache_input_tokens = cache_input_tokens + ?, cached_input_tokens = cached_input_tokens + ? WHERE id = ?',
-      input ?? 0, output ?? 0, cache?.inputTokens ?? 0, cache?.cachedInputTokens ?? 0, id,
+      'UPDATE engine_sessions SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, turns = turns + 1, output_reported_turns = output_reported_turns + ?, cache_input_tokens = cache_input_tokens + ?, cached_input_tokens = cached_input_tokens + ? WHERE id = ?',
+      input ?? 0, outputReported ? output : 0, outputReported, cache?.inputTokens ?? 0, cache?.cachedInputTokens ?? 0, id,
     );
   }
   outputTokensOfSeat(taskId: TaskId, seatId: SeatId): number | null {
-    const r = this.db.get('SELECT SUM(output_tokens) AS o, SUM(turns) AS t FROM engine_sessions WHERE task_id = ? AND seat_id = ?', taskId, seatId);
+    const r = this.db.get('SELECT SUM(output_tokens) AS o, SUM(output_reported_turns) AS t FROM engine_sessions WHERE task_id = ? AND seat_id = ?', taskId, seatId);
     return r && Number(r.t ?? 0) > 0 ? Number(r.o ?? 0) : null;
   }
 

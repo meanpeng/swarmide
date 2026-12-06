@@ -351,6 +351,137 @@ describe('ExperienceUi: TimelineView lightweight notice & one-click undo', () =>
   });
 });
 
+describe('ExperienceUi: TimelineView recalled-experience strip', () => {
+  it('collapses by default, expands with details / match badges / fallback fetch, and marks entries expired with success and failure feedback', async () => {
+    const { h, repoDir, created, leadSeat } = await setupTask('时间线经验召回测试');
+    const taskId = created.task.id as TaskId;
+    const shared = await h.client.call('experience/create', {
+      projectDir: repoDir!, scope: 'shared', category: 'pitfall',
+      title: '切换工作区先校验请求序号', detail: '异步返回可能晚于切换，必须丢弃过期响应。', paths: ['apps/desktop/src/renderer/store'],
+    });
+    const seatEntry = await h.client.call('experience/create', {
+      projectDir: repoDir!, scope: 'seat', seatHandle: leadSeat.handle, category: 'playbook',
+      title: '提审前跑 typecheck', detail: '修改共享组件后先跑类型检查。',
+    });
+    const otherDir = makeTempWorkspace('swarmide-exp-other-');
+    const foreign = await h.client.call('experience/create', {
+      projectDir: otherDir, scope: 'shared', category: 'convention', title: '另一目录继承的经验', detail: '通过 experience/get 兜底拉取。',
+    });
+    const alreadyExpired = await h.client.call('experience/create', {
+      projectDir: repoDir!, scope: 'shared', category: 'preference', title: '已过期的偏好', detail: '旧偏好。',
+    });
+    await h.client.call('experience/setStatus', { id: alreadyExpired.id, status: 'expired' });
+
+    const items = [
+      { id: shared.id, scope: 'shared', seatHandle: null, category: 'pitfall', title: shared.title, matchedBy: 'path' },
+      { id: seatEntry.id, scope: 'seat', seatHandle: leadSeat.handle, category: 'playbook', title: seatEntry.title, matchedBy: 'fts' },
+      { id: foreign.id, scope: 'shared', seatHandle: null, category: 'convention', title: foreign.title, matchedBy: 'fts' },
+      { id: alreadyExpired.id, scope: 'shared', seatHandle: null, category: 'preference', title: alreadyExpired.title, matchedBy: 'path' },
+      { id: 'exp_gone', scope: 'shared', seatHandle: null, category: 'pitfall', title: '已删除的经验', matchedBy: 'fts' },
+    ];
+    const ev = h.store.appendEvent({
+      taskId, kind: 'system', from: { kind: 'kernel' }, body: `已为 @${leadSeat.handle} 主动召回 ${items.length} 条工作区经验`, createdAt: Date.now(),
+      payload: { type: 'experience_recalled', projectDir: repoDir!, seatId: leadSeat.id as SeatId, seatHandle: leadSeat.handle, turnId: null, entries: items },
+    });
+
+    const getCalls: string[] = [];
+    let failForeignOnce = true;
+    const client = interceptClient(h.client, {
+      'experience/get': async (params, next) => {
+        getCalls.push(params.id);
+        if (params.id === foreign.id && failForeignOnce) { failForeignOnce = false; throw new Error('内核暂时繁忙'); }
+        return next();
+      },
+      'experience/setStatus': async (params, next) => {
+        if (params.id === seatEntry.id) throw new Error('该经验已被其他岗位修改，请刷新后重试');
+        return next();
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<SwarmProvider injectedClient={client}><TimelineView /></SwarmProvider>);
+
+    const toggle = await screen.findByTestId(`exp-recall-toggle-${ev.seq}`);
+    expect(toggle).toHaveTextContent(`@${leadSeat.handle} 命中 5 条经验`);
+    expect(toggle).toHaveTextContent('切换工作区先校验请求序号');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId(`exp-recall-details-${ev.seq}`)).not.toBeInTheDocument();
+    expect(document.getElementById(`board-seq-${ev.seq}`)).toBe(screen.getByTestId('experience-recalled-row'));
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    let details = await screen.findByTestId(`exp-recall-details-${ev.seq}`);
+    const sharedItem = within(details).getByTestId(`exp-recall-item-${shared.id}`);
+    expect(sharedItem).toHaveTextContent('踩坑教训');
+    expect(sharedItem).toHaveTextContent('公共');
+    expect(within(sharedItem).getByTestId(`exp-recall-matched-${shared.id}`)).toHaveTextContent('路径匹配');
+    expect(await within(sharedItem).findByText('异步返回可能晚于切换，必须丢弃过期响应。')).toBeInTheDocument();
+    expect(within(sharedItem).getByText('apps/desktop/src/renderer/store')).toBeInTheDocument();
+    const seatItem = within(details).getByTestId(`exp-recall-item-${seatEntry.id}`);
+    expect(seatItem).toHaveTextContent(`岗位 @${leadSeat.handle}`);
+    expect(within(seatItem).getByTestId(`exp-recall-matched-${seatEntry.id}`)).toHaveTextContent('关键词匹配');
+
+    // 不在本地 store 中的条目展开时向内核拉取；首次失败不会被记住，收起再展开即重试成功。
+    expect(await within(details).findByTestId(`exp-recall-unavailable-${foreign.id}`)).toHaveTextContent('内核暂时繁忙');
+    await user.click(toggle);
+    await user.click(toggle);
+    details = await screen.findByTestId(`exp-recall-details-${ev.seq}`);
+    expect(await within(details).findByText('通过 experience/get 兜底拉取。')).toBeInTheDocument();
+    expect(getCalls.filter((id) => id === foreign.id).length).toBeGreaterThanOrEqual(2);
+    // 已删除的条目优雅提示且不提供过期按钮。
+    expect(await within(details).findByTestId('exp-recall-unavailable-exp_gone')).toBeInTheDocument();
+    expect(within(details).queryByTestId('exp-recall-expire-exp_gone')).not.toBeInTheDocument();
+
+    // 已过期条目回显且禁用。
+    await waitFor(() => expect(within(details).getByTestId(`exp-recall-expire-${alreadyExpired.id}`)).toBeDisabled());
+    expect(within(details).getByTestId(`exp-recall-expired-${alreadyExpired.id}`)).toHaveTextContent('已过期');
+
+    // 一键标记过期：成功。
+    const expireBtn = within(details).getByTestId(`exp-recall-expire-${shared.id}`);
+    await waitFor(() => expect(expireBtn).toBeEnabled());
+    await user.click(expireBtn);
+    await waitFor(() => {
+      expect(within(details).getByTestId(`exp-recall-expire-${shared.id}`)).toHaveTextContent('已过期');
+      expect(within(details).getByTestId(`exp-recall-expire-${shared.id}`)).toBeDisabled();
+    });
+    expect(within(details).getByTestId(`exp-recall-item-${shared.id}`)).toHaveAttribute('data-status', 'expired');
+    expect((await h.client.call('experience/get', { id: shared.id })).status).toBe('expired');
+
+    // 一键标记过期：失败内联提示，按钮可重试。
+    await waitFor(() => expect(within(details).getByTestId(`exp-recall-expire-${seatEntry.id}`)).toBeEnabled());
+    await user.click(within(details).getByTestId(`exp-recall-expire-${seatEntry.id}`));
+    expect(await within(details).findByTestId(`exp-recall-error-${seatEntry.id}`)).toHaveTextContent('该经验已被其他岗位修改，请刷新后重试');
+    expect(within(details).getByTestId(`exp-recall-expire-${seatEntry.id}`)).toBeEnabled();
+    expect((await h.client.call('experience/get', { id: seatEntry.id })).status).toBe('active');
+
+    // 回归：其他入口删除已读到详情的条目后，展开中的召回行同步切换为详情不可用，保留历史命中摘要。
+    await act(async () => {
+      await h.client.call('experience/delete', { id: shared.id });
+      await h.client.call('experience/delete', { id: foreign.id });
+    });
+    for (const id of [shared.id, foreign.id]) {
+      expect(await within(details).findByTestId(`exp-recall-unavailable-${id}`)).toBeInTheDocument();
+      expect(within(details).queryByTestId(`exp-recall-expire-${id}`)).not.toBeInTheDocument();
+    }
+    expect(within(details).queryByText('异步返回可能晚于切换，必须丢弃过期响应。')).not.toBeInTheDocument();
+    expect(within(details).queryByText('通过 experience/get 兜底拉取。')).not.toBeInTheDocument();
+    expect(within(details).getByTestId(`exp-recall-item-${shared.id}`)).toHaveTextContent('切换工作区先校验请求序号');
+    expect(within(details).getByTestId(`exp-recall-item-${foreign.id}`)).toHaveTextContent('另一目录继承的经验');
+
+    // 其他入口恢复已过期条目后同步回显为可再次标记。
+    await act(async () => { await h.client.call('experience/setStatus', { id: alreadyExpired.id, status: 'active' }); });
+    await waitFor(() => expect(within(details).getByTestId(`exp-recall-expire-${alreadyExpired.id}`)).toBeEnabled());
+    expect(within(details).queryByTestId(`exp-recall-expired-${alreadyExpired.id}`)).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(screen.queryByTestId(`exp-recall-details-${ev.seq}`)).not.toBeInTheDocument();
+    // 收起再展开，已删除条目仍是不可用状态，不会回到旧详情。
+    await user.click(toggle);
+    const again = await screen.findByTestId(`exp-recall-details-${ev.seq}`);
+    expect(await within(again).findByTestId(`exp-recall-unavailable-${shared.id}`)).toBeInTheDocument();
+  });
+});
+
 describe('ExperienceUi: Round-1 review regressions', () => {
   it('preserves comma-containing paths with minimal patch, counts Unicode code points, keeps draft on update, and clears stale results on filter switch', async () => {
     const { h, repoDir, leadSeat } = await setupTask('表单与筛选回归测试');

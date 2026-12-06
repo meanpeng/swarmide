@@ -52,10 +52,49 @@ export function SwarmProvider({
   );
 }
 
+const noopSubscribe = () => () => {};
+
 function useSwarmStore(): SwarmStore {
   const store = useContext(SwarmStoreContext);
   if (!store) throw new Error('useSwarm must be used inside SwarmProvider');
   return store;
+}
+
+export function useOptionalSwarmStore(): SwarmStore | null {
+  return useContext(SwarmStoreContext);
+}
+
+export function useOptionalSwarmSelector<T>(
+  selector: (state: SwarmState) => T,
+  fallback: T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const store = useContext(SwarmStoreContext);
+  const selectorRef = useRef(selector);
+  const isEqualRef = useRef(isEqual);
+  const fallbackRef = useRef(fallback);
+  selectorRef.current = selector;
+  isEqualRef.current = isEqual;
+  fallbackRef.current = fallback;
+  const cacheRef = useRef<{ state: SwarmState; selector: (s: SwarmState) => T; value: T } | null>(null);
+
+  const subscribe = store ? store.subscribe : noopSubscribe;
+  const getSnapshot = useCallback((): T => {
+    if (!store) return fallbackRef.current;
+    const state = store.getState();
+    const sel = selectorRef.current;
+    const cached = cacheRef.current;
+    if (cached && cached.state === state && cached.selector === sel) return cached.value;
+    const next = sel(state);
+    if (cached && isEqualRef.current(cached.value, next)) {
+      cacheRef.current = { state, selector: sel, value: cached.value };
+      return cached.value;
+    }
+    cacheRef.current = { state, selector: sel, value: next };
+    return next;
+  }, [store]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useSwarmSelector<T>(selector: (state: SwarmState) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {

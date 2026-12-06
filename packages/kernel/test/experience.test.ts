@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -359,5 +360,395 @@ test('experience: workspace export safety (traversal, .git, symlink, user-file p
     assert.equal(isSimilarTitle('发布前执行全仓 typecheck', '发布前执行全仓 typecheck！'), true);
     assert.equal(isSimilarTitle('完全不同的主题 A', '另一个毫无关系的条目 B'), false);
     await flush();
+  } finally { await closeAll(); }
+});
+
+function initGitRepo(dir: string) {
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@swarmide.local'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'SwarmIDE Test'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, 'README.md'), '# init\n', 'utf8');
+  execFileSync('git', ['add', 'README.md'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+}
+
+test('experience: lead can update/expire member seat entries with mirror sync & filter search by task', async () => {
+  const { k, taskId, lead, projectDir, closeAll } = await setupKernel('swarmide-exp-gardener-mcp-');
+  try {
+    const [dev, reviewer] = await hireSeats(k.orchestrator, taskId, lead.id, [
+      { handle: '内核开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      { handle: '代码审查', access: 'read', backend: 'antigravity', modelId: 'gemini-3' },
+    ]);
+
+    // Pre-existing entry from an older task
+    const olderSnap = await k.orchestrator.createTask({ title: '历史任务', projectDir, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+    const olderTaskId = olderSnap.task.id;
+    const oldShared = k.orchestrator.createExperience({
+      projectDir, scope: 'shared', category: 'convention', title: '历史任务的公共约定', detail: '旧内容',
+      sourceTaskId: olderTaskId,
+    });
+    const oldDev = k.orchestrator.createExperience({
+      projectDir, scope: 'seat', seatHandle: '内核开发', category: 'pitfall', title: '历史任务的内核坑', detail: '旧细节',
+      sourceTaskId: olderTaskId,
+    });
+
+    // Member creates a seat entry in current task
+    const devCreated = await k.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'experience_record', {
+      action: 'create', category: 'pitfall', title: '成员随手记的草稿坑', detail: '原始说明',
+    }) as { ok: true; entry: ExperienceEntry };
+    const revCreated = await k.orchestrator.handleMcpTool({ taskId, seatId: reviewer!.id, role: 'member' }, 'experience_record', {
+      action: 'create', category: 'playbook', title: '审查员随手记的草稿', detail: '审查细节',
+    }) as { ok: true; entry: ExperienceEntry };
+
+    // Lead updates an older shared entry during current task -> should appear in currentTaskOnly search
+    await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_record', {
+      action: 'update', entryId: oldShared.id, detail: '本任务修订后的内容',
+    });
+
+    // Lead searches with currentTaskOnly=true (without seatHandle) -> sees shared + all seats touched in this task, excludes untouched oldDev
+    const leadCurrent = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_search', {
+      currentTaskOnly: true,
+    }) as { entries: Array<{ id: string }> };
+    const leadIds = new Set(leadCurrent.entries.map((e) => e.id));
+    assert.equal(leadIds.has(devCreated.entry.id), true);
+    assert.equal(leadIds.has(revCreated.entry.id), true);
+    assert.equal(leadIds.has(oldShared.id), true);
+    assert.equal(leadIds.has(oldDev.id), false);
+
+    // Explicit sourceTaskId filters to that older task
+    const olderSearch = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_search', {
+      sourceTaskId: olderTaskId,
+    }) as { entries: Array<{ id: string }> };
+    const olderIds = new Set(olderSearch.entries.map((e) => e.id));
+    assert.equal(olderIds.has(oldDev.id), true);
+    assert.equal(olderIds.has(devCreated.entry.id), false);
+
+    // Member currentTaskOnly search strictly enforces seat isolation (cannot see other seat's entry)
+    const devCurrent = await k.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'experience_search', {
+      currentTaskOnly: true,
+    }) as { entries: Array<{ id: string }> };
+    const devIds = new Set(devCurrent.entries.map((e) => e.id));
+    assert.equal(devIds.has(devCreated.entry.id), true);
+    assert.equal(devIds.has(oldShared.id), true);
+    assert.equal(devIds.has(revCreated.entry.id), false);
+
+    // Lead updates member's private seat entry & expires another member's private seat entry, syncing Markdown mirrors
+    const mirrorDir = k.orchestrator.experience.getMirrorDir(projectDir);
+    const updatedDev = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_record', {
+      action: 'update', entryId: devCreated.entry.id, title: '主控润色后的内核暗坑', detail: '精炼后的跨任务防坑做法',
+    }) as { ok: true; entry: ExperienceEntry };
+    assert.equal(updatedDev.ok, true);
+    assert.equal(updatedDev.entry.scope, 'seat');
+    assert.equal(updatedDev.entry.seatHandle, '内核开发');
+    assert.equal(updatedDev.entry.title, '主控润色后的内核暗坑');
+
+    const expiredRev = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_record', {
+      action: 'expire', entryId: revCreated.entry.id,
+    }) as { ok: true; entry: ExperienceEntry };
+    assert.equal(expiredRev.ok, true);
+    assert.equal(expiredRev.entry.status, 'expired');
+
+    // Verify Markdown mirror reflects both lead mutations (update + expired section)
+    const mirrorFiles = fs.readdirSync(mirrorDir).filter((f) => f.endsWith('.md'));
+    const allMirrorText = mirrorFiles.map((f) => fs.readFileSync(path.join(mirrorDir, f), 'utf8')).join('\n');
+    assert.match(allMirrorText, /主控润色后的内核暗坑/);
+    assert.doesNotMatch(allMirrorText, /成员随手记的草稿坑/);
+    const revMirrorFile = mirrorFiles.find((f) => fs.readFileSync(path.join(mirrorDir, f), 'utf8').includes(revCreated.entry.id));
+    assert.ok(revMirrorFile, 'expired seat entry should remain in expired section of mirror');
+    const revMirrorText = fs.readFileSync(path.join(mirrorDir, revMirrorFile!), 'utf8');
+    assert.match(revMirrorText, /## 已过期[\s\S]*审查员随手记的草稿/);
+    assert.ok(revMirrorText.includes(revCreated.entry.id));
+  } finally { await closeAll(); }
+});
+
+test('experience: source noise reduction & closing gardener hint on accept_and_merge', async () => {
+  const { k, taskId, lead, projectDir, closeAll } = await setupKernel('swarmide-exp-closing-');
+  try {
+    initGitRepo(projectDir);
+    const [devA, devB, reviewer] = await hireSeats(k.orchestrator, taskId, lead.id, [
+      { handle: '开发甲', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      { handle: '开发乙', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      { handle: '代码审查', access: 'read', backend: 'antigravity', modelId: 'gemini-3' },
+    ]);
+
+    // Verify tightened reflectionHintIfNeeded wording
+    const task = k.store.getTask(taskId)!;
+    const hint = k.orchestrator.experience.reflectionHintIfNeeded(task, '开发甲', '已完成修复') ?? '';
+    assert.match(hint, /宁缺毋滥/);
+    assert.match(hint, /注释与单测/);
+
+    // Assign devA and devB in parallel
+    const asgA = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', {
+      seatHandle: '开发甲', brief: '修改 a.txt', checkers: ['代码审查'],
+    }) as { assignment: { id: string } };
+    const asgB = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', {
+      seatHandle: '开发乙', brief: '修改 b.txt', checkers: ['代码审查'],
+    }) as { assignment: { id: string } };
+
+    // devA submits round 1 -> rejected -> resubmits round 2 (gets tightened hint) -> records experience -> reviewer approves (no duplicate hint!)
+    const wtA = k.store.worktree(taskId, devA!.id)!;
+    fs.writeFileSync(path.join(wtA.path, 'a.txt'), 'v1\n', 'utf8');
+    const subA1 = await k.orchestrator.handleMcpTool({ taskId, seatId: devA!.id, role: 'member' }, 'submit_for_review', {
+      assignmentId: asgA.assignment.id, summary: 'r1',
+    }) as { deliverySha: string; experienceHint?: string };
+    assert.equal(subA1.experienceHint, undefined);
+
+    await k.orchestrator.handleMcpTool({ taskId, seatId: reviewer!.id, role: 'member' }, 'review_verdict', {
+      assignmentId: asgA.assignment.id, round: 1, reviewedSha: subA1.deliverySha, verdict: 'changes_requested',
+      blockers: [{ file: 'a.txt', line: 1, repro: 'check', why: 'need v2' }],
+    });
+
+    fs.writeFileSync(path.join(wtA.path, 'a.txt'), 'v2\n', 'utf8');
+    const subA2 = await k.orchestrator.handleMcpTool({ taskId, seatId: devA!.id, role: 'member' }, 'submit_for_review', {
+      assignmentId: asgA.assignment.id, summary: 'r2 fix',
+    }) as { deliverySha: string; experienceHint?: string };
+    assert.match(subA2.experienceHint ?? '', /宁缺毋滥/);
+
+    // Author records experience before reviewer approves -> reviewer approval must NOT duplicate the hint
+    const devAExp = await k.orchestrator.handleMcpTool({ taskId, seatId: devA!.id, role: 'member' }, 'experience_record', {
+      action: 'create', category: 'pitfall', title: '跨任务暗坑示例', detail: '复现与规避步骤',
+    }) as { ok: true; entry: ExperienceEntry };
+    const verdictA2 = await k.orchestrator.handleMcpTool({ taskId, seatId: reviewer!.id, role: 'member' }, 'review_verdict', {
+      assignmentId: asgA.assignment.id, round: 2, reviewedSha: subA2.deliverySha, verdict: 'approve',
+    }) as { experienceHint?: string };
+    assert.equal(verdictA2.experienceHint, undefined);
+
+    // Merging devA while devB is still working -> NOT closing yet, so NO gardener hint
+    const mergeA = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'accept_and_merge', {
+      assignmentId: asgA.assignment.id,
+    }) as { status: string; experienceHint?: string };
+    assert.equal(mergeA.status, 'merged');
+    assert.equal(mergeA.experienceHint, undefined);
+
+    // Real sync_worktree fast-forwards devA to the --no-ff merge commit and resets wtA.state to 'ready'; must NOT block closing detection later
+    const syncA = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'sync_worktree', {
+      seatHandle: '开发甲',
+    }) as { results: Array<{ seat: string; status: string }> };
+    assert.equal(syncA.results[0]?.status, 'fast_forward');
+    assert.equal(k.store.worktree(taskId, devA!.id)?.state, 'ready');
+
+    // devB submits round 1 -> clean round-1 approval (no reviewer hint)
+    const wtB = k.store.worktree(taskId, devB!.id)!;
+    fs.writeFileSync(path.join(wtB.path, 'b.txt'), 'ok\n', 'utf8');
+    const subB1 = await k.orchestrator.handleMcpTool({ taskId, seatId: devB!.id, role: 'member' }, 'submit_for_review', {
+      assignmentId: asgB.assignment.id, summary: 'b r1',
+    }) as { deliverySha: string };
+    const verdictB1 = await k.orchestrator.handleMcpTool({ taskId, seatId: reviewer!.id, role: 'member' }, 'review_verdict', {
+      assignmentId: asgB.assignment.id, round: 1, reviewedSha: subB1.deliverySha, verdict: 'approve',
+    }) as { experienceHint?: string };
+    assert.equal(verdictB1.experienceHint, undefined);
+
+    // Seed 13 old 0-hit shared entries (from a previous task) to trigger pruning threshold (> 12)
+    const prevSnap = await k.orchestrator.createTask({ title: '前序任务', projectDir, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+    let updatedOldId: string | null = null;
+    for (let i = 1; i <= 13; i++) {
+      const created = k.orchestrator.createExperience({
+        projectDir, scope: 'shared', category: 'convention', title: `陈旧公共经验 #${i}`, detail: `旧内容 ${i}`,
+        sourceTaskId: prevSnap.task.id,
+      });
+      if (i === 1) updatedOldId = created.id;
+    }
+    // Updating 1 old entry in the current task excludes it from the "0 命中旧条目" count (13 -> 12)
+    await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_record', {
+      action: 'update', entryId: updatedOldId!, detail: '本任务刚修订过',
+    });
+
+    // Merging devB (final active assignment, even after devA worktree was synced back to ready) -> triggers closing gardener hint + pruning reminder!
+    const mergeB = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'accept_and_merge', {
+      assignmentId: asgB.assignment.id,
+    }) as { status: string; experienceHint?: string };
+    assert.equal(mergeB.status, 'merged');
+    assert.ok(mergeB.experienceHint);
+    assert.match(mergeB.experienceHint, new RegExp(devAExp.entry.id));
+    assert.match(mergeB.experienceHint, /@开发甲｜跨任务暗坑示例/);
+    assert.match(mergeB.experienceHint, /合并升格/);
+    assert.match(mergeB.experienceHint, /剪枝提醒.*公共层（13 条，含 12 条 0 命中旧条目）/);
+
+    // Cross-seat redaction: board_read(includeSteps=true) from devB must hide accept_and_merge experienceHint
+    // across direct JSON, MCP shim { content: [{ type: 'text', text }] } wrapper (Codex-serialized & raw), and truncated text, while lead still sees it
+    const shimWrapped = { content: [{ type: 'text', text: JSON.stringify(mergeB) }] };
+    const traceEv = k.store.appendEvent({
+      taskId, kind: 'agent_message', from: { kind: 'seat', seatId: lead.id }, body: '已合入交付',
+      payload: {
+        steps: [
+          { kind: 'tool', name: 'mcp__swarm__accept_and_merge', title: 'accept_and_merge', output: JSON.stringify(mergeB) },
+          { kind: 'tool', name: 'mcp__swarm__accept_and_merge', title: 'accept_and_merge', output: JSON.stringify(shimWrapped) },
+          { kind: 'tool', name: 'mcp__swarm__accept_and_merge', title: 'accept_and_merge', output: shimWrapped },
+          { kind: 'tool', name: 'accept_and_merge', title: 'accept_and_merge', output: `truncated ${mergeB.experienceHint}` },
+        ],
+      },
+      createdAt: Date.now(),
+    });
+    const devBTrace = await k.orchestrator.handleMcpTool({ taskId, seatId: devB!.id, role: 'member' }, 'board_read', {
+      seqs: [traceEv.seq], includeSteps: true,
+    }) as { events: Array<{ payload: { steps: Array<{ output: unknown }> } }> };
+    const devBSteps = devBTrace.events[0]!.payload.steps;
+    for (const idx of [0, 1, 2]) {
+      const serialized = typeof devBSteps[idx]!.output === 'string' ? devBSteps[idx]!.output as string : JSON.stringify(devBSteps[idx]!.output);
+      assert.doesNotMatch(serialized, new RegExp(devAExp.entry.id));
+      assert.doesNotMatch(serialized, /跨任务暗坑示例/);
+      assert.match(serialized, /merged/);
+      assert.match(serialized, /经验整理清单受岗位作用域保护/);
+    }
+    assert.doesNotMatch(String(devBSteps[3]!.output), /跨任务暗坑示例/);
+    const leadTrace = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'board_read', {
+      seqs: [traceEv.seq], includeSteps: true,
+    }) as { events: Array<{ payload: { steps: Array<{ output: unknown }> } }> };
+    assert.match(String(leadTrace.events[0]!.payload.steps[1]!.output), /跨任务暗坑示例/);
+
+    // Re-storage via lead's subsequent board_read(includeSteps=true) tool step (MCP shim wrapped) must ALSO be redacted for other members
+    const reReadEv = k.store.appendEvent({
+      taskId, kind: 'agent_message', from: { kind: 'seat', seatId: lead.id }, body: '复查了合入记录',
+      payload: {
+        steps: [
+          { kind: 'tool', name: 'mcp__swarm__board_read', title: 'board_read', output: JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(leadTrace) }] }) },
+        ],
+      },
+      createdAt: Date.now(),
+    });
+    const devBReRead = await k.orchestrator.handleMcpTool({ taskId, seatId: devB!.id, role: 'member' }, 'board_read', {
+      seqs: [reReadEv.seq], includeSteps: true,
+    }) as { events: Array<{ payload: { steps: Array<{ output: string }> } }> };
+    const devBReReadOut = devBReRead.events[0]!.payload.steps[0]!.output;
+    assert.doesNotMatch(devBReReadOut, new RegExp(devAExp.entry.id));
+    assert.doesNotMatch(devBReReadOut, /跨任务暗坑示例/);
+    assert.match(devBReReadOut, /merged/);
+    assert.match(devBReReadOut, /经验整理清单受岗位作用域保护/);
+    const leadReRead = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'board_read', {
+      seqs: [reReadEv.seq], includeSteps: true,
+    }) as { events: Array<{ payload: { steps: Array<{ output: string }> } }> };
+    assert.match(leadReRead.events[0]!.payload.steps[0]!.output, /跨任务暗坑示例/);
+
+    // Verify 0-overhead & bounded indexed query plan when a fresh task has NO new/updated experiences (must skip git ancestry checks too)
+    const snap2 = await k.orchestrator.createTask({ title: '无新增经验任务', projectDir, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+    assert.equal(k.orchestrator.experience.hasClosingExperiences(snap2.task), false);
+    assert.equal(k.orchestrator.experience.buildClosingGardenerHint(snap2.task), null);
+    const plan1 = (k.store.db.prepare("EXPLAIN QUERY PLAN SELECT DISTINCT entry_id FROM experience_undo_log WHERE task_id = ? AND undone = 0 AND action IN ('created', 'updated')").all(snap2.task.id) as Array<{ detail?: string }>).map((r) => String(r.detail)).join(' ');
+    const plan2 = (k.store.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM workspace_experiences WHERE source_task_id = ? AND status = 'active'").all(snap2.task.id) as Array<{ detail?: string }>).map((r) => String(r.detail)).join(' ');
+    assert.match(plan1, /SEARCH experience_undo_log USING INDEX .* \(task_id=\?\)/i);
+    assert.match(plan2, /SEARCH workspace_experiences USING .*workspace_exp_source_task/i);
+
+    // Concurrent submit_for_review arriving during async git ancestry check must prevent false closing gardener hint
+    const snap3 = await k.orchestrator.createTask({ title: '并发提审防误判', projectDir, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+    const t3 = snap3.task.id, lead3 = snap3.seats.find((s) => s.role === 'lead')!;
+    const [cA, cB, cC, cRev] = await hireSeats(k.orchestrator, t3, lead3.id, [
+      { handle: '并发甲', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      { handle: '并发乙', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      { handle: '并发丙', access: 'read', backend: 'codex', modelId: 'gpt-5' },
+      { handle: '并发审', access: 'read', backend: 'antigravity', modelId: 'gemini-3' },
+    ]);
+    await k.orchestrator.handleMcpTool({ taskId: t3, seatId: cA!.id, role: 'member' }, 'experience_record', {
+      action: 'create', category: 'pitfall', title: '并发任务经验', detail: '测试并发提审不误触发收尾',
+    });
+    const caAsg = await k.orchestrator.handleMcpTool({ taskId: t3, seatId: lead3.id, role: 'lead' }, 'assign', { seatHandle: '并发甲', brief: 'ca', checkers: ['并发审'] }) as { assignment: { id: string } };
+    const cbAsg = await k.orchestrator.handleMcpTool({ taskId: t3, seatId: lead3.id, role: 'lead' }, 'assign', { seatHandle: '并发乙', brief: 'cb', checkers: ['并发审'] }) as { assignment: { id: string } };
+    fs.writeFileSync(path.join(k.store.worktree(t3, cA!.id)!.path, 'ca.txt'), 'a\n', 'utf8');
+    const caSub = await k.orchestrator.handleMcpTool({ taskId: t3, seatId: cA!.id, role: 'member' }, 'submit_for_review', { assignmentId: caAsg.assignment.id, summary: 'ca' }) as { deliverySha: string };
+    await k.orchestrator.handleMcpTool({ taskId: t3, seatId: cRev!.id, role: 'member' }, 'review_verdict', { assignmentId: caAsg.assignment.id, round: 1, reviewedSha: caSub.deliverySha, verdict: 'approve' });
+    await k.orchestrator.handleMcpTool({ taskId: t3, seatId: lead3.id, role: 'lead' }, 'accept_and_merge', { assignmentId: caAsg.assignment.id });
+
+    fs.writeFileSync(path.join(k.store.worktree(t3, cB!.id)!.path, 'cb.txt'), 'b\n', 'utf8');
+    const cbSub = await k.orchestrator.handleMcpTool({ taskId: t3, seatId: cB!.id, role: 'member' }, 'submit_for_review', { assignmentId: cbAsg.assignment.id, summary: 'cb' }) as { deliverySha: string };
+    await k.orchestrator.handleMcpTool({ taskId: t3, seatId: cRev!.id, role: 'member' }, 'review_verdict', { assignmentId: cbAsg.assignment.id, round: 1, reviewedSha: cbSub.deliverySha, verdict: 'approve' });
+
+    // Inject a concurrent submit_for_review from cC right as hasOtherPendingAssignments reads the initial snapshot before awaiting git
+    const origAssignmentsOf = k.store.assignmentsOf.bind(k.store);
+    let injectedConcurrent = false;
+    let concurrentSub: Promise<unknown> | null = null;
+    k.store.assignmentsOf = ((tid: TaskId, sid?: Seat['id']) => {
+      const list = origAssignmentsOf(tid, sid);
+      if (tid === t3 && sid === undefined && !injectedConcurrent) {
+        injectedConcurrent = true;
+        concurrentSub = k.orchestrator.handleMcpTool({ taskId: t3, seatId: cC!.id, role: 'member' }, 'submit_for_review', { summary: '并发新交付' });
+      }
+      return list;
+    }) as typeof k.store.assignmentsOf;
+    try {
+      const mergeCb = await k.orchestrator.handleMcpTool({ taskId: t3, seatId: lead3.id, role: 'lead' }, 'accept_and_merge', {
+        assignmentId: cbAsg.assignment.id,
+      }) as { status: string; experienceHint?: string };
+      await concurrentSub;
+      assert.equal(mergeCb.status, 'merged');
+      assert.equal(injectedConcurrent, true);
+      assert.equal(mergeCb.experienceHint, undefined);
+    } finally {
+      k.store.assignmentsOf = origAssignmentsOf;
+    }
+  } finally { await closeAll(); }
+});
+
+test('experience: offline secret redaction & <private> stripping on create/update/mcpRecord & mirror', async () => {
+  const { k, taskId, lead, projectDir, closeAll } = await setupKernel('swarmide-exp-redact-');
+  try {
+    const rawSecret = 'sk-proj-secret1234567890abcdef';
+    const rawGh = 'ghp_1234567890abcdef1234567890abcdef1234';
+    const rawPass = 'Sup3rS3cr3tPass';
+
+    const created = k.orchestrator.createExperience({
+      projectDir, scope: 'shared', category: 'pitfall',
+      title: `不要泄漏 <private>内部代号</private> 与 ${rawSecret}`,
+      detail: `连接 postgres://admin:${rawPass}@db.local:5432/app 时使用 API_KEY=your-api-key 占位符，禁止写死 ${rawGh}`,
+    });
+    assert.doesNotMatch(created.title, /内部代号/);
+    assert.doesNotMatch(created.title, new RegExp(rawSecret));
+    assert.match(created.title, /\[REDACTED\]/);
+    assert.match(created.title, /\[REDACTED:API_KEY\]/);
+    assert.doesNotMatch(created.detail, new RegExp(rawPass));
+    assert.doesNotMatch(created.detail, new RegExp(rawGh));
+    assert.match(created.detail, /\[REDACTED:URL_CREDENTIALS\]/);
+    assert.match(created.detail, /\[REDACTED:GITHUB_TOKEN\]/);
+    assert.match(created.detail, /API_KEY=your-api-key/);
+
+    const updated = k.orchestrator.updateExperience(created.id, {
+      detail: 'Bearer live_token_9876543210abcdef 与占位符 TOKEN=<token> SECRET=${ENV} PASSWORD=***',
+    });
+    assert.doesNotMatch(updated.detail, /live_token_9876543210abcdef/);
+    assert.match(updated.detail, /Bearer \[REDACTED:BEARER_TOKEN\]/);
+    assert.match(updated.detail, /TOKEN=<token> SECRET=\$\{ENV\} PASSWORD=\*\*\*/);
+
+    const mcpCreated = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'experience_record', {
+      action: 'create', scope: 'shared', category: 'convention',
+      title: 'MCP 写入脱敏校验',
+      detail: '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY-----\n<private>unclosed secret',
+    }) as { ok: true; entry: ExperienceEntry };
+    assert.equal(mcpCreated.ok, true);
+    assert.doesNotMatch(mcpCreated.entry.detail, /MIIEpAIBAAKCAQEA1234567890/);
+    assert.doesNotMatch(mcpCreated.entry.detail, /unclosed secret/);
+    assert.match(mcpCreated.entry.detail, /\[REDACTED:PRIVATE_KEY\]/);
+    assert.match(mcpCreated.entry.detail, /\[REDACTED\]/);
+
+    // JSON quoted key + escaped quote + quoted numeric/CJK passwords must be redacted across SQLite, FTS5, and Markdown mirror
+    const jsonFixture = 'synthAlphaNum987654';
+    const escapedSuffix = 'synthTail4299';
+    const cjkPass = '口令Pass7788';
+    const jsonExp = k.orchestrator.createExperience({
+      projectDir, scope: 'shared', category: 'convention',
+      title: 'JSON 配置脱敏回归',
+      detail: `${JSON.stringify({ api_key: jsonFixture, password: `seed"${escapedSuffix}` })} password: "654321" secret: "${cjkPass}" export PASSWORD=258194 token: 4096`,
+    });
+    assert.doesNotMatch(jsonExp.detail, new RegExp(jsonFixture));
+    assert.doesNotMatch(jsonExp.detail, new RegExp(escapedSuffix));
+    assert.doesNotMatch(jsonExp.detail, /654321/);
+    assert.doesNotMatch(jsonExp.detail, /258194/);
+    assert.doesNotMatch(jsonExp.detail, new RegExp(cjkPass));
+    assert.match(jsonExp.detail, /token: 4096/);
+    assert.match(jsonExp.detail, /\[REDACTED:CREDENTIAL\]/);
+    assert.equal(k.orchestrator.listExperiences({ projectDir, query: jsonFixture }).entries.length, 0);
+    assert.equal(k.orchestrator.listExperiences({ projectDir, query: escapedSuffix }).entries.length, 0);
+
+    // Verify Markdown mirror contains zero raw secrets
+    const mirrorDir = k.orchestrator.experience.getMirrorDir(projectDir);
+    const mirrorText = fs.readFileSync(path.join(mirrorDir, '_shared.md'), 'utf8');
+    assert.doesNotMatch(mirrorText, new RegExp(rawSecret));
+    assert.doesNotMatch(mirrorText, new RegExp(rawGh));
+    assert.doesNotMatch(mirrorText, new RegExp(rawPass));
+    assert.doesNotMatch(mirrorText, new RegExp(jsonFixture));
+    assert.doesNotMatch(mirrorText, new RegExp(escapedSuffix));
+    assert.doesNotMatch(mirrorText, /654321/);
+    assert.doesNotMatch(mirrorText, /258194/);
+    assert.doesNotMatch(mirrorText, new RegExp(cjkPass));
+    assert.doesNotMatch(mirrorText, /MIIEpAIBAAKCAQEA1234567890/);
+    assert.doesNotMatch(mirrorText, /unclosed secret/);
+    assert.match(mirrorText, /\[REDACTED:PRIVATE_KEY\]/);
   } finally { await closeAll(); }
 });

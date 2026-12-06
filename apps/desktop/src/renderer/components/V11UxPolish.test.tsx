@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BackendModelList, BoardEvent, BoardSeq, CommandParams, CommandResult, ModelRef, TaskId } from '@swarmide/shared';
+import type { BackendModelList, BoardEvent, BoardSeq, CommandParams, CommandResult, ModelRef, TaskId, TurnId } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, createTempDir, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { ModelPicker } from './ModelPicker';
@@ -86,8 +86,8 @@ describe('V1.1 UX & Polish regression suite', () => {
           taskId: (params as CommandParams<'board/page'>).taskId as TaskId, seq: asSeq(998), kind: 'agent_message',
           from: { kind: 'seat', seatId: seed.leadId }, to: [], body: '前置段落\n\n收尾总结', refs: [],
           fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-          payload: { steps: [{ kind: 'thought', text: '先检查' }, { kind: 'text', text: '前置段落' }, { kind: 'tool', toolCallId: 'tc-1', name: 'Read', toolKind: 'read', title: '读取 persisted-config.json', status: 'completed', output: '{"ok":true}' }, { kind: 'text', text: '收尾总结' }] },
-          turnId: null, createdAt: Date.now(),
+          payload: { steps: [{ kind: 'thought', text: '先检查' }, { kind: 'text', text: '前置段落' }, { kind: 'tool', toolCallId: 'tc-1', name: 'Read', toolKind: 'read', title: '读取 persisted-config.json', status: 'completed', output: '{"ok":true}' }, { kind: 'text', text: '收尾总结' }], turnEnd: { stopReason: 'end_turn', durationMs: 3000 } },
+          turnId: 'lead-turn' as TurnId, createdAt: Date.now(),
         }] as CommandResult<typeof m>;
       }
       return fb();
@@ -95,8 +95,9 @@ describe('V1.1 UX & Polish regression suite', () => {
     render(<App injectedClient={client} />);
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: '打开预览，我要调UI' })).toBeInTheDocument();
-      expect(screen.getByText('读取 persisted-config.json')).toBeInTheDocument();
+      expect(screen.getByText('前置段落')).toBeInTheDocument();
       expect(screen.getByText('收尾总结')).toBeInTheDocument();
+      expect(screen.getAllByTestId('turn-process-toggle').map((t) => t.textContent)).toContain('已处理 · 查阅 1 项');
     });
     expect(screen.queryByText('未能连接到 Tutti 内核')).not.toBeInTheDocument();
   });

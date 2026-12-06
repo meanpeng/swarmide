@@ -12,8 +12,8 @@
     "build": "npm run build:renderer && npm run build:electron",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run",
-    "test:readonly": "vitest run --configLoader runner"
+    "test": "vitest run --maxWorkers=3",
+    "test:readonly": "vitest run --configLoader runner --maxWorkers=3"
   },
   "dependencies": {
     "@swarmide/shared": "0.0.0",

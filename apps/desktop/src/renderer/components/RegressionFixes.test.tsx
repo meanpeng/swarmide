@@ -230,7 +230,7 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
 
     render(<SwarmProvider injectedClient={wrapper}><StaffingCard taskId={seed.taskUiId} proposalSeq={seed.staffingSeq} payload={payload} /></SwarmProvider>);
     await screen.findByText('招聘计划审批');
-    expect(screen.getByText(/本职位只读由宿主拒绝审批保证/)).toBeInTheDocument();
+    expect(screen.queryByText(/本职位只读由宿主拒绝审批保证/)).not.toBeInTheDocument();
     expect(screen.getByText(/该职位请求「完全放行」/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '调整 高危执行者 配置' }));
@@ -256,7 +256,7 @@ describe('Round 1 & 3 blocking fixes regression suite (B02-B14)', () => {
     render(<App injectedClient={h.client} />);
     await screen.findByRole('heading', { name: '打开预览，我要调UI' });
     await user.click(screen.getByRole('button', { name: '设置' }));
-    const diag = screen.queryByTestId('settings-diagnostics-trigger');
+    const diag = screen.queryByTestId('settings-nav-diagnostics');
     if (diag) await user.click(diag);
     expect(await screen.findByText('无只读保障')).toBeInTheDocument();
     expect(screen.queryByText('只读由宿主保证')).not.toBeInTheDocument();

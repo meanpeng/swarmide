@@ -4,7 +4,7 @@ import type { SessionOpenOptions } from '@swarmide/shared';
 import { AgyAdapter, composeAgyModelId, parseAgyUsage } from '../src/adapters/agy';
 import { isApprovalRaw } from '../src/adapters/approval-raw';
 import { collect, ofType, openOpts, replayRig, waitFor } from './helpers/adapters';
-import { loadFixture } from './helpers/replay';
+import { loadFixture, type Frame } from './helpers/replay';
 
 async function rig(name: string, open: Partial<SessionOpenOptions> = {}, extra: { skippable?: string[]; synthetic?: (m: any) => unknown; execStdout?: string } = {}) {
   const r = replayRig(loadFixture('agy', name), 'jsonrpc', { skippable: extra.skippable ?? [], synthetic: extra.synthetic ?? (() => ({})), ...(extra.execStdout ? { execStdout: extra.execStdout } : {}) });
@@ -15,6 +15,11 @@ async function rig(name: string, open: Partial<SessionOpenOptions> = {}, extra: 
 }
 const lastMessage = (evs: ReturnType<typeof collect>) => ofType(evs, 'message').at(-1)?.text ?? '';
 const sent = (w: any[], method: string) => w.filter((x) => x.method === method);
+const promptSetup = () => {
+  const basics = loadFixture('agy', 'agy-basics');
+  return basics.slice(0, basics.findIndex((frame) => frame.msg?.method === 'session/prompt'));
+};
+const promptRequest = (id: number): Frame => ({ dir: 'out', msg: { id, method: 'session/prompt' } });
 
 test('agy-basics: acp initialize, session/new, set_model <model>-<tier> confirmed, streamed prompt with usage', async () => {
   const { a, h, evs, transport, spawns } = await rig('agy-basics');
@@ -24,7 +29,7 @@ test('agy-basics: acp initialize, session/new, set_model <model>-<tier> confirme
   assert.equal(sent(transport.written, 'session/set_mode')[0].params.modeId, 'default');
   assert.equal(h.nativeId, '00000000-0000-4000-8000-000000000001');
   assert.equal(a.capabilities.readOnlyEnforcement, 'host_only');
-  assert.equal(a.capabilities.steer, 'queued_next_turn');
+  assert.equal(a.capabilities.steer, 'native');
   await a.send(h, { text: 'Reply with exactly: pong' });
   await transport.idle();
   assert.equal(lastMessage(evs), 'pong');
@@ -36,7 +41,66 @@ test('agy-basics: acp initialize, session/new, set_model <model>-<tier> confirme
   assert.equal(ofType(evs, 'error').length, 0, 'server-confirmed model matches the request');
   const models = await a.listModels();
   assert.ok(models.models.find((m) => m.modelId === 'gemini-4-hydrogen')?.efforts.includes('medium'));
-  await assert.rejects(a.steer(h, { text: 'x' }), /no native mid-turn input/);
+  await assert.rejects(a.steer(h, { text: 'x' }), /no running turn to steer/);
+});
+
+test('agy-steer: overlapping prompts share a turn, keep tools open and sum usage', async () => {
+  const setup = promptSetup();
+  const sessionId = setup.find((frame) => frame.msg?.result?.sessionId)?.msg.result.sessionId;
+  const reply = (id: number, inputTokens: number): Frame => ({ dir: 'in', msg: { id, result: { stopReason: 'end_turn', usage: { inputTokens } } } });
+  const update = (sessionUpdate: string, body: object): Frame => ({ dir: 'in', msg: { method: 'session/update', params: { sessionId, update: { sessionUpdate, ...body } } } });
+  const { deps, transport } = replayRig([
+    ...setup,
+    promptRequest(51), update('tool_call', { toolCallId: 'shell', kind: 'execute', status: 'in_progress' }),
+    promptRequest(52), reply(51, 100),
+    promptRequest(53), { dir: 'in', msg: { id: 53, error: { code: -32603, message: 'steer refused before handoff' } } },
+    promptRequest(54), update('tool_call_update', { toolCallId: 'shell', status: 'completed', rawOutput: 'done' }),
+    update('agent_message_chunk', { content: { type: 'text', text: 'steered reply' } }),
+    reply(54, 400), reply(52, 200),
+  ], 'jsonrpc');
+  const adapter = new AgyAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const handle = await adapter.open(openOpts({ modelId: 'gemini-4-hydrogen', effort: 'medium' }));
+    const turnId = await adapter.send(handle, { text: 'start' });
+    await transport.idle();
+    await adapter.steer(handle, { text: 'first follow-up' });
+    assert.equal(adapter.isTurnActive(handle), true);
+    assert.equal(ofType(events, 'turn_end').length, 0);
+    await assert.rejects(adapter.steer(handle, { text: 'rejected follow-up' }), /steer refused/);
+    assert.equal(ofType(events, 'turn_end').length, 0);
+    await adapter.steer(handle, { text: 'second follow-up' });
+    await transport.idle();
+    assert.deepEqual(ofType(events, 'turn_started').map((ev) => ev.turnId), [turnId]);
+    assert.deepEqual(ofType(events, 'steer_accepted').map((ev) => [ev.turnId, ev.text]), [[turnId, 'first follow-up'], [turnId, 'second follow-up']]);
+    assert.deepEqual(ofType(events, 'tool_update').map((ev) => [ev.turnId, ev.toolCallId, ev.status]), [[turnId, 'shell', 'completed']]);
+    assert.deepEqual(ofType(events, 'turn_end').map((ev) => [ev.turnId, ev.stopReason, ev.totals?.inputTokens]), [[turnId, 'end_turn', 700]]);
+    assert.equal(lastMessage(events), 'steered reply');
+    assert.equal(sent(transport.written, 'session/cancel').length, 0);
+    assert.equal(adapter.isTurnActive(handle), false);
+  } finally { await adapter.shutdown(); }
+});
+
+test('agy-steer: explicit Stop racing with the handoff ends the logical turn once', async () => {
+  const cancel: Frame = { dir: 'out', msg: { method: 'session/cancel' } };
+  const cancelled = (id: number): Frame => ({ dir: 'in', msg: { id, result: { stopReason: 'cancelled' } } });
+  const { deps, transport } = replayRig([
+    ...promptSetup(), promptRequest(51), promptRequest(52),
+    cancel, cancelled(51), cancel, cancelled(52),
+  ], 'jsonrpc');
+  const adapter = new AgyAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const handle = await adapter.open(openOpts({ modelId: 'gemini-4-hydrogen', effort: 'medium' }));
+    const turnId = await adapter.send(handle, { text: 'start' });
+    const steer = adapter.steer(handle, { text: 'follow-up' });
+    await adapter.interrupt(handle);
+    await steer;
+    await transport.idle();
+    assert.deepEqual(ofType(events, 'turn_end').map((ev) => [ev.turnId, ev.stopReason]), [[turnId, 'interrupted']]);
+    assert.equal(ofType(events, 'steer_accepted').length, 0);
+    assert.equal(adapter.isTurnActive(handle), false);
+  } finally { await adapter.shutdown(); }
 });
 
 test('agy-catalog: concurrent cold lookups share the CLI probe and a real session supersedes it', async () => {
@@ -198,14 +262,14 @@ test('agy-permission: request_permission allow_once / reject_once by native opti
   assert.equal(ofType(evs, 'turn_end')[0]!.stopReason, 'end_turn');
 });
 
-test('agy-readonly-default-deny (D2): mode default + host auto-rejects writes, recorded as host_only', async () => {
+test('agy-readonly-default-deny (D2): mode default + host auto-rejects writes (second layer under native read-only)', async () => {
   const { a, h, evs, transport } = await rig('agy-readonly-default-deny', { permission: 'read_only' });
   assert.equal(sent(transport.written, 'session/set_mode')[0].params.modeId, 'default');
   assert.equal(transport.extra.length, 0);
   await a.send(h, { text: 'create ro.txt' });
   await transport.idle();
   const ap = ofType(evs, 'approval_request')[0]!;
-  assert.ok(isApprovalRaw(ap.rawInput) && ap.rawInput.autoDecision?.decision === 'deny' && /host_only/.test(ap.rawInput.autoDecision.reason));
+  assert.ok(isApprovalRaw(ap.rawInput) && ap.rawInput.autoDecision?.decision === 'deny' && /只读岗位/.test(ap.rawInput.autoDecision.reason));
   const resp = transport.written.find((w) => w.id === 'jetski-acp-front:2');
   assert.deepEqual(resp.result, { outcome: { outcome: 'selected', optionId: 'deny' } });
   assert.equal(ofType(evs, 'tool_update').at(-1)!.status, 'failed');
@@ -257,4 +321,31 @@ test('agy-usage: `agy usage --json` -> per-group QuotaSnapshot (remaining invert
   assert.deepEqual(execs.at(-1)!.args, ['usage', '--json']);
   assert.equal(viaAdapter.length, 2);
   assert.notEqual(viaAdapter[0]!.windows[0]!.usedFraction, null);
+});
+
+test('agy: a BypassSandbox retry reaches the host marked as a sandbox escape', async () => {
+  const setup = promptSetup();
+  const sessionId = setup.find((frame) => frame.msg?.result?.sessionId)?.msg.result.sessionId;
+  const ask = (id: number, rawInput: object): Frame => ({ dir: 'in', msg: { id, method: 'session/request_permission', params: {
+    sessionId, toolCall: { toolCallId: `call-${id}`, name: 'run_command', kind: 'execute', title: 'curl https://example.com', rawInput },
+    options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+  } } });
+  const { deps, transport } = replayRig([
+    ...setup, promptRequest(51),
+    ask(901, { BypassSandbox: true, CommandLine: 'curl https://example.com' }),
+    ask(902, { BypassSandbox: false, CommandLine: 'ls' }),
+  ], 'jsonrpc');
+  const adapter = new AgyAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const handle = await adapter.open(openOpts({ modelId: 'gemini-4-hydrogen', effort: 'medium', permission: 'auto_edit' }));
+    await adapter.send(handle, { text: 'fetch' });
+    await transport.idle();
+    const [escape, inside] = ofType(events, 'approval_request');
+    assert.ok(isApprovalRaw(escape!.rawInput) && escape!.rawInput.sandboxEscape === true);
+    assert.equal(escape!.title, '沙箱外执行 curl https://example.com');
+    assert.ok(isApprovalRaw(inside!.rawInput) && inside!.rawInput.sandboxEscape === undefined);
+  } finally {
+    await adapter.shutdown();
+  }
 });

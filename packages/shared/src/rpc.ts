@@ -3,8 +3,9 @@ import type {
 } from './core';
 import type {
   ActiveTurnSnapshot, ApprovalRequest, Assignment, BoardEvent, ComposerRoute, DraftAttachment, DraftMention, EngineSession, FieldRecord, FollowUpMode,
-  MentionCandidate, MentionRejection, PendingDecisionGate, QueuedMessage, Seat, SeatCharter, TalentCandidate, Task, WorktreeInfo,
+  MentionCandidate, MentionRejection, PendingDecisionGate, QueuedMessage, Seat, SeatCharter, TalentCandidate, Task, TaskStatus, WorktreeInfo,
 } from './domain';
+import type { AskUserQuestionAnswer, AskUserResolvedBy } from './ask-user';
 import type { EngineCapabilities, ApprovalDecision } from './engine';
 import type { NormEvent } from './norm-event';
 import type { QuotaSnapshot } from './metrics';
@@ -14,6 +15,11 @@ import type {
   ExperienceExportParams, ExperienceExportResult, ExperienceListParams, ExperienceListResult,
   ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch, ExperienceUpdatedEvent,
 } from './experience';
+import type {
+  ExpectedFieldRecordDraft, FieldRecordBatchDecision, FieldRecordBatchDecisionResult, FieldRecordBatchItemDecision, FieldRecordConfounder, FieldRecordListParams,
+  FieldRecordRevokeResult, ModelProfileDetail, ProfileProposalDecisionResult, ProfileRollbackResult, RoleCategory,
+  RosterMirrorResolveResult, TalentProfileListResult, TalentUpdatedEvent,
+} from './talent';
 
 export const CONTRACT_VERSION = '0.3.4' as const;
 
@@ -41,7 +47,15 @@ export interface TaskSnapshot {
   queue?: QueuedMessage[];
   asOfEventSeq?: number;
   pendingDecisionGates?: PendingDecisionGate[];
+  /** Unresolved model-résumé gates (`field_record_batch` / `profile_update_proposal`), ordered by seq asc; independent of `pendingDecisionGates`. */
+  pendingTalentGates?: BoardEvent[];
   seatAssignments?: SeatAssignmentBrief[];
+  idleRosterSeatIds?: SeatId[];
+}
+
+export interface ClearIdleRosterResult {
+  removed: Seat[];
+  skipped: Array<{ seatId: SeatId; handle: string; reason: string }>;
 }
 
 export interface WorktreeCleanupReport {
@@ -73,11 +87,36 @@ export interface MergeApplyResult {
   cleanup?: WorktreeCleanupReport;
 }
 
+export interface AnswerAskUserParams {
+  taskId: TaskId;
+  gateSeq: BoardSeq;
+  /** 旧版单题回答文本；传 `answers` 时可省略。 */
+  answer?: string;
+  selectedOption?: string | null;
+  /** 结构化批量回答（每题一项，未列出的题视为跳过）。 */
+  answers?: AskUserQuestionAnswer[];
+}
+
 export interface AnswerAskUserResult {
   gateSeq: BoardSeq;
   receiptSeq: BoardSeq;
   answer: string;
   selectedOption: string | null;
+  answers?: AskUserQuestionAnswer[];
+  resolvedBy?: AskUserResolvedBy;
+}
+
+export interface PauseAskUserTimeoutResult {
+  gateSeq: BoardSeq;
+  /** gate 已被回答/取消时为 resolved，倒计时无需再暂停。 */
+  status: 'pending' | 'resolved';
+  timeoutPaused: boolean;
+}
+
+export interface CancelAskUserResult {
+  gateSeq: BoardSeq;
+  receiptSeq: BoardSeq;
+  taskStatus: TaskStatus;
 }
 
 export interface CreatedTaskSnapshot extends TaskSnapshot {
@@ -164,10 +203,13 @@ export interface RpcCommands {
     result: { gateSeq: BoardSeq; decision: ReviewEscalationDecision; assignment: Assignment; receiptSeq: BoardSeq };
   };
   'gate/decideQuotaBlocked': { params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'wait' }; result: { gateSeq: BoardSeq; decision: 'wait'; receiptSeq: BoardSeq } };
-  'gate/answerAskUser': { params: { taskId: TaskId; gateSeq: BoardSeq; answer: string; selectedOption?: string | null }; result: AnswerAskUserResult };
+  'gate/answerAskUser': { params: AnswerAskUserParams; result: AnswerAskUserResult };
+  'gate/pauseAskUserTimeout': { params: { taskId: TaskId; gateSeq: BoardSeq }; result: PauseAskUserTimeoutResult };
+  'gate/cancelAskUser': { params: { taskId: TaskId; gateSeq: BoardSeq }; result: CancelAskUserResult };
   'seat/retry': { params: { taskId: TaskId; seatId: SeatId }; result: { seat: Seat; requeued: BoardSeq[] } };
   'seat/rename': { params: { taskId: TaskId; seatId: SeatId; handle: string }; result: { seat: Seat; migratedExperiences: number; renamedSeatIds: SeatId[] } };
-  'seat/dismiss': { params: { taskId: TaskId; seatId: SeatId; discardUnmergedWork: boolean }; result: Seat };
+  'seat/dismiss': { params: { taskId: TaskId; seatId: SeatId; discardUnmergedWork: boolean; cascadeWorkspaceRoster?: boolean }; result: Seat };
+  'seat/clearIdleRoster': { params: { taskId: TaskId; seatIds: SeatId[] }; result: ClearIdleRosterResult };
   'seat/setModel': { params: { taskId: TaskId; seatId: SeatId; model: ModelRef }; result: Seat };
   'seat/setPermission': { params: { taskId: TaskId; seatId: SeatId; permission: PermissionProfile; confirmFullAccess?: boolean }; result: Seat };
   'session/interrupt': { params: { taskId: TaskId; seatId: SeatId }; result: { ok: boolean } };
@@ -189,13 +231,43 @@ export interface RpcCommands {
   'models/list': { params: { backend?: BackendKind }; result: BackendModelList[] };
   'search/query': { params: { query: string; limit?: number }; result: SearchHit[] };
   'talent/list': { params: Record<string, never>; result: TalentCandidate[] };
-  'fieldRecord/list': { params: Record<string, never>; result: FieldRecord[] };
+  'fieldRecord/list': { params: FieldRecordListParams; result: FieldRecord[] };
   'fieldRecord/confirm': { params: { id: FieldRecordId; edits?: Partial<Pick<FieldRecord, 'summary'>> }; result: FieldRecord };
+  /** Decide a pending `field_record_batch` gate: per-record items override the default decision; `expectedDrafts` enables optimistic concurrency checking. */
+  'fieldRecord/decideBatch': {
+    params: {
+      taskId: TaskId;
+      gateSeq: BoardSeq;
+      decision?: FieldRecordBatchDecision;
+      items?: FieldRecordBatchItemDecision[];
+      expectedDrafts?: ExpectedFieldRecordDraft[];
+    };
+    result: FieldRecordBatchDecisionResult;
+  };
+  /** One-click undo / soft-void of L1 records (by id or by whole task); L2 is recomputed and the mirror refreshed. */
+  'fieldRecord/revoke': { params: { recordIds?: FieldRecordId[]; taskId?: TaskId; reason?: string }; result: FieldRecordRevokeResult };
+  /** User-authored empirical record (evaluator = 'user'); allowed for the lead seat as well. */
+  'fieldRecord/userCreate': {
+    params: { taskId: TaskId; seatId: SeatId; summary: string; roleCategory?: RoleCategory; confounders?: FieldRecordConfounder[]; segmentId?: string };
+    result: FieldRecord;
+  };
+  'talent/profiles': { params: Record<string, never>; result: TalentProfileListResult };
+  'talent/profile': { params: { profileKey: string }; result: ModelProfileDetail };
+  'talent/decideProfileProposal': { params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' }; result: ProfileProposalDecisionResult };
+  'talent/rollbackProfileRevision': { params: { profileKey: string; rev: number }; result: ProfileRollbackResult };
+  /** Resolve a roster.md managed-block conflict: overwrite with the database rendering, or import edited record summaries first. */
+  'talent/resolveMirrorConflict': { params: { strategy: 'overwrite' | 'import' }; result: RosterMirrorResolveResult };
   'taskAllowlist/list': { params: { taskId: TaskId }; result: TaskAllowEntry[] };
   'taskAllowlist/revoke': { params: { taskId: TaskId; seatId: SeatId; pattern: string }; result: TaskAllowEntry[] };
   'permissionSettings/get': { params: Record<string, never>; result: PermissionSettings };
   'permissionSettings/set': { params: PermissionSettingsPatch; result: PermissionSettings };
   'permissionSettings/testAi': { params: { apiKey?: string }; result: { ok: boolean; model?: string; error?: string; latencyMs: number } };
+  'hiringModels/get': { params: Record<string, never>; result: HiringModelSettings };
+  'hiringModels/set': { params: HiringModelSettings; result: HiringModelSettings };
+  'subscriptionTiers/get': { params: Record<string, never>; result: SubscriptionTierSettings };
+  'subscriptionTiers/set': { params: SubscriptionTierSettings; result: SubscriptionTierSettings };
+  'concurrencySettings/get': { params: Record<string, never>; result: ConcurrencySettings };
+  'concurrencySettings/set': { params: Partial<ConcurrencySettings>; result: ConcurrencySettings };
   'experience/list': { params: ExperienceListParams; result: ExperienceListResult };
   'experience/get': { params: { id: ExperienceId }; result: ExperienceEntry };
   'experience/create': { params: ExperienceCreateParams; result: ExperienceEntry };
@@ -310,6 +382,38 @@ export interface PermissionSettings {
   aiAutoApproval: AiAutoApprovalSettings;
 }
 
+/** 招聘可用模型设置（黑名单：记录被取消勾选的 modelId，使新模型默认可用）。 */
+export interface HiringModelSettings {
+  disabled: Partial<Record<BackendKind, string[]>>;
+}
+
+/** 订阅档位（仅作参考信息，不影响调度）。未设置的额度池不出现在 tiers 里。 */
+export type SubscriptionTier = '1X' | '5X' | '20X';
+export const SUBSCRIPTION_TIERS: readonly SubscriptionTier[] = ['1X', '5X', '20X'];
+export interface SubscriptionTierSettings {
+  /** key 见 subscriptionTierKey */
+  tiers: Record<string, SubscriptionTier>;
+}
+
+/** 档位设置的键：每个后端一项；Codex 多账号时按账号（取「账号 N」前缀，不含套餐名）各一项。 */
+export function subscriptionTierKey(backend: BackendKind, group: string | null): string {
+  if (backend === 'codex' && group) return `codex:${group.split(' · ')[0]!.trim()}`;
+  return backend;
+}
+
+export const CONCURRENCY_LIMIT_MIN = 1;
+export const CONCURRENCY_LIMIT_MAX = 20;
+export const DEFAULT_MAX_GLOBAL_CONCURRENT = 4;
+export const DEFAULT_MAX_PER_BACKEND_CONCURRENT = 3;
+
+/** 成员并发上限设置（本机持久化，修改后立即生效）。 */
+export interface ConcurrencySettings {
+  /** 全局同时运行的成员席位上限（不含主控），1–20，默认 4。 */
+  maxGlobalConcurrent: number;
+  /** 单引擎同时运行的席位上限（成员与跨任务主控各自独立计数），1–20，默认 3。 */
+  maxPerBackendConcurrent: number;
+}
+
 export interface ComposerDraft {
   taskId: TaskId;
   text: string;
@@ -360,6 +464,7 @@ export interface RpcEvents {
   'kernel/notice': { level: 'info' | 'warn' | 'error'; message: string; taskId: TaskId | null };
   'queue/updated': { taskId: TaskId; queue: QueuedMessage[] };
   'experience/updated': ExperienceUpdatedEvent;
+  'talent/updated': TalentUpdatedEvent;
   'terminal/output': { terminalId: TerminalId; data: string };
   'terminal/exit': { terminalId: TerminalId; exitCode: number | null };
 }
@@ -398,8 +503,20 @@ export interface TurnCheckpointTarget {
 
 export interface TurnCheckpointInfo extends TurnCheckpointTarget {
   seatId: SeatId;
+  scope?: 'task' | 'seat';
   before: boolean;
   after: boolean;
+  rollbackImpact?: TaskCheckpointRollbackImpact;
+}
+
+export interface TaskCheckpointRollbackImpact {
+  restoreMembers: Pick<Seat, 'id' | 'handle'>[];
+  dismissMembers: Pick<Seat, 'id' | 'handle'>[];
+  restoreIntegration: boolean;
+  /** The lead's file edits in the project directory are outside managed worktree restores. */
+  leadUsesProjectDir?: boolean;
+  mergedIntoTarget: boolean;
+  restoreBlockedReason: string | null;
 }
 
 export interface RpcCommands {

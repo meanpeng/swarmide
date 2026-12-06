@@ -7,9 +7,10 @@ import {
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import type { ExperienceService } from '../experience/service';
+import type { TalentService } from '../talent/service';
 import { KeyedMutex } from '../util/emitter';
 import { newId } from '../util/ids';
-import { gitOrThrow } from '../worktree/git';
+import { gitExec, gitOrThrow } from '../worktree/git';
 import type { BlindBrainstorm } from './brainstorm';
 import { forkOrigin } from './checkpoints';
 import { fromSnapshotOf, isLeadFullAccess, type OrchestratorContext } from './context';
@@ -34,6 +35,7 @@ export interface AssignmentFlowDeps {
   readonly integrationChecks: IntegrationChecks;
   isReviewCheckRunning(assignmentId: AssignmentId, checkerId: SeatId, round: number): boolean;
   readonly experience: ExperienceService;
+  readonly talent?: TalentService;
   dropSeatSession(seat: Seat): Promise<void>;
 }
 
@@ -416,7 +418,7 @@ export class AssignmentFlow {
 
     let verdictEv!: BoardEvent, escalationEv: BoardEvent | null = null, feedbackEv: BoardEvent | null = null;
     store.tx(() => {
-      store.insertVerdict(newId('rv'), verdictRecord);
+      store.insertVerdict(newId('rv'), verdictRecord, { raw: sanitized.blockers.length + sanitized.demotedCount, autoDemoted: sanitized.demotedCount });
       store.updateAssignment(taskId, a.id, { state: nextState }, now);
       if (stopReview && !allReported) {
         const req = roundEvents.find((e) => e.kind === 'review_request');
@@ -468,7 +470,9 @@ export class AssignmentFlow {
       if (!toLead) this.ctx.emit('kernel/notice', { level: 'warn', message: `@${author.handle} 的交付经 ${a.reviewRound} 轮审查仍有阻断项，已生成用户决策卡。`, taskId });
     }
     this.ctx.drainQueue();
-    const experienceHint = nextState === 'accepted' ? this.deps.experience.reflectionHintIfNeeded(task, checkerSeat.handle, '本次审查已全部通过') : null;
+    const experienceHint = nextState === 'accepted' && a.reviewRound >= 2 && !this.deps.experience.hasTaskSeatRecorded(task.id, author.handle)
+      ? this.deps.experience.reflectionHintIfNeeded(task, checkerSeat.handle, '本次多轮审查已全部通过')
+      : null;
     return {
       assignmentId: a.id, round: a.reviewRound, effectiveVerdict: transition.effectiveVerdict, state: nextState,
       validBlockers: sanitized.blockers.length, demotedBlockers: sanitized.demotedCount, escalated: nextState === 'escalated',
@@ -632,7 +636,8 @@ export class AssignmentFlow {
     if (this.ctx.isSeatInOpenBrainstorm(taskId, fromSeat.id)) return this.deps.brainstorm.submitFromReport(taskId, fromSeat, summary);
 
     let committedSha: string | null = null;
-    const ownsIntegration = fromSeat.role === 'lead' && Boolean(forkOrigin(store, taskId));
+    const origin = fromSeat.role === 'lead' ? forkOrigin(store, taskId) : null;
+    const ownsIntegration = origin !== null && origin.isolatedWorktree !== false;
     if (fromSeat.access === 'write' && (fromSeat.worktree || ownsIntegration)) {
       const frozen = store.seatExt(taskId, fromSeat.id).frozenReason;
       if (frozen) throw new KernelError('conflict', `工作树写锁已冻结（${frozen}），禁止代提交或汇报完成`);
@@ -641,6 +646,7 @@ export class AssignmentFlow {
 
     const task = store.getTask(taskId)!;
     this.deps.turns.flushSegment(taskId, fromSeat.id);
+    let closingEv: BoardEvent | null = null;
     const ev = store.tx(() => {
       const e = store.appendEvent({
         taskId, kind: 'agent_message', from: { kind: 'seat', seatId: fromSeat.id }, fromSnapshot: fromSnapshotOf(fromSeat),
@@ -648,14 +654,17 @@ export class AssignmentFlow {
         payload: { type: 'report_done', summary, committedSha }, createdAt: this.ctx.now(),
       });
       if (fromSeat.id !== task.leadSeatId) store.insertDelivery(taskId, e.seq, task.leadSeatId, 'handoff');
+      // Read-only work has no merge step: once all of it is reported, ride the closing reminder on the same batch.
+      if (fromSeat.id !== task.leadSeatId && fromSeat.access === 'read') closingEv = this.deps.talent?.appendNoMergeClosingHint(taskId, 'readonly_done') ?? null;
       return store.getEvent(taskId, e.seq)!;
     });
     this.ctx.emit('board/appended', { event: ev });
+    if (closingEv) this.ctx.emit('board/appended', { event: closingEv });
     this.ctx.drainQueue();
     return { seq: ev.seq, committedSha };
   }
 
-  async acceptAndMerge(taskId: TaskId, leadSeat: Seat, args: Record<string, unknown>): Promise<{ status: string; integrationHead?: string; conflictFiles?: string[]; experienceHint?: string }> {
+  async acceptAndMerge(taskId: TaskId, leadSeat: Seat, args: Record<string, unknown>): Promise<{ status: string; integrationHead?: string; integrationWorktree?: string; conflictFiles?: string[]; experienceHint?: string; closingChecklist?: string }> {
     const { store } = this.ctx;
     let targetSeat: Seat | null = null, assignment: Assignment | null = null;
     if (typeof args.assignmentId === 'string' && args.assignmentId) {
@@ -705,12 +714,52 @@ export class AssignmentFlow {
       this.ctx.emit('board/appended', { event: ev });
       this.ctx.drainQueue();
     }
-    if (res.status === 'merged') {
+    const integrationWorktree = store.worktree(taskId, null)?.path;
+    const baseResult = { ...res, ...(integrationWorktree ? { integrationWorktree } : {}) };
+    if (res.status === 'merged' || res.status === 'up_to_date') {
       const task = store.getTask(taskId);
-      const experienceHint = task ? this.deps.experience.reflectionHintIfNeeded(task, leadSeat.handle, `@${targetSeat.handle} 的交付已成功合入`) : null;
-      return experienceHint ? { ...res, experienceHint } : res;
+      if (!task) return baseResult;
+      const wantsExperience = this.deps.experience.hasClosingExperiences(task);
+      const wantsModel = this.deps.talent?.hasPendingModelEvaluation(task) ?? false;
+      if (!wantsExperience && !wantsModel) return baseResult;
+      if (await this.hasOtherPendingAssignments(taskId, accepted.id, res.integrationHead)) return baseResult;
+      // `experienceHint` keeps its historical meaning; `closingChecklist` is the unified closing prompt (experience first, then models).
+      const experienceHint = wantsExperience ? this.deps.experience.buildClosingGardenerHint(task) : null;
+      const closingChecklist = this.deps.talent?.closingChecklist(task, experienceHint) ?? null;
+      return { ...baseResult, ...(experienceHint ? { experienceHint } : {}), ...(closingChecklist ? { closingChecklist } : {}) };
     }
-    return res;
+    return baseResult;
+  }
+
+  private async hasOtherPendingAssignments(taskId: TaskId, currentAssignmentId: AssignmentId, integrationHead?: string): Promise<boolean> {
+    const { store } = this.ctx;
+    const integration = store.worktree(taskId, null);
+    const targetHead = integrationHead || integration?.headSha || null;
+    const checkedMerged = new Map<AssignmentId, string>();
+    for (;;) {
+      const pendingGit: Array<{ id: AssignmentId; sha: string }> = [];
+      for (const other of store.assignmentsOf(taskId)) {
+        if (other.id === currentAssignmentId || other.state === 'cancelled') continue;
+        const owner = store.getSeat(taskId, other.seatId);
+        if (owner && owner.lifecycle !== 'active') continue;
+        if (other.state !== 'accepted') return true;
+        if (!other.deliverySha || other.deliverySha === 'no-git-commit') continue;
+        if (checkedMerged.get(other.id) === other.deliverySha) continue;
+        if (!integration || !targetHead) {
+          const wt = store.worktree(taskId, other.seatId);
+          if (wt && wt.state !== 'merged') return true;
+          checkedMerged.set(other.id, other.deliverySha);
+          continue;
+        }
+        pendingGit.push({ id: other.id, sha: other.deliverySha });
+      }
+      if (pendingGit.length === 0 || !integration || !targetHead) return false;
+      for (const item of pendingGit) {
+        const merged = (await gitExec(integration.path, ['merge-base', '--is-ancestor', item.sha, targetHead])).code === 0;
+        if (!merged) return true;
+        checkedMerged.set(item.id, item.sha);
+      }
+    }
   }
 
   async mergePreview(taskId: TaskId): Promise<MergePreviewResult> {
@@ -724,6 +773,7 @@ export class AssignmentFlow {
     const integration = store.worktree(taskId, null);
     if (integration) this.ctx.emit('worktree/updated', { worktree: integration });
     if (res.status === 'merged') {
+      if (res.receipt) this.ctx.emit('board/appended', { event: res.receipt });
       store.updateTask(taskId, { status: 'completed' }, this.ctx.now());
       this.deps.gates.reconcileStale(taskId, (id) => this.reconcileEscalations(id));
       const cleanup = await this.deps.wtFlow.cleanupTask(taskId, (seat) => this.deps.dropSeatSession(seat));

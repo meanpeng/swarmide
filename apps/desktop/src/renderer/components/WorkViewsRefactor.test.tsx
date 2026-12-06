@@ -68,7 +68,7 @@ describe('WorkViewsRefactor: SeatDrawer, SearchModal, RolesView, SettingsView, D
     expect(await screen.findByTestId('settings-quota-section')).toBeInTheDocument();
     expect(screen.getByTestId('quota-card-codex')).toBeInTheDocument();
     expect(screen.queryByText('无只读保障')).not.toBeInTheDocument();
-    await user.click(screen.getByTestId('settings-diagnostics-trigger'));
+    await user.click(screen.getByTestId('settings-nav-diagnostics'));
     expect(await screen.findByText('无只读保障')).toBeInTheDocument();
   });
 

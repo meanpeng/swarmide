@@ -1,21 +1,35 @@
 import os from 'node:os';
 import type {
   ApprovalDecision, ApprovalOption, BackendModelList, Effort, EngineCapabilities, EngineSessionId, PermissionProfile,
-  QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, StopReason, ToolKind, ToolStatus, TurnId, UserTurnInput,
+  QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, StopReason, TokenTotals, ToolKind, ToolStatus, TurnId, UserTurnInput,
 } from '@swarmide/shared';
-import { contextUsage, num, quotaStatus } from '../metrics/context';
-import { JsonRpcPeer, type IncomingNotification, type IncomingRequest, type RpcId } from '../util/jsonrpc';
+import { contextUsage, emptyTotals, num, quotaStatus } from '../metrics/context';
+import { JsonRpcError, JsonRpcPeer, type IncomingNotification, type IncomingRequest, type RpcId } from '../util/jsonrpc';
+import { newId } from '../util/ids';
 import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
 import { ApprovalDeliveryError, pathsFromInput, type ApprovalRaw } from './approval-raw';
+import { agyHomeProfile, prepareAgyHome } from './agy-home';
+import { resolveTmpDir } from './claude-sandbox';
 import { AdapterBase, AdapterError, approvalKindFromTool, readImageBase64, toolKindFromName, type AdapterDeps, type KernelAdapter } from './types';
 
 export const AGY_CAPABILITIES: Omit<EngineCapabilities, 'cliVersion'> = {
-  backend: 'antigravity', protocolVersion: 'acp-1', streaming: true, steer: 'queued_next_turn',
+  backend: 'antigravity', protocolVersion: 'acp-1', streaming: true, steer: 'native',
   interrupt: true, interruptKillsTools: true, compact: 'native', resume: true,
   hostApprovals: true, mcpInjection: true, contextUsage: 'reported', contextWindow: 'reported',
   quota: 'poll', liveModelSwitch: true, readOnlyEnforcement: 'host_only', sandbox: 'none',
 };
+
+export interface AgyAdapterOptions {
+  /**
+   * Root of the Antigravity homes SwarmIDE owns (see agy-home.ts). When set, every `agy acp` runs on one of them
+   * instead of `~/.gemini`, so read-only and the kernel's fixed denials are enforced by agy itself.
+   */
+  homeDirectory?: string;
+}
+
+/** agy's terminal sandbox runs on macOS and Linux; Windows falls back to asking before commands. */
+const AGY_SANDBOX_PLATFORM = process.platform === 'darwin' || process.platform === 'linux';
 
 const TIERS = ['low', 'medium', 'high', 'xhigh'] as const;
 
@@ -33,7 +47,15 @@ export const agyMode = (p: PermissionProfile): string => (p === 'auto_edit' ? 'a
 
 const READ_LIKE: ReadonlySet<ToolKind> = new Set(['read', 'search', 'think']);
 
-interface AgyTurn { id: TurnId; modelId: string; startedAt: number; interrupted: boolean; compact: boolean; text: string[]; }
+interface PromptResult { stopReason?: string; usage?: Record<string, unknown>; }
+type PromptReply = { result: PromptResult } | { error: Error };
+interface PendingSteer {
+  text: string; precedingChunks: number; resolve: () => void; reject: (error: Error) => void; result?: PromptResult;
+}
+interface AgyTurn {
+  id: TurnId; modelId: string; startedAt: number; interrupted: boolean; compact: boolean;
+  text: string[]; totals: TokenTotals | null; pendingSteer: PendingSteer | null;
+}
 interface AgySession {
   handle: SessionHandle; opts: SessionOpenOptions; acpId: string; modelId: string; front: Front;
   turn: AgyTurn | null; turnSeq: number; lastUsed: number | null; commands: Set<string> | null;
@@ -41,6 +63,7 @@ interface AgySession {
   expected: { model: string; tier: string | null } | null; replaying: boolean; closing: boolean;
 }
 interface Front {
+  key: string;
   proc: LineTransport; peer: JsonRpcPeer; ready: Promise<void>;
   opening: number; closing: Promise<void> | null; canClose: boolean; canResume: boolean;
   unattended: boolean; byAcp: Map<string, AgySession>;
@@ -49,7 +72,7 @@ interface AgyModel { modelId: string; name?: string; contextWindow?: unknown; mo
 
 export class AgyAdapter extends AdapterBase implements KernelAdapter {
   readonly backend = 'antigravity' as const;
-  private readonly fronts = new Map<boolean, Front>();
+  private readonly fronts = new Map<string, Front>();
   private readonly sessions = new Map<EngineSessionId, AgySession>();
   private version = 'unknown';
   private plan: string | null = null;
@@ -58,17 +81,38 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
   private stopping = false;
   private readonly knownCommands = new Map<string, string>();
 
-  constructor(deps: AdapterDeps) { super(deps); }
+  private readonly homeRoot: string | null;
 
-  get capabilities(): EngineCapabilities { return { ...AGY_CAPABILITIES, cliVersion: this.version }; }
+  constructor(deps: AdapterDeps, opts: AgyAdapterOptions = {}) {
+    super(deps);
+    this.homeRoot = opts.homeDirectory ?? null;
+  }
+
+  get capabilities(): EngineCapabilities {
+    if (!this.homeRoot) return { ...AGY_CAPABILITIES, cliVersion: this.version };
+    return { ...AGY_CAPABILITIES, cliVersion: this.version, readOnlyEnforcement: 'cli', sandbox: AGY_SANDBOX_PLATFORM ? 'cli' : 'none' };
+  }
   async probe(): Promise<EngineCapabilities> { this.version = await this.cliVersion(); return this.capabilities; }
 
-  private startFront(unattended: boolean): Front {
+  /** One `agy acp` process per (home, unattended): native rules live in the home, so profiles never share one. */
+  private frontFor(opts: SessionOpenOptions): { key: string; unattended: boolean; home: string | null } {
+    const unattended = opts.permission === 'full_access' && opts.unattended === true;
+    if (!this.homeRoot) return { key: unattended ? 'unattended' : 'attended', unattended, home: null };
+    const userHome = this.deps.env.HOME || os.homedir();
+    const profile = agyHomeProfile({
+      permission: opts.permission, member: opts.trimUserExtensions, sandbox: opts.sandbox === true && AGY_SANDBOX_PLATFORM, unattended,
+      cwd: opts.cwd, userHome, tmpDir: resolveTmpDir(this.deps.env),
+    });
+    return { key: `${profile.key}${unattended ? ':unattended' : ''}`, unattended, home: prepareAgyHome(this.homeRoot, profile, userHome) };
+  }
+
+  private startFront(key: string, unattended: boolean, home: string | null): Front {
     const args = ['acp', '--stdio', '--process-per-session'];
+    if (home) args.push('--gemini-dir', home);
     if (unattended) args.push('--dangerously-skip-permissions');
     const proc = this.deps.spawn(this.requireBin(), args, { cwd: os.homedir(), env: childEnv(this.deps.env) });
     const peer = new JsonRpcPeer(proc);
-    const f: Front = { proc, peer, ready: Promise.resolve(), opening: 0, closing: null, canClose: false, canResume: false, unattended, byAcp: new Map() };
+    const f: Front = { key, proc, peer, ready: Promise.resolve(), opening: 0, closing: null, canClose: false, canResume: false, unattended, byAcp: new Map() };
     if (proc.pid) this.deps.pids.add({ pid: proc.pid, backend: this.backend, marker: 'acp', startedAt: this.deps.now() });
     peer.notifications.on((n) => this.onNotification(f, n));
     peer.requests.on((r) => this.onRequest(f, r));
@@ -84,35 +128,38 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
       f.canResume = !!sc.resume;
       if (typeof res?.agentInfo?.version === 'string' && this.version === 'unknown') this.version = res.agentInfo.version;
     })().catch((err: unknown) => { throw new AdapterError('protocol', `agy acp initialize failed: ${(err as Error).message}`); });
-    this.fronts.set(unattended, f);
+    this.fronts.set(key, f);
     return f;
   }
 
   private async closeIdleFront(f: Front): Promise<void> {
-    if (this.fronts.get(f.unattended) === f && f.opening === 0 && f.byAcp.size === 0) await (f.closing ??= f.proc.close());
+    if (this.fronts.get(f.key) === f && f.opening === 0 && f.byAcp.size === 0) await (f.closing ??= f.proc.close());
   }
 
   private onFrontExit(f: Front, info: { code: number | null; signal: string | null; error: string | null }): void {
     if (f.proc.pid) this.deps.pids.remove(f.proc.pid);
-    if (this.fronts.get(f.unattended) !== f) return;
-    this.fronts.delete(f.unattended);
+    if (this.fronts.get(f.key) !== f) return;
+    this.fronts.delete(f.key);
     f.byAcp.clear();
     for (const s of this.sessions.values()) {
       if (s.front !== f) continue;
       this.sessions.delete(s.handle.sessionId);
+      s.turn?.pendingSteer?.reject(new AdapterError('not_running', 'agy process exited during steer'));
       this.emitCrash(s.handle.sessionId, s.turn, s.closing, info, `agy acp exited (code=${info.code}, signal=${info.signal})`);
     }
   }
 
   async open(opts: SessionOpenOptions): Promise<SessionHandle> {
     if (this.stopping) throw new AdapterError('not_running', 'agy adapter is shutting down');
-    const unattended = opts.permission === 'full_access' && opts.unattended === true;
-    const f = this.fronts.get(unattended) ?? this.startFront(unattended);
+    let front: { key: string; unattended: boolean; home: string | null };
+    try { front = this.frontFor(opts); } catch (err) { throw new AdapterError('unavailable', `cannot prepare the agy home: ${(err as Error).message}`); }
+    const { key, unattended, home } = front;
+    const f = this.fronts.get(key) ?? this.startFront(key, unattended, home);
     if (f.closing) {
       await f.closing;
-      if (this.fronts.get(unattended) === f) {
+      if (this.fronts.get(key) === f) {
         if (!f.proc.exited) throw new AdapterError('unavailable', 'previous agy process is still closing');
-        this.fronts.delete(unattended);
+        this.fronts.delete(key);
       }
       return this.open(opts);
     }
@@ -157,7 +204,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
       if (Array.isArray(res?.models?.availableModels) && res.models.availableModels.length > 0) this.modelCache = this.modelList(res.models.availableModels, res.models.currentModelId);
       await this.applyModel(f, s, s.modelId);
       await f.peer.request('session/set_mode', { sessionId: s.acpId, modeId: agyMode(opts.permission) }, 30000);
-      if (this.fronts.get(f.unattended) !== f || this.stopping) throw new AdapterError('not_running', 'agy process closed during session setup');
+      if (this.fronts.get(f.key) !== f || this.stopping) throw new AdapterError('not_running', 'agy process closed during session setup');
     } catch (err) {
       if (f.byAcp.get(s.acpId) === s) {
         if (handle.nativeId) await this.closeNativeSession(f, s.acpId);
@@ -203,50 +250,93 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
   async send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId> { return this.prompt(this.get(handle), input, false); }
 
   private async prompt(s: AgySession, input: UserTurnInput, compact: boolean): Promise<TurnId> {
-    if (s.turn) throw new AdapterError('busy', 'a turn is already running (agy has no native steer)');
-    const f = s.front;
-    const id = `${s.acpId}:t${++s.turnSeq}` as TurnId;
-    s.turn = { id, modelId: splitAgyModelId(s.modelId).model, startedAt: this.deps.now(), interrupted: false, compact, text: [] };
+    if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
+    // Unique across process restarts: a resumed session starts its counter over.
+    const id = `${s.acpId}:t${++s.turnSeq}-${newId('r').slice(2, 8)}` as TurnId;
+    const turn: AgyTurn = { id, modelId: splitAgyModelId(s.modelId).model, startedAt: this.deps.now(), interrupted: false, compact, text: [], totals: null, pendingSteer: null };
+    s.turn = turn;
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
+    this.requestPrompt(s, input, (reply) => this.settlePrompt(s, turn, reply));
+    return id;
+  }
+
+  private requestPrompt(s: AgySession, input: UserTurnInput, received: (reply: PromptReply) => void): void {
     const blocks: unknown[] = [{ type: 'text', text: input.text }];
     for (const img of input.images ?? []) {
       const b64 = readImageBase64(img);
       if (b64) blocks.push({ type: 'image', data: b64.data, mimeType: b64.mimeType });
     }
-    f.peer.request<Record<string, any>>('session/prompt', { sessionId: s.acpId, prompt: blocks })
-      .then((res) => this.finishTurn(s, id, res))
-      .catch((err) => this.failTurn(s, id, err as Error));
-    return id;
+    // Settle each wire reply before the next session/update, even in the same stdout chunk.
+    void s.front.peer.request<PromptResult>(
+      'session/prompt', { sessionId: s.acpId, prompt: blocks }, undefined, received,
+    ).catch((error: Error) => { if (!(error instanceof JsonRpcError)) received({ error }); });
   }
 
-  private finishTurn(s: AgySession, id: TurnId, res: Record<string, any>): void {
-    const turn = s.turn?.id === id ? s.turn : null, sid = s.handle.sessionId, sr = String(res?.stopReason ?? 'end_turn');
-    let stop: StopReason = sr === 'cancelled' || turn?.interrupted ? 'interrupted' : sr === 'max_tokens' ? 'max_tokens' : sr === 'refusal' ? 'refusal' : 'end_turn';
-    if (turn && turn.text.length > 0) this.emitEv(sid, id, { type: 'message', messageId: null, text: turn.text.join('') });
-    const u = res?.usage ?? null;
-    const totals = u ? { inputTokens: num(u.inputTokens), cachedInputTokens: num(u.cachedReadTokens), cacheWriteTokens: num(u.cachedWriteTokens), outputTokens: num(u.outputTokens), reasoningTokens: num(u.thoughtTokens) } : null;
-    if (turn?.compact) { if (stop === 'end_turn') s.compactPre = s.lastUsed; else if (stop !== 'interrupted') stop = 'error'; }
+  private settlePrompt(s: AgySession, turn: AgyTurn, reply: PromptReply): void {
+    if (s.turn !== turn || this.sessions.get(s.handle.sessionId) !== s) return;
+    if ('result' in reply && reply.result?.usage) {
+      const u = reply.result.usage;
+      const totals = turn.totals ??= emptyTotals();
+      const delta: TokenTotals = { inputTokens: num(u.inputTokens), cachedInputTokens: num(u.cachedReadTokens), cacheWriteTokens: num(u.cachedWriteTokens), outputTokens: num(u.outputTokens), reasoningTokens: num(u.thoughtTokens) };
+      for (const key of Object.keys(delta) as Array<keyof TokenTotals>) {
+        if (delta[key] !== null) totals[key] = (totals[key] ?? 0) + delta[key];
+      }
+    }
+
+    const steer = turn.pendingSteer;
+    if (steer) {
+      // ACP ends the previous RPC at handoff. Keep the logical turn and its open tools.
+      turn.pendingSteer = null;
+      turn.text.splice(0, steer.precedingChunks);
+      steer.resolve();
+      if (!turn.interrupted) this.emitEv(s.handle.sessionId, turn.id, { type: 'steer_accepted', text: steer.text });
+      if (steer.result) this.settlePrompt(s, turn, { result: steer.result });
+      else if (turn.interrupted && ('error' in reply || reply.result?.stopReason === 'cancelled')) this.cancelPrompt(s);
+      return;
+    }
+
+    const sid = s.handle.sessionId;
+    let stop: StopReason = 'end_turn';
+    if (turn.interrupted || ('result' in reply && reply.result?.stopReason === 'cancelled')) stop = 'interrupted';
+    else if ('error' in reply) {
+      const message = reply.error.message;
+      const quota = /quota|resource.?exhausted|rate.?limit|429|limit reached/i.test(message);
+      this.emitEv(sid, turn.id, { type: 'error', kind: quota ? 'quota' : 'backend', message, retryable: true });
+      stop = quota ? 'quota_exhausted' : 'error';
+    } else if (reply.result?.stopReason === 'max_tokens' || reply.result?.stopReason === 'refusal') stop = reply.result.stopReason;
+    if (turn.text.length > 0) this.emitEv(sid, turn.id, { type: 'message', messageId: null, text: turn.text.join('') });
+    if (turn.compact) { if (stop === 'end_turn') s.compactPre = s.lastUsed; else if (stop !== 'interrupted') stop = 'error'; }
     s.turn = null;
     s.approvals.clear();
-    this.emitEv(sid, id, { type: 'turn_end', stopReason: stop, totals: turn?.compact ? null : totals, durationMs: turn ? this.deps.now() - turn.startedAt : null });
+    this.emitEv(sid, turn.id, { type: 'turn_end', stopReason: stop, totals: turn.compact ? null : turn.totals, durationMs: this.deps.now() - turn.startedAt });
   }
 
-  private failTurn(s: AgySession, id: TurnId, err: Error): void {
-    if (s.turn?.id !== id) return;
-    const sid = s.handle.sessionId, quota = /quota|resource.?exhausted|rate.?limit|429|limit reached/i.test(err.message);
-    this.emitEv(sid, id, { type: 'error', kind: quota ? 'quota' : 'backend', message: err.message, retryable: true });
-    const startedAt = s.turn.startedAt;
-    s.turn = null;
-    s.approvals.clear();
-    this.emitEv(sid, id, { type: 'turn_end', stopReason: quota ? 'quota_exhausted' : 'error', totals: null, durationMs: this.deps.now() - startedAt });
+  async steer(handle: SessionHandle, input: UserTurnInput): Promise<void> {
+    const s = this.get(handle), turn = s.turn;
+    if (!turn || turn.compact || turn.interrupted || s.closing) throw new AdapterError('not_running', 'no running turn to steer');
+    if (turn.pendingSteer) throw new AdapterError('busy', 'agy is still accepting the previous steer');
+    return new Promise<void>((resolve, reject) => {
+      const steer: PendingSteer = { text: input.text, precedingChunks: turn.text.length, resolve, reject };
+      turn.pendingSteer = steer;
+      this.requestPrompt(s, input, (reply) => {
+        if (s.turn !== turn || this.sessions.get(handle.sessionId) !== s) return;
+        if (turn.pendingSteer !== steer) this.settlePrompt(s, turn, reply);
+        else if ('error' in reply) {
+          turn.pendingSteer = null;
+          reject(reply.error);
+        } else steer.result = reply.result;
+      });
+    });
   }
-
-  async steer(_handle: SessionHandle, _input: UserTurnInput): Promise<void> { throw new AdapterError('unsupported', 'agy has no native mid-turn input; the kernel queues it for the next turn'); }
 
   async interrupt(handle: SessionHandle): Promise<void> {
     const s = this.get(handle);
     if (!s.turn) return;
     s.turn.interrupted = true;
+    this.cancelPrompt(s);
+  }
+
+  private cancelPrompt(s: AgySession): void {
     for (const [, a] of s.approvals) s.front.peer.respond(a.rpcId, { outcome: { outcome: 'cancelled' } });
     s.approvals.clear();
     s.front.peer.notify('session/cancel', { sessionId: s.acpId });
@@ -292,6 +382,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     if (s.turn) await this.interrupt(handle).catch(() => {});
     await this.closeNativeSession(f, s.acpId);
     if (this.sessions.get(handle.sessionId) !== s) return;
+    s.turn?.pendingSteer?.reject(new AdapterError('not_running', 'agy session closed during steer'));
     this.sessions.delete(handle.sessionId);
     f.byAcp.delete(s.acpId);
     this.emitEv(handle.sessionId, null, { type: 'session_closed', exitCode: null, signal: null });
@@ -353,15 +444,17 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const paths = [...new Set([...pathsFromInput(input), ...(Array.isArray(tc.locations) ? tc.locations.map((l: any) => String(l.path ?? '')).filter(Boolean) : [])])];
     let auto: ApprovalRaw['autoDecision'];
     if (swarmTool) auto = { decision: 'allow', reason: '本地 swarm-mcp 工具，宿主自动批准' };
-    else if (s.opts.permission === 'read_only' && !READ_LIKE.has(kind)) auto = { decision: 'deny', reason: '只读岗位：宿主拒绝写/执行（readOnlyEnforcement = host_only）' };
+    else if (s.opts.permission === 'read_only' && !READ_LIKE.has(kind)) auto = { decision: 'deny', reason: '只读岗位：宿主拒绝写/执行' };
     if (auto || options.length === 0) {
       const { optionId, refusedAllow } = pickOption(options, auto?.decision === 'allow' ? { decision: 'allow', scope: 'once' } : { decision: 'deny', message: auto?.reason ?? '' });
       f.peer.respond(r.id, { outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } });
       if (optionId === null) auto = { decision: 'cancelled', reason: 'Antigravity 未提供可用的审批选项' };
       else if (refusedAllow) auto = { decision: 'deny', reason: 'Antigravity 未提供单次放行选项' };
     } else s.approvals.set(nativeId, { rpcId: r.id, options });
-    const raw: ApprovalRaw = { tool: name, kind: approvalKindFromTool(kind), swarmTool, ...(READ_LIKE.has(kind) ? { readOnly: true } : {}), input, ...(auto ? { autoDecision: auto } : {}) };
-    this.emitEv(sid, turnId, { type: 'approval_request', nativeRequestId: nativeId, toolCallId: tc.toolCallId ? String(tc.toolCallId) : null, title: String(tc.title ?? name), command, paths, rawInput: raw, options });
+    // A command retried outside agy's terminal sandbox: like Claude's `dangerouslyDisableSandbox`, never auto-approved.
+    const sandboxEscape = input?.BypassSandbox === true;
+    const raw: ApprovalRaw = { tool: name, kind: approvalKindFromTool(kind), swarmTool, ...(READ_LIKE.has(kind) ? { readOnly: true } : {}), input, ...(sandboxEscape ? { sandboxEscape } : {}), ...(auto ? { autoDecision: auto } : {}) };
+    this.emitEv(sid, turnId, { type: 'approval_request', nativeRequestId: nativeId, toolCallId: tc.toolCallId ? String(tc.toolCallId) : null, title: `${sandboxEscape ? '沙箱外执行 ' : ''}${String(tc.title ?? name)}`, command, paths, rawInput: raw, options });
   }
 
   private onNotification(f: Front, n: IncomingNotification): void {

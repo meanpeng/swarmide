@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT, resolveConcurrencyLimit } from '../src/orchestrator/mailbox-scheduler';
+import { Orchestrator } from '../src/orchestrator/orchestrator';
+import { RosterSync } from '../src/roster/roster';
+import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { buildSystemPrompt } from '../src/orchestrator/prompts';
 import { toolsForRole } from '../src/mcp/tools';
 import { waitFor } from './helpers/adapters';
@@ -43,14 +46,20 @@ test('default member limits (4 global / 3 per-backend), dedicated per-backend le
     await waitFor(() => env.claude.sent.length === 5, 'lead immediate');
     assert.equal(env.store.getSeat(taskId, leadId)!.runtime, 'running');
 
-    // Cross-task same-backend lead waits on 1-per-backend lead slot; codex lead runs concurrently
+    // Cross-task same-backend leads run concurrently up to maxPerBackend (3); 4th waits on lead slot
     const tB = await env.orch.createTask({ title: 'B', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
     const tC = await env.orch.createTask({ title: 'C', projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask' });
+    const tD = await env.orch.createTask({ title: 'D', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
+    const tE = await env.orch.createTask({ title: 'E', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
     env.orch.sendMessage({ taskId: tB.task.id, text: 'B问', mentions: [], focusSeatId: null, clientMessageId: 'lb' });
     env.orch.sendMessage({ taskId: tC.task.id, text: 'C问', mentions: [], focusSeatId: null, clientMessageId: 'lc' });
-    await waitFor(() => env.codex.sent.length === 2, 'codex lead runs');
-    assert.equal(env.store.getSeat(tB.task.id, tB.task.leadSeatId)!.runtime, 'queued');
+    env.orch.sendMessage({ taskId: tD.task.id, text: 'D问', mentions: [], focusSeatId: null, clientMessageId: 'ld' });
+    env.orch.sendMessage({ taskId: tE.task.id, text: 'E问', mentions: [], focusSeatId: null, clientMessageId: 'le' });
+    await waitFor(() => env.claude.sent.length === 7 && env.codex.sent.length === 2, '3 claude leads + 1 codex lead run concurrently');
+    assert.equal(env.store.getSeat(tB.task.id, tB.task.leadSeatId)!.runtime, 'running');
     assert.equal(env.store.getSeat(tC.task.id, tC.task.leadSeatId)!.runtime, 'running');
+    assert.equal(env.store.getSeat(tD.task.id, tD.task.leadSeatId)!.runtime, 'running');
+    assert.equal(env.store.getSeat(tE.task.id, tE.task.leadSeatId)!.runtime, 'queued');
 
     // Lead prompt & propose_staffing schema include Chinese handle + context hygiene guidance
     const leadPrompt = buildSystemPrompt(snap.task, env.store.getSeat(taskId, leadId)!);
@@ -98,4 +107,49 @@ test('a running lead leaves the full global and same-backend member capacity ava
       handle.sessionId === current.currentSessionId && input.text.includes('执行成员任务'));
   }), 'both member requests run while the lead holds its slot');
   assert.equal(leadSeat().runtime, 'running');
+});
+
+test('concurrencySettings RPC updates limits live, wakes queued members, persists across restart, and rejects invalid values', async (t) => {
+  const env = makeEnv({ maxGlobal: 2, maxPerBackend: 1 });
+  t.after(() => env.cleanup());
+  const rpc = new RpcDispatcher(env.orch);
+
+  assert.deepEqual(await rpc.call('concurrencySettings/get', {}), { maxGlobalConcurrent: 2, maxPerBackendConcurrent: 1 });
+  await assert.rejects(() => rpc.call('concurrencySettings/set', { maxPerBackendConcurrent: 0 }), /1–20/);
+  await assert.rejects(() => rpc.call('concurrencySettings/set', { maxGlobalConcurrent: 21 }), /1–20/);
+  await assert.rejects(() => rpc.call('concurrencySettings/set', { maxPerBackendConcurrent: 2.5 }), /1–20/);
+
+  const { taskId, leadId } = await newTask(env, 'claude-code');
+  const seats = await hireSeats(env.orch, taskId, leadId, [
+    { handle: '甲', access: 'read', backend: 'codex', modelId: 'm' },
+    { handle: '乙', access: 'read', backend: 'codex', modelId: 'm' },
+    { handle: '丙', access: 'read', backend: 'codex', modelId: 'm' },
+  ]);
+  await waitFor(() => env.claude.sent.length === 1, 'lead hiring turn');
+  env.claude.finish(env.claude.sent[0]!.handle);
+
+  seats.forEach((s, i) => send(env, taskId, `@${s.handle} 做${i + 1}`, `m-${i}`, {
+    mentions: [{ seatId: s.id, handle: s.handle, start: 0, end: s.handle.length + 1 }],
+  }));
+  await waitFor(() => env.codex.sent.length === 1, 'only 1 codex member starts under limit 1');
+  assert.equal(env.store.getSeat(taskId, seats[1]!.id)!.runtime, 'queued');
+  assert.equal(env.store.getSeat(taskId, seats[2]!.id)!.runtime, 'queued');
+
+  // Raising limits dynamically wakes both queued members immediately
+  const updated = await rpc.call('concurrencySettings/set', { maxGlobalConcurrent: 6, maxPerBackendConcurrent: 5 });
+  assert.deepEqual(updated, { maxGlobalConcurrent: 6, maxPerBackendConcurrent: 5 });
+  await waitFor(() => env.codex.sent.length === 3, 'queued members launch immediately after limit increase');
+  for (const s of seats) assert.equal(env.store.getSeat(taskId, s.id)!.runtime, 'running');
+
+  // Reopening an Orchestrator on the same store without explicit overrides restores saved settings
+  const restarted = new Orchestrator(
+    env.store,
+    { 'claude-code': env.claude, codex: env.codex, antigravity: env.agy },
+    env.worktrees,
+    new RosterSync(env.store),
+    null,
+    {},
+  );
+  assert.deepEqual(restarted.getConcurrencySettings(), { maxGlobalConcurrent: 6, maxPerBackendConcurrent: 5 });
+  await restarted.shutdown();
 });

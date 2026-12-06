@@ -26,7 +26,7 @@ export interface KernelInstance {
   readonly dataDir: AbsPath; readonly store: Store; readonly adapters: Record<BackendKind, KernelAdapter>;
   readonly worktrees: WorktreeManager; readonly roster: RosterSync; readonly mcpServer: SwarmMcpServer | null;
   readonly orchestrator: Orchestrator; readonly rpc: RpcDispatcher; readonly pids: PidRegistry;
-  close(): Promise<void>;
+  close(inflight?: Promise<unknown>): Promise<void>;
 }
 
 export const defaultDataDir = (): AbsPath =>
@@ -44,7 +44,7 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
   const adapters: Record<BackendKind, KernelAdapter> = {
     'claude-code': opts.adapters?.['claude-code'] ?? new ClaudeCodeAdapter(defaultDeps({ bin: resolveBin('claude-code').path, pids, now })),
     codex: opts.adapters?.codex ?? new CodexAdapter(defaultDeps({ bin: resolveBin('codex').path, pids, now }), { homeDirectory: path.resolve(dataDir, 'codex-home') }),
-    antigravity: opts.adapters?.antigravity ?? new AgyAdapter(defaultDeps({ bin: resolveBin('antigravity').path, pids, now })),
+    antigravity: opts.adapters?.antigravity ?? new AgyAdapter(defaultDeps({ bin: resolveBin('antigravity').path, pids, now }), { homeDirectory: path.resolve(dataDir, 'agy-home') }),
   };
   const orchestrator = new Orchestrator(store, adapters, worktrees, roster, null, {
     ...opts.orchestrator, dataDir: opts.orchestrator?.dataDir ?? dataDir,
@@ -58,13 +58,12 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
     orchestrator.attachMcpServer(mcpServer);
   }
   const rpc = new RpcDispatcher(orchestrator);
-  let closed = false;
-  const close = async (): Promise<void> => {
-    if (closed) return;
-    closed = true;
-    await orchestrator.shutdown();
+  let closing: Promise<void> | null = null;
+  const close = (inflight?: Promise<unknown>): Promise<void> => closing ??= (async () => {
+    // Set the orchestrator's closed flag before waiting for in-flight RPCs.
+    await Promise.all([orchestrator.shutdown(), inflight]);
     if (mcpServer) await mcpServer.close();
     store.close();
-  };
+  })();
   return { dataDir, store, adapters, worktrees, roster, mcpServer, orchestrator, rpc, pids, close };
 }

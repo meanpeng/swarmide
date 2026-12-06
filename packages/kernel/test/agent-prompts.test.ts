@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Seat, Task } from '@swarmide/shared';
 import { toolsForRole } from '../src/mcp/tools';
-import { buildSystemPrompt } from '../src/orchestrator/prompts';
+import { buildSystemPrompt, formatMailboxBatch } from '../src/orchestrator/prompts';
+import { makeEnv } from './helpers/flow';
 
 const task: Task = {
   id: 'tsk_example' as Task['id'], title: '测试', projectId: null, projectDir: null,
@@ -22,7 +23,7 @@ test('fixed seat instructions stay within a UTF-8 budget in both roles with or w
   for (const role of ['lead', 'member'] as const) {
     for (const fullAccess of [false, true]) {
       const length = Buffer.byteLength(buildSystemPrompt(task, { ...seat, role }, null, fullAccess));
-      const budget = role === 'lead' ? 2300 : 1900;
+      const budget = role === 'lead' ? 2400 : 1900;
       assert.ok(length <= budget, `${role} (full access=${fullAccess}): ${length} bytes exceeds ${budget}`);
     }
   }
@@ -52,4 +53,37 @@ test('the member prompt points to the verdict tool for review criteria', () => {
   assert.ok(verdict);
   assert.match(verdict.description, /data loss or corruption.*build or test failures.*stated architecture/);
   assert.match(verdict.description, /style preferences.*unmerged draft migrations.*in suggestions/);
+});
+
+test('formatMailboxBatch appends review convergence guidance only for round >= 2 review requests', async (t) => {
+  const env = makeEnv();
+  t.after(() => env.cleanup());
+  const { task: created } = await env.orch.createTask({
+    title: '复审收敛测试', projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask',
+  });
+  const author = env.store.getSeat(created.id, created.leadSeatId)!;
+
+  const r1 = env.store.appendEvent({
+    taskId: created.id, kind: 'review_request', from: { kind: 'seat', seatId: author.id },
+    fromSnapshot: { handle: author.handle, backend: author.model.backend, modelId: author.model.modelId },
+    body: '提交第 1 轮审查：初始实现', refs: [],
+    payload: { assignmentId: 'asg_1', round: 1, deliverySha: 'a'.repeat(40), previousDeliverySha: null, diffStat: '' },
+    createdAt: 2 as Task['createdAt'],
+  });
+  const r2 = env.store.appendEvent({
+    taskId: created.id, kind: 'review_request', from: { kind: 'seat', seatId: author.id },
+    fromSnapshot: { handle: author.handle, backend: author.model.backend, modelId: author.model.modelId },
+    body: '提交第 2 轮审查：修复阻断项', refs: [r1.seq],
+    payload: { assignmentId: 'asg_1', round: 2, deliverySha: 'b'.repeat(40), previousDeliverySha: 'a'.repeat(40), diffStat: '' },
+    createdAt: 3 as Task['createdAt'],
+  });
+
+  const batch1 = formatMailboxBatch(env.store, created.id, [r1.seq]).text;
+  assert.doesNotMatch(batch1, /复审收敛准则/);
+
+  const batch2 = formatMailboxBatch(env.store, created.id, [r2.seq]).text;
+  assert.match(batch2, /\[复审收敛准则\]/);
+  assert.match(batch2, /第 2 轮复审/);
+  assert.match(batch2, /上轮阻断项/);
+  assert.match(batch2, /suggestions/);
 });

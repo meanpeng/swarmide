@@ -69,6 +69,24 @@ export interface ExperienceSystemEventPayload {
   actorHandle: string;
 }
 
+export interface ExperienceRecalledItem {
+  id: ExperienceId;
+  scope: ExperienceScope;
+  seatHandle: string | null;
+  category: ExperienceCategory;
+  title: string;
+  matchedBy: 'path' | 'fts';
+}
+
+export interface ExperienceRecalledEventPayload {
+  type: 'experience_recalled';
+  projectDir: AbsPath;
+  seatId: SeatId;
+  seatHandle: string;
+  turnId: string | null;
+  entries: ExperienceRecalledItem[];
+}
+
 export interface ExperienceScopeAlert {
   scope: ExperienceScope;
   seatHandle: string | null;

@@ -11,10 +11,12 @@ import { taskTodoCount } from '../store/taskState';
 
 const COLLAPSED_GROUPS_KEY = 'swarmide:sidebarCollapsedGroups:v1';
 export const PURE_CHAT_GROUP_KEY = '__pure_chat__';
+const MAX_WORKSPACE_AVATARS = 6;
 
 export interface WorkspaceGroup {
   key: string; projectDir: string | null; label: string; sublabel?: string; tooltip: string;
   isPureChat: boolean; activeTasks: TaskSummary[]; endedTasks: TaskSummary[];
+  memberHandles: string[];
   anyRunning: boolean; pendingApprovals: number; latestUpdatedAt: number;
 }
 
@@ -45,7 +47,7 @@ export function groupTasksByWorkspace(
       group = {
         key, projectDir: normDir, label: isPureChat ? '纯对话' : shortenPath(normDir!).folderName || normDir!,
         tooltip: isPureChat ? '未绑定项目目录的纯对话任务' : normDir!, isPureChat,
-        activeTasks: [], endedTasks: [], anyRunning: false, pendingApprovals: 0, latestUpdatedAt: task.updatedAt,
+        activeTasks: [], endedTasks: [], memberHandles: [], anyRunning: false, pendingApprovals: 0, latestUpdatedAt: task.updatedAt,
       };
       map.set(key, group);
     }
@@ -60,6 +62,12 @@ export function groupTasksByWorkspace(
     if (!g.isPureChat && (labelCounts.get(g.label) ?? 0) > 1 && g.projectDir) g.sublabel = shortenPath(g.projectDir).displayPath;
     g.activeTasks.sort((a, b) => b.updatedAt - a.updatedAt);
     g.endedTasks.sort((a, b) => b.updatedAt - a.updatedAt);
+    const seen = new Set<string>();
+    for (const t of [...g.activeTasks, ...g.endedTasks]) {
+      for (const h of t.memberHandles) {
+        if (!seen.has(h)) { seen.add(h); g.memberHandles.push(h); }
+      }
+    }
   }
   return Array.from(map.values()).sort((a, b) => (a.isPureChat !== b.isPureChat ? (a.isPureChat ? 1 : -1) : b.latestUpdatedAt - a.latestUpdatedAt));
 }
@@ -149,18 +157,9 @@ export function Sidebar() {
           </div>
         ) : (
           <>
-            <button type="button" onClick={(e) => { e.stopPropagation(); void selectTask(task.id); }} aria-current={isSelected ? 'page' : undefined} className="min-w-0 flex-1 flex flex-col gap-1 rounded-sm px-0.5 text-left cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
-              <span className="flex items-center gap-1.5 min-w-0">
-                <span data-testid={`sidebar-task-status-${task.id}`} data-status={status.kind} className={cn('h-1.5 w-1.5 shrink-0 rounded-full', status.dotClass)} title={status.label} aria-label={status.label} />
-                <span className="truncate leading-snug">{task.title}</span>
-              </span>
-              {task.memberHandles.length > 0 && (
-                <span className="flex items-center gap-1 pl-3">
-                  <span className="flex -space-x-0.5" title={`${task.memberHandles.length} 位成员：${task.memberHandles.join('、')}`}>
-                    {task.memberHandles.slice(0, 4).map((h) => <SeatAvatar key={h} handle={h} size={12} glyph={false} />)}
-                  </span>
-                </span>
-              )}
+            <button type="button" onClick={(e) => { e.stopPropagation(); void selectTask(task.id); }} aria-current={isSelected ? 'page' : undefined} className="min-w-0 flex-1 flex items-center gap-1.5 rounded-sm px-0.5 text-left cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+              <span data-testid={`sidebar-task-status-${task.id}`} data-status={status.kind} className={cn('h-1.5 w-1.5 shrink-0 rounded-full', status.dotClass)} title={status.label} aria-label={status.label} />
+              <span className="truncate leading-snug">{task.title}</span>
             </button>
             <div className="relative flex items-center shrink-0">
               {todoCount > 0 && (
@@ -203,25 +202,48 @@ export function Sidebar() {
           const slug = group.isPureChat ? 'pure-chat' : group.label;
           return (
             <section key={group.key} data-testid={`workspace-group-${slug}`} className="space-y-0.5">
-              <div data-testid="workspace-group-header" className="group/ws flex items-center justify-between gap-1 rounded-md px-1.5 py-1 hover:bg-sidebar-accent/75 transition-colors" title={group.tooltip}>
-                <button type="button" data-testid={`workspace-toggle-${slug}`} aria-expanded={!isCollapsed} onClick={() => toggleGroup(group.key)} className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
-                  {isCollapsed ? <ChevronRight className="size-3 text-muted-foreground shrink-0" /> : <ChevronDown className="size-3 text-muted-foreground shrink-0" />}
-                  {group.isPureChat ? <MessageSquare className="size-3.5 text-muted-foreground shrink-0" /> : <Folder className="size-3.5 text-muted-foreground shrink-0" />}
-                  <span className="text-xs font-semibold text-muted-foreground truncate">{group.label}</span>
-                  {group.sublabel && <span className="text-2xs text-muted-foreground/75 truncate">{group.sublabel}</span>}
-                  {group.anyRunning && <span data-testid="workspace-running-dot" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success animate-pulse" title="该工作区有运行中任务" />}
-                </button>
-                <div className="flex items-center gap-1 shrink-0">
-                  {group.pendingApprovals > 0 && isCollapsed && (
-                    <Badge data-testid="workspace-pending-badge" variant="warning" className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums" title={`待你处理 ${group.pendingApprovals} 项`} aria-label={`待你处理 ${group.pendingApprovals} 项`}>
-                      {group.pendingApprovals}
-                    </Badge>
-                  )}
-                  {isCollapsed && <span className="text-2xs text-muted-foreground tabular-nums pr-0.5">{totalCount}</span>}
-                  <Button type="button" variant="ghost" size="icon-sm" data-testid={`workspace-new-task-${slug}`} onClick={(e) => { e.stopPropagation(); startDraftTask(group.projectDir); }} className="size-6 opacity-70 group-hover/ws:opacity-100 text-muted-foreground hover:text-foreground" title={group.isPureChat ? '新建纯对话任务' : `在 ${group.label} 中新建任务`} aria-label={group.isPureChat ? '新建纯对话任务' : `在 ${group.label} 中新建任务`}>
-                    <Plus className="size-3.5" />
-                  </Button>
+              <div data-testid="workspace-group-header" className="group/ws rounded-lg px-2 py-1.5 hover:bg-sidebar-accent/75 transition-colors" title={group.tooltip}>
+                <div className="flex items-center justify-between gap-1">
+                  <button type="button" data-testid={`workspace-toggle-${slug}`} aria-expanded={!isCollapsed} onClick={() => toggleGroup(group.key)} className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                    {isCollapsed ? <ChevronRight className="size-3.5 text-muted-foreground shrink-0" /> : <ChevronDown className="size-3.5 text-muted-foreground shrink-0" />}
+                    {group.isPureChat ? <MessageSquare className="size-4 text-muted-foreground shrink-0" /> : <Folder className="size-4 text-muted-foreground shrink-0" />}
+                    <span className="text-ui font-semibold text-foreground truncate">{group.label}</span>
+                    {group.sublabel && <span className="text-2xs text-muted-foreground/75 truncate">{group.sublabel}</span>}
+                    {group.anyRunning && <span data-testid="workspace-running-dot" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success animate-pulse" title="该工作区有运行中任务" />}
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {group.pendingApprovals > 0 && isCollapsed && (
+                      <Badge data-testid="workspace-pending-badge" variant="warning" className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums" title={`待你处理 ${group.pendingApprovals} 项`} aria-label={`待你处理 ${group.pendingApprovals} 项`}>
+                        {group.pendingApprovals}
+                      </Badge>
+                    )}
+                    {isCollapsed && <span className="text-2xs text-muted-foreground tabular-nums pr-0.5">{totalCount}</span>}
+                    <Button type="button" variant="ghost" size="icon-sm" data-testid={`workspace-new-task-${slug}`} onClick={(e) => { e.stopPropagation(); startDraftTask(group.projectDir); }} className="size-6 opacity-70 group-hover/ws:opacity-100 text-muted-foreground hover:text-foreground" title={group.isPureChat ? '新建纯对话任务' : `在 ${group.label} 中新建任务`} aria-label={group.isPureChat ? '新建纯对话任务' : `在 ${group.label} 中新建任务`}>
+                      <Plus className="size-3.5" />
+                    </Button>
+                  </div>
                 </div>
+                {group.memberHandles.length > 0 && (
+                  <div
+                    data-testid={`workspace-members-${slug}`}
+                    className="mt-1.5 flex items-center pl-5"
+                    title={`${group.memberHandles.length} 位成员：${group.memberHandles.join('、')}`}
+                  >
+                    <span className="flex items-center -space-x-1.5">
+                      {group.memberHandles.slice(0, MAX_WORKSPACE_AVATARS).map((h) => (
+                        <SeatAvatar key={h} handle={h} size={16} shape="circle" className="ring-1 ring-sidebar" />
+                      ))}
+                    </span>
+                    {group.memberHandles.length > MAX_WORKSPACE_AVATARS && (
+                      <span
+                        data-testid={`workspace-members-overflow-${slug}`}
+                        className="ml-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-sidebar-accent px-1.5 text-2xs font-semibold tabular-nums text-muted-foreground ring-1 ring-sidebar-border"
+                      >
+                        +{group.memberHandles.length - MAX_WORKSPACE_AVATARS}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               {!isCollapsed && (
                 <div className="pl-2 space-y-1">

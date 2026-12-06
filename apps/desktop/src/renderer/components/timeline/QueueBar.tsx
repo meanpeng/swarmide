@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Clock, Paperclip, Pencil, SendHorizontal, Trash2, X } from 'lucide-react';
 import type { CommandResult, DraftMention, MentionRejection, QueuedMessageId, QueueSendNowResult } from '@swarmide/shared';
+import { resolveBackendFollowUpCapability } from '../ModelPicker';
 import { Badge, Button, Input } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
@@ -126,7 +127,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                           {hasRejections && <Badge variant="destructive" className="shrink-0"><AlertCircle className="size-2.5" />提及失效</Badge>}
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          <Button type="button" variant="outline" size="sm" data-testid={`queue-send-now-btn-${item.id}`} disabled={isBusy} onClick={() => void withBusy(item.id, () => onSendNow(item.id))} className="h-6 border-info/30 bg-info/10 px-2 text-2xs text-info-subtle-foreground hover:bg-info/15 hover:text-info-subtle-foreground" title={canSteer ? '立即插话到当前回合' : '打断当前回合或立即提前发送'}>
+                          <Button type="button" variant="outline" size="sm" data-testid={`queue-send-now-btn-${item.id}`} disabled={isBusy} onClick={() => void withBusy(item.id, () => onSendNow(item.id))} className="h-6 border-info/30 bg-info/10 px-2 text-2xs text-info-subtle-foreground hover:bg-info/15 hover:text-info-subtle-foreground" title={canSteer ? '立即插话到当前回合' : '优先发送这条消息'}>
                             <SendHorizontal className="size-3" /><span>{isBusy ? '处理中…' : canSteer ? '立即插话' : '立即发送'}</span>
                           </Button>
                           <Button type="button" variant="ghost" size="icon-sm" data-testid={`queue-edit-btn-${item.id}`} disabled={isBusy} onClick={() => { setEditingId(item.id); setEditDraft(item.text); setEditError(null); }} className="text-muted-foreground hover:text-foreground" title="编辑排队消息" aria-label="编辑排队消息">
@@ -168,9 +169,7 @@ export function ConnectedQueueBar() {
       }}
       canSteerItem={(item) => {
         const seat = seatById.get(item.seatId);
-        if (!seat) return false;
-        const cap = capabilities.find((c) => c.backend === seat.model.backend);
-        return cap ? cap.steer === 'native' : seat.model.backend !== 'antigravity';
+        return seat?.runtime === 'running' && resolveBackendFollowUpCapability(seat.model.backend, capabilities).supportsNativeSteer;
       }}
       onEdit={(item, nextText, nextMentions) => updateQueuedMessage(activeTaskId, item.id, nextText, nextMentions, item.attachments)}
       onDelete={(id) => removeQueuedMessage(activeTaskId, id)}

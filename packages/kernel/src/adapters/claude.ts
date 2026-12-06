@@ -3,7 +3,7 @@ import type {
   QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, TokenTotals, TurnId, UserTurnInput,
 } from '@swarmide/shared';
 import { contextUsage, num, quotaStatus } from '../metrics/context';
-import { newUuid } from '../util/ids';
+import { newId, newUuid } from '../util/ids';
 import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
 import { buildClaudeSandboxSettings, parseSandboxStatus, resolveTmpDir, type ClaudeSandboxInput } from './claude-sandbox';
@@ -161,7 +161,8 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
   }
 
   private startTurn(s: ClaudeSession, compact: boolean): TurnId {
-    const id = `${s.nativeId}:t${++s.turnSeq}` as TurnId;
+    // Unique across process restarts: a resumed session starts its counter over.
+    const id = `${s.nativeId}:t${++s.turnSeq}-${newId('r').slice(2, 8)}` as TurnId;
     s.turn = { id, startedAt: this.deps.now(), interrupted: false, compact };
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
     return id;
@@ -250,9 +251,9 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
   async listModels(): Promise<BackendModelList> {
     const efforts: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
     const models = [
-      { modelId: 'opus', label: 'Claude Opus（最新别名）', efforts, isDefault: false },
-      { modelId: 'sonnet', label: 'Claude Sonnet（最新别名）', efforts, isDefault: true },
-      { modelId: 'haiku', label: 'Claude Haiku（最新别名）', efforts, isDefault: false },
+      { modelId: 'claude-opus-5-5', label: 'Opus 5.5', efforts, isDefault: false },
+      { modelId: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts, isDefault: true },
+      { modelId: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts, isDefault: false },
     ];
     for (const m of this.seenModels) if (!models.some((x) => x.modelId === m)) models.push({ modelId: m, label: m, efforts, isDefault: false });
     return { backend: this.backend, models, fetchedAt: this.deps.now(), error: null };

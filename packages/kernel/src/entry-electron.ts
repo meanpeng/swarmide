@@ -51,8 +51,7 @@ async function shutdown(): Promise<void> {
   for (const c of activeConnections) c.detach();
   activeConnections.clear();
   for (const port of queuedPorts.splice(0)) port.close?.();
-  await Promise.allSettled(inflight);
-  try { await (await startingKernel).close(); } catch (err) { fatal(err); }
+  try { await (kernel ?? await startingKernel).close(Promise.allSettled(inflight)); } catch (err) { fatal(err); }
   process.exit(0);
 }
 

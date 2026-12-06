@@ -7,7 +7,9 @@ interface AvatarPalette {
   accent: string;
 }
 
-const PALETTES: AvatarPalette[] = [1, 2, 3, 4, 5, 6, 7, 8].map((slot) => ({
+export type SeatAvatarShape = 'squircle' | 'circle';
+
+const PALETTES: AvatarPalette[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((slot) => ({
   bg: `var(--avatar-${slot}-bg)`,
   fg: `var(--avatar-${slot}-fg)`,
   ring: `var(--avatar-${slot}-ring)`,
@@ -15,14 +17,44 @@ const PALETTES: AvatarPalette[] = [1, 2, 3, 4, 5, 6, 7, 8].map((slot) => ({
 }));
 
 const NAMED_PALETTE_INDEX: Record<string, number> = {
-  点子王: 1, 后端大师: 0, 审查官: 2, 前端设计师: 3, 文案高手: 4, 调研员: 5, 项目经理: 7, 主控: 6, 主理: 6, 动效验测: 5,
+  点子王: 1, 后端大师: 0, 审查官: 2, 前端设计师: 3, 文案高手: 4, 调研员: 5, 项目经理: 7, 主控: 6, 主理: 6, 动效验测: 10,
 };
+
+// 12 distinct 7x7 symmetric pixel monster sprites:
+// 0 = empty, 1 = fg (body), 2 = white (eyes/highlight), 3 = accent (ears/antenna/crown/feet)
+const PIXEL_SPRITES: readonly (readonly string[])[] = [
+  ['0300030', '0011100', '0111110', '1121211', '1111111', '0101010', '1000001'], // 0: twin-antenna invader
+  ['3000003', '3111113', '1111111', '1211121', '1113111', '0111110', '0010100'], // 1: cat-eared bot
+  ['0303030', '0333330', '0111110', '1121211', '1111111', '0112110', '0100010'], // 2: crowned lead
+  ['0033300', '0111110', '1122211', '1213121', '1111111', '0111110', '0100010'], // 3: visor owl
+  ['0011100', '0111110', '3121213', '3111113', '0113110', '0011100', '0100010'], // 4: winged alien
+  ['0003000', '0013100', '0111110', '1122211', '1111111', '0111110', '0101010'], // 5: single-antenna bot
+  ['0011100', '0111110', '1121211', '1111111', '1111111', '1313131', '1010101'], // 6: ghost/jellyfish
+  ['0300030', '1311131', '1111111', '1211121', '0112110', '0111110', '0010100'], // 7: horned imp
+  ['0033300', '0311130', '3111113', '3121213', '0111110', '0113110', '0010100'], // 8: headphone DJ
+  ['3000003', '3011103', '1111111', '1121211', '0111110', '0101010', '1000001'], // 9: crab claw
+  ['0300030', '0300030', '0111110', '1121211', '1113111', '0111110', '0100010'], // 10: bunny buddy
+  ['0003000', '0011100', '0111110', '3121213', '0111110', '0013100', '0100010'], // 11: star cyber critter
+];
+
+function fnv1aHash(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
 function hashHandle(handle: string): number {
   if (NAMED_PALETTE_INDEX[handle] !== undefined) return NAMED_PALETTE_INDEX[handle]!;
-  let hash = 0;
-  for (let i = 0; i < handle.length; i++) hash = (hash * 31 + handle.charCodeAt(i)) >>> 0;
-  return hash % PALETTES.length;
+  return fnv1aHash(handle) % PALETTES.length;
+}
+
+function spriteIndexForHandle(handle: string): number {
+  const trimmed = handle.trim();
+  if (trimmed === '主控' || trimmed === '主理') return 2;
+  return fnv1aHash(`sprite:${trimmed}`) % PIXEL_SPRITES.length;
 }
 
 export function seatInitials(handle: string): string {
@@ -46,38 +78,68 @@ export function SeatAvatar({
   size = 24,
   runtime,
   glyph = true,
+  shape = 'squircle',
+  className = '',
 }: {
   handle: string;
   size?: number;
   runtime?: SeatRuntime;
   glyph?: boolean;
+  shape?: SeatAvatarShape;
+  className?: string;
 }) {
   const palette = getSeatPalette(handle);
-  const initial = seatInitials(handle);
+  const grid = PIXEL_SPRITES[spriteIndexForHandle(handle)]!;
+  // 温和放大带图案的头像尺寸（+2~+4px），不破坏顶栏/卡片等紧凑容器布局
+  const displaySize = !glyph || size <= 12 ? size : size <= 22 ? size + 2 : size + 4;
   const fontSizeClass = size <= 22 ? 'text-2xs' : size <= 28 ? 'text-xs' : size <= 36 ? 'text-sm' : 'text-base';
   const showPulse = runtime === 'running' || runtime === 'queued';
   const showWarn = runtime === 'awaiting_approval' || runtime === 'quota_blocked' || runtime === 'failed';
+  const dotSizeClass = displaySize <= 18 ? 'h-1.5 w-1.5' : 'h-2 w-2';
+  const radiusClass = shape === 'circle' || !glyph ? 'rounded-full' : 'rounded-[28%]';
+  const cell = shape === 'circle' ? 2.85 : 3.1;
+  const origin = 16 - (7 * cell) / 2;
 
   return (
     <span
-      className={`relative inline-flex shrink-0 items-center justify-center rounded-full font-semibold select-none ${fontSizeClass}`}
+      data-avatar-shape={shape}
+      className={`relative inline-flex shrink-0 items-center justify-center font-semibold select-none ${radiusClass} ${fontSizeClass} ${className}`}
       style={{
-        width: size,
-        height: size,
+        width: displaySize,
+        height: displaySize,
         backgroundColor: glyph ? palette.bg : palette.accent,
         color: palette.fg,
         boxShadow: glyph ? `inset 0 0 0 1px ${palette.ring}` : '0 0 0 1.5px var(--sidebar)',
-        ...(initial.length > 1 ? { fontSize: Math.max(8, Math.round(size * 0.4)), letterSpacing: '-0.02em' } : null),
       }}
       aria-hidden="true"
     >
-      {glyph && <span className="relative z-10 leading-none">{initial}</span>}
+      {glyph && (
+        <svg viewBox="0 0 32 32" fill="none" className="relative z-10 h-full w-full" data-testid="pixel-monster-svg">
+          {grid.map((row, r) =>
+            Array.from(row).map((ch, c) => {
+              if (ch === '0') return null;
+              const fill = ch === '2' ? '#ffffff' : ch === '3' ? palette.accent : palette.fg;
+              return (
+                <rect
+                  key={`${r}-${c}`}
+                  x={origin + c * cell}
+                  y={origin + r * cell}
+                  width={cell + 0.08}
+                  height={cell + 0.08}
+                  fill={fill}
+                  shapeRendering="crispEdges"
+                />
+              );
+            }),
+          )}
+        </svg>
+      )}
       {showPulse && (
-        <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-success ring-1 ring-background animate-pulse" title="运行中" />
+        <span className={`absolute -bottom-0.5 -right-0.5 z-20 ${dotSizeClass} rounded-full bg-success ring-1 ring-background animate-pulse`} title="运行中" />
       )}
       {!showPulse && showWarn && (
         <span
-          className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-1 ring-background ${runtime === 'awaiting_approval' ? 'bg-warning' : 'bg-destructive'}`}
+          className={`absolute -bottom-0.5 -right-0.5 z-20 ${dotSizeClass} rounded-full ring-1 ring-background ${runtime === 'awaiting_approval' ? 'bg-warning' : 'bg-destructive'}`}
           title={runtime === 'awaiting_approval' ? '待审批' : '需处理'}
         />
       )}
@@ -110,8 +172,7 @@ export function BackendIcon({ backend, size = 14 }: { backend: BackendKind; size
 }
 
 const MODEL_SHORT_NAMES: Record<string, string> = {
-  'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-sonnet-4-6': 'Sonnet 4.6',
-  opus: 'Claude Opus', sonnet: 'Claude Sonnet', haiku: 'Claude Haiku',
+  'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5', 'claude-sonnet-4-6': 'Sonnet 4.6',
   'gpt-6.2-astra': 'GPT-6.2-Astra', 'gpt-6.2-sol': 'GPT-6.2-Sol',
   'gemini-4-neon': 'Gemini 4 Neon', 'gemini-4-neon-high': 'Gemini 4 Neon', 'gemini-4-neon-medium': 'Gemini 4 Neon',
   'gemini-4-hydrogen': 'Gemini 4 Hydrogen', 'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen', 'gemini-4-hydrogen-high': 'Gemini 4 Hydrogen',

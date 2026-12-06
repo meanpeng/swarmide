@@ -31,6 +31,7 @@ import { DiffView } from './components/DiffView';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { terminalDrawer } from './lib/terminalDrawer';
 import { Composer } from './components/Composer';
+import { AskUserPanel } from './components/cards/AskUserPanel';
 import { RightPanel } from './components/RightPanel';
 import { SeatDrawer } from './components/SeatDrawer';
 import { RolesView } from './components/RolesView';
@@ -169,6 +170,7 @@ function SwarmShell() {
                 <TimelineView />
                 <ActionDock />
                 <ConnectedQueueBar />
+                <AskUserPanel />
                 <Composer />
               </TabsContent>
               <TabsContent value="board" className={TAB_PANEL_CLS}>

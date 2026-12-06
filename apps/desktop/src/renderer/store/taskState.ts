@@ -23,7 +23,7 @@ export const EMPTY_MENTIONS: MentionCandidate[] = [];
 export const EMPTY_QUEUED_MESSAGES: QueuedMessageItem[] = [];
 export const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
   projectDir: null,
-  model: { backend: 'claude-code', modelId: 'opus', effort: 'high' },
+  model: { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' },
   permission: 'auto_edit',
 };
 const VALID_PERMISSIONS = new Set<PermissionProfile>(['read_only', 'ask', 'auto_edit', 'full_access']);
@@ -95,16 +95,42 @@ export function mergeBoardEvents(base: BoardEvent[], extra: BoardEvent[]): Board
 
 export function applyBoardEventToSnapshot(snapshot: TaskSnapshot, event: BoardEvent): TaskSnapshot {
   const headSeq = snapshot.headSeq === null || event.seq > snapshot.headSeq ? event.seq : snapshot.headSeq;
-  const payload = event.payload as { type?: PendingDecisionGate['kind']; status?: string; decisionOwner?: 'lead' } | null;
-  if (!snapshot.pendingDecisionGates || event.kind !== 'gate' || !payload?.type || !DECISION_GATE_KINDS.includes(payload.type)) {
-    return headSeq === snapshot.headSeq ? snapshot : { ...snapshot, headSeq };
+  const payload = event.payload as { type?: string; status?: string; decisionOwner?: 'lead' } | null;
+  let nextPendingDecisionGates = snapshot.pendingDecisionGates;
+  let nextPendingTalentGates = snapshot.pendingTalentGates;
+
+  if (event.kind === 'gate' && payload?.type) {
+    if (snapshot.pendingDecisionGates && DECISION_GATE_KINDS.includes(payload.type as PendingDecisionGate['kind'])) {
+      const gates = snapshot.pendingDecisionGates.filter((g) => g.seq !== event.seq);
+      if (payload.status === 'pending' && payload.decisionOwner !== 'lead') {
+        gates.push({ seq: event.seq, kind: payload.type as PendingDecisionGate['kind'], title: event.body, createdAt: event.createdAt, event });
+        gates.sort((a, b) => a.seq - b.seq);
+      }
+      nextPendingDecisionGates = gates;
+    }
+    if (snapshot.pendingTalentGates && (payload.type === 'field_record_batch' || payload.type === 'profile_update_proposal')) {
+      const talentGates = snapshot.pendingTalentGates.filter((g) => g.seq !== event.seq);
+      if (payload.status === 'pending') {
+        talentGates.push(event);
+        talentGates.sort((a, b) => a.seq - b.seq);
+      }
+      nextPendingTalentGates = talentGates;
+    }
   }
-  const gates = snapshot.pendingDecisionGates.filter((g) => g.seq !== event.seq);
-  if (payload.status === 'pending' && payload.decisionOwner !== 'lead') {
-    gates.push({ seq: event.seq, kind: payload.type, title: event.body, createdAt: event.createdAt, event });
-    gates.sort((a, b) => a.seq - b.seq);
+
+  if (
+    headSeq === snapshot.headSeq &&
+    nextPendingDecisionGates === snapshot.pendingDecisionGates &&
+    nextPendingTalentGates === snapshot.pendingTalentGates
+  ) {
+    return snapshot;
   }
-  return { ...snapshot, headSeq, pendingDecisionGates: gates };
+  return {
+    ...snapshot,
+    headSeq,
+    ...(nextPendingDecisionGates !== snapshot.pendingDecisionGates ? { pendingDecisionGates: nextPendingDecisionGates } : {}),
+    ...(nextPendingTalentGates !== snapshot.pendingTalentGates ? { pendingTalentGates: nextPendingTalentGates } : {}),
+  };
 }
 
 function upsertByKey<T>(list: T[], incoming: T, match: (item: T) => boolean): T[] {
@@ -166,6 +192,7 @@ export function foldBufferedSnapshotEvents(
   let mergedSnap: TaskSnapshot = {
     ...extendedSnap, seats: [...extendedSnap.seats], sessions: [...extendedSnap.sessions],
     pendingApprovals: [...extendedSnap.pendingApprovals], worktrees: [...extendedSnap.worktrees],
+    ...(extendedSnap.pendingTalentGates ? { pendingTalentGates: [...extendedSnap.pendingTalentGates] } : {}),
   };
   let mergedEvents = [...eventsRes];
   let seatTouchedDuringFetch = false;

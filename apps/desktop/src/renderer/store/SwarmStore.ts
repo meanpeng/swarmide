@@ -1,12 +1,14 @@
 import {
   CONTRACT_VERSION,
   type AbsPath, type AgentMessagePayload, type ApprovalBatchItem, type ApprovalId, type ApprovalRequest,
-  type AssignmentId, type BackendKind, type BoardEvent, type BoardSeq, type CommandResult, type CreatedTaskSnapshot,
-  type ExperienceCleanupResult, type ExperienceEntry, type ExperienceExportResult,
+  type AssignmentId, type BackendKind, type BoardEvent, type BoardSeq, type CommandParams, type CommandResult,
+  type CreatedTaskSnapshot, type ExperienceCleanupResult, type ExperienceEntry, type ExperienceExportResult,
   type ExperienceId, type ExperienceListParams, type ExperienceListResult, type ExperienceStatus, type ExperienceUndoResult,
-  type ExperienceUpdatePatch, type ExperienceUpdatedEvent, type FieldRecordId, type KernelClient, type MentionCandidate,
-  type ModelRef, type NormEvent, type PermissionProfile, type QueueSendNowResult,
-  type ReviewEscalationDecision, type Seat, type SeatId, type StaffingRow, type TaskId, type TaskSnapshot, type TaskSummary,
+  type ExperienceUpdatePatch, type ExperienceUpdatedEvent, type FieldRecord, type FieldRecordBatchDecisionResult,
+  type FieldRecordId, type FieldRecordRevokeResult, type KernelClient, type MentionCandidate, type ModelProfileDetail,
+  type ModelRef, type NormEvent, type PermissionProfile, type ProfileProposalDecisionResult, type ProfileRollbackResult,
+  type QueueSendNowResult, type ReviewEscalationDecision, type RosterMirrorResolveResult, type Seat, type SeatId,
+  type StaffingRow, type TalentProfileListResult, type TalentUpdatedEvent, type TaskId, type TaskSnapshot, type TaskSummary,
 } from '@swarmide/shared';
 import type { ActiveTurnSnapshot } from '../components/timeline/types';
 import { createKernelConnection } from '../kernel/clientFactory';
@@ -33,8 +35,10 @@ export type StreamBatchMode = 'raf' | 'sync';
 interface NoticeTimer { timer: ReturnType<typeof setTimeout> | null; remainingMs: number; startedAt: number | null; }
 
 const DRAFT_PANEL_KEY = '__draft__';
+
 const MAX_NOTICES = 4;
 const MAX_RECENT_EXP_EVENTS = 50;
+const MAX_RECENT_TALENT_EVENTS = 30;
 const COALESCE_NORM_TYPES = new Set<NormEvent['type']>(['text_delta', 'thought_delta', 'tool_update']);
 const BACKENDS: BackendKind[] = ['claude-code', 'codex', 'antigravity'];
 
@@ -94,6 +98,13 @@ export class SwarmStore {
   private expEventSeq = 0;
   private readonly recentExpEvents: { seq: number; ev: ExperienceUpdatedEvent }[] = [];
 
+  private talentListSeq = 0;
+  private fieldRecordsSeq = 0;
+  private talentProfilesSeq = 0;
+  private talentEventSeq = 0;
+  private readonly recentTalentEvents: { seq: number; ev: TalentUpdatedEvent }[] = [];
+  private inFlightTalentRefresh: Promise<void> | null = null;
+
   private pendingDeltas: { taskId: TaskId; seatId: SeatId; event: NormEvent }[] = [];
   private rafHandle: number | ReturnType<typeof setTimeout> | null = null;
   private rafIsTimeout = false;
@@ -108,14 +119,14 @@ export class SwarmStore {
       client: opts.injectedClient ?? null, runtimeInfo: null, connectionError: null, loading: true, switchingTask: false,
       primaryNav: 'task', centerTab: 'chat', timelineActivityMode: DEFAULT_TIMELINE_ACTIVITY_MODE,
       timelineActivityModeByTask: loadTimelineActivityModes(), rightPanelOpen: false, searchOpen: false, paletteOpen: false, fileOpenRequest: null,
-      draftConfig, approvalTrayOpen: false, capabilities: [], modelLists: [], quotas: [], talent: [], fieldRecords: [],
+      draftConfig, approvalTrayOpen: false, capabilities: [], modelLists: [], quotas: [], talent: [], fieldRecords: [], talentProfiles: null,
       tasks: [], activeTaskId: null, snapshot: null, boardEvents: [], contextResetEvents: [],
       mentionCandidates: [], draftMentionCandidates: EMPTY_MENTIONS,
       liveStreams: EMPTY_LIVE_STREAMS, liveStreamsByTask: {},
       queuedMessages: EMPTY_QUEUED_MESSAGES, queuedMessagesByTask: {},
       inspectedTool: null, capturedDiffsByTask: {}, allPendingApprovals: [], globalPendingCount: 0,
       notices: [], pendingSeatModels: {}, focusSeatId: null, drawerSeatId: null, highlightedSeq: null, deliveryFocus: null,
-      activeProjectDir: draftConfig.projectDir,
+      activeProjectDir: draftConfig.projectDir, experienceChangeSeq: 0,
       experienceEntries: EMPTY_EXPERIENCE_STATE.entries, experienceMirrorDir: EMPTY_EXPERIENCE_STATE.mirrorDir,
       experienceSeatHandles: EMPTY_EXPERIENCE_STATE.seatHandles, experienceOverThreshold: EMPTY_EXPERIENCE_STATE.overThreshold,
       experienceLoading: EMPTY_EXPERIENCE_STATE.loading, experienceError: EMPTY_EXPERIENCE_STATE.error,
@@ -155,6 +166,7 @@ export class SwarmStore {
   dispose(): void {
     this.disposed = true;
     this.connectionGen++;
+    this.inFlightTalentRefresh = null;
     this.cancelScheduledFlush();
     this.pendingDeltas = [];
     this.unsubDesktopStatus?.();
@@ -165,10 +177,12 @@ export class SwarmStore {
   }
 
   private teardownClient(): void {
+    if (this.idleRosterTimer) { clearTimeout(this.idleRosterTimer); this.idleRosterTimer = null; }
     this.unsubClientEvents?.();
     this.unsubClientEvents = null;
     this.ownedDispose?.();
     this.ownedDispose = null;
+    this.inFlightTalentRefresh = null;
   }
 
   private emit(): void {
@@ -221,6 +235,33 @@ export class SwarmStore {
       this.maybeSyncDraftMentions(draftDir);
       this.maybeSyncExperienceWorkspace();
     }
+  }
+
+  private idleRosterTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleRosterReqSeq = 0;
+
+  /**
+   * 闲置历史岗位名单由内核计算（task/get 的 idleRosterSeatIds），增量事件不会携带它。
+   * 打开的任务里岗位或会话有变化、或看板事件引用了名单中的岗位时，合并抖动后重新向内核取一次名单，只回填这一个字段。
+   */
+  private scheduleIdleRosterRefresh(c: KernelClient, taskId: TaskId): void {
+    if (this.idleRosterTimer) clearTimeout(this.idleRosterTimer);
+    this.idleRosterTimer = setTimeout(() => {
+      this.idleRosterTimer = null;
+      if (this.disposed || this.state.client !== c || this.state.activeTaskId !== taskId) return;
+      const reqSeq = ++this.idleRosterReqSeq;
+      void c.call('task/get', { taskId }).then((snap) => {
+        if (reqSeq !== this.idleRosterReqSeq || this.state.client !== c) return;
+        this.patchActiveSnap(taskId, (s) => ({ ...s, idleRosterSeatIds: snap.idleRosterSeatIds ?? [] }), false);
+      }, () => { /* 下次变化时重试；清理时内核还会复核 */ });
+    }, 120);
+  }
+
+  private eventTouchesIdleRosterSeat(event: BoardEvent): boolean {
+    const ids = this.state.snapshot?.task.id === event.taskId ? this.state.snapshot.idleRosterSeatIds : undefined;
+    if (!ids?.length) return false;
+    const payloadText = event.payload ? JSON.stringify(event.payload) : '';
+    return ids.some((id) => (event.from.kind === 'seat' && event.from.seatId === id) || event.to.includes(id) || payloadText.includes(id));
   }
 
   private patchActiveSnap(taskId: TaskId, updater: (snap: TaskSnapshot) => TaskSnapshot, skipEffects = true): void {
@@ -360,6 +401,7 @@ export class SwarmStore {
       const nextSnap = this.state.snapshot?.task.id === event.taskId ? applyBoardEventToSnapshot(this.state.snapshot, event) : this.state.snapshot;
       this.setState({ boardEvents: nextBoard, contextResetEvents: this.recomputeContextResets(nextBoard, this.state.activeTaskId), snapshot: nextSnap });
       if (event.kind === 'gate') void this.actions.refreshTaskList();
+      if (this.eventTouchesIdleRosterSeat(event)) this.scheduleIdleRosterRefresh(c, event.taskId);
       if (event.kind === 'handoff' || event.kind === 'review_request' || event.kind === 'review_verdict') {
         void c.call('task/get', { taskId: event.taskId }).then((fresh) => {
           if (this.state.client === c) this.patchActiveSnap(event.taskId, (s) => ({ ...s, seatAssignments: fresh.seatAssignments }));
@@ -391,6 +433,7 @@ export class SwarmStore {
           if (this.state.snapshot?.task.id === seat.taskId) patch.snapshot = { ...this.state.snapshot, seats: upsertSeat(this.state.snapshot.seats, seat) };
           if (seat.lifecycle === 'dismissed' && this.state.focusSeatId === seat.id) patch.focusSeatId = null;
           this.setState(patch);
+          this.scheduleIdleRosterRefresh(c, seat.taskId);
           void c.call('composer/mentionCandidates', { taskId: seat.taskId }).then((cands) => {
             if (this.state.activeTaskId === seat.taskId && this.state.client === c && this.seatVersionByTask.get(seat.taskId) === nextVer) {
               this.setState({ mentionCandidates: cands.filter((cand) => cand.taskId === seat.taskId) }, { skipEffects: true });
@@ -403,6 +446,7 @@ export class SwarmStore {
       c.on('session/updated', ({ session }, eventSeq) => {
         recordBuffer({ eventSeq, kind: 'session/updated', session });
         this.patchActiveSnap(session.taskId, (s) => ({ ...s, sessions: upsertSession(s.sessions, session) }));
+        if (session.taskId === this.state.activeTaskId) this.scheduleIdleRosterRefresh(c, session.taskId);
       }),
       c.on('board/updated', ({ event }, eventSeq) => handleBoardEvent('board/updated', event, eventSeq)),
       c.on('board/appended', ({ event }, eventSeq) => { handleBoardEvent('board/appended', event, eventSeq); this.applySegmentFlush(event); }),
@@ -435,11 +479,19 @@ export class SwarmStore {
         this.applyEngineEvent(taskId, seatId, event);
       }),
       c.on('experience/updated', (ev) => {
+        this.setState({ experienceChangeSeq: this.state.experienceChangeSeq + 1 }, { skipEffects: true });
         const currentDir = this.state.activeProjectDir;
         if (!currentDir || !matchesActiveWorkspace(ev.projectDir, currentDir, this.canonicalExpDir)) return;
         this.recentExpEvents.push({ seq: ++this.expEventSeq, ev });
         if (this.recentExpEvents.length > MAX_RECENT_EXP_EVENTS) this.recentExpEvents.splice(0, this.recentExpEvents.length - MAX_RECENT_EXP_EVENTS);
         void this.fetchActiveExperiences(c, currentDir, undefined, false);
+      }),
+      c.on('talent/updated', (ev) => {
+        this.recentTalentEvents.push({ seq: ++this.talentEventSeq, ev });
+        if (this.recentTalentEvents.length > MAX_RECENT_TALENT_EVENTS) {
+          this.recentTalentEvents.splice(0, this.recentTalentEvents.length - MAX_RECENT_TALENT_EVENTS);
+        }
+        void this.triggerTalentRefresh(c, gen);
       }),
     ];
     this.unsubClientEvents = () => { for (const unsub of unsubs) unsub(); };
@@ -457,7 +509,12 @@ export class SwarmStore {
 
     this.setState({ loading: true, connectionError: null });
     const resolved = await createKernelConnection({
-      onEventGap: () => { void this.actions.refreshActiveSnapshot(); void this.actions.refreshTaskList(); void this.actions.refreshExperiences(); },
+      onEventGap: () => {
+        void this.actions.refreshActiveSnapshot();
+        void this.actions.refreshTaskList();
+        void this.actions.refreshExperiences();
+        if (this.state.client) void this.triggerTalentRefresh(this.state.client);
+      },
     });
     if (this.connectionGen !== gen) { resolved.dispose?.(); return; }
     this.ownedDispose = resolved.dispose;
@@ -483,17 +540,25 @@ export class SwarmStore {
       }
       this.setState({ capabilities: hello.backends }, { skipEffects: true });
 
-      const [taskList, talentList, fieldRecords] = await Promise.all([
+      const tSeq = ++this.talentListSeq;
+      const rSeq = ++this.fieldRecordsSeq;
+      const pSeq = ++this.talentProfilesSeq;
+      const [taskList, talentList, fieldRecords, talentProfiles] = await Promise.all([
         c.call('task/list', { includeArchived: false }),
         c.call('talent/list', {}),
         c.call('fieldRecord/list', {}).catch(() => []),
+        c.call('talent/profiles', {}).catch(() => null),
       ]);
       if (this.connectionGen !== gen) return;
 
-      this.setState({
-        talent: talentList, fieldRecords, tasks: taskList,
+      const bootstrapPatch: Partial<SwarmState> = {
+        tasks: taskList,
         modelLists: this.state.modelLists.length > 0 ? this.state.modelLists : seedModelListsFromTalent(talentList),
-      });
+      };
+      if (this.talentListSeq === tSeq) bootstrapPatch.talent = talentList;
+      if (this.fieldRecordsSeq === rSeq) bootstrapPatch.fieldRecords = fieldRecords;
+      if (this.talentProfilesSeq === pSeq) bootstrapPatch.talentProfiles = talentProfiles;
+      this.setState(bootstrapPatch);
       void this.hydrateBackgroundApprovals(c, taskList);
 
       if (taskList[0]) {
@@ -506,7 +571,12 @@ export class SwarmStore {
       this.maybeSyncExperienceWorkspace();
 
       void Promise.allSettled(BACKENDS.map((b) => this.refreshModels(c, b, gen))).then(() => {
-        if (this.connectionGen === gen) void c.call('talent/list', {}).then((talent) => { if (this.connectionGen === gen) this.setState({ talent }, { skipEffects: true }); }).catch(() => {});
+        if (this.connectionGen === gen) {
+          const seq = ++this.talentListSeq;
+          void c.call('talent/list', {}).then((talent) => {
+            if (this.connectionGen === gen && this.talentListSeq === seq) this.setState({ talent }, { skipEffects: true });
+          }).catch(() => {});
+        }
       });
       for (const b of BACKENDS) {
         void c.call('quota/refresh', { backend: b }).then((snaps) => {
@@ -761,6 +831,53 @@ export class SwarmStore {
     const result = await fn(c);
     if (!this.recentExpEvents.some((item) => item.seq > beforeSeq && matchesEvent(item.ev, result)) && shouldFallback(result) && this.state.activeProjectDir && this.state.client === c) {
       void this.fetchActiveExperiences(c, this.state.activeProjectDir, undefined, false);
+    }
+    return result;
+  }
+
+  // ---- Talent Profile & Field Record Sync ----------------------------------------------------
+
+  private triggerTalentRefresh(c: KernelClient, gen = this.connectionGen): Promise<void> {
+    const run = this.refreshTalentBundle(c, gen).finally(() => {
+      if (this.inFlightTalentRefresh === run) this.inFlightTalentRefresh = null;
+    });
+    this.inFlightTalentRefresh = run;
+    return run;
+  }
+
+  private async refreshTalentBundle(c: KernelClient, gen: number): Promise<void> {
+    const tSeq = ++this.talentListSeq;
+    const rSeq = ++this.fieldRecordsSeq;
+    const pSeq = ++this.talentProfilesSeq;
+    const [talentRes, recordsRes, profilesRes] = await Promise.allSettled([
+      c.call('talent/list', {}),
+      c.call('fieldRecord/list', {}),
+      c.call('talent/profiles', {}),
+    ]);
+    if (this.disposed || this.connectionGen !== gen || this.state.client !== c) return;
+    const patch: Partial<SwarmState> = {};
+    if (talentRes.status === 'fulfilled' && this.talentListSeq === tSeq) patch.talent = talentRes.value;
+    if (recordsRes.status === 'fulfilled' && this.fieldRecordsSeq === rSeq) patch.fieldRecords = recordsRes.value;
+    if (profilesRes.status === 'fulfilled' && this.talentProfilesSeq === pSeq) patch.talentProfiles = profilesRes.value;
+    if (Object.keys(patch).length > 0) this.setState(patch, { skipEffects: true });
+  }
+
+  private async runTalentMutation<T>(
+    fn: (c: KernelClient) => Promise<T>,
+    matchesEvent: (ev: TalentUpdatedEvent, result: T) => boolean,
+    shouldRefresh: (result: T) => boolean,
+  ): Promise<T> {
+    const c = this.requireClient();
+    const gen = this.connectionGen;
+    const beforeSeq = this.talentEventSeq;
+    const result = await fn(c);
+    if (this.disposed || this.connectionGen !== gen || this.state.client !== c || !shouldRefresh(result)) {
+      return result;
+    }
+    if (this.recentTalentEvents.some((item) => item.seq > beforeSeq && matchesEvent(item.ev, result))) {
+      if (this.inFlightTalentRefresh) await this.inFlightTalentRefresh;
+    } else {
+      await this.triggerTalentRefresh(c, gen);
     }
     return result;
   }
@@ -1027,7 +1144,16 @@ export class SwarmStore {
       },
       answerAskUser: async (taskId, gateSeq, answer, selectedOption) => {
         if (!this.state.client || this.state.activeTaskId !== taskId) throw new Error('当前任务未连接内核，请重试');
-        await this.state.client.call('gate/answerAskUser', { taskId, gateSeq, answer, selectedOption });
+        const params = Array.isArray(answer) ? { taskId, gateSeq, answers: answer } : { taskId, gateSeq, answer, selectedOption };
+        await this.state.client.call('gate/answerAskUser', params);
+      },
+      pauseAskUserTimeout: async (taskId, gateSeq) => {
+        if (!this.state.client || this.state.activeTaskId !== taskId) throw new Error('当前任务未连接内核，请重试');
+        await this.state.client.call('gate/pauseAskUserTimeout', { taskId, gateSeq });
+      },
+      cancelAskUser: async (taskId, gateSeq) => {
+        if (!this.state.client || this.state.activeTaskId !== taskId) throw new Error('当前任务未连接内核，请重试');
+        await this.state.client.call('gate/cancelAskUser', { taskId, gateSeq });
       },
       decideReviewEscalation: (taskId, gateSeq, decision: ReviewEscalationDecision) =>
         runGateDecision(`esc:${taskId}:${gateSeq}:${decision}`, taskId, (c) => c.call('review/decideEscalation', { taskId, gateSeq, decision })),
@@ -1054,6 +1180,20 @@ export class SwarmStore {
           await actions.refreshActiveSnapshot();
           await actions.refreshTaskList();
         }),
+      clearIdleSeats: async (seatIds) => {
+        const c = this.state.client;
+        const tid = this.state.activeTaskId;
+        if (!c || !tid) throw new Error('当前任务未连接内核，请重试');
+        const result = await c.call('seat/clearIdleRoster', { taskId: tid, seatIds: [...seatIds] });
+        let candidates = this.state.mentionCandidates;
+        for (const seat of result.removed) candidates = applySeatUpdateToCandidates(candidates, seat);
+        this.setState({ mentionCandidates: candidates }, { skipEffects: true });
+        if (this.state.activeTaskId === tid) {
+          await actions.refreshActiveSnapshot();
+          await actions.refreshTaskList();
+        }
+        return result;
+      },
       stageSeatModel: (seatId, model: ModelRef) => {
         const seat = this.state.snapshot?.seats.find((s) => s.id === seatId);
         const nextPending = { ...this.state.pendingSeatModels };
@@ -1090,6 +1230,55 @@ export class SwarmStore {
         await actions.refreshActiveSnapshot();
         actions.pushNotice('info', '实测记录已确认写入人才库', this.state.activeTaskId);
       },
+      refreshTalentProfiles: async (): Promise<TalentProfileListResult | null> => {
+        const c = this.state.client;
+        if (!c) return null;
+        const gen = this.connectionGen;
+        const pSeq = ++this.talentProfilesSeq;
+        const res = await c.call('talent/profiles', {});
+        if (!this.disposed && this.connectionGen === gen && this.state.client === c && this.talentProfilesSeq === pSeq) {
+          this.setState({ talentProfiles: res }, { skipEffects: true });
+        }
+        return res;
+      },
+      getTalentProfile: async (profileKey: string): Promise<ModelProfileDetail> =>
+        this.requireClient().call('talent/profile', { profileKey }),
+      decideFieldRecordBatch: async (params: CommandParams<'fieldRecord/decideBatch'>): Promise<FieldRecordBatchDecisionResult> =>
+        this.runTalentMutation(
+          (c) => c.call('fieldRecord/decideBatch', params),
+          (ev, res) => ev.reason === 'records' && res.confirmed.every((r) => !r.profileKey || ev.profileKeys.includes(r.profileKey)),
+          (res) => res.confirmed.length > 0,
+        ),
+      revokeFieldRecords: async (params: CommandParams<'fieldRecord/revoke'>): Promise<FieldRecordRevokeResult> =>
+        this.runTalentMutation(
+          (c) => c.call('fieldRecord/revoke', params),
+          (ev, res) => ev.reason === 'records' && res.affectedProfiles.every((k) => ev.profileKeys.includes(k)),
+          (res) => res.revoked.length > 0,
+        ),
+      createUserFieldRecord: async (params: CommandParams<'fieldRecord/userCreate'>): Promise<FieldRecord> =>
+        this.runTalentMutation(
+          (c) => c.call('fieldRecord/userCreate', params),
+          (ev, res) => ev.reason === 'records' && (!res.profileKey || ev.profileKeys.includes(res.profileKey)),
+          () => true,
+        ),
+      decideProfileProposal: async (params: CommandParams<'talent/decideProfileProposal'>): Promise<ProfileProposalDecisionResult> =>
+        this.runTalentMutation(
+          (c) => c.call('talent/decideProfileProposal', params),
+          (ev, res) => ev.reason === 'claims' && ev.profileKeys.includes(res.profileKey),
+          (res) => res.decision === 'approve',
+        ),
+      rollbackProfileRevision: async (profileKey: string, rev: number): Promise<ProfileRollbackResult> =>
+        this.runTalentMutation(
+          (c) => c.call('talent/rollbackProfileRevision', { profileKey, rev }),
+          (ev, res) => ev.reason === 'claims' && ev.profileKeys.includes(res.profileKey),
+          () => true,
+        ),
+      resolveTalentMirrorConflict: async (strategy: 'overwrite' | 'import'): Promise<RosterMirrorResolveResult> =>
+        this.runTalentMutation(
+          (c) => c.call('talent/resolveMirrorConflict', { strategy }),
+          (ev) => ev.reason === 'mirror',
+          () => true,
+        ),
       refreshExperiences: async (params?: ExperienceListQueryParams): Promise<ExperienceListResult | null> => {
         const c = this.state.client;
         const targetDir = params?.projectDir ?? this.state.activeProjectDir;

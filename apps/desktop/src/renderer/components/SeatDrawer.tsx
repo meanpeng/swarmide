@@ -19,9 +19,9 @@ export function SeatDrawer() {
   const {
     setDrawerSeatId, setFocusSeatId, stageSeatModel, setSeatModel, retrySeat, renameSeat, interruptSeat, compactSeat, resetSeatSession,
   } = useSwarmActions();
-  const { snapshot, contextResetEvents, modelLists, capabilities, pendingSeatModels, drawerSeatId } = useShallowSwarm((s) => ({
+  const { snapshot, contextResetEvents, modelLists, pendingSeatModels, drawerSeatId } = useShallowSwarm((s) => ({
     snapshot: s.snapshot, contextResetEvents: s.contextResetEvents, modelLists: s.modelLists,
-    capabilities: s.capabilities, pendingSeatModels: s.pendingSeatModels, drawerSeatId: s.drawerSeatId,
+    pendingSeatModels: s.pendingSeatModels, drawerSeatId: s.drawerSeatId,
   }));
 
   const [contextBusy, setContextBusy] = useState<'compact' | 'reset' | null>(null);
@@ -131,7 +131,7 @@ export function SeatDrawer() {
 
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {isRecoverableSeatFailure(seat) && (
-            <SeatRecoveryBanner seat={seat} compact modelLists={modelLists} capabilities={capabilities} onRetry={(s) => retrySeat(s.taskId, s.id)} onSelectModel={(s, nextModel) => setSeatModel(s.id, nextModel)} />
+            <SeatRecoveryBanner seat={seat} compact modelLists={modelLists} onRetry={(s) => retrySeat(s.taskId, s.id)} onSelectModel={(s, nextModel) => setSeatModel(s.id, nextModel)} />
           )}
 
           <section className="space-y-1.5" data-testid="seat-drawer-charter">
@@ -150,7 +150,7 @@ export function SeatDrawer() {
                   {pendingSeatModels[seat.id] && <span className="text-2xs text-info-subtle-foreground">待切换 · 发送新消息时生效</span>}
                 </div>
                 {modelLists.length > 0 && !isRunning ? (
-                  <ModelPicker value={pendingSeatModels[seat.id] ?? seat.model} modelLists={modelLists} capabilities={capabilities} open={modelPickerOpen} onOpenChange={setModelPickerOpen} onChange={(m) => { setModelPickerOpen(false); stageSeatModel(seat.id, m); }} />
+                  <ModelPicker value={pendingSeatModels[seat.id] ?? seat.model} modelLists={modelLists} open={modelPickerOpen} onOpenChange={setModelPickerOpen} onChange={(m) => { setModelPickerOpen(false); stageSeatModel(seat.id, m); }} />
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"><BackendIcon backend={(pendingSeatModels[seat.id] ?? seat.model).backend} size={12} />{formatModelShortName((pendingSeatModels[seat.id] ?? seat.model).modelId)}</span>
                 )}

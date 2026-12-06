@@ -28,7 +28,7 @@ import { MarkdownContent } from './MarkdownContent';
 import { CompactCollabEvent } from './timeline/CompactCollabEvent';
 import { ReasoningBlock } from './timeline/ReasoningBlock';
 import { QueueBar } from './timeline/QueueBar';
-import { AskUserCard } from './cards/AskUserCard';
+import { AskUserWizard } from './cards/AskUserPanel';
 import { BrainstormCard } from './cards/BrainstormCard';
 import { ReviewEscalationCard } from './cards/ReviewEscalationCard';
 import { StaffingCard } from './cards/StaffingCard';
@@ -120,13 +120,16 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
     await user.click(within(bubble).getByTestId('markdown-file-link'));
     expect(openFileAt).toHaveBeenCalledWith('/Users/x/cache.ts', 8);
 
-    const askRow = document.getElementById('board-seq-911')!;
-    expect(askRow.querySelector('strong')).toHaveTextContent('旧版');
-    expect(askRow.querySelector('code')).toHaveTextContent('LRU');
-    expect(within(askRow).getByRole('button', { name: '提交回答' })).toBeInTheDocument();
+    // 待回答提问只在输入框上方的问答面板展示，时间线不重复渲染整张卡片。
+    const askPanel = await screen.findByTestId('ask-user-panel');
+    expect(document.getElementById('board-seq-911')).toBeNull();
+    expect(within(askPanel).getByTestId('ask-user-question').querySelector('strong')).toHaveTextContent('旧版');
+    expect(within(askPanel).getByTestId('ask-user-question').querySelector('code')).toHaveTextContent('LRU');
+    expect(within(askPanel).getByRole('button', { name: /提交回答/ })).toBeInTheDocument();
     expect(screen.queryByTestId('composer-action-dock')).not.toBeInTheDocument();
 
-    const pill = within(document.getElementById('board-seq-912')!).getByTestId('system-notice-pill');
+    const pill = document.getElementById('board-seq-912')!;
+    expect(pill).toHaveAttribute('data-testid', 'system-notice');
     expect(pill.querySelector('p')).toBeNull();
     expect(pill.querySelector('strong')).toHaveTextContent('构建日志');
   });
@@ -209,8 +212,9 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
     expect(renderToStaticMarkup(<MarkdownContent content="普通 **加粗** 段落" inline />)).not.toMatch(/<(?:div|p)\b/i);
 
     const payload: AskUserGatePayload = { type: 'ask_user', status: 'pending', question: '请选择 **方案**', options: ['- [ ] checkbox', '- [x] done [spec](file:///Users/x/spec.md#L1)'] };
-    expect(renderToStaticMarkup(<AskUserCard payload={payload} askerHandle="ui-eng" />)).not.toMatch(/<input\b[^>]*type="checkbox"/i);
-    const { unmount } = render(<AskUserCard payload={payload} askerHandle="ui-eng" />);
+    const wizard = <AskUserWizard payload={payload} askerHandle="ui-eng" onSubmit={vi.fn()} onCancel={vi.fn()} />;
+    expect(renderToStaticMarkup(wizard)).not.toMatch(/<input\b[^>]*type="checkbox"/i);
+    const { unmount } = render(wizard);
     expect(screen.getByTestId('ask-user-option-0').querySelector(`${FORBIDDEN}, a`)).toBeNull();
     expect(screen.getByTestId('ask-user-option-1').querySelector(`${FORBIDDEN}, a`)).toBeNull();
     expect(screen.getByTestId('ask-user-option-0')).toHaveTextContent('☐');

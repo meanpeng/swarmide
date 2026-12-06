@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { isRunningToolStatus } from '@swarmide/shared';
 import { Check, CheckCircle2, Copy, FileDiff, FileText, Loader2, Search, Sparkles, Terminal, Wrench, X, XCircle } from 'lucide-react';
 import { Badge, Button, Separator, Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
@@ -36,10 +37,11 @@ export function ToolInspectorPanel({ target, onClose }: { target: InspectedToolT
   }, [tool.input]);
   const outputLines = useMemo(() => (tool.output ? tool.output.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n').length : 0), [tool.output]);
 
-  const isRunning = tool.status === 'in_progress' || tool.status === 'pending' || tool.status === 'awaiting_approval';
+  const isRunning = isRunningToolStatus(tool.status);
   const isFailed = tool.status === 'failed' || tool.status === 'denied' || tool.status === 'cancelled';
+  const isUnconfirmed = tool.status === 'unconfirmed';
   const CategoryIcon = CAT_ICONS[category];
-  const statusLabel = isRunning ? (tool.status === 'awaiting_approval' ? '待审批' : '执行中') : isFailed ? (tool.status === 'denied' ? '已拒绝' : tool.status === 'cancelled' ? '已取消' : '失败') : '已完成';
+  const statusLabel = isUnconfirmed ? '结果未确认' : isRunning ? (tool.status === 'awaiting_approval' ? '待审批' : '执行中') : isFailed ? (tool.status === 'denied' ? '已拒绝' : tool.status === 'cancelled' ? '已取消' : '失败') : '已完成';
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -49,8 +51,8 @@ export function ToolInspectorPanel({ target, onClose }: { target: InspectedToolT
             <div className="flex items-center gap-2">
               <CategoryIcon className="size-4 shrink-0 text-muted-foreground" />
               <SheetTitle className="truncate">{label}</SheetTitle>
-              <Badge variant={isRunning ? 'info' : isFailed ? 'destructive' : 'success'} className="shrink-0">
-                {isRunning ? <Loader2 className="size-2.5 animate-spin" /> : isFailed ? <XCircle className="size-2.5" /> : <CheckCircle2 className="size-2.5" />}
+              <Badge variant={isUnconfirmed ? 'muted' : isRunning ? 'info' : isFailed ? 'destructive' : 'success'} className="shrink-0">
+                {!isUnconfirmed && (isRunning ? <Loader2 className="size-2.5 animate-spin" /> : isFailed ? <XCircle className="size-2.5" /> : <CheckCircle2 className="size-2.5" />)}
                 {statusLabel}
               </Badge>
             </div>

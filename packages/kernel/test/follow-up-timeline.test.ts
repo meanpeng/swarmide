@@ -1,7 +1,63 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { AgentMessagePayload } from '@swarmide/shared';
 import { createKernel } from '../src/kernel';
 import { FlowAdapter, flush, makeFakeAdapters } from './helpers/flow';
+
+test('turn history preserves tool output and confirmed results when another tool has no final update', async () => {
+  const adapters = makeFakeAdapters(false);
+  const codex = adapters.codex;
+  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters });
+  try {
+    const { task } = await k.orchestrator.createTask({
+      title: 'Tool history', projectDir: null, lead: { backend: 'codex', modelId: 'gpt-test', effort: null }, permission: 'auto_edit',
+    });
+    k.orchestrator.sendMessage({ taskId: task.id, text: 'Verify', mentions: [], focusSeatId: null, clientMessageId: 'verify-1' });
+    await flush(30);
+    const { handle, turnId } = codex.sent[0]!;
+    codex.tool(handle, 'confirmed', 'in_progress');
+    codex.tool(handle, 'confirmed', 'completed', 'done');
+    codex.tool(handle, 'unreported', 'in_progress');
+    codex.emitNorm({
+      type: 'tool_update', sessionId: handle.sessionId, turnId, backend: 'codex', at: codex.clock,
+      toolCallId: 'unreported', status: 'in_progress', outputDelta: 'partial output',
+    });
+    codex.finish(handle);
+    await flush(30);
+
+    const final = k.store.page(task.id, undefined, 20).find((e) => e.kind === 'agent_message' && e.turnId === turnId);
+    const payload = final?.payload as AgentMessagePayload | undefined;
+    assert.equal(payload?.turnEnd?.stopReason, 'end_turn');
+    const userSeq = k.store.page(task.id, undefined, 20).find((e) => e.kind === 'user_message')!.seq;
+    assert.deepEqual(payload?.triggerSeqs, [userSeq], 'the final message records which delivery started the turn');
+    assert.deepEqual(payload?.steps?.map((step) => step.kind === 'tool' && [step.toolCallId, step.status, step.output]), [
+      ['confirmed', 'completed', 'done'],
+      ['unreported', 'unconfirmed', 'partial output'],
+    ]);
+  } finally { await k.close(); }
+});
+
+test('events a seat writes through swarm tools during its turn carry that turn id', async () => {
+  const adapters = makeFakeAdapters(false);
+  const codex = adapters.codex;
+  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters });
+  try {
+    const { task } = await k.orchestrator.createTask({
+      title: 'Turn-bound posts', projectDir: null, lead: { backend: 'codex', modelId: 'gpt-test', effort: null }, permission: 'auto_edit',
+    });
+    k.orchestrator.sendMessage({ taskId: task.id, text: 'Go', mentions: [], focusSeatId: null, clientMessageId: 'go-1' });
+    await flush(30);
+    const { handle, turnId } = codex.sent[0]!;
+    const caller = { taskId: task.id, seatId: task.leadSeatId!, role: 'lead' as const };
+    await k.orchestrator.handleMcpTool(caller, 'board_post', { text: '进度：已检查工作区' });
+    codex.finish(handle);
+    await flush(30);
+    await k.orchestrator.handleMcpTool(caller, 'board_post', { text: '回合外的补充' });
+
+    const posts = k.store.page(task.id, undefined, 50).filter((e) => e.kind === 'agent_message' && !(e.payload as AgentMessagePayload | null)?.turnEnd);
+    assert.deepEqual(posts.map((e) => [e.body, e.turnId]), [['进度：已检查工作区', turnId], ['回合外的补充', null]]);
+  } finally { await k.close(); }
+});
 
 test('follow-up timeline: native steer flushes prefix segment BEFORE interjection; rejected steer falls back to next turn', async () => {
   const adapters = makeFakeAdapters();
@@ -45,7 +101,7 @@ test('follow-up timeline: native steer flushes prefix segment BEFORE interjectio
   } finally { await k.close(); }
 });
 
-test('follow-up timeline: queue (no native steer), edit/remove/sendNow & RPC queue/*', async () => {
+test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow', async () => {
   const adapters = makeFakeAdapters();
   const agy = adapters.antigravity as FlowAdapter;
   agy.autoFinish = false;
@@ -56,8 +112,7 @@ test('follow-up timeline: queue (no native steer), edit/remove/sendNow & RPC que
     k.orchestrator.sendMessage({ taskId, text: '第一轮', mentions: [], focusSeatId: null, clientMessageId: 'q1' });
     await flush(30);
 
-    // Agy has no native steer -> queued without hitting board
-    const r2 = k.orchestrator.sendMessage({ taskId, text: '排队消息 A', mentions: [], focusSeatId: null, clientMessageId: 'q2' });
+    const r2 = k.orchestrator.sendMessage({ taskId, text: '排队消息 A', mentions: [], focusSeatId: null, clientMessageId: 'q2', followUpMode: 'queue' });
     assert.equal(r2.ok, true);
     if (r2.ok) assert.equal(r2.delivery, 'queued');
     const q = k.orchestrator.listQueue(taskId);
@@ -67,18 +122,19 @@ test('follow-up timeline: queue (no native steer), edit/remove/sendNow & RPC que
     const upd = k.orchestrator.updateQueued({ taskId, queueId: q[0]!.id, text: '排队消息 A-改', mentions: [] });
     assert.equal(upd.ok, true);
     // Add second & remove it
-    const r3 = k.orchestrator.sendMessage({ taskId, text: '排队消息 B', mentions: [], focusSeatId: null, clientMessageId: 'q3' });
+    const r3 = k.orchestrator.sendMessage({ taskId, text: '排队消息 B', mentions: [], focusSeatId: null, clientMessageId: 'q3', followUpMode: 'queue' });
     assert.equal(r3.ok && r3.delivery === 'queued', true);
     const q2 = k.orchestrator.listQueue(taskId);
     assert.equal(q2.length, 2);
     assert.equal(k.orchestrator.removeQueued(taskId, q2[1]!.id).removed, true);
 
-    // sendQueuedNow with interrupt triggers adapter interrupt and drains on turn end
-    const sn = await k.orchestrator.sendQueuedNow(taskId, q[0]!.id, 'interrupt');
-    assert.equal(sn.ok, true);
+    const sn = await k.orchestrator.sendQueuedNow(taskId, q[0]!.id);
+    assert.equal(sn.outcome, 'steered');
     await flush(40);
     assert.equal(k.orchestrator.listQueue(taskId).length, 0);
-    assert.ok(agy.sent.at(-1)!.input.text.includes('排队消息 A-改'));
+    assert.ok(agy.steered.at(-1)!.input.text.includes('排队消息 A-改'));
+    assert.equal(agy.interrupts.length, 0);
+    assert.equal(agy.sent.length, 1);
 
     // RPC dispatcher wires task/get + queue/list
     const frames: unknown[] = [];

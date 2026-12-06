@@ -3,7 +3,7 @@ import { openLocalFile, showFileContextMenu } from '../../lib/localFileOpener';
 import { ChevronRight, FileCode2, FilePlus2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { BoardEvent } from '@swarmide/shared';
-import { parsePersistedSteps, parseLegacyToolCalls } from './StepsRenderer';
+import { parsePersistedSteps } from './steps';
 import { extractEditDiff } from './toolMeta';
 import type { ToolStep } from './types';
 
@@ -12,7 +12,7 @@ export interface FileChange { path: string; name: string; additions: number; del
 export function summarizeTurnChanges(turnEvents: BoardEvent[]): FileChange[] {
   const byPath = new Map<string, FileChange>();
   for (const ev of turnEvents) {
-    for (const step of parsePersistedSteps(ev) ?? parseLegacyToolCalls(ev)) {
+    for (const step of parsePersistedSteps(ev) ?? []) {
       if (step.kind !== 'tool' || step.status !== 'completed') continue;
       const diff = extractEditDiff(step as ToolStep);
       if (!diff) continue;

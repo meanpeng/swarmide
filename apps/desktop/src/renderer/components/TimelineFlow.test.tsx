@@ -169,7 +169,7 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     expect(screen.getByText(/白名单修复已经过两轮独立审查/)).toBeInTheDocument();
     expect(screen.queryByText(/针对第 1 个子问题/)).not.toBeInTheDocument();
     expect(screen.queryByTestId('compact-handoff')).not.toBeInTheDocument();
-    expect(screen.getByTestId('timeline-activity-mode-switcher')).toHaveTextContent(/已收起 \d+ 条协作动态/);
+    expect(screen.getByTestId('timeline-activity-mode-switcher')).not.toHaveTextContent('已收起');
 
     const bars = screen.getAllByTestId('collab-run');
     expect(bars.length).toBeGreaterThanOrEqual(1);
@@ -190,6 +190,21 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     expect(within(run).getAllByTestId('compact-review_request').length).toBeGreaterThan(0);
     await user.click(toggle);
     expect(screen.queryByTestId('compact-handoff')).not.toBeInTheDocument();
+  });
+
+  it('filters all-activity mode by source and resets to everything', async () => {
+    const user = await openReplay();
+    expect(screen.queryByTestId('timeline-source-filter')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('timeline-mode-all'));
+    const filter = screen.getByTestId('timeline-source-filter');
+    await user.click(within(filter).getByRole('button', { name: '@kernel-eng' }));
+    expect(within(filter).getByRole('button', { name: '@kernel-eng' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getAllByTestId('compact-review_request').length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('compact-review_verdict')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('compact-handoff')).not.toBeInTheDocument();
+    await user.click(within(filter).getByRole('button', { name: '全部' }));
+    expect(screen.getByTestId('compact-handoff')).toBeInTheDocument();
+    expect(screen.getAllByTestId('compact-review_verdict').length).toBeGreaterThan(0);
   });
 
   it('all-activity mode renders review / handoff events as expandable one-liners and drops empty member cards', async () => {
@@ -279,7 +294,7 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     expect(jumpedArb.tagName).toBe('DETAILS');
     expect(jumpedArb.querySelector('summary')).toHaveTextContent('主控仲裁（第 2 轮）：已将 1 条阻断项降级为建议');
     expect(jumpedArb.querySelector('summary')).not.toHaveTextContent('这是详细的仲裁说明正文');
-    expect(within(jumpedArb).queryByTestId('system-notice-pill')).not.toBeInTheDocument();
+    expect(within(jumpedArb).queryByTestId('system-notice')).not.toBeInTheDocument();
     // Stays persistently expanded even after the 1.8s highlight clears, and remains manually collapsible
     await waitFor(() => expect(jumpedArb.className).not.toContain('seq-highlight'), { timeout: 3000 });
     expect(screen.getByTestId('review-arbitration-card')).toBeInTheDocument();
@@ -295,6 +310,44 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     await user.click(within(document.querySelectorAll('aside')[1]!).getByText('审查官'));
     expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@审查官 的会话');
     expect(screen.getByTestId('review-check-result-card')).toBeInTheDocument();
+  });
+
+  it('folds a member experience_recalled strip off mainline and reveals, scrolls and highlights it on search jump', async () => {
+    const h = createKernelTestHarness();
+    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
+    const recallEv = h.store.appendEvent({
+      taskId: seed.taskUiId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: '已为 @审查官 主动召回 1 条工作区经验：「提审前跑 typecheck」',
+      createdAt: Date.now(),
+      payload: {
+        type: 'experience_recalled', projectDir: '/tmp/recall-repo', seatId: seed.reviewerId, seatHandle: '审查官', turnId: null,
+        entries: [{ id: 'exp_recall_1', scope: 'shared', seatHandle: null, category: 'playbook', title: '提审前跑 typecheck', matchedBy: 'fts' }],
+      },
+    });
+    const { client } = wrapKernelClient(h.client, async (m, _p, fb) => {
+      if (m === 'search/query') {
+        return [{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: recallEv.seq, snippet: '主动召回 1 条工作区经验' }] as never;
+      }
+      return fb();
+    });
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
+
+    const user = userEvent.setup();
+    render(<App injectedClient={client} />);
+    await screen.findByTestId('timeline-activity-mode-switcher');
+    expect(screen.queryByTestId('experience-recalled-row')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /搜索/ }));
+    await user.type(await screen.findByPlaceholderText(/搜索任务标题/), '主动召回');
+    await user.click(await screen.findByRole('option'));
+    const row = await screen.findByTestId('experience-recalled-row');
+    expect(row.id).toBe(`board-seq-${recallEv.seq}`);
+    expect(row).toHaveTextContent('@审查官 命中 1 条经验');
+    await waitFor(() => expect(row.className).toContain('seq-highlight'));
+    expect(scrollSpy.mock.contexts).toContain(row);
+    scrollSpy.mockRestore();
   });
 
   it('per-delta streaming (sync & rAF) triggers 0 re-renders in BoardView, Sidebar, TopBar, Composer, RightPanel & historical rows', async () => {
@@ -351,4 +404,88 @@ describe('TimelineView information flow (review-replay scenario)', () => {
       unmount();
     }
   }, 15_000);
+
+  it('renders rollback/fork actions only on lead task checkpoints, never on member cards or member focus view', async () => {
+    const user = userEvent.setup();
+    const h = createKernelTestHarness();
+    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
+    const now = Date.now();
+
+    h.store.appendEvent({
+      taskId: seed.taskUiId,
+      kind: 'agent_message',
+      from: { kind: 'seat', seatId: seed.leadId },
+      body: '主控任务级检查点回复',
+      turnId: 'turn-lead-task' as never,
+      createdAt: now - 4000,
+      payload: {
+        turnEnd: { stopReason: 'end_turn', durationMs: 1200 },
+        checkpoint: { key: 'kt_lead_task', scope: 'task', contextBeforeSeq: 1, before: true, after: true },
+      },
+    });
+    h.store.appendEvent({
+      taskId: seed.taskUiId,
+      kind: 'agent_message',
+      from: { kind: 'seat', seatId: seed.leadId },
+      body: '主控旧版无 scope 历史检查点回复',
+      turnId: 'turn-lead-legacy' as never,
+      createdAt: now - 3000,
+      payload: {
+        turnEnd: { stopReason: 'end_turn', durationMs: 700 },
+        checkpoint: { key: 'kt_lead_legacy', contextBeforeSeq: 1, before: true, after: true },
+      },
+    });
+    h.store.appendEvent({
+      taskId: seed.taskUiId,
+      kind: 'agent_message',
+      from: { kind: 'seat', seatId: seed.leadId },
+      body: '主控成员级检查点回复',
+      turnId: 'turn-lead-seat' as never,
+      createdAt: now - 2000,
+      payload: {
+        turnEnd: { stopReason: 'end_turn', durationMs: 800 },
+        checkpoint: { key: 'kt_lead_seat', scope: 'seat', contextBeforeSeq: 1, before: true, after: true },
+      },
+    });
+    h.store.appendEvent({
+      taskId: seed.taskUiId,
+      kind: 'agent_message',
+      from: { kind: 'seat', seatId: seed.backendId },
+      body: '成员带检查点的汇报',
+      turnId: 'turn-member-seat' as never,
+      createdAt: now - 1000,
+      payload: {
+        turnEnd: { stopReason: 'end_turn', durationMs: 900 },
+        checkpoint: { key: 'kt_member_seat', scope: 'seat', contextBeforeSeq: 2, before: true, after: true },
+      },
+    });
+
+    render(
+      <SwarmProvider injectedClient={h.client}>
+        <TimelineView />
+        <RightPanel />
+      </SwarmProvider>,
+    );
+
+    // 主线视图：主控消息展示 1 组回退/分叉入口
+    expect(await screen.findByText('主控任务级检查点回复')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '分叉' })).toHaveLength(1);
+
+    // 切到「全部动态」：成员卡片不展示回退/分叉按钮，仍只有主控那 1 组
+    await user.click(screen.getByTestId('timeline-mode-all'));
+    expect(await screen.findByText('成员带检查点的汇报')).toBeInTheDocument();
+    const memberCard = screen.getByText('成员带检查点的汇报').closest('[data-testid^="member-work-card-"]')!;
+    expect(within(memberCard as HTMLElement).queryByRole('button', { name: '回退' })).not.toBeInTheDocument();
+    expect(within(memberCard as HTMLElement).queryByRole('button', { name: '分叉' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '分叉' })).toHaveLength(1);
+
+    // 切到成员聚焦视图：成员回合不显示回退/分叉按钮
+    await user.click(within(document.querySelector('aside')!).getByText('后端大师'));
+    expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@后端大师 的会话');
+    expect(screen.getByText('成员带检查点的汇报')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '回退' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '分叉' })).not.toBeInTheDocument();
+  });
 });

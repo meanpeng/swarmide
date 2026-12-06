@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AbsPath, MergePreviewResult, Seat, SeatId, Task, TaskId, WorktreeCleanupReport, WorktreeInfo } from '@swarmide/shared';
+import type { AbsPath, BoardEvent, MergePreviewResult, Seat, SeatId, Task, TaskId, WorktreeCleanupReport, WorktreeInfo } from '@swarmide/shared';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import { KeyedMutex } from '../util/emitter';
@@ -17,13 +17,18 @@ export interface ProjectInspection {
 export interface AutoCommitResult { committed: boolean; sha: string; diffStat: string; }
 export interface IntegrateResult { status: 'merged' | 'conflict' | 'up_to_date'; integrationHead: string; conflictFiles: string[]; }
 export type { MergePreviewResult } from '@swarmide/shared';
-export interface MergeApplyResult { status: 'merged' | 'stale' | 'conflict'; mergedSha: string | null; conflictFiles?: string[]; }
+export interface MergeApplyResult { status: 'merged' | 'stale' | 'conflict'; mergedSha: string | null; conflictFiles?: string[]; receipt?: BoardEvent; }
 export interface SyncResult {
   status: 'up_to_date' | 'fast_forward' | 'merged' | 'conflict' | 'skipped';
   head: string | null; conflictFiles: string[]; reason: string | null; stashed?: boolean;
 }
 export interface CleanupOptions { keepPaths?: Map<AbsPath, string>; }
 export interface WorktreeManagerOptions { worktreeRoot?: AbsPath; cloneDepDirs?: string[]; now?: () => number; }
+export interface TaskWorktreeRestore {
+  worktree: WorktreeInfo;
+  recoveryRef: string;
+  target?: { checkpoint: GitCheckpoint; state: WorktreeInfo['state']; baseSha: string };
+}
 
 const FORBIDDEN_CLONE = new Set(['.venv', 'venv', 'env', '.conda', '__pycache__']);
 const REGENERABLE_IGNORED = new Set([
@@ -158,17 +163,23 @@ export class WorktreeManager {
       await gitOrThrow(info.repoRoot!, exists ? ['worktree', 'add', wtPath, branch] : ['worktree', 'add', '-b', branch, wtPath, info.baseSha!]);
 
       const clonedDeps = await this.cloneDependencies(info.repoRoot!, wtPath);
+      const headSha = exists ? await revParse(wtPath) : info.baseSha!;
       const now = this.now();
       const wt: WorktreeInfo = {
         taskId, seatId: null, repoRoot: info.repoRoot!, path: wtPath, branch,
-        baseSha: info.baseSha!, headSha: info.baseSha!, dirty: false, clonedDeps, state: 'ready', createdAt: now,
+        baseSha: info.baseSha!, headSha, dirty: false, clonedDeps, state: 'ready', createdAt: now,
       };
       this.store.tx(() => {
         this.store.updateTask(taskId, { integrationBranch: branch, baseSha: info.baseSha! }, now);
         this.store.updateTaskExt(taskId, { repoRoot: info.repoRoot!, targetBranch: info.targetBranch ?? 'HEAD', nonGit: false, mainDirtyAtStart: info.dirty });
-        this.store.insertWorktree(wt);
+        const prior = this.store.worktreeByPath(wtPath);
+        if (prior?.state === 'removed' && prior.taskId === taskId && prior.seatId === null) {
+          this.store.updateWorktree(wtPath, { headSha, baseSha: wt.baseSha, state: 'ready', clonedDeps });
+        } else {
+          this.store.insertWorktree(wt);
+        }
       });
-      return wt;
+      return this.store.worktree(taskId, null)!;
     });
   }
 
@@ -206,6 +217,49 @@ export class WorktreeManager {
       await restoreCheckpoint(current, previous, checkpoint, recoveryRef);
       this.store.updateWorktree(current.path, { headSha: checkpoint.head, state: 'ready' });
       return this.store.worktree(current.taskId, current.seatId)!;
+    });
+  }
+
+  async restoreTaskCheckpoints(
+    taskId: TaskId, projectDir: AbsPath, repo: AbsPath, entries: TaskWorktreeRestore[], validate: () => void,
+  ): Promise<WorktreeInfo[]> {
+    return this.mutex.run(repo, async () => {
+      validate();
+      const prepared = [];
+      for (const entry of entries) {
+        const { worktree, recoveryRef } = entry;
+        const current = this.store.worktree(taskId, worktree.seatId);
+        if (!current || current.path !== worktree.path || current.repoRoot !== repo) {
+          throw new KernelError('conflict', '回退涉及的独立工作树已变更，请刷新检查点后重试');
+        }
+        if (current.seatId) this.assertSeatNotFrozen(taskId, current.seatId);
+        const head = await assertManagedCheckout(current, projectDir);
+        const previous = await captureCheckpoint(current.path, recoveryRef, head);
+        prepared.push({ ...entry, worktree: current, previous });
+      }
+
+      const restored: typeof prepared = [];
+      try {
+        for (const entry of prepared) {
+          if (!entry.target) continue;
+          await restoreCheckpoint(entry.worktree, entry.previous, entry.target.checkpoint, entry.recoveryRef);
+          restored.push(entry);
+        }
+      } catch (error) {
+        const failed = [];
+        for (const entry of restored.reverse()) {
+          try { await restoreCheckpoint(entry.worktree, entry.target!.checkpoint, entry.previous, entry.recoveryRef); }
+          catch { failed.push(entry.recoveryRef); }
+        }
+        if (failed.length) throw new KernelError('conflict', `级联还原中断，未能复原的工作树状态已保存在 ${failed.join('、')}`);
+        throw error;
+      }
+      return this.store.tx(() => restored.map(({ worktree, target }) => {
+        const { checkpoint, state, baseSha } = target!;
+        this.store.updateWorktree(worktree.path, { headSha: checkpoint.head, state, baseSha });
+        if (worktree.seatId === null) this.store.updateTask(taskId, { baseSha }, this.now());
+        return this.store.worktree(taskId, worktree.seatId)!;
+      }));
     });
   }
 
@@ -666,8 +720,14 @@ export class WorktreeManager {
         return { status: 'conflict', mergedSha: null, conflictFiles: [] };
       }
       const mergedSha = await revParse(repoRoot);
-      this.store.updateWorktree(integration.path, { state: 'merged', headSha: candidateSha });
-      return { status: 'merged', mergedSha };
+      const receipt = this.store.tx(() => {
+        this.store.updateWorktree(integration.path, { state: 'merged', headSha: candidateSha });
+        return this.store.appendEvent({
+          taskId, kind: 'system', from: { kind: 'kernel' }, body: '任务已合入目标分支。',
+          payload: { type: 'merge_applied', mergedSha, candidateSha }, createdAt: this.now(),
+        });
+      });
+      return { status: 'merged', mergedSha, receipt };
     });
   }
 
@@ -698,7 +758,10 @@ export class WorktreeManager {
           const rm = await gitExec(wt.repoRoot, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', wt.path]);
           if (rm.code !== 0) throw new KernelError('conflict', `职位工作树（分支 ${wt.branch}）无法安全移除：${(rm.stderr || rm.stdout).trim().slice(0, 200)}`);
         } else {
-          await gitExec(wt.repoRoot, ['worktree', 'remove', '--force', wt.path]);
+          const projectDir = this.store.getTask(taskId)?.projectDir;
+          if (!projectDir) throw new KernelError('conflict', '无法确认此任务的独立工作树');
+          await assertManagedCheckout(wt, projectDir);
+          await gitOrThrow(wt.repoRoot, ['worktree', 'remove', '--force', wt.path]);
         }
       }
       this.store.updateWorktree(wt.path, { state: 'removed' });
