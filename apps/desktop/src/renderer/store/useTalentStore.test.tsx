@@ -1,3 +1,4 @@
+import { attentionGates } from './taskState';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ReactNode } from 'react';
@@ -50,18 +51,18 @@ async function setupTaskWithMembers(
   const created = await h.client.call('task/create', { title: opts.title ?? '模型简历测试任务', projectDir: h.tempDir, lead: LEAD_MODEL, permission: perm });
   const taskId = created.task.id, leadId = created.task.leadSeatId;
   const rows: StaffingRow[] = [
-    ...(!h.store.seatByHandle(taskId, '后端开发') ? [makeRow('后端开发', '实现核心逻辑并补充单测', DEV_MODEL)] : []),
-    ...(opts.withSecondMember && !h.store.seatByHandle(taskId, '方案设计') ? [makeRow('方案设计', '整理交互方案与权衡', DESIGN_MODEL)] : []),
+    ...(!h.store.tasks.seatByHandle(taskId, '后端开发') ? [makeRow('后端开发', '实现核心逻辑并补充单测', DEV_MODEL)] : []),
+    ...(opts.withSecondMember && !h.store.tasks.seatByHandle(taskId, '方案设计') ? [makeRow('方案设计', '整理交互方案与权衡', DESIGN_MODEL)] : []),
   ];
   if (rows.length) {
     const proposalSeq = await h.proposeStaffing(taskId, '需要协作成员', rows);
     if (perm !== 'full_access') await h.client.call('staffing/decide', { taskId, proposalSeq, decision: 'approve' });
   }
-  const devId = h.store.seatByHandle(taskId, '后端开发')!.id;
+  const devId = h.store.tasks.seatByHandle(taskId, '后端开发')!.id;
   await h.orch.handleMcpTool({ taskId, seatId: devId, role: 'member' }, 'report_done', { summary: '完成后端边界排查与实现方案' });
   let designId: SeatId | null = null;
   if (opts.withSecondMember) {
-    designId = h.store.seatByHandle(taskId, '方案设计')!.id;
+    designId = h.store.tasks.seatByHandle(taskId, '方案设计')!.id;
     await h.orch.handleMcpTool({ taskId, seatId: designId, role: 'member' }, 'report_done', { summary: '完成设计权衡输出' });
   }
   return { taskId, leadId, devId, designId };
@@ -282,8 +283,8 @@ describe('ActionDock new talent gate adaptation & regression', () => {
       metrics: { reviewRounds: 1, blockersRaised: 0, blockersUpheld: 0, wallMinutes: 8, outputTokens: 1200 },
       confirmedByUser: false, createdAt: Date.now(),
     };
-    h.store.insertFieldRecord(legacyRecord);
-    h.store.appendEvent({ taskId, kind: 'gate', from: { kind: 'kernel' }, body: '实测记录待确认', payload: { type: 'field_record', record: legacyRecord }, createdAt: Date.now() });
+    h.store.talent.insertFieldRecord(legacyRecord);
+    h.store.board.appendEvent({ taskId, kind: 'gate', from: { kind: 'kernel' }, body: '实测记录待确认', payload: { type: 'field_record', record: legacyRecord }, createdAt: Date.now() });
 
     render(<SwarmProvider injectedClient={h.client}><ActionDock /></SwarmProvider>);
     const dock = await screen.findByTestId('composer-action-dock');
@@ -337,7 +338,7 @@ describe('ActionDock new talent gate adaptation & regression', () => {
 
     const baseAt = Date.now();
     h.store.tx(() => {
-      for (let i = 0; i < 210; i++) h.store.appendEvent({ taskId: t1.taskId, kind: 'user_message', from: { kind: 'user' }, body: `普通看板消息 ${i}`, createdAt: baseAt + i });
+      for (let i = 0; i < 210; i++) h.store.board.appendEvent({ taskId: t1.taskId, kind: 'user_message', from: { kind: 'user' }, body: `普通看板消息 ${i}`, createdAt: baseAt + i });
     });
     const t2 = await h.client.call('task/create', { title: '切换目标任务', projectDir: null, lead: LEAD_MODEL, permission: 'auto_edit' });
 
@@ -349,7 +350,7 @@ describe('ActionDock new talent gate adaptation & regression', () => {
 
     expect(view.ctx.boardEvents.some((e) => e.seq === batch.seq)).toBe(false);
     expect(view.ctx.boardEvents.some((e) => e.seq === proposal.gateSeq)).toBe(false);
-    expect(view.ctx.snapshot?.pendingTalentGates?.map((e) => e.seq)).toEqual([batch.seq, proposal.gateSeq]);
+    expect(attentionGates(view.ctx.snapshot?.attention).filter((e) => e.lane === 'talent').map((e) => e.id)).toEqual([batch.seq, proposal.gateSeq]);
 
     const dock = await screen.findByTestId('composer-action-dock');
     expect(dock).toHaveTextContent('待确认2');
@@ -369,7 +370,7 @@ describe('ActionDock new talent gate adaptation & regression', () => {
 
     fireEvent.click(within(batchCard).getByRole('button', { name: '全部确认写入' }));
     await waitFor(() => expect(screen.queryByTestId(`field-record-batch-dock-${batch.seq}`)).not.toBeInTheDocument());
-    expect(view.ctx.snapshot?.pendingTalentGates).toEqual([]);
+    expect(attentionGates(view.ctx.snapshot?.attention).filter((e) => e.lane === 'talent')).toEqual([]);
   });
 
   it('rejects stale field_record_batch confirmation via expectedDrafts on unseen new draft or overwritten summary, refreshes card, and succeeds on re-confirm', async () => {
@@ -378,7 +379,7 @@ describe('ActionDock new talent gate adaptation & regression', () => {
     const first = await leadMcp<{ seq: BoardSeq }>(h, taskId, leadId, 'submit_field_records', { records: [{ seatHandle: '后端开发', summary: '第一条原始草稿摘要' }] });
 
     let suppressBoardUpdated = false;
-    const controlledClient = filterEvents(wrapKernelClient(h.client).client, (e) => e === 'board/updated' && suppressBoardUpdated);
+    const controlledClient = filterEvents(wrapKernelClient(h.client).client, (e) => (e === 'board/updated' || e === 'attention/updated') && suppressBoardUpdated);
     render(<SwarmProvider injectedClient={controlledClient}><ActionDock /></SwarmProvider>);
 
     const dock = await screen.findByTestId('composer-action-dock');
@@ -391,20 +392,20 @@ describe('ActionDock new talent gate adaptation & regression', () => {
     await leadMcp(h, taskId, leadId, 'submit_field_records', { records: [{ seatHandle: '方案设计', summary: '主控后来追加的草稿' }] });
     fireEvent.click(within(batchCard).getByRole('button', { name: '全部确认写入' }));
     expect((await within(batchCard).findByRole('alert')).textContent).toMatch(/草稿集合已变化|已变化/);
-    expect(h.store.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
+    expect(h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
     await waitFor(() => expect(batchCard).toHaveTextContent('主控后来追加的草稿'));
 
     await leadMcp(h, taskId, leadId, 'submit_field_records', { records: [{ seatHandle: '后端开发', summary: '主控悄悄改写后的草稿摘要' }] });
     fireEvent.click(within(batchCard).getByRole('button', { name: '全部确认写入' }));
     await waitFor(() => expect(within(batchCard).getByRole('alert').textContent).toMatch(/草稿内容已变化|已变化/));
-    expect(h.store.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
+    expect(h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
     await waitFor(() => expect(batchCard).toHaveTextContent('主控悄悄改写后的草稿摘要'));
 
     suppressBoardUpdated = false;
     fireEvent.click(within(batchCard).getByRole('button', { name: '全部确认写入' }));
     await waitFor(() => expect(screen.queryByTestId('composer-action-dock')).not.toBeInTheDocument());
 
-    const confirmedRecords = h.store.fieldRecordsFiltered({ status: 'confirmed', taskId });
+    const confirmedRecords = h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId });
     expect(confirmedRecords).toHaveLength(2);
     expect(confirmedRecords.map((r) => r.summary)).toEqual(expect.arrayContaining(['主控悄悄改写后的草稿摘要', '主控后来追加的草稿']));
   });

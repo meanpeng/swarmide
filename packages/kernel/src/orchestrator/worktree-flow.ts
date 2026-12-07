@@ -13,7 +13,7 @@ export class WorktreeFlow {
   ) {}
 
   needsWorktree(seat: Seat): boolean {
-    return seat.role === 'member' && seat.access === 'write' && !seat.worktree && Boolean(this.ctx.store.getTask(seat.taskId)?.projectDir);
+    return seat.role === 'member' && seat.access === 'write' && !seat.worktree && Boolean(this.ctx.store.tasks.getTask(seat.taskId)?.projectDir);
   }
 
   ensureSeatWorktree(taskId: TaskId, seatId: SeatId): Promise<Seat> {
@@ -26,7 +26,7 @@ export class WorktreeFlow {
   }
 
   track<T>(taskId: TaskId, create: () => Promise<T>): Promise<T> {
-    if (this.ctx.store.getTask(taskId)?.status === 'archived') return Promise.reject(new KernelError('conflict', '任务已归档，不再创建工作树'));
+    if (this.ctx.store.tasks.getTask(taskId)?.status === 'archived') return Promise.reject(new KernelError('conflict', '任务已归档，不再创建工作树'));
     return this.trackOperation(taskId, create);
   }
 
@@ -46,26 +46,26 @@ export class WorktreeFlow {
     const { ctx } = this;
     const seat = requireSeat(ctx.store, taskId, seatId);
     if (!this.needsWorktree(seat)) return seat;
-    const prevInt = ctx.store.worktree(taskId, null);
+    const prevInt = ctx.store.runtime.worktree(taskId, null);
     try {
       const wt = await ctx.worktrees.createSeatWorktree(taskId, seat);
-      if (ctx.store.getSeat(taskId, seatId)?.lifecycle === 'dismissed') {
+      if (ctx.store.tasks.getSeat(taskId, seatId)?.lifecycle === 'dismissed') {
         await ctx.worktrees.removeSeatWorktree(taskId, seatId, { discardUnmergedWork: false }).catch(() => false);
-        throw new KernelError('conflict', `岗位 @${seat.handle} 已解雇`);
+        throw new KernelError('conflict', `成员 @${seat.handle} 已解雇`);
       }
-      const curInt = ctx.store.worktree(taskId, null);
+      const curInt = ctx.store.runtime.worktree(taskId, null);
       if (!prevInt && curInt) { ctx.emit('worktree/updated', { worktree: curInt }); emitTask(ctx, taskId); }
       if (wt) ctx.emit('worktree/updated', { worktree: wt });
-      const fresh = ctx.store.getSeat(taskId, seatId)!;
+      const fresh = ctx.store.tasks.getSeat(taskId, seatId)!;
       ctx.emit('seat/updated', { seat: fresh });
       return fresh;
     } catch (err) {
-      if (ctx.store.getSeat(taskId, seatId)?.lifecycle === 'dismissed') throw err instanceof KernelError ? err : new KernelError('conflict', `岗位 @${seat.handle} 已解雇`);
+      if (ctx.store.tasks.getSeat(taskId, seatId)?.lifecycle === 'dismissed') throw err instanceof KernelError ? err : new KernelError('conflict', `成员 @${seat.handle} 已解雇`);
       const reason = err instanceof Error ? err.message : String(err);
-      ctx.store.updateSeat(taskId, seatId, { lifecycle: 'failed_provisioning', runtime: 'idle', statusReason: `工作树初始化失败：${reason}` });
+      ctx.store.tasks.updateSeat(taskId, seatId, { lifecycle: 'failed_provisioning', runtime: 'idle', statusReason: `工作树初始化失败：${reason}` });
       emitSeat(ctx, taskId, seatId);
-      ctx.emit('kernel/notice', { level: 'error', message: `岗位 @${seat.handle} 工作树初始化失败：${reason}`, taskId });
-      throw err instanceof KernelError ? err : new KernelError('conflict', `岗位 @${seat.handle} 工作树初始化失败：${reason}`);
+      ctx.emit('kernel/notice', { level: 'error', message: `成员 @${seat.handle} 工作树初始化失败：${reason}`, taskId });
+      throw err instanceof KernelError ? err : new KernelError('conflict', `成员 @${seat.handle} 工作树初始化失败：${reason}`);
     }
   }
 
@@ -75,10 +75,10 @@ export class WorktreeFlow {
     try { res = await ctx.worktrees.syncSeatWorktreeFromIntegration(taskId, seatId, opts); }
     catch (err) { res = { status: 'skipped', head: null, conflictFiles: [], reason: err instanceof Error ? err.message : String(err) }; }
     if (res.status === 'fast_forward' || res.status === 'merged') {
-      const wt = ctx.store.worktree(taskId, seatId);
+      const wt = ctx.store.runtime.worktree(taskId, seatId);
       if (wt) ctx.emit('worktree/updated', { worktree: wt });
     } else if (res.status === 'conflict') {
-      const seat = ctx.store.getSeat(taskId, seatId);
+      const seat = ctx.store.tasks.getSeat(taskId, seatId);
       ctx.emit('kernel/notice', { level: 'warn', message: `@${seat?.handle ?? seatId} 的工作树与集成分支存在冲突（${res.conflictFiles.join(', ') || '未知文件'}），已放弃自动同步并保持其工作树原样。`, taskId });
     }
     return res;
@@ -88,20 +88,21 @@ export class WorktreeFlow {
     const { ctx } = this;
     const keepPaths = new Map<AbsPath, string>();
     for (const sessionId of this.activeSessionIdsOfTask(taskId)) {
-      const cwd = ctx.store.getSession(sessionId)?.cwd;
-      if (cwd) keepPaths.set(cwd, '岗位回合进行中，已保留');
+      const cwd = ctx.store.runtime.getSession(sessionId)?.cwd;
+      if (cwd) keepPaths.set(cwd, '成员回合进行中，已保留');
     }
     let report: WorktreeCleanupReport;
     try { report = await ctx.worktrees.cleanupTaskWorktrees(taskId, { keepPaths }); }
     catch (err) {
-      ctx.emit('kernel/notice', { level: 'warn', message: `工作树清理失败：${err instanceof Error ? err.message : String(err)}`, taskId });
-      return { removed: [], deletedBranches: [], retained: [] };
+      const reason = err instanceof Error ? err.message : String(err);
+      ctx.emit('kernel/notice', { level: 'warn', message: `工作树清理失败：${reason}`, taskId });
+      return { removed: [], deletedBranches: [], retained: [], failed: [{ path: '' as AbsPath, branch: '', seatId: null, reason }] };
     }
     const removed = new Set(report.removed);
-    for (const p of report.removed) { const wt = ctx.store.worktreeByPath(p); if (wt) ctx.emit('worktree/updated', { worktree: wt }); }
+    for (const p of report.removed) { const wt = ctx.store.runtime.worktreeByPath(p); if (wt) ctx.emit('worktree/updated', { worktree: wt }); }
     if (removed.size > 0) {
-      for (const seat of ctx.store.listSeats(taskId)) {
-        const cwd = seat.currentSessionId ? ctx.store.getSession(seat.currentSessionId)?.cwd : null;
+      for (const seat of ctx.store.tasks.listSeats(taskId)) {
+        const cwd = seat.currentSessionId ? ctx.store.runtime.getSession(seat.currentSessionId)?.cwd : null;
         if (cwd && removed.has(cwd)) await closeSession(seat);
         else ctx.emit('seat/updated', { seat });
       }
@@ -109,7 +110,11 @@ export class WorktreeFlow {
     }
     if (report.retained.length > 0) {
       const lines = report.retained.map((r) => `${r.branch}${r.path ? `（${r.path}）` : ''}：${r.reason}`);
-      ctx.emit('kernel/notice', { level: 'warn', message: `以下工作树/分支含未合入工作，已保留未清理：${lines.join('；')}`, taskId: ctx.store.getTask(taskId)?.status === 'archived' ? null : taskId });
+      ctx.emit('kernel/notice', { level: 'warn', message: `以下工作树/分支含未合入工作，已保留未清理：${lines.join('；')}`, taskId: ctx.store.tasks.getTask(taskId)?.status === 'archived' ? null : taskId });
+    }
+    if (report.failed && report.failed.length > 0) {
+      const lines = report.failed.map((f) => `${f.branch || f.path || 'worktree'}：${f.reason}`);
+      ctx.emit('kernel/notice', { level: 'warn', message: `以下工作树清理暂时失败，将在后续启动时重试：${lines.join('；')}`, taskId: ctx.store.tasks.getTask(taskId)?.status === 'archived' ? null : taskId });
     }
     return report;
   }

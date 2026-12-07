@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MentionRejection } from '@swarmide/shared';
 
-const MENTION_REJECTION_LABEL: Record<string, string> = { dismissed: '已解雇', not_in_task: '非本任务职位', not_active: '尚未激活' };
+const MENTION_REJECTION_LABEL: Record<string, string> = { dismissed: '已解雇', not_in_task: '非本任务成员', not_active: '尚未激活' };
 export const formatMentionRejections = (list: readonly MentionRejection[]): string =>
-  list.map((r) => `@${r.handle}（${MENTION_REJECTION_LABEL[r.reason] ?? '未知职位'}）`).join('、');
+  list.map((r) => `@${r.handle}（${MENTION_REJECTION_LABEL[r.reason] ?? '未知成员'}）`).join('、');
+
+/** Kernel optimistic-concurrency rejection (`KernelError('conflict')`): the caller should refresh and re-confirm. */
+export const isRpcConflict = (err: unknown): boolean =>
+  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'conflict';
 
 export const errorMessage = (err: unknown, fallback = ''): string =>
   (err instanceof Error ? err.message : String(err ?? '')) || fallback;

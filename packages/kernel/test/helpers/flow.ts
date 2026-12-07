@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import type {
-  ApprovalDecision, BackendKind, BackendModelList, BoardEvent, EngineCapabilities, EngineSessionId, EventName, NormEvent, QueuedMessage, QuotaSnapshot,
+  ApprovalDecision, BackendKind, BackendModelList, BoardRecord, EngineCapabilities, EngineSessionId, EventName, NormEvent, QueuedMessage, QuotaSnapshot,
   RpcEvents, SessionHandle, SessionOpenOptions, StopReason, TaskId, TokenTotals, TurnId, UserTurnInput,
 } from '@swarmide/shared';
+import type { KernelEvents } from '../../src/util/kernel-events';
 import type { AdapterControl, KernelAdapter } from '../../src/adapters/types';
 import { Store } from '../../src/db/store';
 import type { AiCommandReviewer } from '../../src/orchestrator/decision-reviewer';
-import { Orchestrator } from '../../src/orchestrator/orchestrator';
+import { Coordinator as Orchestrator } from '../../src/orchestrator/coordinator';
 import { RosterSync } from '../../src/roster/roster';
 import { Emitter } from '../../src/util/emitter';
 import { WorktreeManager } from '../../src/worktree/manager';
@@ -49,6 +50,9 @@ export class FlowAdapter implements KernelAdapter {
   }
   emitControl(c: AdapterControl): void {
     this.controls.emit(c);
+  }
+  emitEvent(e: NormEvent): void {
+    this.events.emit(e);
   }
   private base(handle: SessionHandle) {
     this.clock += 10;
@@ -146,7 +150,7 @@ export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pi
     pingpongLimit: limits.pingpongLimit ?? 12,
     aiReviewer: limits.aiReviewer,
   });
-  const emitted: { event: EventName; payload: RpcEvents[EventName] }[] = [];
+  const emitted: { event: EventName; payload: KernelEvents[EventName] }[] = [];
   orch.onEvent((event, payload) => emitted.push({ event, payload }));
   return {
     store, orch, claude, codex, agy, emitted, worktrees,
@@ -175,11 +179,11 @@ export function send(env: Env, taskId: TaskId, text: string, clientMessageId: st
   return env.orch.sendMessage({ taskId, text, mentions: [], focusSeatId: null, clientMessageId, ...extra });
 }
 
-export function board(env: Env, taskId: TaskId): BoardEvent[] {
+export function board(env: Env, taskId: TaskId): BoardRecord[] {
   return env.orch.boardPage(taskId, undefined, 200);
 }
 
-export function shape(events: BoardEvent[]): string[] {
+export function shape(events: BoardRecord[]): string[] {
   return events.map((e) => `${e.kind}:${e.body}`);
 }
 

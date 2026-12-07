@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { Seat, SeatId, TaskId } from '@swarmide/shared';
-import { emptyCharter, Store } from '../src/db/store';
+import type { AbsPath, Seat, SeatId, TaskId } from '@swarmide/shared';
 import { childEnv } from '../src/adapters/bins';
+import { emptyCharter, Store } from '../src/db/store';
+import { createKernel } from '../src/kernel';
+import { summarizeSeatWorktree } from '../src/orchestrator/context';
+import { isVerifiedProjectScript, systemProjectScriptEnv } from '../src/orchestrator/project-scripts';
+import { parseShellLine } from '../src/orchestrator/shell-safety';
 import { gitEnv, gitExec, gitOrThrow } from '../src/worktree/git';
 import { WorktreeManager } from '../src/worktree/manager';
+import { getGitWorkspaceStatus, revertWorkspaceFile } from '../src/worktree/workspace';
+import { hireSeats, makeFakeAdapters } from './helpers/flow';
 
 function makeTempDir(t: TestContext, prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -58,12 +65,12 @@ function makeSeat(taskId: TaskId, id: SeatId, handle: string, role: 'lead' | 'me
 
 function insertWorktreeTask(store: Store, taskId: TaskId, leadId: SeatId, projectDir: string, title: string, time: number, seats: Seat[]) {
   store.tx(() => {
-    store.insertTask({
+    store.tasks.insertTask({
       id: taskId, title, projectId: null, projectDir, status: 'active',
       leadSeatId: leadId, createdAt: time, updatedAt: time,
     });
-    store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
-    for (const seat of seats) store.insertSeat(seat);
+    store.tasks.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
+    for (const seat of seats) store.tasks.insertSeat(seat);
   });
 }
 
@@ -93,8 +100,8 @@ test('real git repo: external worktrees, kernel auto-commit, conflict routed to 
   const wtB = await wtMgr.createSeatWorktree(taskId, seatB);
   assert.ok(wtA && wtB);
   assert.ok(wtA.path.startsWith(wtRoot), 'worktree must live outside the repo under worktreeRoot');
-  assert.equal(store.taskExt(taskId).mainDirtyAtStart, true);
-  assert.equal(store.getTask(taskId)!.baseSha, baseSha);
+  assert.equal(store.tasks.taskExt(taskId).mainDirtyAtStart, true);
+  assert.equal(store.tasks.getTask(taskId)!.baseSha, baseSha);
 
   // 2. Seat A edits `shared.txt` + adds `feature-a.txt` -> kernel auto-commits with Co-authored-by
   fs.writeFileSync(path.join(wtA.path, 'shared.txt'), 'line1-from-A\nline2\n', 'utf8');
@@ -118,7 +125,7 @@ test('real git repo: external worktrees, kernel auto-commit, conflict routed to 
   // Conflict markers MUST be routed to Seat B's worktree; `_integration` & main repo stay clean!
   const seatBContent = fs.readFileSync(path.join(wtB.path, 'shared.txt'), 'utf8');
   assert.match(seatBContent, /<<<<<<<|=======|>>>>>>>/);
-  const integrationWt = store.worktree(taskId, null)!;
+  const integrationWt = store.runtime.worktree(taskId, null)!;
   const intStatus = (await gitOrThrow(integrationWt.path, ['status', '--porcelain'])).trim();
   assert.equal(intStatus, '', 'integration worktree must remain clean after conflict abort');
   assert.equal(fs.readFileSync(path.join(repoDir, 'user-notes.txt'), 'utf8'), 'keep my local notes\n');
@@ -180,10 +187,10 @@ test('non-git directory degrades to single write seat lock', async (t) => {
   // First write seat allowed (no worktree created)
   const r1 = await wtMgr.createSeatWorktree(taskId, w1);
   assert.equal(r1, null);
-  assert.equal(store.taskExt(taskId).nonGit, true);
+  assert.equal(store.tasks.taskExt(taskId).nonGit, true);
 
   // Second write seat rejected by single-write-seat lock
-  store.insertSeat(w2);
+  store.tasks.insertSeat(w2);
   await assert.rejects(() => wtMgr.createSeatWorktree(taskId, w2), /单写岗锁/);
 });
 
@@ -313,5 +320,173 @@ test('broken inherited Git overrides do not affect worktrees or remove unrelated
       else process.env[k] = v;
     }
     store.close();
+  }
+});
+
+function initWorkspaceRepo(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@swarmide.local'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'SwarmIDE Test'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, 'app.ts'), 'export const v = 1;\n', 'utf8');
+  execFileSync('git', ['add', 'app.ts'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+}
+
+test('gitExec handles early-exiting child stdin EPIPE cleanly without crashing the kernel', async () => {
+  const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-git-epipe-'));
+  try {
+    // Build a >350 KiB NUL-separated payload exceeding OS pipe buffer capacity so early child exit triggers EPIPE
+    const bigPayload = Array.from({ length: 12_000 }, (_, i) => `nested/dir/path/file-${String(i).padStart(5, '0')}.txt`).join('\0') + '\0';
+    assert.ok(Buffer.byteLength(bigPayload) > 300_000);
+    const res = await gitExec(nonGitDir, ['update-index', '--add', '-z', '--stdin'], 30_000, { input: bigPayload });
+    assert.notEqual(res.code, 0, 'git update-index in non-git dir must resolve with non-zero exit code instead of crashing with uncaught EPIPE');
+    assert.match(res.stderr, /not a git repository/i);
+  } finally {
+    fs.rmSync(nonGitDir, { recursive: true, force: true });
+  }
+});
+
+test('async git helpers (summarizeSeatWorktree & systemProjectScriptEnv) work on real Git repos without sync blocking', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-async-git-'));
+  try {
+    const repoDir = path.join(base, 'repo') as AbsPath;
+    initWorkspaceRepo(repoDir);
+    fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }), 'utf8');
+    execFileSync('git', ['add', 'package.json'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-q', '-m', 'add pkg'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    const parsed = parseShellLine('npm test');
+    assert.ok(parsed.ok);
+    assert.equal(await isVerifiedProjectScript(parsed.segments[0]!, { cwd: repoDir, root: repoDir, baseSha }, systemProjectScriptEnv), true);
+
+    // Editing package.json invalidates pristine check asynchronously
+    fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test', extra: 'echo 1' } }), 'utf8');
+    assert.equal(await isVerifiedProjectScript(parsed.segments[0]!, { cwd: repoDir, root: repoDir, baseSha }, systemProjectScriptEnv), false);
+
+    // summarizeSeatWorktree async check
+    const k = await createKernel({ dbPath: ':memory:', worktreeRoot: path.join(base, 'wt') as AbsPath, startMcp: false, adapters: makeFakeAdapters() });
+    try {
+      const snap = await k.orchestrator.createTask({
+        title: '异步摘要测试', projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      });
+      const [dev] = await hireSeats(k.orchestrator, snap.task.id, snap.task.leadSeatId, [
+        { handle: '异步开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      ]);
+      const wt = await k.worktrees.createSeatWorktree(snap.task.id, dev!);
+      assert.ok(wt);
+      const clean = await summarizeSeatWorktree(k.store, snap.task.id, dev!.id);
+      assert.equal(clean?.dirty, false);
+      fs.writeFileSync(path.join(wt.path, 'dirty.txt'), 'changed\n', 'utf8');
+      const dirty = await summarizeSeatWorktree(k.store, snap.task.id, dev!.id);
+      assert.equal(dirty?.dirty, true);
+      assert.ok(dirty?.files.includes('dirty.txt'));
+    } finally {
+      await k.close();
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('git/status fingerprint & git/revert expectedFingerprint guard on real Git repo', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-git-fp-'));
+  try {
+    const repoDir = path.join(base, 'repo') as AbsPath;
+    initWorkspaceRepo(repoDir);
+
+    // Modify tracked file & create untracked file
+    fs.writeFileSync(path.join(repoDir, 'app.ts'), 'export const v = 2;\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'new.ts'), 'export const n = 1;\n', 'utf8');
+
+    const st1 = await getGitWorkspaceStatus(repoDir);
+    const appFile1 = st1.files.find((f) => f.path === 'app.ts');
+    const newFile1 = st1.files.find((f) => f.path === 'new.ts');
+    assert.ok(appFile1?.fingerprint && appFile1.fingerprint.startsWith('fp_'));
+    assert.ok(newFile1?.fingerprint && newFile1.fingerprint.startsWith('fp_'));
+
+    // Edit both files after viewing git/status -> stale fingerprint MUST reject with conflict and NOT touch files
+    fs.writeFileSync(path.join(repoDir, 'app.ts'), 'export const v = 3;\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'new.ts'), 'export const n = 2;\n', 'utf8');
+
+    await assert.rejects(
+      () => revertWorkspaceFile(repoDir, 'app.ts', appFile1.fingerprint),
+      (err: { code?: string }) => err.code === 'conflict',
+    );
+    assert.equal(fs.readFileSync(path.join(repoDir, 'app.ts'), 'utf8'), 'export const v = 3;\n', 'stale revert must not overwrite tracked file');
+
+    await assert.rejects(
+      () => revertWorkspaceFile(repoDir, 'new.ts', newFile1.fingerprint),
+      (err: { code?: string }) => err.code === 'conflict',
+    );
+    assert.equal(fs.readFileSync(path.join(repoDir, 'new.ts'), 'utf8'), 'export const n = 2;\n', 'stale revert must not delete untracked file');
+
+    // Refresh status and revert with matching fingerprint -> succeeds
+    const st2 = await getGitWorkspaceStatus(repoDir);
+    const appFile2 = st2.files.find((f) => f.path === 'app.ts')!;
+    const newFile2 = st2.files.find((f) => f.path === 'new.ts')!;
+    assert.notEqual(appFile2.fingerprint, appFile1.fingerprint);
+    assert.notEqual(newFile2.fingerprint, newFile1.fingerprint);
+
+    await revertWorkspaceFile(repoDir, 'app.ts', appFile2.fingerprint);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'app.ts'), 'utf8'), 'export const v = 1;\n');
+    await revertWorkspaceFile(repoDir, 'new.ts', newFile2.fingerprint);
+    assert.equal(fs.existsSync(path.join(repoDir, 'new.ts')), false);
+
+    // Concurrent edit during the ls-files Git wait in revertWorkspaceFile MUST reject with conflict and keep new content
+    const racePath = path.join(repoDir, 'race.txt');
+    fs.writeFileSync(racePath, 'initial untracked\n', 'utf8');
+    const stRace = await getGitWorkspaceStatus(repoDir);
+    const raceFp = stRace.files.find((f) => f.path === 'race.txt')!.fingerprint!;
+    let releaseLsFiles!: () => void;
+    const lsFilesGate = new Promise<void>((r) => { releaseLsFiles = r; });
+    let lsFilesStarted!: () => void;
+    const lsFilesStartedP = new Promise<void>((r) => { lsFilesStarted = r; });
+    const racePromise = revertWorkspaceFile(repoDir, 'race.txt', raceFp, async (cwd, args) => {
+      if (args[0] === 'ls-files') {
+        lsFilesStarted();
+        await lsFilesGate;
+      }
+      return gitExec(cwd, args);
+    });
+    await lsFilesStartedP;
+    fs.writeFileSync(racePath, 'concurrent user edit\n', 'utf8');
+    releaseLsFiles();
+    await assert.rejects(racePromise, (err: { code?: string }) => err.code === 'conflict');
+    assert.equal(fs.readFileSync(racePath, 'utf8'), 'concurrent user edit\n', 'concurrent edit during ls-files must not be deleted');
+
+    // Large file (> 2 MiB): same-size middle-byte edit with preserved mtime MUST be detected
+    const largePath = path.join(repoDir, 'large.bin');
+    const buf = Buffer.alloc(2_500_000, 0x41);
+    fs.writeFileSync(largePath, buf);
+    const origStat = fs.statSync(largePath);
+    const stLarge = await getGitWorkspaceStatus(repoDir);
+    const largeFp = stLarge.files.find((f) => f.path === 'large.bin')!.fingerprint!;
+
+    // Flip 1 byte in the exact middle without changing size or mtime
+    buf[1_250_000] = 0x5a;
+    fs.writeFileSync(largePath, buf);
+    fs.utimesSync(largePath, origStat.atime, origStat.mtime);
+    await assert.rejects(
+      () => revertWorkspaceFile(repoDir, 'large.bin', largeFp),
+      (err: { code?: string }) => err.code === 'conflict',
+    );
+    assert.equal(fs.readFileSync(largePath)[1_250_000], 0x5a, 'middle-byte edit in >2MiB file must be detected & preserved');
+
+    // Executable mode bit change on an already-dirty file MUST change fingerprint and reject stale revert
+    const scriptPath = path.join(repoDir, 'run.sh');
+    fs.writeFileSync(scriptPath, '#!/bin/sh\necho hi\n', { mode: 0o644 });
+    const stExec1 = await getGitWorkspaceStatus(repoDir);
+    const execFp1 = stExec1.files.find((f) => f.path === 'run.sh')!.fingerprint!;
+    fs.chmodSync(scriptPath, 0o755);
+    await assert.rejects(
+      () => revertWorkspaceFile(repoDir, 'run.sh', execFp1),
+      (err: { code?: string }) => err.code === 'conflict',
+    );
+    assert.equal(fs.existsSync(scriptPath), true, 'chmod +x drift must reject stale revert');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

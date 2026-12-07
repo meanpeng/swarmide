@@ -5,8 +5,10 @@ import type {
   TaskSnapshot, TurnCheckpointInfo, TurnCheckpointMarker,
 } from '@swarmide/shared';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui';
-import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
-import { errorMessage } from '../shared';
+import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../../store/SwarmContext';
+import { errorMessage, isRpcConflict } from '../shared';
+
+const DRIFT_NOTICE = '工作树在确认期间已发生变化，回退信息已刷新，请核对后重新确认。';
 
 function impactSignature(impact: TaskCheckpointRollbackImpact | undefined): string {
   if (!impact) return '';
@@ -38,6 +40,7 @@ function rollbackLiveSignature(
 
 export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent; checkpoint: TurnCheckpointMarker }) {
   const client = useSwarmSelector((s) => s.client);
+  const ctl = useSwarmControllers();
   const liveSignature = useSwarmSelector((s) => rollbackLiveSignature(s.snapshot, s.boardEvents, event.taskId));
   const { selectTask, pushNotice } = useSwarmActions();
   const [dialog, setDialog] = useState<'rollback' | 'fork' | null>(null);
@@ -61,7 +64,7 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
     let cancelled = false;
     setLoadingInfo(true);
     setLoadError('');
-    client.call('checkpoint/get', { taskId: event.taskId, turnSeq: event.seq })
+    ctl.history.getCheckpoint({ taskId: event.taskId, turnSeq: event.seq })
       .then((res) => {
         if (cancelled) return;
         const nextSig = res.scope === 'task' && res.before && res.rollbackImpact ? impactSignature(res.rollbackImpact) : null;
@@ -79,7 +82,7 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
         }
       });
     return () => { cancelled = true; };
-  }, [dialog, client, event.taskId, event.seq, liveSignature]);
+  }, [dialog, client, ctl, event.taskId, event.seq, liveSignature]);
 
   const run = async (action: () => Promise<boolean>) => {
     setBusy(true);
@@ -93,30 +96,46 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
     }
   };
 
-  const rollback = (mode: CheckpointRollbackMode) => void run(async () => {
-    if (!client) throw new Error('内核尚未连接');
-    const latest = await client.call('checkpoint/get', target);
-    if (latest.scope !== 'task' || !latest.before || !latest.rollbackImpact) {
-      shownImpactSigRef.current = null;
-      setInfo(latest);
-      setImpactChangedNotice('');
-      return false;
-    }
-    const latestSig = impactSignature(latest.rollbackImpact);
-    if (shownImpactSigRef.current !== latestSig || (mode === 'restore_files' && latest.rollbackImpact.restoreBlockedReason)) {
-      shownImpactSigRef.current = latestSig;
-      setInfo(latest);
-      setImpactChangedNotice('任务状态已变更，回退影响范围已刷新，请核对后再次确认。');
-      return false;
-    }
-    await client.call('checkpoint/rollback', { ...target, mode, confirmed: true });
-    pushNotice('info', '已将任务回退到此回合开始前', event.taskId);
-    return true;
-  });
+  const showLatest = (latest: TurnCheckpointInfo, notice: string) => {
+    const usable = latest.scope === 'task' && latest.before && latest.rollbackImpact;
+    shownImpactSigRef.current = usable ? impactSignature(latest.rollbackImpact) : null;
+    setInfo(latest);
+    setImpactChangedNotice(usable ? notice : '');
+  };
+
+  const rollback = (mode: CheckpointRollbackMode) => {
+    // Lock the preview this click was made on before any await: background refreshes may replace it meanwhile,
+    // and a click on the old preview must not authorise the new one.
+    const seenSig = info?.scope === 'task' ? impactSignature(info.rollbackImpact) : null;
+    const expectedStateToken = info?.stateToken;
+    void run(async () => {
+      if (!client) throw new Error('内核尚未连接');
+      const latest = await ctl.history.getCheckpoint(target);
+      if (latest.scope !== 'task' || !latest.before || !latest.rollbackImpact) {
+        showLatest(latest, '');
+        return false;
+      }
+      if (seenSig !== impactSignature(latest.rollbackImpact)
+        || latest.stateToken !== expectedStateToken
+        || (mode === 'restore_files' && latest.rollbackImpact.restoreBlockedReason)) {
+        showLatest(latest, latest.stateToken !== expectedStateToken ? DRIFT_NOTICE : '任务状态已变更，回退影响范围已刷新，请核对后再次确认。');
+        return false;
+      }
+      try {
+        await ctl.history.rollbackCheckpoint({ ...target, mode, confirmed: true, ...(expectedStateToken ? { expectedStateToken } : {}) });
+      } catch (err) {
+        if (!isRpcConflict(err)) throw err;
+        showLatest(await ctl.history.getCheckpoint(target), DRIFT_NOTICE);
+        return false;
+      }
+      pushNotice('info', '已将任务回退到此回合开始前', event.taskId);
+      return true;
+    });
+  };
 
   const fork = (phase: CheckpointPhase) => void run(async () => {
     if (!client) throw new Error('内核尚未连接');
-    const snapshot = await client.call('checkpoint/fork', { ...target, phase });
+    const snapshot = await ctl.history.forkCheckpoint({ ...target, phase });
     await selectTask(snapshot.task.id);
     return true;
   });
@@ -136,7 +155,7 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
   const canRollback = !busy && !loadingInfo && !loadError && Boolean(isTaskInfo && info?.before && impact);
   const canRestoreFiles = canRollback && !impact?.restoreBlockedReason;
   const rollbackAlert = loadingInfo ? null : loadError
-    || (info && !isTaskInfo ? '此回合为旧版单岗位检查点，不支持任务级回退。' : '')
+    || (info && !isTaskInfo ? '此回合为旧版单成员检查点，不支持任务级回退。' : '')
     || (isTaskInfo && (!info.before || !impact) ? '此回合缺少可用的任务开始检查点，无法回退。' : '');
 
   return (
@@ -166,10 +185,10 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
               {loadingInfo && <p role="status" className="text-muted-foreground">正在评估回退影响…</p>}
               {rollbackAlert && <p role="alert" className="text-sm text-destructive">{rollbackAlert}</p>}
               {!loadingInfo && !rollbackAlert && isTaskInfo && info?.before && impact && (
-                <div data-testid="rollback-impact" className="space-y-2 rounded-lg border border-border bg-secondary/40 p-3 text-foreground">
+                <div data-testid="rollback-impact" className="space-y-2 rounded-lg border border-border bg-surface p-3 text-foreground">
                   <div className="font-medium">影响范围预览</div>
                   {impactChangedNotice && (
-                    <p role="status" data-testid="rollback-impact-refreshed" className="rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-warning-subtle-foreground">
+                    <p role="status" data-testid="rollback-impact-refreshed" className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-1.5 text-warning-subtle-foreground">
                       {impactChangedNotice}
                     </p>
                   )}
@@ -198,12 +217,12 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
                     )}
                   </ul>
                   {impact.leadUsesProjectDir && (
-                    <p className="rounded-md border border-border/80 bg-background/70 px-2.5 py-1.5 text-muted-foreground">
+                    <p className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-muted-foreground">
                       主控直接工作在项目主目录，主工作区里的直接文件改动不会被自动覆盖。
                     </p>
                   )}
                   {impact.restoreBlockedReason && (
-                    <div role="status" className="rounded-md border border-warning/30 bg-warning/10 px-2.5 py-2 text-warning-subtle-foreground">
+                    <div role="status" className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-2 text-warning-subtle-foreground">
                       <p className="font-medium">当前无法还原文件：{impact.restoreBlockedReason}</p>
                       <p className="mt-0.5 text-muted-foreground">可改选「回退并保留改动」，或关闭弹窗后使用「分叉」创建新任务。</p>
                     </div>

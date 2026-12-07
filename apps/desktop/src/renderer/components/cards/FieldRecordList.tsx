@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Loader2, Undo2 } from 'lucide-react';
 import { ROLE_CATEGORY_LABEL, type FieldRecord, type FieldRecordId } from '@swarmide/shared';
-import { Badge, Button, Card } from '@/components/ui';
+import { Badge, Button, Card, FeedbackLine } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar, formatEffortLabel } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
-import { FeedbackLine } from './cardPrimitives';
+
 import { ATTRIBUTION_LABEL, CONFOUNDER_LABEL, RECORD_STATUS_LABEL, errorText, isReadonlyRosterRecord, recordMetricPills, recordStatusOf } from './talentShared';
 
 function FieldRecordItem({ rec, modelName, compact }: { rec: FieldRecord; modelName?: string; compact?: boolean }) {

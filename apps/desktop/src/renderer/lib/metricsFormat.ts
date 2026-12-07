@@ -166,8 +166,8 @@ export function deriveTaskStatus(input: { isRunning: boolean; pendingCount: numb
   if (input.pendingCount > 0) return { kind: 'attention', label: '等你处理', dotClass: 'bg-warning' };
   if (input.isRunning) return { kind: 'running', label: '运行中', dotClass: 'bg-success animate-pulse' };
   return input.completed
-    ? { kind: 'ended', label: '已结束', dotClass: 'bg-muted-foreground/35' }
-    : { kind: 'idle', label: '空闲', dotClass: 'bg-muted-foreground/35' };
+    ? { kind: 'ended', label: '已结束', dotClass: 'bg-faint-foreground' }
+    : { kind: 'idle', label: '空闲', dotClass: 'bg-faint-foreground' };
 }
 
 const STATIC_SEAT_STATUS: Record<'awaiting_approval' | 'failed' | 'interrupted' | 'idle', SeatStatusLine> = {

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { act, render, waitFor } from '@testing-library/react';

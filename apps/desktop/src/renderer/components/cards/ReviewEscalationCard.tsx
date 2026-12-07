@@ -1,17 +1,17 @@
 import { useRef, useState } from 'react';
 import { AlertOctagon, CheckCircle2, FileCode2 } from 'lucide-react';
 import type { BoardSeq, ReviewEscalationDecision, ReviewEscalationPayload, TaskId } from '@swarmide/shared';
-import { Button } from '@/components/ui';
+import { Button, FeedbackLine, FieldLabel } from '@/components/ui';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
 import { errorMessage } from '../shared';
-import { CardIconBadge, CardShell, FeedbackLine, ReceiptDot } from './cardPrimitives';
+import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
 
 function EscalationItems({ payload, compact }: { payload: ReviewEscalationPayload; compact?: boolean }) {
   return (
     <>
-      <div className={compact ? 'space-y-2' : 'divide-y divide-border rounded-lg border border-border bg-muted/30 text-xs'}>
+      <div className={compact ? 'space-y-2' : 'divide-y divide-border rounded-lg border border-border bg-surface text-xs'}>
         {payload.blockers.map((b, idx) => (
           <div key={idx} className={compact ? 'space-y-0.5 text-foreground' : 'space-y-0.5 px-3 py-2'}>
             <div className={compact ? 'font-mono text-destructive-subtle-foreground' : 'flex items-center gap-1.5 font-mono text-xs font-medium text-destructive-subtle-foreground'}>
@@ -24,8 +24,8 @@ function EscalationItems({ payload, compact }: { payload: ReviewEscalationPayloa
         ))}
       </div>
       {payload.suggestions.length > 0 && (
-        <div className={compact ? 'space-y-1 border-t border-border pt-1.5' : 'space-y-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-foreground'}>
-          <div className="text-2xs font-medium text-muted-foreground">{compact ? '改进建议' : '审查建议'}</div>
+        <div className={compact ? 'space-y-1 border-t border-border pt-1.5' : 'space-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground'}>
+          <FieldLabel>{compact ? '改进建议' : '审查建议'}</FieldLabel>
           <ul className="list-disc space-y-0.5 pl-4 text-foreground">{payload.suggestions.map((s, i) => <li key={i}><MarkdownContent content={s} compact preserveLineBreaks /></li>)}</ul>
         </div>
       )}
@@ -62,7 +62,7 @@ export function ReviewEscalationCard({ taskId, gateSeq, payload, inDock = false 
       <ActivityDisclosure
         open={receiptOpen} onOpenChange={setReceiptOpen}
         icon={<CheckCircle2 className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">审查升级已裁决</span><ReceiptDot /><MarkdownContent content={resolution} inline interactiveLinks={false} /></>}
+        label={<><span className="text-foreground-secondary">审查升级已裁决</span><ReceiptDot /><MarkdownContent content={resolution} inline interactiveLinks={false} /></>}
         meta={<span className="text-2xs tabular-nums text-muted-foreground">第 {payload.round} 轮 · {payload.blockers.length} 条阻断</span>}
       >
         <EscalationItems payload={payload} compact />
@@ -72,13 +72,11 @@ export function ReviewEscalationCard({ taskId, gateSeq, payload, inDock = false 
 
   return (
     <CardShell inDock={inDock}>
-      <div className="flex min-w-0 items-center gap-2">
-        <CardIconBadge tone="destructive"><AlertOctagon className="size-3.5" /></CardIconBadge>
-        <div className="min-w-0">
-          <div className="truncate text-ui font-semibold text-foreground">审查升级决策（第 {payload.round} 轮 · {payload.blockers.length} 条阻断）</div>
-          <div className="truncate text-xs text-muted-foreground">作者 @{payload.authorHandle} · 审查 @{payload.checkerHandle}</div>
-        </div>
-      </div>
+      <DecisionCardHeader
+        icon={<AlertOctagon className="size-3.5" />} tone="destructive" pending={!inDock}
+        title={`审查升级决策（第 ${payload.round} 轮 · ${payload.blockers.length} 条阻断）`}
+        description={`作者 @${payload.authorHandle} · 审查 @${payload.checkerHandle}`}
+      />
       <EscalationItems payload={payload} />
       <FeedbackLine text={error} />
       <div className="flex items-center justify-end gap-2">

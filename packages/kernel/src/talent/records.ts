@@ -53,15 +53,15 @@ export const taskLabelOf = (task: Task, role: RoleCategory): string => `${ROLE_C
 
 function candidateFor(store: Store, seat: Seat, segment: ModelSegment): CandidateId {
   if (seat.candidateId && segment.reason !== 'switch') {
-    const c = store.candidate(seat.candidateId);
+    const c = store.talent.candidate(seat.candidateId);
     if (c && c.model.backend === segment.backend && canonicalModelId(c.model.modelId) === canonicalModelId(segment.modelId)) return seat.candidateId;
   }
   const canon = canonicalModelId(segment.modelId);
-  const existing = store.candidates().find((c) => c.model.backend === segment.backend && canonicalModelId(c.model.modelId) === canon);
+  const existing = store.talent.candidates().find((c) => c.model.backend === segment.backend && canonicalModelId(c.model.modelId) === canon);
   if (existing) return existing.id;
   const id = candidateIdFromAnchor(`${segment.modelId}|${segment.backend}|${segment.modelId}`);
-  if (!store.candidate(id)) {
-    store.upsertCandidate({ id, name: segment.modelId, model: { backend: segment.backend, modelId: segment.modelId, effort: segment.effort }, strengths: '', weaknesses: '', available: true, rosterAnchor: null });
+  if (!store.talent.candidate(id)) {
+    store.talent.upsertCandidate({ id, name: segment.modelId, model: { backend: segment.backend, modelId: segment.modelId, effort: segment.effort }, strengths: '', weaknesses: '', available: true, rosterAnchor: null });
   }
   return id;
 }
@@ -71,9 +71,10 @@ export function pickSegment(
   store: Store, task: Task, seat: Seat, segmentId: string | null | undefined, now: number, activeSpan?: ActiveTurnSpanRef | null,
 ): ModelSegment {
   const segments = ensureSegments(store, seat);
+  if (segments.length === 0) throw new KernelError('not_found', `成员 @${seat.handle} 尚无模型执行段`);
   if (segmentId) {
     const seg = segments.find((s) => s.id === segmentId);
-    if (!seg) throw new KernelError('not_found', `岗位 @${seat.handle} 没有模型执行段 ${segmentId}`);
+    if (!seg) throw new KernelError('not_found', `成员 @${seat.handle} 没有模型执行段 ${segmentId}`);
     return seg;
   }
   for (let i = segments.length - 1; i >= 0; i--) {
@@ -91,10 +92,10 @@ export function buildFieldRecord(store: Store, input: BuildRecordInput): FieldRe
   const { task, seat, now } = input;
   const summary = checkProfileText(input.summary, PROFILE_LIMITS.SUMMARY_MAX_LEN, '实测摘要', { projectDirs: [task.projectDir] });
   const segment = pickSegment(store, task, seat, input.segmentId, now, input.activeSpan);
-  const segments = store.segmentsOfSeat(task.id, seat.id);
+  const segments = store.talent.segmentsOfSeat(task.id, seat.id);
   const m = computeSegmentMetrics(store, task, seat, segment, segments, now, input.activeSpan);
   if (input.requireSubstantive && !m.substantive) {
-    throw new KernelError('bad_request', `岗位 @${seat.handle} 的模型段（${segment.id}）尚无实质工作（进入审查的交付、审查结论、脑暴方案或完成汇报），不可由主控写入模型实测`);
+    throw new KernelError('bad_request', `成员 @${seat.handle} 的模型段（${segment.id}）尚无实质工作（进入审查的交付、审查结论或完成汇报），不可由主控写入模型实测`);
   }
   const role = parseRoleCategory(input.roleCategory) ?? roleCategoryOf(seat);
   const confounders = [...new Set([...parseConfounders(input.confounders), ...m.autoConfounders])];
@@ -106,7 +107,7 @@ export function buildFieldRecord(store: Store, input: BuildRecordInput): FieldRe
     profileKey: segment.profileKey, backend: segment.backend, modelId: segment.modelId, effort: segment.effort,
     roleCategory: role, seatId: seat.id, segmentId: segment.id, evaluator: input.evaluator,
     attributionQuality: m.mixedSwitch ? 'mixed_switch' : segment.reason === 'legacy' ? 'legacy' : 'clean',
-    confounders, taskLabel: taskLabelOf(task, role), batchSeq: null,
+    confounders, taskLabel: taskLabelOf(task, role), taskGroupKey: task.id, batchSeq: null,
     decidedAt: input.status === 'confirmed' ? now : null, revokedAt: null,
     projectHash: projectHashOf(task), dedupeKey: dedupeKeyOf(input.evaluator, task, segment, summary),
   };

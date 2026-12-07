@@ -24,7 +24,7 @@ function ImageThumbChip({ att, onRemove, onPreview, compact }: { att: DraftAttac
   }, [att.path]);
 
   return (
-    <div data-testid={`attachment-chip-${att.id}`} className={`group relative inline-flex items-center gap-1.5 overflow-hidden rounded-xl border border-border bg-muted/40 transition-colors hover:border-input ${compact ? 'pr-2' : 'pr-2.5'}`}>
+    <div data-testid={`attachment-chip-${att.id}`} className={`group relative inline-flex items-center gap-1.5 overflow-hidden rounded-xl border border-border bg-surface transition-colors hover:border-input ${compact ? 'pr-2' : 'pr-2.5'}`}>
       <button type="button" onClick={() => onPreview(src, att)} className="flex cursor-pointer items-center gap-2 text-left" title={att.path}>
         <div className={`${compact ? 'size-9' : 'size-11'} flex shrink-0 items-center justify-center overflow-hidden bg-muted`}>
           {src ? <img src={src} alt={att.name} className="h-full w-full object-cover" /> : <ImageIcon className="size-4 text-muted-foreground" />}
@@ -60,7 +60,7 @@ export function AttachmentStrip({ attachments, onRemove, compact = false, classN
             }}
           />
         ) : (
-          <div key={att.id} data-testid={`attachment-chip-${att.id}`} className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-xs text-foreground" title={att.path}>
+          <div key={att.id} data-testid={`attachment-chip-${att.id}`} className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs text-foreground" title={att.path}>
             {CODE_EXT_RE.test(att.name) ? <FileCode2 className="size-3.5 shrink-0 text-info-subtle-foreground" /> : <FileText className="size-3.5 shrink-0 text-muted-foreground" />}
             <span className="truncate font-mono text-xs">{att.relativePath ?? att.name}</span>
             {onRemove && (

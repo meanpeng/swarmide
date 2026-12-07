@@ -65,9 +65,9 @@ describe('status clarity UI', () => {
   it('shows cache hits and persisted turn_avg speed even when idle', async () => {
     const { user } = await bootStandardApp({
       onSeed: ({ h, seed }) => {
-        const lead = h.store.getSeat(seed.taskUiId, seed.leadId)!;
-        h.store.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'idle' });
-        h.store.updateSession(lead.currentSessionId!, {
+        const lead = h.store.tasks.getSeat(seed.taskUiId, seed.leadId)!;
+        h.store.tasks.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'idle' });
+        h.store.runtime.updateSession(lead.currentSessionId!, {
           inputCache: { inputTokens: 1000, cachedInputTokens: 820 },
           rate: { tokensPerSecond: 46, basis: 'turn_avg', provenance: 'estimated', updatedAt: Date.now() - 60_000 },
         });

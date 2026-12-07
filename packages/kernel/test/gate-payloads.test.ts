@@ -29,12 +29,23 @@ test('parseGatePayload: validates all 6 gate payload kinds & rejects malformed i
   assert.equal(au?.type, 'ask_user');
   assert.deepEqual(au?.options, ['A', 'B']);
 
-  // 5. brainstorm
-  const bs = parseGatePayload({
-    type: 'brainstorm', status: 'ready', topic: '架构方案',
-    proposals: [{ id: 'p1', seatId: 'seat_1', handle: 'dev', backend: 'codex', modelId: 'gpt-5', title: '方案 A', summary: '详情', pros: ['快'], tradeoffs: ['重'], status: 'submitted' }],
+  // 5. roster_change (replaces decommissioned brainstorm)
+  const rc = parseGatePayload({
+    type: 'roster_change', status: 'pending', rationale: '合并职责重叠的成员',
+    seatIds: ['seat_1', 'seat_2'],
+    items: [{
+      kind: 'patch', seatId: 'seat_1', handle: '内核', ephemeral: false, scope: 'workspace',
+      changesSummary: ['职责：旧 → 新'], affectedTasks: [],
+      before: { ephemeral: false, permission: 'auto_edit', model: { backend: 'codex', modelId: 'gpt-5', effort: null }, responsibility: '旧', ownedPaths: [], forbidden: [], checks: [] },
+      after: { ephemeral: false, permission: 'auto_edit', model: { backend: 'codex', modelId: 'gpt-5', effort: null }, responsibility: '新', ownedPaths: [], forbidden: [], checks: [] },
+    }],
+    fingerprints: [{
+      seatId: 'seat_1', handle: '内核', lifecycle: 'active', ephemeral: false, access: 'write', permission: 'auto_edit',
+      model: { backend: 'codex', modelId: 'gpt-5', effort: null }, charterHash: 'abc123', rosterUpdatedAt: 1000, rosterOriginSeatId: 'seat_1',
+    }],
   });
-  assert.equal(bs?.type, 'brainstorm');
+  assert.equal(rc?.type, 'roster_change');
+  assert.equal(parseGatePayload({ type: 'brainstorm', status: 'ready', topic: '架构方案', proposals: [] }), null);
 
   // 6. merge_preview & field_record
   const mp = parseGatePayload({ type: 'merge_preview', targetBranch: 'main', targetHead: 'a'.repeat(40), candidateSha: 'b'.repeat(40), diffStat: '1 file', checks: [{ name: 'test', ok: true }] });
@@ -74,6 +85,7 @@ test('parseGatePayload: validates all 6 gate payload kinds & rejects malformed i
     { type: 'profile_update_proposal', status: 'pending', profileKey: 'x', rationale: 'r', ops: 'bad', diff: [], evidenceRecordIds: [] },
     { type: 'profile_update_proposal', status: 'pending', profileKey: 'codex::gpt-6.2-astra', rationale: 'r', ops: [null], diff: [null], evidenceRecordIds: [] },
     { type: 'profile_update_proposal', status: 'pending', profileKey: 'codex::gpt-6.2-astra', rationale: 'r', ops: [{ op: 'add', kind: 'invalid', text: 't', evidenceRecordIds: [] }], diff: [], evidenceRecordIds: [] },
+    { type: 'roster_change', status: 'pending', rationale: 'r', seatIds: [], items: [], fingerprints: [] },
     { type: 'pingpong_paused', count: 'x', limit: 12 },
   ]) {
     assert.equal(parseGatePayload(bad), null);

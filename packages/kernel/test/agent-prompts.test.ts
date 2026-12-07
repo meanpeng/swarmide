@@ -51,8 +51,8 @@ test('the member prompt points to the verdict tool for review criteria', () => {
 
   const verdict = toolsForRole('member').find(({ name }) => name === 'review_verdict');
   assert.ok(verdict);
-  assert.match(verdict.description, /data loss or corruption.*build or test failures.*stated architecture/);
-  assert.match(verdict.description, /style preferences.*unmerged draft migrations.*in suggestions/);
+  assert.match(verdict.description, /real use or normal maintenance.*stated architecture.*data loss\/corruption.*build\/test failures/);
+  assert.match(verdict.description, /style preferences.*synthetic edge cases.*in suggestions/);
 });
 
 test('formatMailboxBatch appends review convergence guidance only for round >= 2 review requests', async (t) => {
@@ -61,16 +61,16 @@ test('formatMailboxBatch appends review convergence guidance only for round >= 2
   const { task: created } = await env.orch.createTask({
     title: '复审收敛测试', projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask',
   });
-  const author = env.store.getSeat(created.id, created.leadSeatId)!;
+  const author = env.store.tasks.getSeat(created.id, created.leadSeatId)!;
 
-  const r1 = env.store.appendEvent({
+  const r1 = env.store.board.appendEvent({
     taskId: created.id, kind: 'review_request', from: { kind: 'seat', seatId: author.id },
     fromSnapshot: { handle: author.handle, backend: author.model.backend, modelId: author.model.modelId },
     body: '提交第 1 轮审查：初始实现', refs: [],
     payload: { assignmentId: 'asg_1', round: 1, deliverySha: 'a'.repeat(40), previousDeliverySha: null, diffStat: '' },
     createdAt: 2 as Task['createdAt'],
   });
-  const r2 = env.store.appendEvent({
+  const r2 = env.store.board.appendEvent({
     taskId: created.id, kind: 'review_request', from: { kind: 'seat', seatId: author.id },
     fromSnapshot: { handle: author.handle, backend: author.model.backend, modelId: author.model.modelId },
     body: '提交第 2 轮审查：修复阻断项', refs: [r1.seq],

@@ -11,7 +11,15 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { IPty } from 'node-pty';
-import type { PtyProcess, PtySpawner } from './manager';
+
+export interface PtyProcess {
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  kill(): void | Promise<void>;
+  onData(cb: (data: string) => void): void;
+  onExit(cb: (code: number | null) => void): void;
+}
+export type PtySpawner = (opts: { shell: string; cwd: string; cols: number; rows: number; env: NodeJS.ProcessEnv }) => PtyProcess;
 
 type NodePty = typeof import('node-pty');
 const require = createRequire(import.meta.url);

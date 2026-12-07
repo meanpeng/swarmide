@@ -33,7 +33,7 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
 
   const isQuotaBlocked = seat.runtime === 'quota_blocked';
   const isTransient = !isQuotaBlocked && isTransientCapacityError(seat.statusReason);
-  const reasonText = seat.statusReason?.trim() || (isQuotaBlocked ? '后端额度已耗尽，请切换模型或等待额度重置。' : '当前职位执行异常，请重试或切换模型恢复。');
+  const reasonText = seat.statusReason?.trim() || (isQuotaBlocked ? '后端额度已耗尽，请切换模型或等待额度重置。' : '当前成员执行异常，请重试或切换模型恢复。');
   const canInlineSwitch = Boolean(onSelectModel && modelLists?.length);
   const showSwitchButton = canInlineSwitch || Boolean(onSwitchModel);
 
@@ -53,7 +53,7 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
   };
 
   return (
-    <div data-testid={`seat-recovery-banner-${seat.id}`} role="status" className={`space-y-2 rounded-xl border ${compact ? 'px-3 py-2.5' : 'px-3.5 py-3'} ${isQuotaBlocked ? 'border-warning/30 bg-warning/8' : 'border-destructive/30 bg-destructive/8'}`}>
+    <div data-testid={`seat-recovery-banner-${seat.id}`} role="status" className={`space-y-2 rounded-xl border ${compact ? 'px-3 py-2.5' : 'px-3.5 py-3'} ${isQuotaBlocked ? 'border-warning-line bg-warning-subtle' : 'border-destructive-line bg-destructive-subtle'}`}>
       <div className="flex min-w-0 items-start gap-2">
         <div className="mt-0.5 shrink-0"><SeatAvatar handle={seat.handle} size={compact ? 20 : 22} runtime={seat.runtime} /></div>
         <div className="min-w-0 space-y-0.5">
@@ -62,7 +62,7 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
               <AlertTriangle className="size-3.5 shrink-0" /><span>@{seat.handle} {isQuotaBlocked ? '额度已耗尽' : '执行异常'}</span>
             </span>
             {isTransient && <Badge variant="destructive" data-testid="seat-recovery-transient-badge">服务瞬时繁忙 · 可重试</Badge>}
-            <Badge variant="outline" className="bg-background/80 text-muted-foreground">
+            <Badge variant="outline" className="bg-background text-muted-foreground">
               <BackendIcon backend={seat.model.backend} size={11} />
               <span>{formatModelShortName(seat.model.modelId)} · {BACKEND_LABEL[seat.model.backend]}</span>
             </Badge>

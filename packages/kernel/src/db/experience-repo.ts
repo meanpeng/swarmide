@@ -1,9 +1,7 @@
 import type {
   AbsPath, BackendKind, BoardSeq, ExperienceCategory, ExperienceEntry, ExperienceId,
-  ExperienceScope, ExperienceSnapshot, ExperienceStatus, TaskId,
+  ExperienceScope, ExperienceSnapshot, ExperienceStatus, MemberId, TaskId,
 } from '@swarmide/shared';
-import { resolveRepoKey } from '../experience/repo-key';
-import { normalizeProjectDir } from '../experience/similarity';
 import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 
 export interface ExperienceUndoRecord {
@@ -12,11 +10,10 @@ export interface ExperienceUndoRecord {
   beforeVersion: number; afterVersion: number; undone: boolean; undoneAt: number | null; createdAt: number;
 }
 export interface ExperienceQueryFilter {
-  projectDir: AbsPath; repoKey?: string | null; scope?: ExperienceScope; seatHandle?: string | null; status?: ExperienceStatus | 'all';
+  projectDir: AbsPath; repoKey?: string | null; scope?: ExperienceScope; seatHandle?: string | null; memberId?: MemberId | null; status?: ExperienceStatus | 'all';
   category?: ExperienceCategory; sourceTaskId?: TaskId; query?: string; limit?: number; offset?: number;
 }
 export interface ScopeActiveCount { scope: ExperienceScope; seatHandle: string | null; activeCount: number; }
-export interface OverloadedScopeZeroHit { scope: ExperienceScope; seatHandle: string | null; activeCount: number; zeroHitOldCount: number; }
 
 const escapeLike = (s: string) => s.replace(/[%_\\]/g, (c) => '\\' + c);
 
@@ -29,10 +26,11 @@ export class ExperienceRepo {
       : { sql: `${prefix}project_dir = ?`, params: [projectDir] };
   }
 
-  private scopeWhere(prefix: string, filter: Pick<ExperienceQueryFilter, 'projectDir' | 'repoKey' | 'scope' | 'seatHandle' | 'status' | 'category' | 'sourceTaskId'>) {
+  private scopeWhere(prefix: string, filter: Pick<ExperienceQueryFilter, 'projectDir' | 'repoKey' | 'scope' | 'seatHandle' | 'memberId' | 'status' | 'category' | 'sourceTaskId'>) {
     const ws = this.wsCond(prefix, filter.projectDir, filter.repoKey);
     const where = [ws.sql], params: unknown[] = [...ws.params];
     if (filter.scope) { where.push(`${prefix}scope = ?`); params.push(filter.scope); }
+    if (filter.memberId !== undefined) { where.push(`${prefix}member_id IS ?`); params.push(filter.memberId); }
     if (filter.seatHandle !== undefined) {
       if (filter.seatHandle === null) where.push(`${prefix}seat_handle IS NULL`);
       else { where.push(`${prefix}seat_handle = ?`); params.push(filter.seatHandle); }
@@ -52,9 +50,11 @@ export class ExperienceRepo {
 
   insert(e: ExperienceEntry, repoKey: string | null = null): ExperienceEntry {
     this.db.tx(() => {
+      const memberId = e.scope === 'seat' ? e.memberId ?? null : null;
+      const handle = e.scope === 'seat' ? this.memberHandle(memberId) ?? e.seatHandle : null;
       this.db.run(
-        `INSERT INTO workspace_experiences(id,project_dir,repo_key,scope,seat_handle,category,title,detail,paths_json,status,pinned,source_task_id,source_seat_handle,source_model_id,source_backend,hit_count,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        e.id, e.projectDir, repoKey, e.scope, e.scope === 'shared' ? null : e.seatHandle, e.category, e.title, e.detail, j(e.paths),
+        `INSERT INTO workspace_experiences(id,project_dir,repo_key,scope,seat_handle,member_id,category,title,detail,paths_json,status,pinned,source_task_id,source_seat_handle,source_model_id,source_backend,hit_count,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        e.id, e.projectDir, repoKey, e.scope, handle, memberId, e.category, e.title, e.detail, j(e.paths),
         e.status, e.pinned ? 1 : 0, e.sourceTaskId, e.sourceSeatHandle, e.sourceModelId, e.sourceBackend, e.hitCount, e.createdAt, e.updatedAt,
       );
       this.db.run('INSERT OR REPLACE INTO experience_versions(entry_id, version) VALUES (?, 1)', e.id);
@@ -66,11 +66,6 @@ export class ExperienceRepo {
   getRepoKey(id: ExperienceId): string | null {
     const r = this.db.get('SELECT repo_key FROM workspace_experiences WHERE id = ?', id);
     return r && typeof r.repo_key === 'string' && r.repo_key ? r.repo_key : null;
-  }
-
-  backfillRepoKey(projectDir: AbsPath, repoKey: string): number {
-    if (!repoKey) return 0;
-    return Number(this.db.run('UPDATE workspace_experiences SET repo_key = ? WHERE project_dir = ? AND repo_key IS NULL', repoKey, projectDir).changes ?? 0);
   }
 
   getVersion(id: ExperienceId): number {
@@ -89,19 +84,22 @@ export class ExperienceRepo {
     return ids.map((id) => byId.get(id)).filter((e): e is ExperienceEntry => Boolean(e));
   }
 
-  update(id: ExperienceId, patch: Partial<Pick<ExperienceEntry, 'scope' | 'seatHandle' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'>>, updatedAt: number, setVersion?: number): ExperienceEntry | null {
+  update(id: ExperienceId, patch: Partial<Pick<ExperienceEntry, 'scope' | 'seatHandle' | 'memberId' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'>>, updatedAt: number, setVersion?: number): ExperienceEntry | null {
     return this.db.tx(() => {
       const cur = this.get(id);
       if (!cur) return null;
       const scope = patch.scope ?? cur.scope;
+      const memberId = scope === 'shared' ? null : patch.memberId === undefined ? cur.memberId ?? null : patch.memberId;
+      const memberHandle = this.memberHandle(memberId);
+      const seatHandle = scope === 'shared' ? null : memberHandle ?? patch.seatHandle ?? cur.seatHandle;
       const next: ExperienceEntry = {
-        ...cur, scope, seatHandle: scope === 'shared' ? null : (patch.seatHandle !== undefined ? patch.seatHandle : cur.seatHandle),
+        ...cur, scope, seatHandle, memberId,
         category: patch.category ?? cur.category, title: patch.title ?? cur.title, detail: patch.detail ?? cur.detail,
         paths: patch.paths ?? cur.paths, status: patch.status ?? cur.status, pinned: patch.pinned ?? cur.pinned, updatedAt,
       };
       this.db.run(
-        'UPDATE workspace_experiences SET scope=?, seat_handle=?, category=?, title=?, detail=?, paths_json=?, status=?, pinned=?, updated_at=? WHERE id=?',
-        next.scope, next.seatHandle, next.category, next.title, next.detail, j(next.paths), next.status, next.pinned ? 1 : 0, next.updatedAt, id,
+        'UPDATE workspace_experiences SET scope=?, seat_handle=?, member_id=?, category=?, title=?, detail=?, paths_json=?, status=?, pinned=?, updated_at=? WHERE id=?',
+        next.scope, next.seatHandle, next.memberId, next.category, next.title, next.detail, j(next.paths), next.status, next.pinned ? 1 : 0, next.updatedAt, id,
       );
       if (setVersion !== undefined) this.db.run('INSERT OR REPLACE INTO experience_versions(entry_id, version) VALUES (?, ?)', id, setVersion);
       else this.db.run('INSERT INTO experience_versions(entry_id, version) VALUES (?, 2) ON CONFLICT(entry_id) DO UPDATE SET version = version + 1', id);
@@ -156,36 +154,29 @@ export class ExperienceRepo {
     return { countSql: `SELECT COUNT(*) AS cnt FROM workspace_experiences e WHERE ${clause}`, countParams: [...params], selectSql: `SELECT e.* FROM workspace_experiences e WHERE ${clause} ORDER BY e.pinned DESC, e.updated_at DESC, e.created_at DESC, e.id ASC LIMIT ? OFFSET ?`, selectParams: [...params, limit, offset], offset };
   }
 
-  listForPrompt(projectDir: AbsPath, scope: ExperienceScope, seatHandle: string | null, limit: number, repoKey?: string | null): { entries: ExperienceEntry[]; total: number } {
-    const ws = this.wsCond('', projectDir, repoKey);
-    const cond = scope === 'shared' ? `${ws.sql} AND scope = 'shared' AND status = 'active'` : `${ws.sql} AND scope = 'seat' AND seat_handle = ? AND status = 'active'`;
-    const args = scope === 'shared' ? [...ws.params] : [...ws.params, seatHandle ?? ''];
-    const total = Number(this.db.get(`SELECT COUNT(*) AS cnt FROM workspace_experiences WHERE ${cond}`, ...args)?.cnt ?? 0);
-    if (total === 0) return { entries: [], total: 0 };
-    return { entries: this.db.all(`SELECT * FROM workspace_experiences WHERE ${cond} ORDER BY pinned DESC, updated_at DESC, hit_count DESC, created_at DESC LIMIT ?`, ...args, limit).map((r) => this.toEntry(r)), total };
-  }
-
-  listActiveVisibleWithPaths(projectDir: AbsPath, seatHandle: string, excludeIds: readonly ExperienceId[] = [], repoKey?: string | null): ExperienceEntry[] {
+  listActiveVisibleWithPaths(projectDir: AbsPath, seatHandle: string | null, excludeIds: readonly ExperienceId[] = [], repoKey?: string | null, memberId?: MemberId | null): ExperienceEntry[] {
     const ws = this.wsCond('', projectDir, repoKey);
     const excludeClause = excludeIds.length > 0 ? ` AND id NOT IN (${placeholders(excludeIds.length)})` : '';
+    const { sql: scopeClause, params: scopeParams } = this.recallScope('', memberId, seatHandle);
     return this.db.all(
       `SELECT * FROM workspace_experiences
        WHERE ${ws.sql}
          AND status = 'active'
          AND paths_json != '[]'
-         AND (scope = 'shared' OR (scope = 'seat' AND seat_handle = ?))${excludeClause}
-       ORDER BY pinned DESC, hit_count DESC, updated_at DESC, id ASC`,
-      ...ws.params, seatHandle, ...excludeIds,
+         AND ${scopeClause}${excludeClause}
+       ORDER BY pinned DESC, updated_at DESC, id ASC`,
+      ...ws.params, ...scopeParams, ...excludeIds,
     ).map((r) => this.toEntry(r));
   }
 
-  searchRecallFts(params: { projectDir: AbsPath; repoKey?: string | null; seatHandle: string; keywords: readonly string[]; excludeIds?: readonly ExperienceId[]; limit: number }): ExperienceEntry[] {
+  searchRecallFts(params: { projectDir: AbsPath; repoKey?: string | null; seatHandle: string | null; memberId?: MemberId | null; keywords: readonly string[]; excludeIds?: readonly ExperienceId[]; limit: number }): ExperienceEntry[] {
     const tokens = params.keywords.map((k) => k.trim()).filter((k) => [...k].length >= 3);
     if (tokens.length === 0 || params.limit <= 0) return [];
     const matchExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' OR ');
     const ws = this.wsCond('e.', params.projectDir, params.repoKey);
     const excludeIds = params.excludeIds ?? [];
     const excludeClause = excludeIds.length > 0 ? ` AND e.id NOT IN (${placeholders(excludeIds.length)})` : '';
+    const { sql: scopeClause, params: scopeParams } = this.recallScope('e.', params.memberId, params.seatHandle);
     try {
       return this.db.all(
         `SELECT e.* FROM experience_fts f
@@ -193,12 +184,19 @@ export class ExperienceRepo {
          WHERE experience_fts MATCH ?
            AND ${ws.sql}
            AND e.status = 'active'
-           AND (e.scope = 'shared' OR (e.scope = 'seat' AND e.seat_handle = ?))${excludeClause}
-         ORDER BY bm25(experience_fts) ASC, e.pinned DESC, e.hit_count DESC, e.updated_at DESC, e.id ASC
+           AND ${scopeClause}${excludeClause}
+         ORDER BY bm25(experience_fts) ASC, e.pinned DESC, e.updated_at DESC, e.id ASC
          LIMIT ?`,
-        matchExpr, ...ws.params, params.seatHandle, ...excludeIds, Math.trunc(params.limit),
+        matchExpr, ...ws.params, ...scopeParams, ...excludeIds, Math.trunc(params.limit),
       ).map((r) => this.toEntry(r));
     } catch { return []; }
+  }
+
+  private recallScope(prefix: string, memberId: MemberId | null | undefined, handle: string | null) {
+    const shared = `${prefix}scope = 'shared'`;
+    if (memberId) return { sql: `(${shared} OR ${prefix}member_id = ?)`, params: [memberId] };
+    if (handle) return { sql: `(${shared} OR (${prefix}member_id IS NULL AND ${prefix}seat_handle = ?))`, params: [handle] };
+    return { sql: shared, params: [] };
   }
 
   listSeatHandles(projectDir: AbsPath, repoKey?: string | null): string[] {
@@ -212,46 +210,11 @@ export class ExperienceRepo {
       .map((r) => ({ scope: r.scope as ExperienceScope, seatHandle: r.seat_handle == null ? null : String(r.seat_handle), activeCount: Number(r.cnt ?? 0) }));
   }
 
-  hasActiveForTask(projectDir: AbsPath, taskId: TaskId, repoKey?: string | null): boolean {
-    const { where, params } = this.scopeWhere('e.', { projectDir, repoKey, status: 'active', sourceTaskId: taskId });
-    return Boolean(this.db.get(`SELECT 1 FROM workspace_experiences e WHERE ${where.join(' AND ')} LIMIT 1`, ...params));
-  }
-
-  listActiveForTask(projectDir: AbsPath, taskId: TaskId, repoKey?: string | null): ExperienceEntry[] {
-    const { where, params } = this.scopeWhere('e.', { projectDir, repoKey, status: 'active', sourceTaskId: taskId });
-    return this.db.all(
-      `SELECT e.* FROM workspace_experiences e
-       WHERE ${where.join(' AND ')}
-       ORDER BY e.scope ASC, e.seat_handle ASC, e.updated_at DESC, e.id ASC`,
-      ...params,
-    ).map((r) => this.toEntry(r));
-  }
-
-  listOverloadedScopesWithZeroHit(projectDir: AbsPath, excludeIds: ExperienceId[], threshold: number, repoKey?: string | null): OverloadedScopeZeroHit[] {
-    const ws = this.wsCond('', projectDir, repoKey);
-    const excludeClause = excludeIds.length > 0 ? ` AND id NOT IN (${placeholders(excludeIds.length)})` : '';
-    return this.db.all(
-      `SELECT scope, seat_handle, COUNT(*) AS active_cnt,
-              SUM(CASE WHEN hit_count = 0 AND pinned = 0${excludeClause} THEN 1 ELSE 0 END) AS zero_hit_old_cnt
-       FROM workspace_experiences
-       WHERE ${ws.sql} AND status = 'active'
-       GROUP BY scope, seat_handle
-       HAVING COUNT(*) > ? AND zero_hit_old_cnt > 0
-       ORDER BY scope ASC, seat_handle ASC`,
-      ...excludeIds, ...ws.params, threshold,
-    ).map((r) => ({
-      scope: r.scope as ExperienceScope,
-      seatHandle: r.seat_handle == null ? null : String(r.seat_handle),
-      activeCount: Number(r.active_cnt ?? 0),
-      zeroHitOldCount: Number(r.zero_hit_old_cnt ?? 0),
-    }));
-  }
-
   hasTaskSeatRecorded(taskId: TaskId, seatHandle: string): boolean {
     return Boolean(this.db.get('SELECT 1 FROM experience_undo_log WHERE task_id = ? AND actor_handle = ? AND undone = 0 LIMIT 1', taskId, seatHandle) || this.db.get('SELECT 1 FROM workspace_experiences WHERE source_task_id = ? AND source_seat_handle = ? LIMIT 1', taskId, seatHandle));
   }
 
-  listAllInScope(filter: { projectDir: AbsPath; repoKey?: string | null; scope?: ExperienceScope; seatHandle?: string | null; status?: ExperienceStatus | 'all' }): ExperienceEntry[] {
+  listAllInScope(filter: { projectDir: AbsPath; repoKey?: string | null; scope?: ExperienceScope; seatHandle?: string | null; memberId?: MemberId | null; status?: ExperienceStatus | 'all' }): ExperienceEntry[] {
     const { where, params } = this.scopeWhere('', filter);
     return this.db.all(`SELECT * FROM workspace_experiences WHERE ${where.join(' AND ')} ORDER BY pinned DESC, updated_at DESC, hit_count DESC, created_at DESC`, ...params).map((r) => this.toEntry(r));
   }
@@ -299,16 +262,6 @@ export class ExperienceRepo {
     );
   }
 
-  backfillMirrorRepoKey(projectDir: AbsPath, repoKey: string): boolean {
-    if (!repoKey) return false;
-    return Number(
-      this.db.run(
-        'UPDATE experience_mirror_state SET repo_key = ?, dirty_gen = dirty_gen + 1 WHERE project_dir = ? AND repo_key IS NULL',
-        repoKey, projectDir,
-      ).changes ?? 0,
-    ) > 0;
-  }
-
   listMirrorDirsForRepo(projectDir: AbsPath, repoKey?: string | null): AbsPath[] {
     return this.listMirrorDirsForRepos([projectDir], repoKey ? [repoKey] : []);
   }
@@ -332,33 +285,20 @@ export class ExperienceRepo {
       .map((r) => String(r.project_dir) as AbsPath);
   }
 
-  migrateSeatHandle(projectDir: AbsPath, oldHandle: string, newHandle: string, updatedAt: number, repoKey?: string | null): number {
-    if (oldHandle === newHandle) return 0;
-    const normDir = normalizeProjectDir(projectDir);
-    const effectiveRepoKey = repoKey === undefined ? resolveRepoKey(normDir) : repoKey;
-    if (effectiveRepoKey) this.backfillRepoKey(normDir, effectiveRepoKey);
-    const ws = this.wsCond('', normDir, effectiveRepoKey);
+  listForMember(memberId: MemberId, status: 'active' | 'all'): ExperienceEntry[] {
+    return this.db.all(
+      `SELECT * FROM workspace_experiences WHERE member_id = ? ${status === 'active' ? "AND status = 'active'" : ''}
+       ORDER BY pinned DESC, updated_at DESC, hit_count DESC, created_at DESC`, memberId,
+    ).map((row) => this.toEntry(row));
+  }
 
-    // Protect sibling clones that still have live/roster seats using oldHandle or newHandle.
-    const protectedDirs: AbsPath[] = [];
-    if (effectiveRepoKey) {
-      const busyDirs = new Set<string>();
-      for (const r of this.db.all(
-        `SELECT project_dir FROM workspace_members WHERE handle IN (?, ?)
-         UNION SELECT t.project_dir FROM seats s JOIN tasks t ON t.id = s.task_id WHERE t.project_dir IS NOT NULL AND t.status <> 'archived' AND s.lifecycle <> 'dismissed' AND s.handle IN (?, ?)`,
-        oldHandle, newHandle, oldHandle, newHandle,
-      )) if (typeof r.project_dir === 'string' && r.project_dir) busyDirs.add(normalizeProjectDir(r.project_dir));
-      busyDirs.delete(normDir);
-      protectedDirs.push(...(busyDirs as Set<AbsPath>));
-    }
+  renameMemberDisplay(memberId: MemberId, handle: string): AbsPath[] {
+    const rows = this.db.all('UPDATE workspace_experiences SET seat_handle = ? WHERE member_id = ? RETURNING project_dir', handle, memberId);
+    return [...new Set(rows.map((row) => row.project_dir as AbsPath))];
+  }
 
-    const protectClause = protectedDirs.length > 0 ? ` AND project_dir NOT IN (${placeholders(protectedDirs.length)})` : '';
-    return Number(this.db.run(
-      `UPDATE workspace_experiences
-       SET seat_handle = ?, updated_at = ?
-       WHERE ${ws.sql} AND scope = 'seat' AND seat_handle = ?${protectClause}`,
-      newHandle, updatedAt, ...ws.params, oldHandle, ...protectedDirs,
-    ).changes ?? 0);
+  private memberHandle(memberId: MemberId | null): string | undefined {
+    return memberId ? this.db.get('SELECT handle FROM members WHERE id = ?', memberId)?.handle as string | undefined : undefined;
   }
 
   private syncFts(e: ExperienceEntry): void {
@@ -369,7 +309,7 @@ export class ExperienceRepo {
   private toEntry(r: Row): ExperienceEntry {
     return {
       id: r.id as ExperienceId, projectDir: r.project_dir as AbsPath, scope: r.scope as ExperienceScope,
-      seatHandle: r.seat_handle == null ? null : String(r.seat_handle), category: r.category as ExperienceCategory,
+      memberId: r.member_id ?? null, seatHandle: r.seat_handle == null ? null : String(r.seat_handle), category: r.category as ExperienceCategory,
       title: String(r.title), detail: String(r.detail), paths: pj<string[]>(r.paths_json, []),
       status: r.status as ExperienceStatus, pinned: Boolean(r.pinned),
       sourceTaskId: (r.source_task_id ?? null) as TaskId | null, sourceSeatHandle: r.source_seat_handle == null ? null : String(r.source_seat_handle),

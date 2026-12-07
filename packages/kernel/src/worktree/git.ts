@@ -14,15 +14,20 @@ export function gitEnv(base: Record<string, string | undefined> = process.env): 
   return { ...env, PATH: augmentedPath(base), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
 }
 
-interface ExecOptions { env?: NodeJS.ProcessEnv; signal?: AbortSignal; maxBuffer?: number; }
+interface ExecOptions { env?: NodeJS.ProcessEnv; signal?: AbortSignal; maxBuffer?: number; input?: string | Buffer; }
 
 export function execCmd(bin: string, cwd: string, args: string[], timeoutMs = 30_000, options: ExecOptions = {}): Promise<GitResult> {
   return new Promise((resolve) => {
-    execFile(bin, args, { cwd, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024, env: options.env ?? gitEnv(), signal: options.signal }, (err, stdout, stderr) => {
+    const child = execFile(bin, args, { cwd, timeout: timeoutMs, maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024, env: options.env ?? gitEnv(), signal: options.signal }, (err, stdout, stderr) => {
       const enoent = (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
       const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
       resolve({ code, stdout: String(stdout), stderr: String(stderr), ...(enoent ? { enoent: true } : {}) });
     });
+    if (options.input !== undefined && child.stdin) {
+      // Prevent uncaught EPIPE from crashing the kernel if the child exits before draining stdin.
+      child.stdin.on('error', () => { /* exit code is reported by execFile callback */ });
+      child.stdin.end(options.input);
+    }
   });
 }
 

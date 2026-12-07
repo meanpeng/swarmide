@@ -12,12 +12,14 @@ const ROW_CLASS = 'group/activity flex min-h-7 w-full min-w-0 items-center gap-2
 type RowContent = {
   icon: ReactNode; label: ReactNode; meta?: ReactNode; hoverMeta?: ReactNode;
   tone?: ActivityTone; expandable?: boolean; open?: boolean;
+  /** The icon slot holds more than one glyph (e.g. author → reviewer avatars). */
+  wideIcon?: boolean;
 };
 
-function RowLine({ icon, label, meta, hoverMeta, tone = 'default', expandable, open }: RowContent) {
+function RowLine({ icon, label, meta, hoverMeta, tone = 'default', expandable, open, wideIcon = false }: RowContent) {
   return (
     <>
-      <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center [&_svg]:size-3.5">{icon}</span>
+      <span aria-hidden="true" className={cn('shrink-0 [&_svg]:size-3.5', wideIcon ? 'flex items-center gap-1' : 'grid size-4 place-items-center')}>{icon}</span>
       <span className={cn('min-w-0 truncate', TONE_LABEL[tone], tone === 'running' && 'activity-shimmer', 'group-hover/activity:text-foreground')}>{label}</span>
       {expandable && (
         <ChevronRight aria-hidden="true" className={cn('size-3 shrink-0 text-muted-foreground transition-[transform,opacity] duration-150', open ? 'rotate-90 opacity-100' : 'opacity-0 group-hover/activity:opacity-100 group-focus-visible/activity:opacity-100')} />
@@ -30,17 +32,17 @@ function RowLine({ icon, label, meta, hoverMeta, tone = 'default', expandable, o
   );
 }
 
-export function ActivityButton({ icon, label, meta, hoverMeta, tone, expandable, open, className, ...buttonProps }: RowContent & Omit<ComponentProps<'button'>, 'children'>) {
+export function ActivityButton({ icon, label, meta, hoverMeta, tone, expandable, open, wideIcon, className, ...buttonProps }: RowContent & Omit<ComponentProps<'button'>, 'children'>) {
   return (
-    <button type="button" {...buttonProps} className={cn(ROW_CLASS, 'cursor-pointer hover:bg-accent/70 outline-none focus-visible:ring-2 focus-visible:ring-ring/60', className)}>
-      <RowLine icon={icon} label={label} meta={meta} hoverMeta={hoverMeta} tone={tone} expandable={expandable} open={open} />
+    <button type="button" {...buttonProps} className={cn(ROW_CLASS, 'cursor-pointer hover:bg-accent outline-none focus-visible:ring-2 focus-visible:ring-ring/60', className)}>
+      <RowLine icon={icon} label={label} meta={meta} hoverMeta={hoverMeta} tone={tone} expandable={expandable} open={open} wideIcon={wideIcon} />
     </button>
   );
 }
 
 export function ActivityLine({ icon, label, meta, hoverMeta, tone, className, ...divProps }: RowContent & Omit<ComponentProps<'div'>, 'children'>) {
   return (
-    <div {...divProps} className={cn(ROW_CLASS, 'hover:bg-accent/40', className)}>
+    <div {...divProps} className={cn(ROW_CLASS, 'hover:bg-accent', className)}>
       <RowLine icon={icon} label={label} meta={meta} hoverMeta={hoverMeta} tone={tone} />
     </div>
   );

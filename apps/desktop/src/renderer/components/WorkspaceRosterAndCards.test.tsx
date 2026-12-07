@@ -56,7 +56,7 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     const taskB = await h.client.call('task/create', { title: 'Session B', projectDir: dir, lead: leadSpec, permission: 'auto_edit' });
     const taskArch = await h.client.call('task/create', { title: 'Session Archived', projectDir: dir, lead: leadSpec, permission: 'auto_edit' });
     await h.client.call('task/archive', { taskId: taskArch.task.id });
-    h.store.touchTask(taskA.task.id, Date.now() + 100);
+    h.store.tasks.touchTask(taskA.task.id, Date.now() + 100);
 
     const enteredB = createDeferred<void>();
     const bGate = createDeferred<void>();
@@ -85,8 +85,10 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     bGate.resolve();
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Session B' })).toBeInTheDocument();
-      expect(screen.getAllByText('跨窗同步员').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (1)');
     });
+    fireEvent.click(screen.getByTestId('idle-seats-toggle'));
+    expect(screen.getAllByText('跨窗同步员').length).toBeGreaterThanOrEqual(1);
 
     const candsB = await h.client.call('composer/mentionCandidates', { taskId: taskB.task.id });
     await h.client.call('seat/dismiss', { taskId: taskB.task.id, seatId: candsB[0]!.seatId, discardUnmergedWork: false });

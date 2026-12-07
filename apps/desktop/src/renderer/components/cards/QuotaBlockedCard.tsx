@@ -4,13 +4,13 @@ import {
   BACKEND_LABEL, formatLocalClock, formatLocalDateTime, type BackendKind, type BackendModelList,
   type BoardSeq, type ModelRef, type QuotaBlockedPayload, type QuotaSnapshot, type TaskId,
 } from '@swarmide/shared';
-import { Button } from '@/components/ui';
-import { useSwarmActions } from '../../store/SwarmContext';
+import { Button, FeedbackLine } from '@/components/ui';
+import { useSwarmActions, useSwarmControllers } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
 import { MarkdownContent } from '../MarkdownContent';
 import { errorMessage } from '../shared';
 import { ActivityLine } from '../timeline/ActivityRow';
-import { CardIconBadge, CardShell, FeedbackLine, ReceiptDot } from './cardPrimitives';
+import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
 
 export function backendHasQuota(backend: BackendKind, quotas: QuotaSnapshot[]): boolean {
   const own = quotas.filter((q) => q.backend === backend);
@@ -33,6 +33,7 @@ export function QuotaBlockedCard({ taskId, gateSeq, payload, inDock = false }: {
   taskId: TaskId; gateSeq: BoardSeq; payload: QuotaBlockedPayload; inDock?: boolean;
 }) {
   const { setSeatModel, waitForQuotaReset } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const { client, quotas } = useShallowSwarm((s) => ({ client: s.client, quotas: s.quotas }));
   const [lists, setLists] = useState<BackendModelList[]>([]);
   const [submitting, setSubmitting] = useState<string | null>(null);
@@ -43,9 +44,9 @@ export function QuotaBlockedCard({ taskId, gateSeq, payload, inDock = false }: {
   useEffect(() => {
     if (resolved || !client) return;
     let alive = true;
-    void client.call('models/list', {}).then((l) => alive && setLists(l)).catch(() => undefined);
+    void ctl.settings.listModels().then((l) => alive && setLists(l)).catch(() => undefined);
     return () => { alive = false; };
-  }, [client, resolved]);
+  }, [client, ctl, resolved]);
 
   const options = useMemo(() => quotaSwitchOptions(payload.backend, lists, quotas), [payload.backend, lists, quotas]);
 
@@ -67,20 +68,18 @@ export function QuotaBlockedCard({ taskId, gateSeq, payload, inDock = false }: {
     return (
       <ActivityLine
         data-testid="quota-receipt" icon={<CheckCircle2 className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">额度受阻已处理</span>{payload.resolution && <><ReceiptDot /><MarkdownContent content={payload.resolution} inline /></>}</>}
+        label={<><span className="text-foreground-secondary">额度受阻已处理</span>{payload.resolution && <><ReceiptDot /><MarkdownContent content={payload.resolution} inline /></>}</>}
       />
     );
   }
 
   return (
     <CardShell inDock={inDock}>
-      <div className="flex min-w-0 items-center gap-2">
-        <CardIconBadge tone="warning"><Gauge className="size-3.5" /></CardIconBadge>
-        <div className="min-w-0">
-          <div className="truncate text-ui font-semibold text-foreground">@{payload.seatHandle} 的 {BACKEND_LABEL[payload.backend] ?? payload.backend} 额度已用完</div>
-          <div className="truncate text-xs text-muted-foreground">{payload.resetsAt !== null ? `预计 ${formatLocalDateTime(payload.resetsAt)} 恢复` : '恢复时间未知'}。选一个办法继续：</div>
-        </div>
-      </div>
+      <DecisionCardHeader
+        icon={<Gauge className="size-3.5" />} tone="warning" pending={!inDock}
+        title={`@${payload.seatHandle} 的 ${BACKEND_LABEL[payload.backend] ?? payload.backend} 额度已用完`}
+        description={`${payload.resetsAt !== null ? `预计 ${formatLocalDateTime(payload.resetsAt)} 恢复` : '恢复时间未知'}。选一个办法继续：`}
+      />
       {payload.reason?.trim() && <div className="text-xs text-muted-foreground"><MarkdownContent content={payload.reason} compact preserveLineBreaks /></div>}
       <FeedbackLine text={error} />
       <div className="flex flex-wrap items-center gap-2">
@@ -89,7 +88,7 @@ export function QuotaBlockedCard({ taskId, gateSeq, payload, inDock = false }: {
             {submitting === opt.key ? '处理中…' : `换成 ${opt.label}`}
           </Button>
         ))}
-        {!options.length && <span className="text-xs text-muted-foreground">暂时没有读到其他有额度的后端，可等待恢复，或在职位设置里手动换模型。</span>}
+        {!options.length && <span className="text-xs text-muted-foreground">暂时没有读到其他有额度的后端，可等待恢复，或在成员设置里手动换模型。</span>}
         <Button type="button" variant="outline" size="sm" disabled={submitting !== null} onClick={() => void run('wait', () => waitForQuotaReset(taskId, gateSeq))}>
           <Clock className="size-3" />{submitting === 'wait' ? '处理中…' : payload.resetsAt !== null ? `等待重置（本地时间 ${formatLocalClock(payload.resetsAt)}）` : '等待额度恢复'}
         </Button>

@@ -23,7 +23,7 @@ const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: s
 ];
 
 const CapTile = ({ label, testId, valueClass = 'text-foreground', children }: { label: string; testId?: string; valueClass?: string; children: ReactNode }) => (
-  <div className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5" data-testid={testId}>
+  <div className="rounded-md border border-border bg-surface px-2.5 py-1.5" data-testid={testId}>
     <div className="text-2xs text-muted-foreground">{label}</div>
     <div className={`mt-0.5 font-medium ${valueClass}`}>{children}</div>
   </div>
@@ -63,7 +63,7 @@ export function SettingsView() {
             const on = current?.id === id;
             return (
               <button key={id} type="button" data-testid={`settings-nav-${id}`} aria-current={on ? 'page' : undefined} onClick={() => setActive(id)}
-                className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui transition-colors ${on ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'}`}>
+                className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui transition-colors ${on ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}>
                 <Icon className="size-4 shrink-0" />{label}
               </button>
             );

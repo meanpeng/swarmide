@@ -187,7 +187,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     return { action: 'approve', hardGate: false, kind, reason: '主控完全放行' };
   }
   const gate = hardGateReason(input);
-  if (gate) return readOnly ? { action: 'deny', hardGate: true, kind, reason: `只读岗位 + 硬门禁：${gate}` } : { action: 'ask', hardGate: true, kind, reason: `硬门禁：${gate}` };
+  if (gate) return readOnly ? { action: 'deny', hardGate: true, kind, reason: `只读成员 + 硬门禁：${gate}` } : { action: 'ask', hardGate: true, kind, reason: `硬门禁：${gate}` };
   if (input.command && isGitCommitCommand(input.command)) {
     return input.seatRole === 'lead' && !readOnly
       ? { action: 'ask', hardGate: false, kind, reason: '主控执行 git commit 需经用户确认' }
@@ -196,10 +196,10 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   if (readOnly) {
     if (kind === 'other' && isReadOnlyTool(raw)) return { action: 'approve', hardGate: false, kind, reason: '只读工具' };
     if (raw?.tool === 'ExitPlanMode') return { action: 'deny', hardGate: false, kind, reason: '保持只读：不允许退出计划模式' };
-    return { action: 'deny', hardGate: false, kind, reason: input.forceReadOnly ? '头脑风暴期间只读' : '只读岗位：拒绝写/执行' };
+    return { action: 'deny', hardGate: false, kind, reason: '只读成员：拒绝写/执行' };
   }
   if (raw?.sandboxEscape) return { action: 'ask', hardGate: false, kind, reason: SANDBOX_ESCAPE_REASON };
-  if (input.command && matchesAllowlist(input.command, input.charter.autoApproveCommands, input.cwd)) return { action: 'approve', hardGate: false, kind, reason: '命中职位命令白名单' };
+  if (input.command && matchesAllowlist(input.command, input.charter.autoApproveCommands, input.cwd)) return { action: 'approve', hardGate: false, kind, reason: '命中成员命令白名单' };
 
   if (input.permission === 'full_access') return { action: 'approve', hardGate: false, kind, reason: '跳过确认档位' };
   if (input.permission === 'auto_edit') {

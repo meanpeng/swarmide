@@ -15,31 +15,32 @@ function FocusProbe() {
   return <div data-testid="focus-probe">{`${centerTab}:${focusSeatId ?? 'lead'}`}</div>;
 }
 
-describe('SeatAvatar (pixel monsters), SeatMention jump & Sidebar workspace avatars', () => {
-  it('renders pixel monster SVG with squircle default, circle in capsules, gentle size bump, and status dots', () => {
+describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace avatars', () => {
+  it('draws the lead as a theme-coloured ball, gives members a stable shape, and shows state through the eyes', () => {
     const { container } = render(
       <div>
         <SeatAvatar handle="后端大师" size={18} runtime="running" />
-        <SeatAvatar handle="主控" size={32} shape="circle" />
-        <SeatAvatar handle="点子王" size={12} glyph={false} />
+        <SeatAvatar handle="主控" size={32} />
+        <SeatAvatar handle="后端大师" size={12} runtime="failed" />
       </div>,
     );
     const spans = Array.from(container.querySelectorAll('span[aria-hidden="true"]')) as HTMLElement[];
     expect(spans).toHaveLength(3);
-    expect(spans[0]!.style.width).toBe('20px');
-    expect(spans[0]!.getAttribute('data-avatar-shape')).toBe('squircle');
-    expect(spans[0]!.querySelector('[data-testid="pixel-monster-svg"]')).toBeInTheDocument();
-    expect(spans[0]!.querySelector('[title="运行中"]')).toBeInTheDocument();
+    expect(spans[0]!.style.width).toBe('18px');
+    expect(spans[0]!.getAttribute('data-avatar-state')).toBe('working');
+    expect(spans[0]!.getAttribute('title')).toBe('运行中');
+    expect(spans[0]!.querySelector('[data-testid="seat-avatar-svg"]')).toBeInTheDocument();
 
-    expect(spans[1]!.style.width).toBe('36px');
+    expect(spans[1]!.style.width).toBe('32px');
     expect(spans[1]!.getAttribute('data-avatar-shape')).toBe('circle');
-    expect(spans[1]!.className).toContain('rounded-full');
+    expect(spans[1]!.querySelector('circle')!.getAttribute('style')).toContain('var(--bot-lead)');
+    expect(spans[1]!.getAttribute('title')).toBeNull();
 
-    expect(spans[2]!.style.width).toBe('12px');
-    expect(spans[2]!.querySelector('svg')).toBeNull();
+    expect(spans[2]!.getAttribute('data-avatar-shape')).toBe(spans[0]!.getAttribute('data-avatar-shape'));
+    expect(spans[2]!.getAttribute('data-avatar-state')).toBe('blocked');
   });
 
-  it('renders circle inline pixel avatar before matched @seat mentions and jumps to member session on click', async () => {
+  it('renders an inline avatar before matched @seat mentions and jumps to member session on click', async () => {
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const user = userEvent.setup();
@@ -57,12 +58,11 @@ describe('SeatAvatar (pixel monsters), SeatMention jump & Sidebar workspace avat
     const mentions = screen.getAllByTestId('markdown-mention');
     expect(mentions.map((el) => el.textContent)).toEqual(['@后端大师', '@未知成员', '@主控', '@审查官']);
 
-    expect(mentions[0]!.querySelector('[data-avatar-shape="circle"]')).toBeInTheDocument();
-    expect(mentions[0]!.querySelector('[data-testid="pixel-monster-svg"]')).toBeInTheDocument();
+    expect(mentions[0]!.querySelector('[data-testid="seat-avatar-svg"]')).toBeInTheDocument();
     expect(mentions[1]!.tagName).toBe('SPAN');
     expect(mentions[1]!.querySelector('svg')).toBeNull();
     expect(mentions[3]!.tagName).toBe('BUTTON');
-    expect(mentions[3]!.querySelector('[data-testid="pixel-monster-svg"]')).toBeInTheDocument();
+    expect(mentions[3]!.querySelector('[data-testid="seat-avatar-svg"]')).toBeInTheDocument();
 
     for (const [idx, expected] of [[0, `chat:${seed.backendId}`], [3, `chat:${seed.reviewerId}`], [2, 'chat:lead']] as const) {
       await user.click(mentions[idx]!);

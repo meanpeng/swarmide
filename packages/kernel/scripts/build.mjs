@@ -19,8 +19,13 @@ const DIST = readOnlyTest ? fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-kern
 const require = createRequire(import.meta.url);
 
 if (readOnlyTest) {
-  process.on('exit', () => fs.rmSync(DIST, { recursive: true, force: true }));
+  const nmLink = path.join(DIST, 'node_modules');
+  process.on('exit', () => {
+    try { fs.unlinkSync(nmLink); } catch { /* ignore */ }
+    fs.rmSync(DIST, { recursive: true, force: true });
+  });
   fs.writeFileSync(path.join(DIST, 'package.json'), JSON.stringify({ type: 'module' }));
+  fs.symlinkSync(path.join(REPO, 'node_modules'), nmLink, 'dir');
 } else {
   fs.rmSync(DIST, { recursive: true, force: true });
 }
@@ -34,6 +39,7 @@ const sharedRoot = path.join(DIST, 'packages/shared/src');
 const PACKAGE_MAP = {
   '@swarmide/shared': path.join(sharedRoot, 'index.js'),
   '@swarmide/shared/codex': path.join(sharedRoot, 'codex-protocol.js'),
+  '@swarmide/shared/v5': path.join(sharedRoot, 'v5.js'),
 };
 
 function resolveSpecifier(fromFile, spec) {
@@ -101,14 +107,10 @@ for (const p of [
 console.log(`[kernel build] ok: ${path.relative(REPO, DIST)} (${rewritten} modules rewritten)`);
 
 if (readOnlyTest) {
-  const test = spawnSync(process.execPath, [
-    '--test', '--test-concurrency=4',
-    ...process.argv.slice(3),
-    path.join(DIST, 'packages/kernel/test/**/*.test.js'),
-  ], {
-    cwd: PKG,
-    stdio: 'inherit',
+  const { runKernelTests } = await import('./test.mjs');
+  process.exitCode = runKernelTests({
+    distDir: DIST,
+    args: process.argv.slice(3),
     env: { ...process.env, SWARMIDE_TEST_PACKAGE_DIR: PKG },
   });
-  process.exitCode = test.status ?? 1;
 }

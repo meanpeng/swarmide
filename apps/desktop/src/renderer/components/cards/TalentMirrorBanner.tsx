@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { FileWarning, Loader2 } from 'lucide-react';
 import type { RosterMirrorResolveResult, RosterMirrorStatus } from '@swarmide/shared';
-import { Button } from '@/components/ui';
+import { Button, FeedbackLine } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
-import { FeedbackLine } from './cardPrimitives';
+
 import { errorText } from './talentShared';
 
 type Strategy = 'import' | 'overwrite';
@@ -37,14 +37,14 @@ export function TalentMirrorBanner({ mirror }: { mirror: RosterMirrorStatus }) {
   if (!conflict && !feedback) return null;
 
   return (
-    <div data-testid="talent-mirror-banner" data-state={mirror.state} className={conflict ? 'space-y-2 rounded-xl border border-warning/30 bg-warning/8 px-4 py-3' : 'rounded-xl border border-border px-4 py-2'}>
+    <div data-testid="talent-mirror-banner" data-state={mirror.state} className={conflict ? 'space-y-2 rounded-xl border border-warning-line bg-warning-subtle px-4 py-3' : 'rounded-xl border border-border px-4 py-2'}>
       {conflict && (
         <>
           <div className="flex items-start gap-2">
             <FileWarning className="mt-0.5 size-4 shrink-0 text-warning-subtle-foreground" />
             <div className="min-w-0 space-y-0.5">
               <div className="text-ui font-semibold text-foreground">roster.md 的受控区块被手工修改</div>
-              {mirror.message && <p data-testid="talent-mirror-message" className="text-xs leading-relaxed text-foreground/85">{mirror.message}</p>}
+              {mirror.message && <p data-testid="talent-mirror-message" className="text-xs leading-relaxed text-foreground-secondary">{mirror.message}</p>}
               <p className="text-xs leading-relaxed text-muted-foreground">
                 为避免覆盖手工修改，镜像已暂停同步。人才库以数据库为准：可以把手工改动的实测摘要导入数据库，或直接用数据库内容重建镜像（会覆盖手工改动）。
               </p>

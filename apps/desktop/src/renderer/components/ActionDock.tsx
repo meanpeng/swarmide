@@ -1,20 +1,21 @@
+import { attentionApprovals, attentionGateEvent, attentionGates } from '../store/taskState';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { BookCheck, ChevronDown, ChevronUp, ShieldAlert, Sparkles } from 'lucide-react';
 import {
-  PROFILE_CLAIM_KIND_LABEL, ROLE_CATEGORY_LABEL, parseGatePayload,
+  PROFILE_CLAIM_KIND_LABEL, ROLE_CATEGORY_LABEL,
   type BoardEvent, type BoardSeq, type ExpectedFieldRecordDraft, type FieldRecordBatchDecision,
   type FieldRecordBatchGatePayload, type FieldRecordGatePayload, type ProfileClaimStatus,
   type ProfileUpdateDiffLine, type ProfileUpdateProposalPayload, type QuotaBlockedPayload,
-  type ReviewEscalationPayload, type StaffingProposalPayload, type TaskId,
+  type ReviewEscalationPayload, type RosterChangeGatePayload, type StaffingProposalPayload, type TaskId,
 } from '@swarmide/shared';
-import { Badge, Button } from '@/components/ui';
+import { Badge, Button, FeedbackLine } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { useSwarmActions } from '../store/SwarmContext';
-import { useShallowSwarm } from './useShallowSelector';
+import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';
 import { ApprovalGroups } from './cards/ApprovalGroups';
-import { CardIconBadge, FeedbackLine } from './cards/cardPrimitives';
+import { CardIconBadge } from './cards/cardPrimitives';
 import { StaffingCard } from './cards/StaffingCard';
 import { ReviewEscalationCard } from './cards/ReviewEscalationCard';
+import { RosterChangeCard } from './cards/RosterChangeCard';
 import { FieldRecordCard } from './cards/FieldRecordCard';
 import { QuotaBlockedCard } from './cards/QuotaBlockedCard';
 import { DIFF_OP_LABEL, RECORD_STATUS_LABEL, isRpcConflict, recordStatusOf } from './cards/talentShared';
@@ -30,17 +31,14 @@ const loadExpanded = (): Record<string, boolean> => {
 };
 
 type DockGate =
-  | StaffingProposalPayload | ReviewEscalationPayload | FieldRecordGatePayload
+  | StaffingProposalPayload | RosterChangeGatePayload | ReviewEscalationPayload | FieldRecordGatePayload
   | FieldRecordBatchGatePayload | ProfileUpdateProposalPayload | QuotaBlockedPayload;
-interface PendingGateEntry { event: BoardEvent; gate: DockGate; }
+interface PendingGateEntry { event: BoardEvent; gate: DockGate; countsAsTodo: boolean; }
 
 const GATE_RANK: Record<DockGate['type'], number> = {
-  quota_blocked: 1, review_escalation: 2, staffing_proposal: 3,
+  quota_blocked: 1, review_escalation: 2, staffing_proposal: 3, roster_change: 4,
   profile_update_proposal: 7, field_record_batch: 8, field_record: 9,
 };
-const BOARD_ONLY_GATE_TYPES = new Set(['field_record', 'field_record_batch', 'profile_update_proposal']);
-const isConfirmationGate = (type: DockGate['type']): boolean =>
-  type === 'field_record' || type === 'field_record_batch' || type === 'profile_update_proposal';
 const DOCK_CLAIM_STATUS: Record<ProfileClaimStatus, string> = {
   observation: '观察期', stable: '稳定画像', archived: '已归档', stale: '待复核',
 };
@@ -57,7 +55,8 @@ function formatDockDiffStatus(line: ProfileUpdateDiffLine): { label: string; hig
 const gateTitle = (g: DockGate): string => {
   if (g.type === 'quota_blocked') return `@${g.seatHandle} 的额度已用完`;
   if (g.type === 'review_escalation') return `审查升级：@${g.authorHandle} 的交付仍有 ${g.blockers.length} 条阻断`;
-  if (g.type === 'staffing_proposal') return `招聘提议：${g.rows.length} 个职位待批准`;
+  if (g.type === 'staffing_proposal') return `招聘提议：${g.rows.length} 名成员待批准`;
+  if (g.type === 'roster_change') return `成员变更提议：${g.items.map((it) => `@${it.handle}`).join('、')}`;
   if (g.type === 'profile_update_proposal') return `画像变更提议：${g.profileKey}（${g.diff.length} 项）`;
   if (g.type === 'field_record_batch') {
     const count = g.records.filter((r) => recordStatusOf(r) === 'draft').length || g.records.length;
@@ -107,7 +106,7 @@ function FieldRecordBatchDockItem({ taskId, gateSeq, payload }: { taskId: TaskId
         <span className="text-ui font-semibold text-foreground">实测记录批量确认</span>
         <Badge variant="muted" className="shrink-0">{draftRecords.length || payload.records.length} 条</Badge>
       </div>
-      <div className="divide-y divide-border rounded-lg border border-border bg-muted/30 text-xs">
+      <div className="divide-y divide-border rounded-lg border border-border bg-surface text-xs">
         {payload.records.map((rec) => {
           const st = recordStatusOf(rec);
           return (
@@ -151,7 +150,7 @@ function ProfileProposalDockItem({ taskId, gateSeq, payload }: { taskId: TaskId;
         <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{payload.diff.length} 项变更 · 引用 {payload.evidenceRecordIds.length} 条实测</span>
       </div>
       <div className="text-xs text-muted-foreground"><MarkdownContent content={payload.rationale} compact preserveLineBreaks /></div>
-      <div className="divide-y divide-border rounded-lg border border-border bg-muted/30 text-xs">
+      <div className="divide-y divide-border rounded-lg border border-border bg-surface text-xs">
         {payload.diff.map((line, idx) => {
           const status = formatDockDiffStatus(line);
           return (
@@ -179,7 +178,7 @@ function ProfileProposalDockItem({ taskId, gateSeq, payload }: { taskId: TaskId;
 
 export function ActionDock() {
   const { respondApproval, decideReviewEscalation } = useSwarmActions();
-  const { snapshot, boardEvents } = useShallowSwarm((s) => ({ snapshot: s.snapshot, boardEvents: s.boardEvents }));
+  const snapshot = useSwarmSelector((s) => s.snapshot);
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>(loadExpanded);
   const [quickBusy, setQuickBusy] = useState(false);
 
@@ -194,38 +193,14 @@ export function ActionDock() {
     });
   }, [taskId]);
 
-  const pendingApprovals = snapshot?.pendingApprovals ?? [];
-  const pendingGates = useMemo<PendingGateEntry[]>(() => {
-    if (!snapshot) return [];
-    const events: BoardEvent[] = [
-      ...(snapshot.pendingDecisionGates?.map((g) => g.event) ?? []),
-      ...(snapshot.pendingTalentGates ?? []),
-      ...(snapshot.pendingDecisionGates && snapshot.pendingTalentGates
-        ? boardEvents.filter((e) => e.kind === 'gate' && (e.payload as { type?: unknown } | null)?.type === 'field_record')
-        : snapshot.pendingDecisionGates
-          ? boardEvents.filter((e) => e.kind === 'gate' && BOARD_ONLY_GATE_TYPES.has(String((e.payload as { type?: unknown } | null)?.type ?? '')))
-          : boardEvents),
-    ];
-    const list: PendingGateEntry[] = [];
-    const seenSeqs = new Set<number>();
-    for (const ev of events) {
-      if (ev.taskId !== snapshot.task.id || seenSeqs.has(ev.seq)) continue;
-      seenSeqs.add(ev.seq);
-      const gate = parseGatePayload(ev.payload);
-      if (!gate || ('decisionOwner' in gate && gate.decisionOwner === 'lead')) continue;
-      if (
-        (gate.type === 'staffing_proposal' && gate.status === 'pending') ||
-        (gate.type === 'review_escalation' && gate.status === 'pending' && !gate.resolution) ||
-        (gate.type === 'quota_blocked' && gate.status === 'pending') ||
-        (gate.type === 'field_record' && !gate.record.confirmedByUser) ||
-        (gate.type === 'field_record_batch' && gate.status === 'pending') ||
-        (gate.type === 'profile_update_proposal' && gate.status === 'pending')
-      ) list.push({ event: ev, gate });
-    }
-    return list.sort((a, b) => GATE_RANK[a.gate.type] - GATE_RANK[b.gate.type] || a.event.seq - b.event.seq);
-  }, [snapshot, boardEvents]);
+  const pendingApprovals = attentionApprovals(snapshot?.attention);
+  const pendingGates = useMemo<PendingGateEntry[]>(() => attentionGates(snapshot?.attention).flatMap((item) => {
+    const gate = item.detail;
+    if (item.lane === 'lead' || gate.type === 'ask_user') return [];
+    return [{ event: attentionGateEvent(item), gate, countsAsTodo: item.countsAsTodo }];
+  }).sort((a, b) => GATE_RANK[a.gate.type] - GATE_RANK[b.gate.type] || a.event.seq - b.event.seq), [snapshot?.attention]);
 
-  const counted = pendingApprovals.length + pendingGates.filter((g) => !isConfirmationGate(g.gate.type)).length;
+  const counted = pendingApprovals.length + pendingGates.filter((item) => item.countsAsTodo).length;
   const total = pendingApprovals.length + pendingGates.length;
   if (!snapshot || total === 0) return null;
 
@@ -252,7 +227,7 @@ export function ActionDock() {
   return (
     <div data-testid="composer-action-dock" className="shrink-0 bg-background px-6 pt-2 pb-0.5">
       <div className="mx-auto max-w-[780px] overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-        <div className="flex items-center gap-2 bg-secondary/50 px-3.5 py-1.5">
+        <div className="flex items-center gap-2 bg-surface px-3.5 py-1.5">
           <div className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
             <ShieldAlert className="size-3.5 text-warning-subtle-foreground" />
             <span>{counted > 0 ? '待你处理' : '待确认'}</span>
@@ -278,6 +253,7 @@ export function ActionDock() {
             {pendingGates.map(({ event, gate }, index) => (
               <div key={`gate-${event.seq}`} className={cn((index > 0 || pendingApprovals.length > 0) && 'border-t border-border pt-3')}>
                 {gate.type === 'staffing_proposal' && <StaffingCard taskId={event.taskId} proposalSeq={event.seq} payload={gate} inDock />}
+                {gate.type === 'roster_change' && <RosterChangeCard taskId={event.taskId} gateSeq={event.seq} payload={gate} inDock />}
                 {gate.type === 'review_escalation' && <ReviewEscalationCard taskId={event.taskId} gateSeq={event.seq} payload={gate} inDock />}
                 {gate.type === 'quota_blocked' && <QuotaBlockedCard taskId={event.taskId} gateSeq={event.seq} payload={gate} inDock />}
                 {gate.type === 'field_record' && <FieldRecordCard record={gate.record} inDock />}

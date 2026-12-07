@@ -1,10 +1,11 @@
-import { DECISION_GATE_KINDS } from '@swarmide/shared';
+import type { AttentionItem } from '@swarmide/shared/v5';
 import type {
-  ApprovalRequest, BackendKind, BackendModelList, BoardEvent, BoardSeq, EngineSession, MentionCandidate, ModelRef,
-  NormEvent, PendingDecisionGate, PermissionProfile, QueuedMessage, QueuedMessageId, QuotaSnapshot, Seat, SeatId,
-  TalentCandidate, Task, TaskId, TaskSnapshot, WorktreeInfo,
+  ApprovalRequest, BackendKind, BackendModelList, BoardEvent, EngineEvent, EngineSession,
+  MentionCandidate, ModelRef, NormEvent, PermissionProfile, QueuedMessage, QueuedMessageId,
+  QuotaSnapshot, ResumableSessionHint, Seat, SeatId, SeatPlanView, SeatSessionHint, TalentCandidate, Task,
+  TaskId, TaskSnapshot, TaskSummary, TurnItemEvent, WorktreeInfo, RpcEvents,
 } from '@swarmide/shared';
-import type { QueuedMessageItem } from '../components/timeline/types';
+import type { QueuedMessageItem } from './timelineTypes';
 
 export type PrimaryNav = 'task' | 'roles' | 'settings';
 export type CenterTab = 'chat' | 'board' | 'diff' | 'files';
@@ -20,6 +21,8 @@ export const NOTICE_AUTO_DISMISS_MS: Record<NoticeBanner['level'], number> = { i
 export const DRAFT_PREFS_KEY = 'swarmide:draftPrefs:v1';
 export const TIMELINE_ACTIVITY_MODE_KEY = 'swarmide:timelineActivityMode:v1';
 export const EMPTY_MENTIONS: MentionCandidate[] = [];
+export type SeatPlanMap = Record<string, SeatPlanView>;
+export const EMPTY_SEAT_PLANS: SeatPlanMap = Object.freeze({}) as SeatPlanMap;
 export const EMPTY_QUEUED_MESSAGES: QueuedMessageItem[] = [];
 export const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
   projectDir: null,
@@ -27,7 +30,33 @@ export const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
   permission: 'auto_edit',
 };
 const VALID_PERMISSIONS = new Set<PermissionProfile>(['read_only', 'ask', 'auto_edit', 'full_access']);
-const TALENT_GATE_TYPES = new Set(['field_record_batch', 'profile_update_proposal']);
+
+type ProjectionName = 'assignment/updated' | 'attention/updated' | 'turn/summary' | 'idleRoster/updated';
+export type TaskProjectionEvent = {
+  [K in ProjectionName]: { kind: K; eventSeq: number } & RpcEvents[K];
+}[ProjectionName];
+
+export function isTaskProjection(item: BufferedEvent): item is TaskProjectionEvent {
+  return item.kind === 'assignment/updated' || item.kind === 'attention/updated' || item.kind === 'turn/summary'
+    || item.kind === 'idleRoster/updated';
+}
+
+export function projectionKey(item: TaskProjectionEvent): string {
+  switch (item.kind) {
+    case 'assignment/updated': return `${item.kind}:${item.assignment.id}`;
+    case 'turn/summary': return `${item.kind}:${item.summary.kernelTurnId}`;
+    default: return item.kind;
+  }
+}
+
+export function applyTaskProjection(snapshot: TaskSnapshot, item: TaskProjectionEvent): TaskSnapshot {
+  switch (item.kind) {
+    case 'assignment/updated': return { ...snapshot, assignments: upsertByKey(snapshot.assignments, item.assignment, (a) => a.id === item.assignment.id) };
+    case 'turn/summary': return { ...snapshot, turnSummaries: upsertByKey(snapshot.turnSummaries ?? [], item.summary, (s) => s.kernelTurnId === item.summary.kernelTurnId) };
+    case 'attention/updated': return { ...snapshot, attention: item.items };
+    case 'idleRoster/updated': return { ...snapshot, idleRosterSeatIds: item.idleSeatIds };
+  }
+}
 
 export type BufferedEvent =
   | { eventSeq: number; kind: 'task/updated'; task: Task }
@@ -37,7 +66,10 @@ export type BufferedEvent =
   | { eventSeq: number; kind: 'approval/updated'; approval: ApprovalRequest }
   | { eventSeq: number; kind: 'worktree/updated'; worktree: WorktreeInfo }
   | { eventSeq: number; kind: 'queue/updated'; taskId: TaskId; queue: QueuedMessage[] }
-  | { eventSeq: number; kind: 'engine/event'; taskId: TaskId; seatId: SeatId; event: NormEvent };
+  | { eventSeq: number; kind: 'seatPlan/updated'; taskId: TaskId; seatId: SeatId; plan: SeatPlanView | null }
+  | TaskProjectionEvent
+  | ({ eventSeq: number; kind: 'turn/item' } & TurnItemEvent)
+  | { eventSeq: number; kind: 'engine/event'; taskId: TaskId; seatId: SeatId; event: EngineEvent };
 
 export const filterVisibleNotices = (notices: NoticeBanner[], activeTaskId: TaskId | null): NoticeBanner[] =>
   notices.filter((n) => n.taskId === null || n.taskId === activeTaskId);
@@ -100,37 +132,71 @@ export function mergeBoardEvents(base: BoardEvent[], extra: BoardEvent[]): Board
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
-function upsertSortedGate<T extends { seq: number }>(list: T[], seq: number, entry: T | null): T[] {
-  const next = list.filter((g) => g.seq !== seq);
-  if (entry) { next.push(entry); next.sort((a, b) => a.seq - b.seq); }
-  return next;
+type AttentionGate = Extract<AttentionItem, { source: 'gate' }>;
+export const attentionGates = (items: readonly AttentionItem[] = []): AttentionGate[] =>
+  items.filter((item) => item.source === 'gate');
+export const attentionApprovals = (items: readonly AttentionItem[] = []): ApprovalRequest[] =>
+  items.flatMap((item) => item.source === 'approval' ? [item.detail] : []);
+
+export function attentionGateEvent(item: AttentionGate): BoardEvent {
+  return {
+    taskId: item.taskId, seq: item.id, kind: 'gate',
+    from: item.actor === 'kernel' ? { kind: 'kernel' } : { kind: 'seat', seatId: item.actor },
+    body: item.summary, payload: item.detail, fromSnapshot: item.fromSnapshot ?? null,
+    to: [], refs: [], turnId: null, kernelTurnId: null, createdAt: item.createdAt,
+  };
+}
+
+/** Upserts or removes one `TaskSummary` by `taskId` while preserving kernel `updatedAt DESC` order. */
+export function applyTaskSummaryUpdate(tasks: readonly TaskSummary[], taskId: TaskId, summary: TaskSummary | null): TaskSummary[] {
+  const existingIdx = tasks.findIndex((t) => t.id === taskId);
+  if (!summary || summary.status === 'archived') {
+    return existingIdx < 0 ? (tasks as TaskSummary[]) : tasks.filter((t) => t.id !== taskId);
+  }
+  const next = existingIdx >= 0
+    ? tasks.map((t, i) => (i === existingIdx ? summary : t))
+    : [summary, ...tasks];
+  return next.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function toResumableSessionHint(session: EngineSession): ResumableSessionHint {
+  return {
+    sessionId: session.id,
+    nativeId: session.nativeId,
+    backend: session.backend,
+    model: session.model,
+    state: session.state,
+    createdAt: session.createdAt,
+  };
 }
 
 export function applyBoardEventToSnapshot(snapshot: TaskSnapshot, event: BoardEvent): TaskSnapshot {
   const headSeq = snapshot.headSeq === null || event.seq > snapshot.headSeq ? event.seq : snapshot.headSeq;
-  const p = event.payload as { type?: string; status?: string; decisionOwner?: 'lead' } | null;
-  let pendingDecisionGates = snapshot.pendingDecisionGates;
-  let pendingTalentGates = snapshot.pendingTalentGates;
+  let seatSessionHints = snapshot.seatSessionHints;
 
-  if (event.kind === 'gate' && p?.type) {
-    if (pendingDecisionGates && DECISION_GATE_KINDS.includes(p.type as PendingDecisionGate['kind'])) {
-      const entry = p.status === 'pending' && p.decisionOwner !== 'lead'
-        ? { seq: event.seq, kind: p.type as PendingDecisionGate['kind'], title: event.body, createdAt: event.createdAt, event }
-        : null;
-      pendingDecisionGates = upsertSortedGate(pendingDecisionGates, event.seq, entry);
-    }
-    if (pendingTalentGates && TALENT_GATE_TYPES.has(p.type)) {
-      pendingTalentGates = upsertSortedGate(pendingTalentGates, event.seq, p.status === 'pending' ? event : null);
+  if (isContextResetEvent(event)) {
+    const p = event.payload as { seatId?: unknown; previousSessionId?: unknown };
+    if (typeof p.seatId === 'string') {
+      const seatId = p.seatId as SeatId;
+      const prev = seatSessionHints?.[seatId];
+      const nextSeq = prev?.lastContextResetSeq == null || event.seq > prev.lastContextResetSeq ? event.seq : prev.lastContextResetSeq;
+      const nextAt = prev?.lastContextResetAt == null || event.createdAt > prev.lastContextResetAt ? event.createdAt : prev.lastContextResetAt;
+      const cur = prev?.resumableSession ?? null;
+      const invalidated = cur !== null && (p.previousSessionId === cur.sessionId || event.createdAt >= cur.createdAt);
+      const nextHint: SeatSessionHint = {
+        resumableSession: invalidated ? null : cur,
+        lastContextResetSeq: nextSeq,
+        lastContextResetAt: nextAt,
+      };
+      seatSessionHints = { ...(seatSessionHints ?? {}), [seatId]: nextHint };
     }
   }
 
-  if (headSeq === snapshot.headSeq && pendingDecisionGates === snapshot.pendingDecisionGates && pendingTalentGates === snapshot.pendingTalentGates) {
-    return snapshot;
-  }
+  if (headSeq === snapshot.headSeq && seatSessionHints === snapshot.seatSessionHints) return snapshot;
   return {
-    ...snapshot, headSeq,
-    ...(pendingDecisionGates !== snapshot.pendingDecisionGates ? { pendingDecisionGates } : {}),
-    ...(pendingTalentGates !== snapshot.pendingTalentGates ? { pendingTalentGates } : {}),
+    ...snapshot,
+    headSeq,
+    ...(seatSessionHints !== snapshot.seatSessionHints ? { seatSessionHints } : {}),
   };
 }
 
@@ -145,6 +211,69 @@ function upsertByKey<T>(list: T[], incoming: T, match: (item: T) => boolean): T[
 export const upsertSeat = (seats: Seat[], incoming: Seat): Seat[] => upsertByKey(seats, incoming, (s) => s.id === incoming.id);
 export const upsertSession = (sessions: EngineSession[], incoming: EngineSession): EngineSession[] => upsertByKey(sessions, incoming, (s) => s.id === incoming.id);
 export const upsertWorktree = (list: WorktreeInfo[], incoming: WorktreeInfo): WorktreeInfo[] => upsertByKey(list, incoming, (w) => w.seatId === incoming.seatId);
+
+export function applySeatToSnapshot(snapshot: TaskSnapshot, seat: Seat): TaskSnapshot {
+  const seats = upsertSeat(snapshot.seats, seat);
+  if (!snapshot.seatSessionHints || !seat.currentSessionId) return { ...snapshot, seats };
+  const liveSession = snapshot.sessions.find((s) => s.id === seat.currentSessionId);
+  if (!liveSession) return { ...snapshot, seats };
+  const prev = snapshot.seatSessionHints[seat.id];
+  if (prev?.resumableSession?.sessionId === liveSession.id) return { ...snapshot, seats };
+  const nextHint: SeatSessionHint = {
+    resumableSession: toResumableSessionHint(liveSession),
+    lastContextResetSeq: prev?.lastContextResetSeq ?? null,
+    lastContextResetAt: prev?.lastContextResetAt ?? null,
+  };
+  return { ...snapshot, seats, seatSessionHints: { ...snapshot.seatSessionHints, [seat.id]: nextHint } };
+}
+
+function isBetterResumableCandidate(incoming: EngineSession, current: ResumableSessionHint | null): boolean {
+  if (!current) return true;
+  const inHasNative = Boolean(incoming.nativeId);
+  const curHasNative = Boolean(current.nativeId);
+  if (inHasNative !== curHasNative) return inHasNative;
+  return incoming.createdAt > current.createdAt;
+}
+
+export function applySessionToSnapshot(snapshot: TaskSnapshot, session: EngineSession): TaskSnapshot {
+  const wasKnown = snapshot.sessions.some((s) => s.id === session.id);
+  const sessions = upsertSession(snapshot.sessions, session);
+  if (!snapshot.seatSessionHints) return { ...snapshot, sessions };
+  const seatId = session.seatId;
+  const prev = snapshot.seatSessionHints[seatId];
+  const seat = snapshot.seats.find((s) => s.id === seatId);
+  const resetAt = prev?.lastContextResetAt ?? null;
+  const resetEverOccurred = prev?.lastContextResetSeq != null || resetAt !== null;
+  const isLiveState = session.state === 'starting' || session.state === 'ready';
+  const afterReset = resetAt === null || session.createdAt > resetAt;
+
+  let nextResumable = prev?.resumableSession ?? null;
+  if (seat?.currentSessionId === session.id) {
+    nextResumable = toResumableSessionHint(session);
+  } else if (prev?.resumableSession?.sessionId === session.id) {
+    if (session.nativeId || isLiveState) {
+      nextResumable = toResumableSessionHint(session);
+    } else {
+      // Closed/crashed without nativeId: match kernel computeSeatSessionHints (newest nativeId, else newest).
+      const own = sessions
+        .filter((s) => s.seatId === seatId && (resetAt === null || s.createdAt > resetAt))
+        .sort((a, b) => b.createdAt - a.createdAt);
+      const fallback = own.find((s) => s.nativeId) ?? own[0] ?? session;
+      nextResumable = toResumableSessionHint(fallback);
+    }
+  } else if (isLiveState && afterReset) {
+    nextResumable = toResumableSessionHint(session);
+  } else if ((!wasKnown || !resetEverOccurred) && afterReset && isBetterResumableCandidate(session, nextResumable)) {
+    nextResumable = toResumableSessionHint(session);
+  }
+
+  const nextHint: SeatSessionHint = {
+    resumableSession: nextResumable,
+    lastContextResetSeq: prev?.lastContextResetSeq ?? null,
+    lastContextResetAt: resetAt,
+  };
+  return { ...snapshot, sessions, seatSessionHints: { ...snapshot.seatSessionHints, [seatId]: nextHint } };
+}
 export const upsertQuotaSnapshot = (prev: QuotaSnapshot[], incoming: QuotaSnapshot): QuotaSnapshot[] => {
   const cleaned = incoming.backend === 'antigravity'
     ? prev
@@ -188,8 +317,8 @@ export function foldBufferedSnapshotEvents(
 ): FoldedSnapshotBundle {
   let mergedSnap: TaskSnapshot = {
     ...extendedSnap, seats: [...extendedSnap.seats], sessions: [...extendedSnap.sessions],
-    pendingApprovals: [...extendedSnap.pendingApprovals], worktrees: [...extendedSnap.worktrees],
-    ...(extendedSnap.pendingTalentGates ? { pendingTalentGates: [...extendedSnap.pendingTalentGates] } : {}),
+    worktrees: [...extendedSnap.worktrees],
+    ...(extendedSnap.seatSessionHints ? { seatSessionHints: { ...extendedSnap.seatSessionHints } } : {}),
   };
   let mergedEvents = [...eventsRes];
   let seatTouchedDuringFetch = false;
@@ -197,14 +326,14 @@ export function foldBufferedSnapshotEvents(
 
   for (const item of postSnapBuffer) {
     if (item.kind === 'task/updated' && item.task.id === taskId) mergedSnap = { ...mergedSnap, task: item.task };
-    else if (item.kind === 'seat/updated' && item.seat.taskId === taskId) { mergedSnap = { ...mergedSnap, seats: upsertSeat(mergedSnap.seats, item.seat) }; seatTouchedDuringFetch = true; }
-    else if (item.kind === 'session/updated' && item.session.taskId === taskId) mergedSnap = { ...mergedSnap, sessions: upsertSession(mergedSnap.sessions, item.session) };
+    else if (item.kind === 'seat/updated' && item.seat.taskId === taskId) { mergedSnap = applySeatToSnapshot(mergedSnap, item.seat); seatTouchedDuringFetch = true; }
+    else if (item.kind === 'session/updated' && item.session.taskId === taskId) mergedSnap = applySessionToSnapshot(mergedSnap, item.session);
     else if ((item.kind === 'board/appended' || item.kind === 'board/updated') && item.event.taskId === taskId) {
       mergedEvents = mergeBoardEvents(mergedEvents, [item.event]);
       mergedSnap = applyBoardEventToSnapshot(mergedSnap, item.event);
-    } else if (item.kind === 'approval/updated' && item.approval.taskId === taskId) mergedSnap = { ...mergedSnap, pendingApprovals: applyApprovalToPending(mergedSnap.pendingApprovals, item.approval) };
-    else if (item.kind === 'worktree/updated' && item.worktree.taskId === taskId) mergedSnap = { ...mergedSnap, worktrees: upsertWorktree(mergedSnap.worktrees, item.worktree) };
+    } else if (item.kind === 'worktree/updated' && item.worktree.taskId === taskId) mergedSnap = { ...mergedSnap, worktrees: upsertWorktree(mergedSnap.worktrees, item.worktree) };
     else if (item.kind === 'queue/updated' && item.taskId === taskId) mergedQueue = item.queue;
+    else if (isTaskProjection(item) && item.taskId === taskId) mergedSnap = applyTaskProjection(mergedSnap, item);
   }
   return { mergedSnap, mergedEvents, seatTouchedDuringFetch, mergedQueue };
 }
@@ -256,28 +385,11 @@ function isSessionInvalidatedByReset(snapshot: TaskSnapshot, candidate: EngineSe
   });
 }
 
-function newestHistoricalSession(snapshot: TaskSnapshot, seatId: SeatId): EngineSession | null {
-  const own = snapshot.sessions.filter((s) => s.seatId === seatId).sort((a, b) => b.createdAt - a.createdAt);
+function newestHistoricalSession(snapshot: TaskSnapshot, seatId: SeatId, boardEvents?: readonly BoardEvent[]): EngineSession | null {
+  const own = snapshot.sessions
+    .filter((s) => s.seatId === seatId && !isSessionInvalidatedByReset(snapshot, s, seatId, boardEvents))
+    .sort((a, b) => b.createdAt - a.createdAt);
   return own.find((s) => s.nativeId) ?? own[0] ?? null;
-}
-
-export function findSeatsNeedingResetBackfill(snapshot: TaskSnapshot, loadedEvents: readonly BoardEvent[]): { seatIds: Set<SeatId>; minCreatedAt: number; oldestSeq: BoardSeq } | null {
-  if (!loadedEvents.length) return null;
-  const earliest = loadedEvents.reduce((a, b) => (b.seq < a.seq ? b : a));
-  if (earliest.seq <= 1) return null;
-
-  const seatIds = new Set<SeatId>();
-  let minCreatedAt = Number.POSITIVE_INFINITY;
-  for (const seat of snapshot.seats) {
-    if (seat.currentSessionId) continue;
-    const candidate = newestHistoricalSession(snapshot, seat.id);
-    if (!candidate || isSessionInvalidatedByReset(snapshot, candidate, seat.id, loadedEvents)) continue;
-    if (earliest.createdAt >= candidate.createdAt) {
-      seatIds.add(seat.id);
-      if (candidate.createdAt < minCreatedAt) minCreatedAt = candidate.createdAt;
-    }
-  }
-  return seatIds.size > 0 ? { seatIds, minCreatedAt, oldestSeq: earliest.seq } : null;
 }
 
 export function getSeatSession(snapshot: TaskSnapshot | null, seat: Seat | null, boardEvents?: readonly BoardEvent[]): EngineSession | null {
@@ -286,9 +398,13 @@ export function getSeatSession(snapshot: TaskSnapshot | null, seat: Seat | null,
     const found = snapshot.sessions.find((s) => s.id === seat.currentSessionId);
     if (found) return found;
   }
-  const candidate = newestHistoricalSession(snapshot, seat.id);
-  return !candidate || isSessionInvalidatedByReset(snapshot, candidate, seat.id, boardEvents) ? null : candidate;
+  if (snapshot.seatSessionHints && Object.prototype.hasOwnProperty.call(snapshot.seatSessionHints, seat.id)) {
+    const hint = snapshot.seatSessionHints[seat.id];
+    if (!hint?.resumableSession) return null;
+    return snapshot.sessions.find((s) => s.id === hint.resumableSession!.sessionId) ?? null;
+  }
+  // Fallback for synthetic test snapshots that do not carry kernel `seatSessionHints`.
+  return newestHistoricalSession(snapshot, seat.id, boardEvents);
 }
 
-export const taskTodoCount = (t: { pendingApprovals: number; pendingDecisionGates?: number }): number =>
-  t.pendingApprovals + (t.pendingDecisionGates ?? 0);
+export const taskTodoCount = (task: Pick<TaskSummary, 'todoCount'>): number => task.todoCount;

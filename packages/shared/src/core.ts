@@ -2,6 +2,7 @@ export type Brand<T, B extends string> = T & { readonly __brand: B };
 
 export type TaskId = Brand<string, 'TaskId'>;
 export type SeatId = Brand<string, 'SeatId'>;
+export type MemberId = Brand<string, 'MemberId'>;
 export type EngineSessionId = Brand<string, 'EngineSessionId'>;
 export type BoardSeq = Brand<number, 'BoardSeq'>;
 export type AssignmentId = Brand<string, 'AssignmentId'>;

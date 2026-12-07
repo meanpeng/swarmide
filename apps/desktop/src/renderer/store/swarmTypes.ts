@@ -7,10 +7,11 @@ import type {
   ModelProfileDetail, ModelRef, PermissionProfile, ProfileProposalDecisionResult, ProfileRollbackResult,
   QueuedMessageId, QueueSendNowResult, QuotaSnapshot, ReviewEscalationDecision, RosterMirrorResolveResult,
   SeatId, StaffingRow, TalentCandidate, TalentProfileListResult, TaskId, TaskSnapshot, TaskSummary,
+  RosterChangeDecisionResult,
 } from '@swarmide/shared';
 import type { DesktopRuntimeInfo } from '@shared-desktop/desktopApi';
-import type { InspectedToolTarget, QueuedMessageItem } from '../components/timeline/types';
-import type { CapturedDiffFile, CenterTab, DraftTaskConfig, NoticeBanner, PrimaryNav, TimelineActivityMode } from './taskState';
+import type { InspectedToolTarget, QueuedMessageItem } from './timelineTypes';
+import type { CapturedDiffFile, CenterTab, SeatPlanMap, DraftTaskConfig, NoticeBanner, PrimaryNav, TimelineActivityMode } from './taskState';
 import type { LiveSeatStream } from './streamState';
 import type { ExperienceCleanupInput, ExperienceCreateInput, ExperienceExportInput, ExperienceListQueryParams } from './experienceHelper';
 
@@ -57,7 +58,8 @@ export interface SwarmState extends ExperienceSlice {
   activeTaskId: TaskId | null;
   snapshot: TaskSnapshot | null;
   boardEvents: BoardEvent[];
-  contextResetEvents: BoardEvent[];
+  /** 当前活动任务各座位的计划进度（task/get 水合 + seatPlan/updated 增量；切任务即清空）。 */
+  seatPlans: SeatPlanMap;
   mentionCandidates: MentionCandidate[];
   draftMentionCandidates: MentionCandidate[];
   liveStreams: Record<string, LiveSeatStream>;
@@ -67,6 +69,7 @@ export interface SwarmState extends ExperienceSlice {
   inspectedTool: InspectedToolTarget | null;
   capturedDiffsByTask: Record<string, CapturedDiffFile[]>;
   allPendingApprovals: ApprovalRequest[];
+  decisionTodoByTask: Record<string, number>;
   globalPendingCount: number;
   notices: NoticeBanner[];
   pendingSeatModels: Record<string, ModelRef>;
@@ -122,6 +125,8 @@ export interface SwarmActions {
   cancelAskUser: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
   decideReviewEscalation: (taskId: TaskId, gateSeq: BoardSeq, decision: ReviewEscalationDecision) => Promise<void>;
   waitForQuotaReset: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
+  /** 批准/拒绝主控提出的成员治理变更（roster_change）；内核在批准时做 CAS 校验，状态漂移会返回 superseded。 */
+  decideRosterChange: (taskId: TaskId, gateSeq: BoardSeq, decision: 'approve' | 'reject') => Promise<RosterChangeDecisionResult>;
   retrySeat: (taskId: TaskId, seatId: SeatId) => Promise<void>;
   renameSeat: (seatId: SeatId, handle: string) => Promise<{ migratedExperiences: number }>;
   dismissSeat: (seatId: SeatId, discardUnmergedWork: boolean) => Promise<void>;

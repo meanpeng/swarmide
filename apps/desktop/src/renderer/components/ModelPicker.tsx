@@ -91,7 +91,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
   const renderRow = (item: NormalizedModelEntry) => {
     const isActive = item.backend === value.backend && item.modelId === activeBaseId;
     return (
-      <Button key={`${item.backend}:${item.modelId}`} type="button" variant="ghost" aria-pressed={isActive} title={item.modelId} onClick={() => selectModel(item)} className={cn('h-auto w-full justify-between gap-2.5 rounded-md px-2.5 py-2 text-left font-normal', isActive ? 'bg-accent' : 'hover:bg-accent/60')}>
+      <Button key={`${item.backend}:${item.modelId}`} type="button" variant="ghost" aria-pressed={isActive} title={item.modelId} onClick={() => selectModel(item)} className={cn('h-auto w-full justify-between gap-2.5 rounded-md px-2.5 py-2 text-left font-normal', isActive ? 'bg-accent' : 'hover:bg-accent')}>
         <div className="flex min-w-0 items-center gap-2.5">
           <BackendIcon backend={item.backend} size={15} />
           <div className="min-w-0">
@@ -124,7 +124,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
           {normalized.length > 8 && (
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="筛选模型…" className="h-7 border-transparent bg-secondary/60 pl-8 pr-2.5 text-xs focus-visible:bg-background" />
+              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="筛选模型…" className="h-7 border-transparent bg-muted pl-8 pr-2.5 text-xs focus-visible:bg-background" />
             </div>
           )}
         </div>
@@ -151,7 +151,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
           )}
         </div>
 
-        <div className="space-y-2 border-t border-border bg-secondary/40 px-3 py-2.5">
+        <div className="space-y-2 border-t border-border bg-surface px-3 py-2.5">
           <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
             <span>推理档位</span>
             <span className="min-w-0 truncate font-medium text-foreground">{formatModelShortName(activeBaseId)}</span>

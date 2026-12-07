@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import type { KernelClient } from '@swarmide/shared';
-import { Badge, Button, Card, CardContent, CardFooter, CardHeader, CardTitle, Tabs, TabsContent } from '@/components/ui';
+import { Badge, Button, Card, CardContent, CardFooter, CardHeader, CardTitle, Tabs, TabsContent, TooltipProvider } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import {
   SwarmProvider,
@@ -41,9 +41,9 @@ const TAB_PANEL_CLS =
   'flex-1 min-h-0 flex flex-col overflow-hidden rounded-none focus-visible:ring-inset focus-visible:ring-offset-0';
 
 const NOTICE_TONE: Record<NoticeBanner['level'], string> = {
-  error: 'bg-destructive/10 border-destructive/25 text-destructive-subtle-foreground',
-  warn: 'bg-warning/10 border-warning/25 text-warning-subtle-foreground',
-  info: 'bg-info/10 border-info/25 text-info-subtle-foreground',
+  error: 'bg-destructive-subtle border-destructive-line text-destructive-subtle-foreground',
+  warn: 'bg-warning-subtle border-warning-line text-warning-subtle-foreground',
+  info: 'bg-info-subtle border-info-line text-info-subtle-foreground',
 };
 
 const EXTRA_TABS: readonly [CenterTab, React.ComponentType][] = [
@@ -202,8 +202,10 @@ function SwarmShell() {
 
 export function App({ injectedClient }: { injectedClient?: KernelClient } = {}) {
   return (
-    <SwarmProvider injectedClient={injectedClient}>
-      <SwarmShell />
-    </SwarmProvider>
+    <TooltipProvider delayDuration={250}>
+      <SwarmProvider injectedClient={injectedClient}>
+        <SwarmShell />
+      </SwarmProvider>
+    </TooltipProvider>
   );
 }

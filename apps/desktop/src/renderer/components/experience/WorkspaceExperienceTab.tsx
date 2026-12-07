@@ -85,10 +85,10 @@ export function WorkspaceExperienceTab() {
 
   if (!activeProjectDir) {
     return (
-      <div data-testid="workspace-exp-no-workspace" className="space-y-1.5 rounded-xl border border-dashed border-border bg-muted/20 px-6 py-12 text-center">
+      <div data-testid="workspace-exp-no-workspace" className="space-y-1.5 rounded-xl border border-dashed border-border bg-surface px-6 py-12 text-center">
         <div className="text-sm font-medium text-foreground">当前未绑定项目工作区</div>
         <p className="mx-auto max-w-[440px] text-xs leading-relaxed text-muted-foreground">
-          纯对话模式下不启用工作区项目经验库。请在左侧选择或新建绑定项目目录的任务后，再统一查看和管理工作区公共经验与各岗位经验。
+          纯对话模式下不启用工作区项目经验库。请在左侧选择或新建绑定项目目录的任务后，再统一查看和管理工作区公共经验与各成员经验。
         </p>
       </div>
     );
@@ -140,7 +140,7 @@ export function WorkspaceExperienceTab() {
           <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
             <div>
               <AlertTitle>部分经验条目已超出建议上限</AlertTitle>
-              <AlertDescription className="mt-0.5 text-foreground/90">
+              <AlertDescription className="mt-0.5 text-foreground-secondary">
                 {experienceOverThreshold.map((a) => (a.scope === 'shared' ? `工作区公共（${a.activeCount}/${a.threshold}）` : `@${a.seatHandle}（${a.activeCount}/${a.threshold}）`)).join('、')}
                 。建议手动执行一键整理，合并重复项并清理已过期条目。
               </AlertDescription>
@@ -152,7 +152,7 @@ export function WorkspaceExperienceTab() {
 
       {effectiveError && <Alert variant="destructive" data-testid="workspace-exp-error"><AlertDescription>{effectiveError}</AlertDescription></Alert>}
 
-      <div className="space-y-2.5 rounded-xl border border-border bg-card/60 p-3">
+      <div className="space-y-2.5 rounded-xl border border-border bg-surface p-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按作用域筛选">
           <span className="mr-1 text-2xs font-medium text-muted-foreground">作用域</span>
           {([['all', '全部', counts.total], ['shared', '工作区公共', counts.shared]] as const).map(([val, label, count]) => (
@@ -171,7 +171,7 @@ export function WorkspaceExperienceTab() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-secondary/40 p-0.5">
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5">
             {([['all', '全部状态'], ['active', '生效中'], ['expired', '已过期']] as const).map(([val, label]) => (
               <button key={val} type="button" aria-pressed={statusFilter === val} data-testid={`exp-filter-status-${val}`} onClick={() => setStatusFilter(val)} className={cn('cursor-pointer rounded-md px-2 py-1 text-2xs transition-colors', statusFilter === val ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground')}>
                 {label}
@@ -180,7 +180,7 @@ export function WorkspaceExperienceTab() {
           </div>
           <div className="inline-flex flex-wrap items-center gap-1">
             {(['all', ...EXPERIENCE_CATEGORIES] as const).map((cat) => (
-              <button key={cat} type="button" aria-pressed={categoryFilter === cat} data-testid={`exp-filter-cat-${cat}`} onClick={() => setCategoryFilter(cat)} className={cn('cursor-pointer rounded-md border px-2 py-1 text-2xs transition-colors', categoryFilter === cat ? 'border-primary/40 bg-primary/10 font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
+              <button key={cat} type="button" aria-pressed={categoryFilter === cat} data-testid={`exp-filter-cat-${cat}`} onClick={() => setCategoryFilter(cat)} className={cn('cursor-pointer rounded-md border px-2 py-1 text-2xs transition-colors', categoryFilter === cat ? 'border-faint-foreground bg-sidebar-selected font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
                 {cat === 'all' ? '全部分类' : EXPERIENCE_CATEGORY_LABEL[cat]}
               </button>
             ))}
@@ -194,13 +194,13 @@ export function WorkspaceExperienceTab() {
       </div>
 
       {showLoadingState ? (
-        <div data-testid="workspace-exp-loading" className="flex items-center justify-center gap-2 rounded-xl border border-border bg-muted/20 py-12 text-xs text-muted-foreground">
+        <div data-testid="workspace-exp-loading" className="flex items-center justify-center gap-2 rounded-xl border border-border bg-surface py-12 text-xs text-muted-foreground">
           <Loader2 className="size-4 animate-spin" /><span>正在加载工作区经验…</span>
         </div>
       ) : effectiveError && !q.entries.length ? null : !q.entries.length ? (
         <div data-testid="workspace-exp-empty" className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
           {!experienceEntries.length && !hasServerFilter
-            ? '当前工作区暂无项目经验，点击右上角「新增经验」或等待岗位在协作中自动沉淀。'
+            ? '当前工作区暂无项目经验，点击右上角「新增经验」或等待成员在协作中自动沉淀。'
             : '没有符合当前筛选条件的经验条目。'}
         </div>
       ) : (

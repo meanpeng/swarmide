@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitPullRequest, RefreshCw, Upload } from 'lucide-react';
 import type { AbsPath, GitChecksResult, GitCheckBucket, TaskId } from '@swarmide/shared';
 import { Button, Input } from '@/components/ui';
-import { useSwarmActions } from '../store/SwarmContext';
+import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { errorMessage } from './shared';
 import { useShallowSwarm } from './useShallowSelector';
 
@@ -18,6 +18,7 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
   projectDir: AbsPath; taskId: TaskId | null; branch: string | null; onChanged?: () => void;
 }) {
   const { pushNotice } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const { client } = useShallowSwarm((s) => ({ client: s.client }));
   const [confirmPush, setConfirmPush] = useState(false);
   const [busy, setBusy] = useState<null | 'push' | 'pr' | 'checks'>(null);
@@ -40,7 +41,7 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
     if (!confirmPush) { setConfirmPush(true); return; }
     setConfirmPush(false);
     void runAction('push', '推送', async () => {
-      const r = await client!.call('git/push', { projectDir });
+      const r = await ctl.git.push({ projectDir });
       pushNotice('info', `已推送 ${r.branch} 到 ${r.remote}${r.setUpstream ? '（已设置上游分支）' : ''}`, taskId);
       onChanged?.();
     });
@@ -49,7 +50,7 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
   const createPr = () => {
     if (!title.trim()) return;
     void runAction('pr', '创建 PR', async () => {
-      const r = await client!.call('git/prCreate', { projectDir, title: title.trim(), body, draft });
+      const r = await ctl.git.createPr({ projectDir, title: title.trim(), body, draft });
       setPrUrl(r.url); setPrOpen(false); setTitle(''); setBody('');
       pushNotice('info', `已创建 PR：${r.url}`, taskId);
     });
@@ -67,7 +68,7 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
           <Button type="button" size="sm" variant="outline" data-testid="git-pr-toggle-btn" disabled={busy !== null} onClick={() => setPrOpen((v) => !v)}>
             <GitPullRequest className="size-3" />创建 PR
           </Button>
-          <Button type="button" size="sm" variant="outline" data-testid="git-checks-btn" disabled={busy !== null} onClick={() => void runAction('checks', '查看 CI 状态', async () => setChecks(await client!.call('git/checks', { projectDir })))}>
+          <Button type="button" size="sm" variant="outline" data-testid="git-checks-btn" disabled={busy !== null} onClick={() => void runAction('checks', '查看 CI 状态', async () => setChecks(await ctl.git.checks({ projectDir })))}>
             <RefreshCw className={`size-3 ${busy === 'checks' ? 'animate-spin' : ''}`} />CI 状态
           </Button>
         </div>

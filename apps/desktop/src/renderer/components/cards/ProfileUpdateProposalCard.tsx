@@ -6,13 +6,13 @@ import { useSwarmActions } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
 import { useMountedRef } from '../shared';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
-import { CardIconBadge, CardShell, ReceiptDot } from './cardPrimitives';
+import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
 import { DIFF_OP_LABEL, errorText, formatDiffStatus, isRpcConflict } from './talentShared';
 import { useAuthoritativeTalentGate } from './useAuthoritativeTalentGate';
 
 function DiffLines({ diff }: { diff: ProfileUpdateDiffLine[] }) {
   return (
-    <div className="divide-y divide-border rounded-lg border border-border bg-muted/30 text-xs">
+    <div className="divide-y divide-border rounded-lg border border-border bg-surface text-xs">
       {diff.map((line, idx) => {
         const status = formatDiffStatus(line);
         return (
@@ -56,7 +56,7 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
         icon={approved ? <CheckCircle2 className="text-muted-foreground" /> : <XCircle className="text-muted-foreground" />}
         label={(
           <>
-            <span className="text-foreground/85">{approved ? '画像变更已批准' : '画像变更已拒绝'}</span>
+            <span className="text-foreground-secondary">{approved ? '画像变更已批准' : '画像变更已拒绝'}</span>
             <ReceiptDot /><span className="font-mono">{payload.profileKey}</span>
             <ReceiptDot />{payload.diff.length} 项
             {approved && typeof payload.appliedRev === 'number' && <><ReceiptDot />版本 r{payload.appliedRev}</>}
@@ -98,17 +98,12 @@ export function ProfileUpdateProposalCard({ taskId, gateSeq, payload: boardPaylo
 
   return (
     <CardShell data-testid={`profile-proposal-card-${gateSeq}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <CardIconBadge tone="info"><Sparkles className="size-3.5" /></CardIconBadge>
-          <span className="text-ui font-semibold text-foreground">模型画像变更审批</span>
-          <span className="truncate font-mono text-2xs text-muted-foreground">{payload.profileKey}</span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
-          {promotions > 0 && <Badge variant="warning">{promotions} 项晋升稳定画像</Badge>}
-          <span>{payload.diff.length} 项变更 · 关联 {evidenceCount} 条实测证据</span>
-        </div>
-      </div>
+      <DecisionCardHeader
+        icon={<Sparkles className="size-3.5" />} tone="info" title="模型画像变更审批"
+        detail={<span className="font-mono text-2xs">{payload.profileKey}</span>}
+        description={<span className="tabular-nums">{payload.diff.length} 项变更 · 关联 {evidenceCount} 条实测证据</span>}
+        aside={promotions > 0 ? <Badge variant="warning">{promotions} 项晋升稳定画像</Badge> : undefined}
+      />
 
       <div className="text-xs text-muted-foreground"><MarkdownContent content={payload.rationale} compact preserveLineBreaks /></div>
       <DiffLines diff={payload.diff} />

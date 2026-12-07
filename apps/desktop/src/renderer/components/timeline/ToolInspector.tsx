@@ -6,7 +6,7 @@ import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
 import { useCopyFeedback } from '../shared';
 import { classifyTool, extractEditDiff, formatToolDuration, getToolStatusLabel, humanizeToolName, isFailedToolStatus, resolveToolTiming } from './toolMeta';
 import { EditDiffPreview } from './ToolRow';
-import type { InspectedToolTarget } from './types';
+import type { InspectedToolTarget } from '../../store/timelineTypes';
 
 function CopySnippetButton({ text, label }: { text: string; label: string }) {
   const [copied, copy] = useCopyFeedback(1500, { optimistic: true });
@@ -27,7 +27,7 @@ function PayloadSection({ title, copyLabel, text, emptyText, testId, maxHeight }
         {text && <CopySnippetButton text={text} label={copyLabel} />}
       </div>
       {text ? (
-        <pre data-testid={testId} className={`m-0 ${maxHeight} overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground`}>{text}</pre>
+        <pre data-testid={testId} className={`m-0 ${maxHeight} overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-surface p-3 font-mono text-xs leading-relaxed text-foreground`}>{text}</pre>
       ) : (
         <div className="rounded-xl border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">{emptyText}</div>
       )}
@@ -83,7 +83,7 @@ export function ToolInspectorPanel({ target, onClose }: { target: InspectedToolT
           {tool.error && (
             <section className="space-y-1.5">
               <div className="text-xs font-medium text-destructive-subtle-foreground">错误信息</div>
-              <pre className="m-0 whitespace-pre-wrap break-words rounded-xl border border-destructive/25 bg-destructive/8 p-3 font-mono text-xs leading-relaxed text-destructive-subtle-foreground">{tool.error}</pre>
+              <pre className="m-0 whitespace-pre-wrap break-words rounded-xl border border-destructive-line bg-destructive-subtle p-3 font-mono text-xs leading-relaxed text-destructive-subtle-foreground">{tool.error}</pre>
             </section>
           )}
           {editDiff && (

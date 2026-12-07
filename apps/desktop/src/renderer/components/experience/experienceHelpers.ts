@@ -60,7 +60,7 @@ export function cleanupResultSignature(res: ExperienceCleanupResult): string {
 export function validateExperienceDraft(input: {
   scope: ExperienceScope; seatHandle: string; title: string; detail: string; paths: string[];
 }): string | null {
-  if (input.scope === 'seat' && !input.seatHandle.trim()) return '请选择或填写归属岗位名称';
+  if (input.scope === 'seat' && !input.seatHandle.trim()) return '请选择或填写归属成员名称';
   const titleLen = countCodePoints(input.title.trim());
   if (!titleLen) return '请填写经验标题';
   if (titleLen > EXPERIENCE_LIMITS.TITLE_MAX_LEN) return `标题不能超过 ${EXPERIENCE_LIMITS.TITLE_MAX_LEN} 字`;

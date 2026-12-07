@@ -10,6 +10,10 @@ let stdinClosed = false, kernel: KernelInstance | null = null, conn: AttachedCon
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  rl.close();
+  queuedLines.length = 0;
+  kernel?.rpc.stopAccepting();
+  kernel?.mcpServer?.stopAccepting();
   await Promise.allSettled([...inflight]);
   conn?.detach();
   if (kernel) await kernel.close();
@@ -17,6 +21,7 @@ const shutdown = async () => {
 };
 
 function dispatchLine(raw: string): void {
+  if (shuttingDown) return;
   const line = raw.trim();
   if (!line || !conn) return;
   let parsed: unknown;
@@ -26,7 +31,7 @@ function dispatchLine(raw: string): void {
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (raw) => { if (conn) dispatchLine(raw); else queuedLines.push(raw); });
+rl.on('line', (raw) => { if (shuttingDown) return; if (conn) dispatchLine(raw); else queuedLines.push(raw); });
 rl.on('close', () => { stdinClosed = true; if (conn && inflight.size === 0) void shutdown(); });
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());

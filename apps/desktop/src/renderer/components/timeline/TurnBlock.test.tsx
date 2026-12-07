@@ -1,16 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent, SeatId, TurnId, TurnStep } from '@swarmide/shared';
+import type { BoardRecord, ExperienceId, SeatId, TaskId, TurnId, TurnStep } from '@swarmide/shared';
+import type { KernelTurnId, TurnSummary } from '@swarmide/shared/v5';
 import { computeTurnTriggers, groupTimelineItems, isSilentTimelineEvent, selectShownTriggers, timelineGap, type TurnTimelineItem } from './mainline';
 import { TurnBlock } from './TurnBlock';
-import { makeBoardEvent, makeToolStep, type ToolStep } from '../../test/componentTestHelpers';
+import { makeBoardEvent, makeToolStep, makeTurnFeedFixtures, type ToolStep } from '../../test/componentTestHelpers';
 
 const LEAD = 'seat_lead' as SeatId;
 const DEV = 'seat_dev' as SeatId;
 const TURN = 'turn-1' as TurnId;
+const kt = (id: string) => id as KernelTurnId;
 
-const ev = (seq: number, partial: Partial<BoardEvent> & { kind: BoardEvent['kind'] }) => makeBoardEvent({ seq, ...partial });
+let feed = makeTurnFeedFixtures();
+beforeEach(() => { feed = makeTurnFeedFixtures(); });
+const loadSteps = vi.fn(async (params: Parameters<typeof feed.steps>[0]) => feed.steps(params));
+beforeEach(() => { loadSteps.mockClear(); });
+
+const ev = (seq: number, partial: Partial<BoardRecord> & { kind: BoardRecord['kind'] }) => feed.event(makeBoardEvent({ seq, ...partial }));
 const shell = (id: string, command: string, status: ToolStep['status'] = 'completed', at = 0): ToolStep =>
   makeToolStep({ toolCallId: id, title: command, status, input: { command }, startedAt: at, endedAt: at + 100 });
 const leadSegment = (seq: number, steps: TurnStep[], createdAt = seq * 1000) =>
@@ -19,13 +26,27 @@ const leadFinal = (seq: number, steps: TurnStep[], durationMs: number, createdAt
   ev(seq, { kind: 'agent_message', from: { kind: 'seat', seatId: LEAD }, turnId: TURN, payload: { steps, turnEnd: { stopReason: 'end_turn', durationMs } }, createdAt });
 
 describe('groupTimelineItems turn grouping', () => {
+  it('groups by kernel turn even when the native id is reused or missing', () => {
+    const first = { ...leadSegment(1, []), kernelTurnId: kt('kt_first') };
+    const second = { ...leadSegment(2, []), kernelTurnId: kt('kt_second') };
+    const steer = ev(3, {
+      kind: 'user_message', from: { kind: 'user' }, kernelTurnId: 'kt_second',
+      payload: { deliveryMode: 'steer' },
+    });
+    const final = { ...leadFinal(4, [], 20), kernelTurnId: kt('kt_second'), turnId: null };
+    const items = groupTimelineItems([first, second, steer, final], LEAD);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ kernelTurnId: 'kt_first', parts: [{ ev: first }] });
+    expect(items[1]).toMatchObject({ kernelTurnId: 'kt_second', parts: [{ ev: second }, { ev: steer }, { ev: final }], final });
+  });
+
   it('merges segments, in-turn collaboration and notices into one lead turn; steer and gates stay visible', () => {
     const user = ev(1, { kind: 'user_message', from: { kind: 'user' }, body: '整理仓库' });
     const seg = leadSegment(3, [shell('a', 'git status', 'completed', 2100)]);
     const handoff = ev(4, { kind: 'handoff', from: { kind: 'seat', seatId: LEAD }, to: [DEV], body: '[派活 -> @dev] 清理路径', turnId: TURN });
     const notice = ev(5, { kind: 'system', body: '主控完全放行已开启' });
-    const steer = ev(6, { kind: 'user_message', from: { kind: 'user' }, body: '本地也整理', payload: { deliveryMode: 'steer', steerTurnId: TURN } });
-    const warning = ev(7, { kind: 'system', body: '@dev 额度受阻' });
+    const steer = ev(6, { kind: 'user_message', from: { kind: 'user' }, turnId: TURN, body: '本地也整理', payload: { deliveryMode: 'steer' } });
+    const warning = ev(7, { kind: 'system', body: '@dev 额度受阻', payload: { type: 'quota_retry_failed' } });
     const final = leadFinal(9, [shell('b', 'npm test', 'completed', 8000), { kind: 'text', text: '完成' }], 7000);
     const items = groupTimelineItems([user, seg, handoff, notice, steer, warning, final], LEAD);
 
@@ -37,19 +58,19 @@ describe('groupTimelineItems turn grouping', () => {
     ]);
   });
 
-  it('keeps the auto-approval receipt that follows a finished turn with that turn', () => {
+  it('keeps the auto-approval receipt that follows a finished turn with that turn, below its text', () => {
     const final = leadFinal(3, [shell('a', 'npm test'), { kind: 'text', text: '完成' }], 2000);
     const receipt = (seq: number, seatId: SeatId) => ev(seq, { kind: 'system', body: '本轮自动放行 1 条', turnId: seatId === LEAD ? TURN : null, payload: { type: 'auto_approval_summary', seatId, sandboxTotal: 1, policyTotal: 0 } });
     const items = groupTimelineItems([final, receipt(4, LEAD), receipt(5, DEV)], LEAD);
     expect(items.map((i) => i.type)).toEqual(['turn', 'collab']);
     expect((items[0] as TurnTimelineItem).parts.map((p) => [p.kind, p.ev.seq])).toEqual([['steps', 3], ['collab', 4]]);
 
-    render(<TurnBlock parts={(items[0] as TurnTimelineItem).parts} final={final} renderEvent={(e) => <div data-testid="rendered-event">{e.body}</div>} />);
+    render(<TurnBlock loadSteps={loadSteps} parts={(items[0] as TurnTimelineItem).parts} final={final} renderEvent={(e) => <div data-testid="rendered-event">{e.body}</div>} />);
     const folds = screen.getAllByTestId('turn-process');
     expect(folds).toHaveLength(1);
     const texts = screen.getAllByTestId('turn-text');
     expect(texts.at(-1)).toHaveTextContent('完成');
-    expect(folds[0]!.compareDocumentPosition(texts.at(-1)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(texts.at(-1)!.compareDocumentPosition(folds[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('closes an unfinished turn when the user sends a new (non-steer) message', () => {
@@ -62,41 +83,44 @@ describe('groupTimelineItems turn grouping', () => {
 });
 
 describe('TurnBlock', () => {
-  it('shows what the lead writes to the user and folds the work between messages', async () => {
+  it('shows what the lead writes to the user and folds all of the turn\'s work into one row below it', async () => {
     const user = userEvent.setup();
     const seg = leadSegment(3, [{ kind: 'text', text: '我先检查工作区' }, shell('a', 'git status', 'failed', 1_000), shell('c', 'git log', 'completed', 60_000)]);
     const handoff = ev(4, { kind: 'handoff', from: { kind: 'seat', seatId: LEAD }, to: [DEV], body: '派活内容' });
     const final = leadFinal(9, [shell('b', 'npm test', 'completed', 61_000), { kind: 'text', text: '已上传到私有仓库。' }], 608_000);
     const [, turn] = groupTimelineItems([ev(1, { kind: 'user_message', from: { kind: 'user' } }), seg, handoff, final], LEAD) as [unknown, TurnTimelineItem];
 
-    render(<TurnBlock parts={turn.parts} final={turn.final} renderEvent={(e) => <div data-testid="rendered-event">{e.body}</div>} />);
+    render(<TurnBlock loadSteps={loadSteps} parts={turn.parts} final={turn.final} renderEvent={(e) => <div data-testid="rendered-event">{e.body}</div>} />);
     expect(screen.getAllByTestId('turn-text').map((t) => t.textContent)).toEqual(['我先检查工作区', '已上传到私有仓库。']);
     const folds = screen.getAllByTestId('turn-process');
     expect(folds).toHaveLength(1);
     const toggle = within(folds[0]!).getByTestId('turn-process-toggle');
-    expect(toggle).toHaveTextContent('已处理 1 分 0 秒 · 运行 3 条命令 · 协作 1 条');
+    expect(toggle).toHaveTextContent('10 分 8 秒 · 运行 3 条命令 · 协作 1 条');
+    expect(screen.getAllByTestId('turn-text').at(-1)!.compareDocumentPosition(folds[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(folds[0]!).getByTestId('turn-process-failed')).toHaveTextContent('1 条未成功');
     expect(screen.queryByTestId('rendered-event')).not.toBeInTheDocument();
 
     await user.click(toggle);
-    const items = screen.getByTestId('turn-process-items');
+    expect(loadSteps).toHaveBeenCalledOnce();
+    const items = await screen.findByTestId('turn-process-items');
     expect(items).toHaveTextContent('git status');
     expect(within(items).getByTestId('rendered-event')).toHaveTextContent('派活内容');
   });
 
   it('keeps segment anchors out of the layout so they add no gap', () => {
     const parts = [leadSegment(2, [shell('a', 'ls')]), leadSegment(3, [shell('b', 'pwd')])].map((e) => ({ kind: 'steps' as const, ev: e }));
-    const { container } = render(<TurnBlock parts={parts} final={null} renderEvent={() => null} />);
+    const { container } = render(<TurnBlock loadSteps={loadSteps} parts={parts} final={null} renderEvent={() => null} />);
     for (const seq of [2, 3]) expect(container.querySelector(`#board-seq-${seq}`)!.className).toContain('absolute');
   });
 
-  it('splits the process around a steer message and keeps it visible', () => {
+  it('keeps a steer message visible and still gives the turn a single process row', () => {
     const seg = leadSegment(2, [shell('a', 'git log')]);
-    const steer = ev(3, { kind: 'user_message', from: { kind: 'user' }, body: '本地也整理', payload: { deliveryMode: 'steer', steerTurnId: TURN } });
+    const steer = ev(3, { kind: 'user_message', from: { kind: 'user' }, turnId: TURN, body: '本地也整理', payload: { deliveryMode: 'steer' } });
     const final = leadFinal(5, [shell('b', 'git gc'), { kind: 'text', text: '好了' }], 3000);
     const [turn] = groupTimelineItems([seg, steer, final], LEAD) as [TurnTimelineItem];
-    render(<TurnBlock parts={turn.parts} final={turn.final} renderEvent={(e) => <div data-testid="visible-event">{e.body}</div>} />);
-    expect(screen.getAllByTestId('turn-process')).toHaveLength(2);
+    render(<TurnBlock loadSteps={loadSteps} parts={turn.parts} final={turn.final} renderEvent={(e) => <div data-testid="visible-event">{e.body}</div>} />);
+    expect(screen.getAllByTestId('turn-process')).toHaveLength(1);
+    expect(screen.getByTestId('turn-process-toggle')).toHaveTextContent('运行 2 条命令');
     expect(screen.getByTestId('visible-event')).toHaveTextContent('本地也整理');
   });
 
@@ -108,28 +132,62 @@ describe('TurnBlock', () => {
     const [turn] = groupTimelineItems([seg, post(3, '进度：路径已清理'), final], LEAD) as [TurnTimelineItem];
     expect(turn.parts.map((p) => p.kind)).toEqual(['steps', 'post', 'steps']);
 
-    render(<TurnBlock parts={turn.parts} final={turn.final} renderEvent={() => null} />);
+    render(<TurnBlock loadSteps={loadSteps} parts={turn.parts} final={turn.final} renderEvent={() => null} />);
     expect(screen.getAllByTestId('turn-text').map((t) => t.textContent)).toEqual(['进度：路径已清理', '全部完成']);
-    expect(screen.getAllByTestId('turn-process-toggle').map((t) => t.textContent)).toEqual(['已处理 · 运行 1 条命令', '已处理 · 运行 1 条命令']);
+    expect(screen.getAllByTestId('turn-process-toggle').map((t) => t.textContent)).toEqual(['3 秒 · 运行 2 条命令']);
   });
 
-  it('shows the running step and the latest rows while the turn streams', () => {
+  it('shows the live step immediately and loads settled history on expansion', async () => {
     const seg = leadSegment(2, [shell('a', 'git merge feature')]);
     const live = { steps: [shell('b', 'npm run build', 'in_progress', Date.now())], startedAt: Date.now() - 100_000 };
-    render(<TurnBlock parts={[{ kind: 'steps', ev: seg }]} final={null} live={live} renderEvent={() => null} />);
+    render(<TurnBlock loadSteps={loadSteps} parts={[{ kind: 'steps', ev: seg }]} final={null} live={live} renderEvent={() => null} />);
     const fold = screen.getByTestId('turn-process');
     expect(fold).toHaveAttribute('data-running', 'true');
     expect(within(fold).getByTestId('turn-process-toggle')).toHaveTextContent(/处理中 1 分 \d+ 秒 · 正在运行 \$ npm run build/);
     const tail = within(fold).getByTestId('turn-process-tail');
-    expect(tail).toHaveTextContent('git merge feature');
+    expect(tail).not.toHaveTextContent('git merge feature');
     expect(tail).toHaveTextContent('npm run build');
+    expect(loadSteps).not.toHaveBeenCalled();
+    await userEvent.click(within(fold).getByTestId('turn-process-toggle'));
+    expect(await within(fold).findByText(/git merge feature/)).toBeInTheDocument();
   });
 
-  it('streams the latest text as a message once the lead starts writing', () => {
+  it('streams the latest text as a message while the turn\'s process row keeps running', () => {
     const live = { steps: [shell('b', 'npm run build', 'completed', Date.now()), { kind: 'text' as const, text: '构建通过' }], startedAt: Date.now() - 5_000 };
-    render(<TurnBlock parts={[]} final={null} live={live} renderEvent={() => null} />);
-    expect(screen.getByTestId('turn-process')).not.toHaveAttribute('data-running');
+    render(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={live} renderEvent={() => null} />);
+    expect(screen.getByTestId('turn-process')).toHaveAttribute('data-running', 'true');
     expect(screen.getByTestId('turn-text')).toHaveTextContent('构建通过');
+    expect(screen.getByTestId('turn-text').compareDocumentPosition(screen.getByTestId('turn-process')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('turn process row from the turn summary', () => {
+  const summary = (over: Partial<TurnSummary> = {}): TurnSummary => ({
+    taskId: 'task' as TaskId, kernelTurnId: 'kt_1' as TurnSummary['kernelTurnId'], nativeTurnId: null, seatId: LEAD,
+    startedAt: 0, endedAt: 148_000, durationMs: 148_000, stopReason: 'end_turn', thoughtMs: 24_000,
+    tools: { execute: 2 }, failedTools: 0, recalledExperienceIds: ['exp_1', 'exp_2', 'exp_3'] as ExperienceId[], recordedExperienceIds: [],
+    autoApprovals: 0, triggerSeqs: [], answerSeq: null, updatedAt: 148_000,
+    files: { status: 'observed', items: [{ path: 'src/a.ts', additions: 40, deletions: 8 }, { path: 'b.ts', additions: 2, deletions: 0 }] },
+    ...over,
+  });
+
+  it('reads duration, thinking, recall and changed files from the summary and lists files on expand', async () => {
+    const final = { ...leadFinal(3, [shell('a', 'npm test'), { kind: 'text', text: '完成' }], 148_000), kernelTurnId: kt('kt_1') };
+    render(<TurnBlock loadSteps={loadSteps} parts={[{ kind: 'steps', ev: final }]} final={final} summary={summary()} renderEvent={() => null} />);
+    const toggle = screen.getByTestId('turn-process-toggle');
+    expect(toggle).toHaveTextContent('2 分 28 秒 · 思考 24 秒 · 运行 1 条命令 · 召回 3 条经验');
+    expect(within(toggle).getByTestId('turn-files-stat')).toHaveTextContent('改 2 文件+42−8');
+    await userEvent.click(toggle);
+    expect(await screen.findByTestId('turn-change-summary-files')).toHaveTextContent('src/a.ts');
+  });
+
+  it('says the change set is unknown rather than showing zero, and names a turn that did not end normally', () => {
+    const final = { ...ev(3, { kind: 'agent_message', from: { kind: 'seat', seatId: LEAD }, turnId: TURN, payload: { steps: [{ kind: 'text', text: '停了' }], turnEnd: { stopReason: 'interrupted', durationMs: 5000 } } }), kernelTurnId: kt('kt_1') };
+    render(<TurnBlock loadSteps={loadSteps} parts={[{ kind: 'steps', ev: final }]} final={final} summary={summary({ files: { status: 'unavailable', reason: 'user_workdir' }, thoughtMs: 0, recalledExperienceIds: [], durationMs: 5000 })} renderEvent={() => null} />);
+    const toggle = screen.getByTestId('turn-process-toggle');
+    expect(toggle).toHaveTextContent(/^已中断 · 5 秒/);
+    expect(within(toggle).getByTestId('turn-files-stat')).toHaveTextContent('改动未知');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 });
 
@@ -180,7 +238,7 @@ describe('per-seat turn grouping (focus view)', () => {
 });
 
 describe('timelineGap', () => {
-  it('pulls team progress onto the turn it woke and separates back-to-back turns', () => {
+  it('spaces team rows like any other item and separates back-to-back turns', () => {
     const user = ev(1, { kind: 'user_message', from: { kind: 'user' }, body: '开始' });
     const turnA = leadFinal(2, [{ kind: 'text', text: '派好了' }], 1000);
     const memberPost = ev(3, { kind: 'review_request', from: { kind: 'seat', seatId: DEV }, to: [LEAD], body: '提审' });
@@ -188,6 +246,33 @@ describe('timelineGap', () => {
     const turnC = ev(5, { kind: 'agent_message', from: { kind: 'seat', seatId: LEAD }, turnId: 'turn-3' as TurnId, payload: { steps: [{ kind: 'text', text: '继续' }], turnEnd: { stopReason: 'end_turn', durationMs: 900 } } });
     const items = groupTimelineItems([user, turnA, memberPost, turnB, turnC], LEAD);
     expect(items.map((i) => i.type)).toEqual(['event', 'turn', 'collab', 'turn', 'turn']);
-    expect(items.map((item, i) => timelineGap(items[i - 1] ?? null, item))).toEqual(['none', 'normal', 'normal', 'tight', 'loose']);
+    expect(items.map((item, i) => timelineGap(items[i - 1] ?? null, item))).toEqual(['none', 'normal', 'normal', 'normal', 'loose']);
+  });
+});
+
+describe('plan tool calls inside a turn', () => {
+  const plan = (id: string, name = 'TaskUpdate', status: ToolStep['status'] = 'completed') => makeToolStep({ toolCallId: id, name, title: name, status });
+  const none = () => null;
+
+  it('do not take the running tail rows from real work', () => {
+    const steps: TurnStep[] = [shell('a', 'npm run build'), plan('p1'), plan('p2', 'update_steps'), plan('p3', 'TodoWrite', 'in_progress')];
+    render(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps }} renderEvent={none} />);
+    const tail = screen.getByTestId('turn-process-tail');
+    expect(tail).toHaveTextContent('npm run build');
+    expect(tail).not.toHaveTextContent(/TaskUpdate|TodoWrite|更新计划/);
+    expect(screen.getByTestId('turn-process-toggle')).not.toHaveTextContent('TodoWrite');
+  });
+
+  it('leave nothing to expand in a finished turn and keep a running placeholder when live work ends on a plan call', () => {
+    const final = leadFinal(2, [{ kind: 'text', text: '先看看' }, plan('p'), { kind: 'text', text: '完成' }], 1000);
+    const { unmount } = render(<TurnBlock loadSteps={loadSteps} parts={[{ kind: 'steps', ev: feed.event(final) }]} final={final} renderEvent={none} />);
+    expect(screen.getAllByTestId('turn-process')).toHaveLength(1);
+    expect(screen.getByTestId('turn-process-toggle')).not.toHaveAttribute('aria-expanded');
+    expect(screen.getByTestId('turn-process-toggle')).not.toHaveTextContent(/TaskUpdate|更新计划/);
+    unmount();
+    render(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '先看看' }, plan('p', 'update_steps', 'in_progress')] }} renderEvent={none} />);
+    expect(screen.getByTestId('turn-process')).toHaveAttribute('data-running', 'true');
+    expect(screen.getByTestId('turn-process-toggle')).not.toHaveAttribute('aria-expanded');
+    expect(screen.getByTestId('turn-process-toggle')).toHaveTextContent('处理中');
   });
 });

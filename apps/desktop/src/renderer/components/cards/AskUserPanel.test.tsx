@@ -1,10 +1,10 @@
+import { attentionFixture } from '../../test/componentTestHelpers';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { parseGatePayload, type AskUserGatePayload, type TaskId } from '@swarmide/shared';
+import { parseGatePayload, type AskUserGatePayload, type BoardSeq, type GateLane, type GateView, type GateViewStatus, type TaskId } from '@swarmide/shared';
 import { AskUserWizard, selectPendingUserAsk } from './AskUserPanel';
 import { AskUserCard } from './AskUserCard';
-import { makeBoardEvent } from '../../test/componentTestHelpers';
 
 const multi = (extra: Partial<AskUserGatePayload> = {}): AskUserGatePayload => parseGatePayload({
   type: 'ask_user', status: 'pending', question: '部署区域？（等 3 个问题）', askerHandle: '主控',
@@ -204,18 +204,28 @@ describe('AskUserWizard', () => {
 });
 
 describe('selectPendingUserAsk', () => {
-  const ev = (seq: number, payload: Record<string, unknown>) =>
-    makeBoardEvent({ taskId: 't1' as TaskId, seq, kind: 'gate', body: 'q', payload, createdAt: seq });
+  const view = (seq: number, payload: Record<string, unknown>, opts: { lane?: GateLane; status?: GateViewStatus } = {}): GateView => ({
+    taskId: 't1' as TaskId,
+    seq: seq as BoardSeq,
+    kind: 'ask_user',
+    lane: opts.lane ?? 'decision',
+    status: opts.status ?? 'pending',
+    owner: opts.lane === 'lead' ? 'lead' : 'user',
+    title: 'q',
+    payload,
+    createdAt: seq,
+    updatedAt: seq,
+  });
 
-  it('prefers authoritative pending gates, skips lead-owned and resolved asks, and picks the oldest', () => {
-    const stale = ev(5, { type: 'ask_user', status: 'pending', question: 'old', options: [] });
-    const leadOwned = ev(6, { type: 'ask_user', status: 'pending', question: 'lead', options: [], decisionOwner: 'lead' });
-    const fresh = ev(8, { type: 'ask_user', status: 'pending', question: 'fresh', options: [] });
-    const later = ev(9, { type: 'ask_user', status: 'pending', question: 'later', options: [] });
-    expect(selectPendingUserAsk('t1' as TaskId, [{ event: later }, { event: fresh }], [stale])?.event.seq).toBe(8);
-    expect(selectPendingUserAsk('t1' as TaskId, undefined, [leadOwned, stale])?.event.seq).toBe(5);
-    expect(selectPendingUserAsk('t1' as TaskId, [], [stale])).toBeNull();
-    expect(selectPendingUserAsk(null, undefined, [stale])).toBeNull();
+  it('reads authoritative pendingGateViews, skips lead/talent lanes and resolved asks, and picks the oldest', () => {
+    const resolved = view(5, { type: 'ask_user', status: 'resolved', question: 'done', options: [] }, { status: 'resolved' });
+    const leadOwned = view(6, { type: 'ask_user', status: 'pending', question: 'lead', options: [], decisionOwner: 'lead' }, { lane: 'lead' });
+    const fresh = view(8, { type: 'ask_user', status: 'pending', question: 'fresh', options: [] });
+    const later = view(9, { type: 'ask_user', status: 'pending', question: 'later', options: [] });
+    expect(selectPendingUserAsk('t1' as TaskId, [resolved, leadOwned, later, fresh].map(attentionFixture))?.event.seq).toBe(8);
+    expect(selectPendingUserAsk('t1' as TaskId, [resolved, leadOwned].map(attentionFixture))).toBeNull();
+    expect(selectPendingUserAsk('t1' as TaskId, [])).toBeNull();
+    expect(selectPendingUserAsk(null, [attentionFixture(fresh)])).toBeNull();
   });
 });
 

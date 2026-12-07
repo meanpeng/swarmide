@@ -1,32 +1,30 @@
+import type { ReactNode } from 'react';
 import type { BackendKind, Effort, PermissionProfile, SeatLifecycle, SeatRuntime } from '@swarmide/shared';
 
-interface AvatarPalette { bg: string; fg: string; ring: string; accent: string; }
-export type SeatAvatarShape = 'squircle' | 'circle';
+type BotShape = 'circle' | 'blob' | 'squircle' | 'pill' | 'triangle' | 'hexagon' | 'cloud' | 'teardrop';
+type BotState = 'idle' | 'working' | 'waiting' | 'thinking' | 'blocked';
 
-const PALETTES: AvatarPalette[] = Array.from({ length: 14 }, (_, i) => {
-  const slot = i + 1;
-  return { bg: `var(--avatar-${slot}-bg)`, fg: `var(--avatar-${slot}-fg)`, ring: `var(--avatar-${slot}-ring)`, accent: `var(--avatar-${slot}-accent)` };
-});
-
-const NAMED_PALETTE_INDEX: Record<string, number> = {
-  点子王: 1, 后端大师: 0, 审查官: 2, 前端设计师: 3, 文案高手: 4, 调研员: 5, 项目经理: 7, 主控: 6, 主理: 6, 动效验测: 10,
+/** Bodies in a 32-unit box; `fill` is the member's colour variable. */
+const BODY: Record<BotShape, (fill: string) => ReactNode> = {
+  circle: (fill) => <circle cx="16" cy="16" r="15" style={{ fill }} />,
+  blob: (fill) => <path d="M16 3.5c8.2 0 14.5 4.6 14.5 12.2S24.6 29 15.4 29 1.5 23.6 1.5 16.4 7.8 3.5 16 3.5z" style={{ fill }} />,
+  squircle: (fill) => <rect x="2" y="2" width="28" height="28" rx="9" style={{ fill }} />,
+  pill: (fill) => <rect x="1" y="7" width="30" height="18" rx="9" style={{ fill }} />,
+  triangle: (fill) => <path d="M16 3.5c1.5 0 2.8.8 3.6 2.1l10.2 17.6c1.6 2.8-.4 6.3-3.6 6.3H5.8c-3.2 0-5.2-3.5-3.6-6.3L12.4 5.6c.8-1.3 2.1-2.1 3.6-2.1z" style={{ fill }} />,
+  hexagon: (fill) => <path d="M16 3l11.3 6.5v13L16 29 4.7 22.5v-13z" style={{ fill, stroke: fill }} strokeWidth="3" strokeLinejoin="round" />,
+  cloud: (fill) => (
+    <g style={{ fill }}>
+      <circle cx="10" cy="17" r="7.5" /><circle cx="18.5" cy="11.5" r="8" /><circle cx="24.5" cy="19" r="6.5" /><rect x="4" y="17" width="25" height="10" rx="5" />
+    </g>
+  ),
+  teardrop: (fill) => <path d="M16 2.5c5.2 6.2 11.5 11.4 11.5 17.7a11.5 11.5 0 0 1-23 0C4.5 13.9 10.8 8.7 16 2.5z" style={{ fill }} />,
 };
-
-// 12 distinct 7x7 symmetric pixel monster sprites (0=empty, 1=fg, 2=white, 3=accent)
-const PIXEL_SPRITES: readonly (readonly string[])[] = [
-  ['0300030', '0011100', '0111110', '1121211', '1111111', '0101010', '1000001'],
-  ['3000003', '3111113', '1111111', '1211121', '1113111', '0111110', '0010100'],
-  ['0303030', '0333330', '0111110', '1121211', '1111111', '0112110', '0100010'],
-  ['0033300', '0111110', '1122211', '1213121', '1111111', '0111110', '0100010'],
-  ['0011100', '0111110', '3121213', '3111113', '0113110', '0011100', '0100010'],
-  ['0003000', '0013100', '0111110', '1122211', '1111111', '0111110', '0101010'],
-  ['0011100', '0111110', '1121211', '1111111', '1111111', '1313131', '1010101'],
-  ['0300030', '1311131', '1111111', '1211121', '0112110', '0111110', '0010100'],
-  ['0033300', '0311130', '3111113', '3121213', '0111110', '0113110', '0010100'],
-  ['3000003', '3011103', '1111111', '1121211', '0111110', '0101010', '1000001'],
-  ['0300030', '0300030', '0111110', '1121211', '1113111', '0111110', '0100010'],
-  ['0003000', '0011100', '0111110', '3121213', '0111110', '0013100', '0100010'],
-];
+/** Where the left eye sits on each body. */
+const EYE_ANCHOR: Record<BotShape, [number, number]> = {
+  circle: [14, 8], blob: [14, 8.5], squircle: [14, 8], pill: [15, 10.5], triangle: [12.5, 13], hexagon: [13.5, 9.5], cloud: [14.5, 7.5], teardrop: [13, 13],
+};
+const MEMBER_SHAPES: readonly BotShape[] = ['squircle', 'hexagon', 'blob', 'teardrop', 'cloud', 'circle', 'triangle', 'pill'];
+const MEMBER_COLORS = 7;
 
 function fnv1aHash(str: string): number {
   let h = 2166136261;
@@ -34,10 +32,56 @@ function fnv1aHash(str: string): number {
   return h >>> 0;
 }
 
-const spriteIndexForHandle = (handle: string): number => {
+const isLead = (handle: string) => handle === '主控' || handle === '主理';
+
+function botLook(handle: string): { shape: BotShape; body: string; eye: string } {
   const trimmed = handle.trim();
-  return trimmed === '主控' || trimmed === '主理' ? 2 : fnv1aHash(`sprite:${trimmed}`) % PIXEL_SPRITES.length;
+  if (isLead(trimmed)) return { shape: 'circle', body: 'var(--bot-lead)', eye: 'var(--bot-lead-eye)' };
+  const h = fnv1aHash(`bot:${trimmed}`);
+  return { shape: MEMBER_SHAPES[h % MEMBER_SHAPES.length]!, body: `var(--bot-${1 + (Math.floor(h / MEMBER_SHAPES.length) % MEMBER_COLORS)})`, eye: 'var(--bot-eye)' };
+}
+
+const STATE_OF: Partial<Record<SeatRuntime, BotState>> = {
+  running: 'working', queued: 'thinking', awaiting_approval: 'waiting', quota_blocked: 'waiting', failed: 'blocked',
 };
+const STATE_LABEL: Record<BotState, string> = { idle: '空闲', working: '运行中', thinking: '排队中', waiting: '等你处理', blocked: '出错' };
+
+/** Two capsule eyes; the member's state is told by the eyes alone. */
+function BotEyes({ state, shape, eye }: { state: BotState; shape: BotShape; eye: string }) {
+  const [ex, ey] = EYE_ANCHOR[shape];
+  if (state === 'blocked') {
+    return <><rect x={ex + 2.5} y={ey - 1.5} width="4" height="9.5" rx="2" style={{ fill: eye }} /><circle cx={ex + 4.5} cy={ey + 11} r="2.2" style={{ fill: eye }} /></>;
+  }
+  const dy = state === 'idle' ? 3.5 : state === 'waiting' ? -2.5 : 0;
+  const dx = state === 'thinking' ? -3 : 0;
+  const h = state === 'idle' ? 4 : 8;
+  return (
+    <>
+      {[ex + dx, ex + dx + 6].map((x) => (
+        <rect key={x} x={x} y={ey + dy} width="4" height={h} rx="2" style={{ fill: eye }} transform={`rotate(14 ${x + 2} ${ey + dy + h / 2})`} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * Member avatar in the Grok-Bot style: a solid shape with two white capsule eyes. Shape and colour come from
+ * the handle; colours are theme variables, so the lead is a black ball in light mode and a white one in dark.
+ */
+export function SeatAvatar({ handle, size = 24, runtime, className = '' }: {
+  handle: string; size?: number; runtime?: SeatRuntime; className?: string;
+}) {
+  const { shape, body, eye } = botLook(handle);
+  const state = (runtime && STATE_OF[runtime]) ?? 'idle';
+  return (
+    <span data-avatar-shape={shape} data-avatar-state={state} title={state === 'idle' ? undefined : STATE_LABEL[state]} className={`inline-flex shrink-0 select-none ${className}`} style={{ width: size, height: size }} aria-hidden="true">
+      <svg viewBox="0 0 32 32" width={size} height={size} overflow="visible" data-testid="seat-avatar-svg">
+        {BODY[shape](body)}
+        <BotEyes state={state} shape={shape} eye={eye} />
+      </svg>
+    </span>
+  );
+}
 
 export function seatInitials(handle: string): string {
   const trimmed = handle.trim();
@@ -51,81 +95,20 @@ export function seatInitials(handle: string): string {
   return isLatin(first) ? first.toUpperCase() : first;
 }
 
-export const getSeatPalette = (handle: string): AvatarPalette =>
-  PALETTES[NAMED_PALETTE_INDEX[handle] ?? fnv1aHash(handle) % PALETTES.length] ?? PALETTES[0]!;
-
-export function SeatAvatar({
-  handle, size = 24, runtime, glyph = true, shape = 'squircle', className = '',
-}: {
-  handle: string; size?: number; runtime?: SeatRuntime; glyph?: boolean; shape?: SeatAvatarShape; className?: string;
-}) {
-  const palette = getSeatPalette(handle);
-  const grid = PIXEL_SPRITES[spriteIndexForHandle(handle)]!;
-  const displaySize = !glyph || size <= 12 ? size : size <= 22 ? size + 2 : size + 4;
-  const fontSizeClass = size <= 22 ? 'text-2xs' : size <= 28 ? 'text-xs' : size <= 36 ? 'text-sm' : 'text-base';
-  const showPulse = runtime === 'running' || runtime === 'queued';
-  const showWarn = runtime === 'awaiting_approval' || runtime === 'quota_blocked' || runtime === 'failed';
-  const dotSizeClass = displaySize <= 18 ? 'h-1.5 w-1.5' : 'h-2 w-2';
-  const radiusClass = shape === 'circle' || !glyph ? 'rounded-full' : 'rounded-[28%]';
-  const cell = shape === 'circle' ? 2.85 : 3.1;
-  const origin = 16 - (7 * cell) / 2;
-
-  return (
-    <span
-      data-avatar-shape={shape}
-      className={`relative inline-flex shrink-0 items-center justify-center font-semibold select-none ${radiusClass} ${fontSizeClass} ${className}`}
-      style={{
-        width: displaySize, height: displaySize,
-        backgroundColor: glyph ? palette.bg : palette.accent,
-        color: palette.fg,
-        boxShadow: glyph ? `inset 0 0 0 1px ${palette.ring}` : '0 0 0 1.5px var(--sidebar)',
-      }}
-      aria-hidden="true"
-    >
-      {glyph && (
-        <svg viewBox="0 0 32 32" fill="none" className="relative z-10 h-full w-full" data-testid="pixel-monster-svg">
-          {grid.map((row, r) =>
-            Array.from(row).map((ch, c) =>
-              ch === '0' ? null : (
-                <rect
-                  key={`${r}-${c}`}
-                  x={origin + c * cell} y={origin + r * cell}
-                  width={cell + 0.08} height={cell + 0.08}
-                  fill={ch === '2' ? '#ffffff' : ch === '3' ? palette.accent : palette.fg}
-                  shapeRendering="crispEdges"
-                />
-              ),
-            ),
-          )}
-        </svg>
-      )}
-      {showPulse && (
-        <span className={`absolute -bottom-0.5 -right-0.5 z-20 ${dotSizeClass} rounded-full bg-success ring-1 ring-background animate-pulse`} title="运行中" />
-      )}
-      {!showPulse && showWarn && (
-        <span
-          className={`absolute -bottom-0.5 -right-0.5 z-20 ${dotSizeClass} rounded-full ring-1 ring-background ${runtime === 'awaiting_approval' ? 'bg-warning' : 'bg-destructive'}`}
-          title={runtime === 'awaiting_approval' ? '待审批' : '需处理'}
-        />
-      )}
-    </span>
-  );
-}
-
 export function BackendIcon({ backend, size = 14 }: { backend: BackendKind; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className="shrink-0">
       {backend === 'claude-code' ? (
-        <path d="M8 1.75V14.25M2.6 4.85L13.4 11.15M13.4 4.85L2.6 11.15" stroke="#D97757" strokeWidth="1.9" strokeLinecap="round" />
+        <path d="M8 1.75V14.25M2.6 4.85L13.4 11.15M13.4 4.85L2.6 11.15" stroke="var(--brand-claude)" strokeWidth="1.9" strokeLinecap="round" />
       ) : backend === 'codex' ? (
         <>
-          <rect x="2" y="2" width="12" height="12" rx="3.5" stroke="#1F2328" strokeWidth="1.5" />
-          <path d="M5.5 6.2L7.5 8L5.5 9.8M8.7 9.8H10.8" stroke="#1F2328" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          <rect x="2" y="2" width="12" height="12" rx="3.5" stroke="var(--foreground)" strokeWidth="1.5" />
+          <path d="M5.5 6.2L7.5 8L5.5 9.8M8.7 9.8H10.8" stroke="var(--foreground)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
         </>
       ) : (
         <>
-          <path d="M8 2L13.5 12.6H2.5L8 2Z" stroke="#3B82F6" strokeWidth="1.5" strokeLinejoin="round" />
-          <circle cx="8" cy="9.4" r="1.5" fill="#3B82F6" />
+          <path d="M8 2L13.5 12.6H2.5L8 2Z" stroke="var(--brand-antigravity)" strokeWidth="1.5" strokeLinejoin="round" />
+          <circle cx="8" cy="9.4" r="1.5" fill="var(--brand-antigravity)" />
         </>
       )}
     </svg>
@@ -148,13 +131,13 @@ const PERMISSION_LABELS: Record<PermissionProfile, string> = { read_only: '只�
 export const formatPermissionLabel = (profile: PermissionProfile): string => PERMISSION_LABELS[profile];
 
 const RUNTIME_STYLES: Record<SeatRuntime, { text: string; dotClass: string; badgeClass: string }> = {
-  running: { text: '运行中', dotClass: 'bg-success animate-pulse', badgeClass: 'bg-success/10 text-success-subtle-foreground border-success/25' },
-  queued: { text: '排队中', dotClass: 'bg-info', badgeClass: 'bg-info/10 text-info-subtle-foreground border-info/25' },
-  awaiting_approval: { text: '待审批', dotClass: 'bg-warning', badgeClass: 'bg-warning/10 text-warning-subtle-foreground border-warning/25' },
-  quota_blocked: { text: '额度耗尽', dotClass: 'bg-destructive', badgeClass: 'bg-destructive/10 text-destructive-subtle-foreground border-destructive/25' },
-  interrupted: { text: '已中断', dotClass: 'bg-muted-foreground/60', badgeClass: 'bg-muted text-muted-foreground border-border' },
-  failed: { text: '异常', dotClass: 'bg-destructive', badgeClass: 'bg-destructive/10 text-destructive-subtle-foreground border-destructive/25' },
-  idle: { text: '空闲', dotClass: 'bg-muted-foreground/35', badgeClass: 'bg-secondary text-muted-foreground border-border' },
+  running: { text: '运行中', dotClass: 'bg-success animate-pulse', badgeClass: 'bg-success-subtle text-success-subtle-foreground border-success-line' },
+  queued: { text: '排队中', dotClass: 'bg-info', badgeClass: 'bg-info-subtle text-info-subtle-foreground border-info-line' },
+  awaiting_approval: { text: '待审批', dotClass: 'bg-warning', badgeClass: 'bg-warning-subtle text-warning-subtle-foreground border-warning-line' },
+  quota_blocked: { text: '额度耗尽', dotClass: 'bg-destructive', badgeClass: 'bg-destructive-subtle text-destructive-subtle-foreground border-destructive-line' },
+  interrupted: { text: '已中断', dotClass: 'bg-muted-foreground', badgeClass: 'bg-muted text-muted-foreground border-border' },
+  failed: { text: '异常', dotClass: 'bg-destructive', badgeClass: 'bg-destructive-subtle text-destructive-subtle-foreground border-destructive-line' },
+  idle: { text: '空闲', dotClass: 'bg-faint-foreground', badgeClass: 'bg-secondary text-muted-foreground border-border' },
 };
 export const formatRuntimeLabel = (runtime: SeatRuntime) => RUNTIME_STYLES[runtime] ?? RUNTIME_STYLES.idle;
 

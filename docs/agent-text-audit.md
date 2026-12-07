@@ -86,11 +86,11 @@
 | MCP prepare_delivery_check / submit_for_review / run_review_check | 先准备提交、复验、原生检查、真实日志、按轮写摘要、复跑通知 | C，调用指南保留。A，失败返回机制见 delivery-verification.test.ts，与系统和事件提示重复处可精简。 |
 | MCP review_verdict | blocker 语义、选用 stopReview、确切候选和轮次 | C，保留语义、协作判断和参数来源。 |
 | MCP review_verdict | file、line、repro、why 缺任一即降级 | B，补齐每个字段的降级回归测试，再移除描述中的机器规则。两个有效性层次见 tools.ts 与 review.ts。 |
-| MCP dispute / ask_user / request_staff / report_done / submit_brainstorm | 争议、提问及主控路由、请求招聘、代提交完成、盲稿 | C，工具用途和可见性边界；A，成员不能直接招聘由 toolsForRole 控制可见性，server.ts 调用 isToolAllowedForRole 拦截直接调用，mcp-isolation.test.ts 复验。 |
+| MCP dispute / ask_user / request_staff / report_done | 争议、提问及主控路由、请求招聘、代提交完成与只读归属（submit_brainstorm 已下线） | C，工具用途和可见性边界；A，成员不能直接招聘由 toolsForRole 控制可见性，server.ts 调用 isToolAllowedForRole 拦截直接调用，mcp-isolation.test.ts 复验。 |
 | MCP experience_search/get/record/promote | 搜索范围、角色限制、查阅详情、可复用经验、各 action 条件与字段用途 | C，保留用途和参数指引；A，写入频次、长度、role/scope 由 service.ts 和 experience.test.ts 强制，覆盖成员已知条目 ID 时对其他岗位和公共经验的修订及失效，工具主描述中的角色和限额已删。 |
 | MCP seat_context / set_task_contract / propose_staffing | 空闲会话管理、reset 效果、集成检查、招聘审批及中文名 | C，调用及判断；A，字段和值域在 schema、集成检查和完全放行测试。 |
 | MCP pending_decisions / resolve_decision / retry_seat / resume_collaboration | 裁决列表、决定动作、配额换模型、失败重试和解冻 | C，按状态选择操作的提示，权限实际由 lead-full-access.test.ts 覆盖。 |
-| MCP assign / dismiss / rename_seat / start_brainstorm | 派活证据、refs、额外轮、解雇、改名、盲写 | C，产品入口及参数作用；A，改名传播见 experience.test.ts，额外轮的上限归 assignment-flow.ts。 |
+| MCP assign / dismiss / rename_seat / revise_roster | 派活证据、refs、额外轮、本任务解雇、改名、花名册批量治理（start_brainstorm 已下线） | C，产品入口及参数作用；A，改名传播见 experience.test.ts，额外轮的上限归 assignment-flow.ts。 |
 | MCP arbitrate_review / accept_and_merge | 仲裁理由和索引、审查通过后合入确切提交 | C，保留理由与调用条件，状态机见 assignment-flow.ts 与 review-escalation.test.ts。 |
 | MCP switch_model / draft_field_record / sync_worktree | 显式切换、用户确认写入实测、同步及 stash 风险 | C，工具结果与授权需要知悉；实际约束见 session-pool.ts、worktree.test.ts。 |
 | assignment-flow | 自动同步冲突需处理、准备提交回执、失败复验、评审证据及引用、汇总阻断、仲裁与集成冲突、完成回执 | C，动态反馈及当前下一步。见 delivery-verification.test.ts、worktree.test.ts、review-escalation.test.ts。 |
@@ -105,7 +105,6 @@
 |---|---:|---|
 | packages/kernel/src/orchestrator/delivery-verification.ts | 5623 | C，失败通知、重验动作与作者日志，依据 delivery-verification.test.ts。 |
 | packages/kernel/src/orchestrator/gates.ts | 18749 | C，额度受阻和重试、提问与裁决回执，依据 lead-full-access.test.ts、decision-inbox.test.ts。 |
-| packages/kernel/src/orchestrator/brainstorm.ts | 5909 | C，只读盲写的主题和参与者名单投递给参与岗位；收齐后将揭晓通知、主题及方案数投递主控。草案和要点来自参与岗位。只读与揭晓时机见 BlindBrainstorm、会话权限和 orchestrator.test.ts。 |
 | packages/kernel/src/orchestrator/review-checks.ts | 7526 | C，审查复跑的命令、状态和日志通知投递给审查岗位；启动后的等待提示及列表用途见本文件和 tools.ts，候选约束见 delivery-verification.test.ts。 |
 | packages/kernel/src/orchestrator/review-check-runner.ts | 8942 | C，基线 29、122、144–145 行报告找不到 npm、需要 macOS 沙箱及环境准备异常，供审查人恢复复跑条件。65、95–98 行报告日志截断、超时、取消、沙箱或命令不可用，并附可见日志，供审查人区分环境失败和候选失败。142 行在复跑未通过且未复用依赖时提示按候选提交准备依赖，依赖缺失与否仍需查看日志。候选与本地依赖是否匹配由 hasMatchingDependencies 判定，复跑类别由 ReviewCheckResult 表达。review-checks.ts:83–95 把这些输出写入结果通知并投递审查岗位，#150 的 tsc 缺失回执即为实例。 |
 | packages/kernel/src/orchestrator/coordinator.ts | 22577 | C，MCP 角色与权限错误、当前任务和岗位校验失败，模型可能据回执修正调用；权限入口由 mcp-isolation.test.ts 与 lead-full-access.test.ts 复验。 |

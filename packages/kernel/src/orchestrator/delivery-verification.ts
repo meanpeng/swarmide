@@ -1,11 +1,11 @@
-import { formatCommitRef, type Assignment, type AssignmentId, type BoardEvent, type BoardSeq, type Seat, type TaskId } from '@swarmide/shared';
+import { formatCommitRef, type Assignment, type AssignmentId, type BoardRecord, type BoardSeq, type DeliveryPreflightResult, type Seat, type TaskId } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import type { OrchestratorContext } from './context';
 
 interface ReportedCheck { command: string; exitCode: number; output: string; }
 export interface DeliveryVerification { preparedSeq: BoardSeq; source: 'author_reported'; checks: ReportedCheck[]; }
 interface PreparedCheck { type: 'delivery_check_prepared'; assignmentId: AssignmentId; round: number; baseSha: string; deliverySha: string; worktree: string; }
-export interface CheckedDelivery { assignmentId: AssignmentId; reviewRound: number; deliverySha: string | null; checkers: string[]; status?: 'verification_failed'; verificationSeq?: BoardSeq; }
+export interface CheckedDelivery { assignmentId: AssignmentId | null; reviewRound: number; deliverySha: string | null; checkers: string[]; status?: 'verification_failed' | 'checking'; note?: string; verificationSeq?: BoardSeq; preflight?: DeliveryPreflightResult[]; }
 
 export function readVerification(input: unknown): DeliveryVerification | null {
   if (input === undefined) return null;
@@ -24,17 +24,17 @@ export function readVerification(input: unknown): DeliveryVerification | null {
 
 export const formatVerification = (v: DeliveryVerification): string => v.checks.map(({ command, exitCode }) => `- ${command} (exit ${exitCode})`).join('\n');
 
-export function preparationOf(event: BoardEvent | null | undefined): PreparedCheck | null {
+export function preparationOf(event: BoardRecord | null | undefined): PreparedCheck | null {
   const payload = event?.payload as PreparedCheck | null | undefined;
   return event?.kind === 'system' && event.from.kind === 'kernel' && payload?.type === 'delivery_check_prepared' ? payload : null;
 }
 
-function receiptOf(event: BoardEvent): { assignmentId: AssignmentId; round: number; deliverySha: string; verification: DeliveryVerification; checkers?: string[] } | null {
+function receiptOf(event: BoardRecord): { assignmentId: AssignmentId; round: number; deliverySha: string; verification: DeliveryVerification; checkers?: string[] } | null {
   const p = event.payload as { type?: string; assignmentId: AssignmentId; round: number; deliverySha: string; verification: DeliveryVerification; checkers?: string[] } | null;
   return p?.verification?.source === 'author_reported' && (event.kind === 'review_request' || (event.kind === 'handoff' && event.from.kind === 'kernel' && p.type === 'delivery_check_failed')) ? p : null;
 }
 
-export function replayVerification(events: BoardEvent[], verification: DeliveryVerification): CheckedDelivery | null {
+export function replayVerification(events: BoardRecord[], verification: DeliveryVerification): CheckedDelivery | null {
   for (const event of events) {
     const receipt = receiptOf(event);
     if (receipt?.verification.preparedSeq !== verification.preparedSeq) continue;
@@ -48,30 +48,30 @@ export function replayVerification(events: BoardEvent[], verification: DeliveryV
   return null;
 }
 
-export function clearPendingCheckFailures(ctx: OrchestratorContext, taskId: TaskId, recipients: Seat['id'][], events: BoardEvent[], now: number): void {
+export function clearPendingCheckFailures(ctx: OrchestratorContext, taskId: TaskId, recipients: Seat['id'][], events: BoardRecord[], now: number): void {
   const failures = new Set(events.filter((e) => e.kind === 'handoff' && receiptOf(e)).map((e) => e.seq));
   if (failures.size === 0) return;
   for (const seatId of new Set(recipients)) {
-    const stale = ctx.store.deliveriesFor(taskId, seatId, ['pending']).filter((d) => failures.has(d.seq));
-    ctx.store.setDeliveryState(taskId, seatId, stale.map((d) => d.seq), 'consumed', now);
+    const stale = ctx.store.board.deliveriesFor(taskId, seatId, ['pending']).filter((d) => failures.has(d.seq));
+    ctx.store.board.setDeliveryState(taskId, seatId, stale.map((d) => d.seq), 'consumed', now);
   }
 }
 
 export function recordCheckFailure(
   ctx: OrchestratorContext, assignment: Assignment, author: Seat, leadSeatId: Seat['id'],
-  prepared: PreparedCheck, verification: DeliveryVerification, related: BoardEvent[], now: number,
-): BoardEvent {
+  prepared: PreparedCheck, verification: DeliveryVerification, related: BoardRecord[], now: number,
+): BoardRecord {
   return ctx.store.tx(() => {
-    const event = ctx.store.appendEvent({
+    const event = ctx.store.board.appendEvent({
       taskId: assignment.taskId, kind: 'handoff', from: { kind: 'kernel' }, refs: [verification.preparedSeq], createdAt: now,
       body: `@${author.handle} 的交付 ${formatCommitRef(prepared.deliverySha)} 验证未通过（作者报告）。请修复后重新准备并执行检查。\n${formatVerification(verification)}`,
       payload: { ...prepared, type: 'delivery_check_failed', authorSeatId: author.id, verification },
     });
     if (!related.some((prev) => prev.kind === 'handoff' && receiptOf(prev))) {
-      ctx.store.insertDelivery(assignment.taskId, event.seq, author.id, 'handoff');
-      if (leadSeatId !== author.id) ctx.store.insertDelivery(assignment.taskId, event.seq, leadSeatId, 'lead');
+      ctx.store.board.insertDelivery(assignment.taskId, event.seq, author.id, 'handoff');
+      if (leadSeatId !== author.id) ctx.store.board.insertDelivery(assignment.taskId, event.seq, leadSeatId, 'lead');
     }
-    ctx.store.updateTaskExt(assignment.taskId, { stallStage: 0 });
-    return ctx.store.getEvent(assignment.taskId, event.seq)!;
+    ctx.store.tasks.updateTaskExt(assignment.taskId, { stallStage: 0 });
+    return ctx.store.board.getEvent(assignment.taskId, event.seq)!;
   });
 }

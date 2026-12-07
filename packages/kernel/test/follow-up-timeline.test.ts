@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { AgentMessagePayload } from '@swarmide/shared';
+import type { StoredTurnMessage as AgentMessagePayload } from '../src/util/turn-message';
 import { memoryKernel } from './helpers/kernel';
 import { FlowAdapter, flush, makeFakeAdapters } from './helpers/flow';
 
@@ -24,10 +24,10 @@ test('turn history preserves tool output and confirmed results when another tool
   codex.finish(handle);
   await flush(30);
 
-  const final = k.store.page(task.id, undefined, 20).find((e) => e.kind === 'agent_message' && e.turnId === turnId);
+  const final = k.store.board.page(task.id, undefined, 20).find((e) => e.kind === 'agent_message' && e.turnId === turnId);
   const payload = final?.payload as AgentMessagePayload | undefined;
   assert.equal(payload?.turnEnd?.stopReason, 'end_turn');
-  const userSeq = k.store.page(task.id, undefined, 20).find((e) => e.kind === 'user_message')!.seq;
+  const userSeq = k.store.board.page(task.id, undefined, 20).find((e) => e.kind === 'user_message')!.seq;
   assert.deepEqual(payload?.triggerSeqs, [userSeq], 'the final message records which delivery started the turn');
   assert.deepEqual(payload?.steps?.map((step) => step.kind === 'tool' && [step.toolCallId, step.status, step.output]), [
     ['confirmed', 'completed', 'done'],
@@ -51,8 +51,11 @@ test('events a seat writes through swarm tools during its turn carry that turn i
   await flush(30);
   await k.orchestrator.handleMcpTool(caller, 'board_post', { text: '回合外的补充' });
 
-  const posts = k.store.page(task.id, undefined, 50).filter((e) => e.kind === 'agent_message' && !(e.payload as AgentMessagePayload | null)?.turnEnd);
+  const posts = k.store.board.page(task.id, undefined, 50).filter((e) => e.kind === 'agent_message' && !(e.payload as AgentMessagePayload | null)?.turnEnd);
   assert.deepEqual(posts.map((e) => [e.body, e.turnId]), [['进度：已检查工作区', turnId], ['回合外的补充', null]]);
+  const final = k.store.board.page(task.id, undefined, 50).find((e) => e.kind === 'agent_message' && (e.payload as AgentMessagePayload | null)?.turnEnd);
+  assert.match(final?.kernelTurnId ?? '', /^kt_/, 'the turn record carries the kernel turn id');
+  assert.deepEqual(posts.map((e) => e.kernelTurnId), [final?.kernelTurnId, null], 'tool writes inside the turn share it; writes after the turn do not');
 });
 
 test('follow-up timeline: native steer flushes prefix segment BEFORE interjection; rejected steer falls back to next turn', async (t) => {
@@ -77,11 +80,13 @@ test('follow-up timeline: native steer flushes prefix segment BEFORE interjectio
   claude.finish(handle);
   await flush(30);
 
-  const events = k.store.page(taskId, undefined, 20);
+  const events = k.store.board.page(taskId, undefined, 20);
   const pre = events.find((e) => e.body.includes('前半段输出'));
   const interj = events.find((e) => e.body === '补充一下');
   const post = events.find((e) => e.body.includes('后半段输出'));
   assert.ok(pre && interj && post && pre.seq < interj.seq && interj.seq < post.seq);
+  assert.ok(pre.kernelTurnId && pre.kernelTurnId === post.kernelTurnId, 'flushed segment and final record belong to the same kernel turn');
+  assert.equal(interj.kernelTurnId, pre.kernelTurnId, 'the user interjection belongs to the turn it steers');
 
   // Rejected steer -> flagged steerFallback and delivered on next turn
   claude.failSteer = true;
@@ -123,6 +128,9 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
 
   const sn = await k.orchestrator.sendQueuedNow(taskId, q[0]!.id);
   assert.equal(sn.outcome, 'steered');
+  const steerEvent = sn.seq === null ? null : k.store.board.getEvent(taskId, sn.seq);
+  assert.ok(steerEvent?.kernelTurnId);
+  assert.equal(steerEvent.kernelTurnId, k.orchestrator.getTaskSnapshot(taskId).activeTurns[0]?.kernelTurnId);
   await flush(40);
   assert.equal(k.orchestrator.listQueue(taskId).length, 0);
   assert.ok(agy.steered.at(-1)!.input.text.includes('排队消息 A-改'));

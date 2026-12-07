@@ -2,7 +2,7 @@ import type { BoardEvent, BoardSeq, KernelClient, Seat, Task, TaskId } from '@sw
 
 const KIND_LABEL: Record<BoardEvent['kind'], string> = {
   user_message: '用户', agent_message: '成员', handoff: '交接', review_request: '提审',
-  review_verdict: '审查结论', approval: '审批', gate: '决策', system: '系统',
+  review_verdict: '审查结论', gate: '决策', system: '系统',
 };
 
 const fmtTime = (ms: number): string => {

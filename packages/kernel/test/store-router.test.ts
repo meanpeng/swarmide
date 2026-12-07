@@ -4,18 +4,19 @@ import type { BoardSeq, Seat, SeatId, TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
 import { evaluatePolicy } from '../src/orchestrator/policy';
 import { resolveRoute } from '../src/orchestrator/router';
+import { databaseForTest } from './helpers/kernel';
 
 function seedTask(store: Store, taskId: TaskId, title: string, leadId: SeatId): void {
   const now = 1_700_000_000_000;
   store.tx(() => {
-    store.insertTask({ id: taskId, title, projectId: null, projectDir: null, status: 'active', leadSeatId: leadId, createdAt: now, updatedAt: now });
-    store.insertSeat({ id: leadId, taskId, handle: '主控', role: 'lead', charter: emptyCharter(), model: { backend: 'claude-code', modelId: 'sonnet', effort: 'high' }, permission: 'ask', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
-    store.reindexTaskTitle(taskId, title);
+    store.tasks.insertTask({ id: taskId, title, projectId: null, projectDir: null, status: 'active', leadSeatId: leadId, createdAt: now, updatedAt: now });
+    store.tasks.insertSeat({ id: leadId, taskId, handle: '主控', role: 'lead', charter: emptyCharter(), model: { backend: 'claude-code', modelId: 'sonnet', effort: 'high' }, permission: 'ask', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
+    store.board.reindexTaskTitle(taskId, title);
   });
 }
 
 function addMember(store: Store, taskId: TaskId, id: SeatId, handle: string, lifecycle: Seat['lifecycle'] = 'active'): void {
-  store.insertSeat({ id, taskId, handle, role: 'member', charter: emptyCharter(), model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, permission: 'ask', access: 'write', lifecycle, runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: 1_700_000_000_001, dismissedAt: lifecycle === 'dismissed' ? 1_700_000_000_002 : null });
+  store.tasks.insertSeat({ id, taskId, handle, role: 'member', charter: emptyCharter(), model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, permission: 'ask', access: 'write', lifecycle, runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: 1_700_000_000_001, dismissedAt: lifecycle === 'dismissed' ? 1_700_000_000_002 : null });
 }
 
 test('SQLite composite FK and active triggers block cross-task and non-active deliveries/mentions', () => {
@@ -29,17 +30,17 @@ test('SQLite composite FK and active triggers block cross-task and non-active de
     addMember(store, tA, 'seat_prop_a' as SeatId, '待批岗', 'proposed');
     addMember(store, tA, 'seat_dead_a' as SeatId, '已解雇', 'dismissed');
 
-    const evA = store.appendEvent({ taskId: tA, kind: 'user_message', from: { kind: 'user' }, body: '测试消息', createdAt: 1_700_000_000_010 });
-    store.insertDelivery(tA, evA.seq, 'seat_be_a' as SeatId, 'direct');
-    store.insertMention(tA, evA.seq, 'seat_be_a' as SeatId, 0, 5);
-    assert.throws(() => store.insertDelivery(tA, evA.seq, 'seat_be_b' as SeatId, 'direct'), /mention_rejected|FOREIGN KEY/);
-    assert.throws(() => store.insertMention(tA, evA.seq, 'seat_be_b' as SeatId, 0, 5), /mention_rejected|FOREIGN KEY/);
-    assert.throws(() => store.insertDelivery(tA, evA.seq, 'seat_prop_a' as SeatId, 'direct'), /mention_rejected/);
-    assert.throws(() => store.insertDelivery(tA, evA.seq, 'seat_dead_a' as SeatId, 'direct'), /mention_rejected/);
+    const evA = store.board.appendEvent({ taskId: tA, kind: 'user_message', from: { kind: 'user' }, body: '测试消息', createdAt: 1_700_000_000_010 });
+    store.board.insertDelivery(tA, evA.seq, 'seat_be_a' as SeatId, 'direct');
+    store.board.insertMention(tA, evA.seq, 'seat_be_a' as SeatId, 0, 5);
+    assert.throws(() => store.board.insertDelivery(tA, evA.seq, 'seat_be_b' as SeatId, 'direct'), /mention_rejected|FOREIGN KEY/);
+    assert.throws(() => store.board.insertMention(tA, evA.seq, 'seat_be_b' as SeatId, 0, 5), /mention_rejected|FOREIGN KEY/);
+    assert.throws(() => store.board.insertDelivery(tA, evA.seq, 'seat_prop_a' as SeatId, 'direct'), /mention_rejected/);
+    assert.throws(() => store.board.insertDelivery(tA, evA.seq, 'seat_dead_a' as SeatId, 'direct'), /mention_rejected/);
 
-    store.db.exec('DROP TRIGGER deliveries_require_active; DROP TRIGGER mentions_require_active;');
-    assert.throws(() => store.insertDelivery(tA, evA.seq, 'seat_be_b' as SeatId, 'direct'), /FOREIGN KEY constraint failed/);
-    assert.throws(() => store.insertMention(tA, evA.seq, 'seat_be_b' as SeatId, 0, 5), /FOREIGN KEY constraint failed/);
+    databaseForTest(store).db.exec('DROP TRIGGER deliveries_require_active; DROP TRIGGER mentions_require_active;');
+    assert.throws(() => store.board.insertDelivery(tA, evA.seq, 'seat_be_b' as SeatId, 'direct'), /FOREIGN KEY constraint failed/);
+    assert.throws(() => store.board.insertMention(tA, evA.seq, 'seat_be_b' as SeatId, 0, 5), /FOREIGN KEY constraint failed/);
   } finally { store.close(); }
 });
 
@@ -67,9 +68,9 @@ test('dual-mode router & FTS5 trigram Chinese search (>= 3 chars) + LIKE fallbac
     const rInv = resolveRoute(store, { taskId: tA, text: '@待批岗 @已走岗 @不存在', mentions: [{ seatId: 'seat_prop' as SeatId, handle: '待批岗', start: 0, end: 4 }, { seatId: 'seat_gone' as SeatId, handle: '已走岗', start: 5, end: 9 }, { seatId: 'seat_xxx' as SeatId, handle: '不存在', start: 10, end: 14 }], focusSeatId: null });
     assert.deepEqual(rInv.rejections.map((x) => x.reason), ['not_active', 'dismissed', 'unknown_seat']);
 
-    store.appendEvent({ taskId: tA, kind: 'agent_message', from: { kind: 'seat', seatId: 'seat_lead_a' as SeatId }, body: '发现严重缺陷：导出 CSV 会直接覆盖原账本文件', createdAt: 1_700_000_001_000 });
-    assert.equal(store.search('覆盖原账本', 10)[0]!.seq, 1 as BoardSeq);
-    assert.ok(store.search('账本', 10).some((h) => h.taskId === tA && h.snippet.includes('账本')));
+    store.board.appendEvent({ taskId: tA, kind: 'agent_message', from: { kind: 'seat', seatId: 'seat_lead_a' as SeatId }, body: '发现严重缺陷：导出 CSV 会直接覆盖原账本文件', createdAt: 1_700_000_001_000 });
+    assert.equal(store.board.search('覆盖原账本', 10)[0]!.seq, 1 as BoardSeq);
+    assert.ok(store.board.search('账本', 10).some((h) => h.taskId === tA && h.snippet.includes('账本')));
   } finally { store.close(); }
 });
 

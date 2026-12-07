@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { BookOpen, PenLine } from 'lucide-react';
 import { BACKEND_LABEL, type FieldRecord } from '@swarmide/shared';
-import { Badge, Button, Card, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui';
+import { Badge, Button, Card, Tabs, TabsContent, TabsList, TabsTrigger, SectionLabel } from '@/components/ui';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { BackendIcon, SeatAvatar, formatEffortLabel, formatModelShortName, formatRuntimeLabel } from '../lib/avatars';
@@ -12,6 +12,7 @@ import { ModelProfileCard } from './cards/ModelProfileCard';
 import { FieldRecordList } from './cards/FieldRecordList';
 import { UserFieldRecordForm } from './cards/UserFieldRecordForm';
 import { candidateProfileKey } from './cards/talentShared';
+import { EphemeralTag } from './EphemeralTag';
 
 export function RolesView() {
   const { selectTask, setFocusSeatId } = useSwarmActions();
@@ -50,7 +51,7 @@ export function RolesView() {
     <Tabs value={tab} onValueChange={(v) => setTab(v as 'talent' | 'active' | 'experience')} className="flex flex-1 flex-col gap-0 overflow-hidden bg-background">
       <header className="drag-region flex h-[48px] shrink-0 select-none items-center justify-between gap-3 border-b border-border px-6">
         <div className="no-drag flex items-center gap-4">
-          <h1 className="text-sm font-semibold text-foreground">职位</h1>
+          <h1 className="text-sm font-semibold text-foreground">成员</h1>
           <TabsList>
             <TabsTrigger value="talent">人才库</TabsTrigger>
             <TabsTrigger value="active">任务在岗总览</TabsTrigger>
@@ -81,7 +82,7 @@ export function RolesView() {
 
             {profiles.length > 0 && (
               <section className="space-y-3" data-testid="roles-model-profiles">
-                <div className="text-xs font-medium text-muted-foreground">模型简历 ({profiles.length})</div>
+                <SectionLabel>模型简历 ({profiles.length})</SectionLabel>
                 <div className="space-y-3">
                   {profiles.map((p) => <ModelProfileCard key={p.profileKey} profile={p} fieldRecords={fieldRecords} />)}
                 </div>
@@ -107,8 +108,8 @@ export function RolesView() {
                         {!cand.available && <Badge variant="muted">暂不可用</Badge>}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {BACKEND_LABEL[cand.model.backend]}<span className="mx-1.5 text-muted-foreground/50">·</span><span className="font-mono">{cand.model.modelId}</span>
-                        {cand.model.effort && <><span className="mx-1.5 text-muted-foreground/50">·</span>推理强度 {formatEffortLabel(cand.model.effort)}</>}
+                        {BACKEND_LABEL[cand.model.backend]}<span className="mx-1.5 text-faint-foreground">·</span><span className="font-mono">{cand.model.modelId}</span>
+                        {cand.model.effort && <><span className="mx-1.5 text-faint-foreground">·</span>推理强度 {formatEffortLabel(cand.model.effort)}</>}
                       </div>
                       <dl className="grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 pt-1 text-ui leading-relaxed">
                         <dt className="text-muted-foreground">擅长</dt><dd className="m-0 text-foreground"><MarkdownContent content={cand.strengths} inline /></dd>
@@ -130,7 +131,7 @@ export function RolesView() {
             {snapshot && (
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="text-xs font-medium text-muted-foreground">当前任务「{snapshot.task.title}」在岗职位 ({currentTaskMembers.length})</div>
+                  <SectionLabel>当前任务「{snapshot.task.title}」在岗成员 ({currentTaskMembers.length})</SectionLabel>
                   <Button
                     type="button" variant={activeEvalOpen ? 'secondary' : 'outline'} size="sm" className="h-7 shrink-0 text-xs"
                     onClick={() => setActiveEvalOpen((v) => !v)} data-testid="active-open-user-eval"
@@ -153,7 +154,7 @@ export function RolesView() {
                             <div className="flex items-center gap-2">
                               <SeatAvatar handle={seat.handle} size={24} runtime={seat.runtime} />
                               <div>
-                                <div className="text-ui font-semibold text-foreground">@{seat.handle}</div>
+                                <div className="flex items-center gap-1.5 text-ui font-semibold text-foreground">@{seat.handle}{seat.ephemeral && <EphemeralTag />}</div>
                                 <div className="text-2xs text-muted-foreground">{formatModelShortName(seat.model.modelId)} · {BACKEND_LABEL[seat.model.backend]}</div>
                               </div>
                             </div>
@@ -171,7 +172,7 @@ export function RolesView() {
             )}
 
             <section className="space-y-2.5">
-              <div className="text-xs font-medium text-muted-foreground">各任务编队总览</div>
+              <SectionLabel>各任务编队总览</SectionLabel>
               <div className="space-y-2">
                 {tasks.map((t) => (
                   <Card key={t.id} onClick={() => void selectTask(t.id)} className="cursor-pointer flex-row items-center justify-between gap-3 rounded-xl px-4 py-3 shadow-none transition-colors hover:border-input">
@@ -184,7 +185,7 @@ export function RolesView() {
                         {t.memberHandles.length > 0 ? `已雇佣：${t.memberHandles.map((h) => `@${h}`).join('、')}` : '仅主控（未雇佣协作成员）'}
                       </div>
                     </div>
-                    <div className="flex shrink-0 -space-x-1">{t.memberHandles.map((h) => <SeatAvatar key={h} handle={h} size={22} shape="circle" />)}</div>
+                    <div className="flex shrink-0 -space-x-1">{t.memberHandles.map((h) => <SeatAvatar key={h} handle={h} size={22} />)}</div>
                   </Card>
                 ))}
               </div>

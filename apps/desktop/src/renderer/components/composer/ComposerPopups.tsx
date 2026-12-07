@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import { FileCode2 } from 'lucide-react';
 import { BACKEND_LABEL, type MentionCandidate, type SlashCommandItem, type Task, type WorkspaceFileEntry } from '@swarmide/shared';
-import { Button } from '@/components/ui';
+import { Button, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import type { PrimaryNav } from '../../store/SwarmContext';
 import { SeatAvatar, formatModelShortName, formatRuntimeLabel } from '../../lib/avatars';
@@ -29,7 +29,7 @@ function PopupOption({ selected, onHover, onPick, className, children }: {
     <Button
       type="button" variant="ghost" role="option" aria-selected={selected}
       onMouseDown={(e) => e.preventDefault()} onClick={onPick} onMouseEnter={onHover}
-      className={cn('h-auto w-full justify-between rounded-md px-2.5 text-left font-normal', selected ? 'bg-accent' : 'hover:bg-accent/60', className)}
+      className={cn('h-auto w-full justify-between rounded-md px-2.5 text-left font-normal', selected ? 'bg-accent' : 'hover:bg-accent', className)}
     >
       {children}
     </Button>
@@ -44,7 +44,7 @@ export function ComposerTriggerPopups({
   return (
     <>
       {mentionPopupOpen && (
-        <div role="listbox" aria-label={task ? '本任务已雇佣职位列表' : '工作区已雇佣职位列表'} data-testid="mention-popup" className={POPUP_CLS}>
+        <div role="listbox" aria-label={task ? '本任务已雇佣成员列表' : '工作区已雇佣成员列表'} data-testid="mention-popup" className={POPUP_CLS}>
           {filteredCandidates.length > 0 ? filteredCandidates.map((cand, index) => {
             const rt = formatRuntimeLabel(cand.runtime);
             return (
@@ -61,11 +61,11 @@ export function ComposerTriggerPopups({
             );
           }) : (
             <div data-testid="mention-empty-hint" className="space-y-1.5 px-3.5 py-4 text-center">
-              <div className="text-ui font-medium text-foreground">{task ? '本任务尚未雇佣职位' : '当前工作区暂无已雇佣职位'}</div>
+              <div className="text-ui font-medium text-foreground">{task ? '本任务尚未雇佣成员' : '当前工作区暂无已雇佣成员'}</div>
               <div className="text-2xs text-muted-foreground">如需引用项目文件，请输入 #。</div>
               {!scopedCandidates.length && (
                 <Button type="button" variant="outline" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => { onCloseMention(); onNavigateRoles('roles'); }} className="h-7 px-2.5 text-2xs">
-                  查看人才库与职位总览
+                  查看人才库与成员总览
                 </Button>
               )}
             </div>
@@ -80,11 +80,11 @@ export function ComposerTriggerPopups({
             {effectiveProjectDir && <span className="max-w-[260px] truncate font-mono text-2xs">{effectiveProjectDir.split('/').pop()}</span>}
           </div>
           {!effectiveProjectDir ? (
-            <div className="px-3.5 py-4 text-center text-xs text-muted-foreground">当前为纯对话模式，未绑定项目目录；先绑定目录即可用 `#` 引用项目文件，或直接拖文件进来。</div>
+            <EmptyState variant="popup">当前为纯对话模式，未绑定项目目录；先绑定目录即可用 `#` 引用项目文件，或直接拖文件进来。</EmptyState>
           ) : filesLoading ? (
-            <div className="px-3.5 py-4 text-center text-xs text-muted-foreground">正在索引项目文件…</div>
+            <EmptyState variant="popup">正在索引项目文件…</EmptyState>
           ) : !filteredFiles.length ? (
-            <div className="px-3.5 py-4 text-center text-xs text-muted-foreground">未找到匹配「{fileTrigger.query}」的文件</div>
+            <EmptyState variant="popup">未找到匹配「{fileTrigger.query}」的文件</EmptyState>
           ) : filteredFiles.map((file, idx) => {
             const name = file.path.split('/').pop() ?? file.path;
             const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '';
@@ -105,7 +105,7 @@ export function ComposerTriggerPopups({
         <div role="listbox" aria-label="斜杠命令列表" data-testid="slash-command-popup" className={POPUP_CLS}>
           <div className="px-2.5 py-1 text-2xs text-muted-foreground">命令 · ↵ 执行</div>
           {!filteredSlash.length ? (
-            <div className="px-3.5 py-4 text-center text-xs text-muted-foreground">未找到匹配「/{slashTrigger.query}」的命令</div>
+            <EmptyState variant="popup">未找到匹配「/{slashTrigger.query}」的命令</EmptyState>
           ) : filteredSlash.map((cmd, idx) => (
             <PopupOption key={`${cmd.source}-${cmd.name}`} selected={idx === selectedIndex} onHover={() => onSelectIndex(idx)} onPick={() => editor && void onExecuteSlashCommand(editor, cmd)} className="gap-3 py-1.5">
               <div className="flex min-w-0 items-center gap-2.5">

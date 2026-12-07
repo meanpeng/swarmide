@@ -71,7 +71,7 @@ export const DropdownMenuContent = ({ className, sideOffset = 6, ...props }: Rea
 export type DropdownMenuItemProps = React.ComponentProps<typeof MenuP.Item> & { inset?: boolean; variant?: 'default' | 'destructive' };
 export const DropdownMenuItem = ({ className, inset, variant = 'default', ...props }: DropdownMenuItemProps) => (
   <MenuP.Item data-slot="dropdown-menu-item" data-inset={inset} data-variant={variant}
-    className={cn('relative flex cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1.5 text-ui outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive [&_svg]:pointer-events-none [&_svg]:size-3.5 [&_svg]:shrink-0', className)} {...props} />
+    className={cn('relative flex cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1.5 text-ui outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive-subtle data-[variant=destructive]:focus:text-destructive [&_svg]:pointer-events-none [&_svg]:size-3.5 [&_svg]:shrink-0', className)} {...props} />
 );
 export const DropdownMenuSeparator = ({ className, ...props }: React.ComponentProps<typeof MenuP.Separator>) => (
   <MenuP.Separator data-slot="dropdown-menu-separator" className={cn('-mx-1 my-1 h-px bg-border', className)} {...props} />

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { Assignment, BoardEvent, ReviewCheckResultPayload } from '@swarmide/shared';
+import type { Assignment, BoardRecord, ReviewCheckResultPayload } from '@swarmide/shared';
 import { resolveNodeBin } from '../src/adapters/bins';
 import { evaluatePolicy } from '../src/orchestrator/policy';
 import { detectSandboxLimitation, isSafeReviewCheckFilter, runReviewCheck, type ExtendedReviewCheckResult } from '../src/orchestrator/review-check-runner';
@@ -38,19 +38,19 @@ test('regressions: same-backend session reopen, review gate guards, chronologica
   // Same-backend reopen (setPermission + setModel + reset) never hits SQLite UNIQUE on nativeId
   await k.orchestrator.ensureSessionHandle(dev!);
   await k.orchestrator.setSeatPermission(taskId, dev!.id, 'ask');
-  await k.orchestrator.ensureSessionHandle(k.store.getSeat(taskId, dev!.id)!);
+  await k.orchestrator.ensureSessionHandle(k.store.tasks.getSeat(taskId, dev!.id)!);
   await k.orchestrator.resetSeatSession(taskId, dev!.id);
-  await k.orchestrator.ensureSessionHandle(k.store.getSeat(taskId, dev!.id)!);
+  await k.orchestrator.ensureSessionHandle(k.store.tasks.getSeat(taskId, dev!.id)!);
 
   // Review gate blocks self-review and unauthorized reviewer
-  const asg = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', { seatHandle: '开发', brief: '实现功能' }) as { assignment: { id: string } };
-  const sub = await k.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'submit_for_review', { assignmentId: asg.assignment.id, summary: '完成' }) as { deliverySha: string; reviewRound: number };
+  const asg = await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', { title: '测试派活', seatHandle: '开发', brief: '实现功能' }) as { assignmentId: string };
+  const sub = await k.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'submit_for_review', { assignmentId: asg.assignmentId, summary: '完成' }) as { deliverySha: string; reviewRound: number };
   await assert.rejects(
-    k.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'review_verdict', { assignmentId: asg.assignment.id, round: sub.reviewRound, reviewedSha: sub.deliverySha, verdict: 'approve' }),
+    k.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'review_verdict', { assignmentId: asg.assignmentId, round: sub.reviewRound, reviewedSha: sub.deliverySha, verdict: 'approve' }),
     /禁止自审/,
   );
   await assert.rejects(
-    k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'review_verdict', { assignmentId: asg.assignment.id, round: sub.reviewRound, reviewedSha: sub.deliverySha, verdict: 'approve' }),
+    k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'review_verdict', { assignmentId: asg.assignmentId, round: sub.reviewRound, reviewedSha: sub.deliverySha, verdict: 'approve' }),
     /不是.*指定审查人/,
   );
 
@@ -65,13 +65,13 @@ test('regressions: same-backend session reopen, review gate guards, chronologica
     handle: '测试', access: 'read', permission: 'read_only', model: { backend: 'codex', modelId: 'gpt-5', effort: null },
     charter: { responsibility: '测试', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [], candidateId: null,
   }]);
-  const events = k.store.page(taskId, undefined, 50);
+  const events = k.store.board.page(taskId, undefined, 50);
   const prefixEv = events.find((e) => e.kind === 'agent_message' && e.body.includes('我来提议增援'));
   assert.ok(prefixEv && prefixEv.seq < prop.proposalSeq);
   // Untitled task auto-titles from first user message (seq === 1)
   const tAuto = await k.orchestrator.createTask({ title: '新任务', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
   k.orchestrator.sendMessage({ taskId: tAuto.task.id, text: '需要加人', mentions: [], focusSeatId: null, clientMessageId: 'auto1' });
-  assert.equal(k.store.getTask(tAuto.task.id)!.title, '需要加人');
+  assert.equal(k.store.tasks.getTask(tAuto.task.id)!.title, '需要加人');
 
   // Sandbox fallback warning when enabled but unavailable
   const sandboxEvents: string[] = [];
@@ -96,7 +96,7 @@ test('regressions: Codex D1 write_lock freeze blocks submit_for_review and close
       /写锁已冻结/,
     );
     codex.emitControl({ type: 'write_lock', sessionId: handle.sessionId, frozen: false, reason: '已释放' });
-    assert.equal(k.store.seatExt(taskId, dev!.id).frozenReason, null);
+    assert.equal(k.store.tasks.seatExt(taskId, dev!.id).frozenReason, null);
   } finally { await k.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -154,14 +154,14 @@ test('run_review_check filter validation, targeted forwarding, and sandbox limit
     { handle: '开发', access: 'write', backend: 'codex', modelId: 'm' },
     { handle: '审查', access: 'read', backend: 'antigravity', modelId: 'm', checks: ['开发'] },
   ]);
-  const { assignment } = await env.orch.handleMcpTool(lead, 'assign', { seatHandle: '开发', brief: '修改文件', checkers: ['审查'] }) as { assignment: Assignment };
-  const wt = env.store.worktree(task.id, dev!.id)!.path;
+  const { assignmentId } = await env.orch.handleMcpTool(lead, 'assign', { title: '测试派活', seatHandle: '开发', brief: '修改文件', checkers: ['审查'] }) as { assignmentId: Assignment['id'] };
+  const wt = env.store.runtime.worktree(task.id, dev!.id)!.path;
   fs.writeFileSync(path.join(wt, 'file.txt'), 'v2\n');
   const sub = await env.orch.handleMcpTool({ taskId: task.id, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
-    assignmentId: assignment.id, summary: '更新',
+    assignmentId, summary: '更新',
   }) as { deliverySha: string; reviewRound: number };
   const reviewer = { taskId: task.id, seatId: rev!.id, role: 'member' as const };
-  const baseArgs = { assignmentId: assignment.id, round: sub.reviewRound, reviewedSha: sub.deliverySha };
+  const baseArgs = { assignmentId, round: sub.reviewRound, reviewedSha: sub.deliverySha };
 
   await assert.rejects(env.orch.handleMcpTool(reviewer, 'run_review_check', { ...baseArgs, script: 'test', filter: '--eval' }), /filter/);
   await assert.rejects(env.orch.handleMcpTool(reviewer, 'run_review_check', { ...baseArgs, script: 'test', filter: 'a; whoami' }), /filter/);
@@ -169,11 +169,11 @@ test('run_review_check filter validation, targeted forwarding, and sandbox limit
 
   if (process.platform === 'darwin') {
     const runAndWait = async (script: string, filter?: string) => {
-      let resolve!: (ev: BoardEvent | null) => void;
-      const done = new Promise<BoardEvent | null>((r) => { resolve = r; });
+      let resolve!: (ev: BoardRecord | null) => void;
+      const done = new Promise<BoardRecord | null>((r) => { resolve = r; });
       const off = env.orch.onEvent((event, payload) => {
         if (event !== 'board/appended') return;
-        const row = (payload as { event: BoardEvent }).event;
+        const row = (payload as { event: BoardRecord }).event;
         if ((row.payload as ReviewCheckResultPayload | null)?.type === 'review_check_result') resolve(row);
       });
       const timer = setTimeout(() => resolve(null), 15_000);

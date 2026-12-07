@@ -2,8 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { isRunningToolStatus as isRunningStatus } from '@swarmide/shared';
 import {
   ArrowRightLeft, BookCheck, CircleCheck, Contact, CircleHelp, ClipboardList, Eye, FileDiff, FileSignature, FileText,
-  GitMerge, GitPullRequestArrow, Lightbulb, Loader2, MessageSquare, RefreshCw, Search, SearchCheck,
-  Send, ShieldAlert, Sparkles, SquareTerminal, UserMinus, UserPlus, Users, Workflow, Wrench, XCircle, type LucideIcon,
+  GitMerge, GitPullRequestArrow, Loader2, MessageSquare, RefreshCw, Search, SearchCheck,
+  Send, ShieldAlert, Sparkles, SquareTerminal, UserCog, UserMinus, UserPlus, Users, Workflow, Wrench, XCircle, type LucideIcon,
 } from 'lucide-react';
 import { CodeDiffViewer } from '../CodeDiffViewer';
 import { ActivityButton, ActivityDetails, ActivityLine } from './ActivityRow';
@@ -12,12 +12,12 @@ import {
   extractSwarmMcpSummary, formatToolDuration, getToolStatusLabel, hasInspectableDetail, humanizeToolName,
   isFailedToolStatus, resolveToolTiming, summarizeToolError, type ExtractedEditDiff,
 } from './toolMeta';
-import type { ToolStep, ToolTiming } from './types';
+import type { ToolStep, ToolTiming } from '../../store/timelineTypes';
 
 const SWARM_TOOL_ICONS: Record<string, LucideIcon> = {
   propose_staffing: Users, assign: Send, board_read: ClipboardList, board_post: MessageSquare,
   handoff: ArrowRightLeft, submit_for_review: GitPullRequestArrow, review_verdict: SearchCheck,
-  report_done: CircleCheck, start_brainstorm: Lightbulb, submit_brainstorm: Lightbulb,
+  report_done: CircleCheck, revise_roster: UserCog,
   set_task_contract: FileSignature, draft_field_record: FileSignature, ask_user: CircleHelp,
   request_staff: UserPlus, dispute: ShieldAlert, accept_and_merge: GitMerge, dismiss: UserMinus,
   switch_model: RefreshCw, seat_context: Users, sync_worktree: RefreshCw,
@@ -106,7 +106,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
       return (
         <ExpandableToolRow
           testId="tool-card-shell" icon={statusIcon(tool.status, <SquareTerminal className="text-muted-foreground" />)}
-          label={<code className="font-mono text-xs text-foreground/85" title={shell.command}>$ {shell.command}</code>}
+          label={<code className="font-mono text-xs text-foreground-secondary" title={shell.command}>$ {shell.command}</code>}
           meta={!open && shell.totalLines > 0 ? <span className="text-2xs tabular-nums text-muted-foreground">{shell.totalLines} 行</span> : null}
           status={tool.status} duration={duration} onInspect={handleInspect} open={open} onToggle={() => setOpen((v) => !v)}
         >
@@ -118,9 +118,9 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
               </div>
             )}
             {shell.tailPreview
-              ? <pre data-testid="shell-tail-preview" className="m-0 max-h-[200px] overflow-y-auto whitespace-pre-wrap rounded-md bg-muted/60 px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground">{shell.tailPreview}</pre>
+              ? <pre data-testid="shell-tail-preview" className="m-0 max-h-[200px] overflow-y-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground">{shell.tailPreview}</pre>
               : <div className="text-2xs text-muted-foreground">无标准输出</div>}
-            {tool.error && <div className="whitespace-pre-wrap rounded-md bg-destructive/8 px-2.5 py-2 font-mono text-2xs text-destructive-subtle-foreground">{tool.error}</div>}
+            {tool.error && <div className="whitespace-pre-wrap rounded-md bg-destructive-subtle px-2.5 py-2 font-mono text-2xs text-destructive-subtle-foreground">{tool.error}</div>}
           </div>
         </ExpandableToolRow>
       );
@@ -133,7 +133,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
       return (
         <ExpandableToolRow
           testId="tool-card-edit" icon={statusIcon(tool.status, <FileDiff className="text-muted-foreground" />)}
-          label={<><span className="text-muted-foreground">{diff.isNewFile ? '写入' : '编辑'} </span><code className="font-mono text-xs text-foreground/85" title={diff.filePath}>{diff.shortName}</code></>}
+          label={<><span className="text-muted-foreground">{diff.isNewFile ? '写入' : '编辑'} </span><code className="font-mono text-xs text-foreground-secondary" title={diff.filePath}>{diff.shortName}</code></>}
           meta={
             <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums">
               {diff.additions > 0 && <span className="text-success-subtle-foreground">+{diff.additions}</span>}
@@ -145,7 +145,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
         >
           <div className="max-h-[280px] overflow-y-auto rounded-md border border-border bg-background">
             <EditDiffPreview diff={diff} />
-            {tool.error && <div className="m-2 whitespace-pre-wrap rounded-md bg-destructive/8 p-2 font-mono text-2xs text-destructive-subtle-foreground">{tool.error}</div>}
+            {tool.error && <div className="m-2 whitespace-pre-wrap rounded-md bg-destructive-subtle p-2 font-mono text-2xs text-destructive-subtle-foreground">{tool.error}</div>}
           </div>
         </ExpandableToolRow>
       );
@@ -162,7 +162,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
       <ActivityLine
         data-testid={category === 'search' ? 'tool-row-search' : 'tool-row-read'}
         icon={statusIcon(tool.status, <Icon className="text-muted-foreground" />)} tone={tone}
-        label={<>{s.verb && <span className="text-muted-foreground">{s.verb} </span>}<span className={category === 'read' && s.verb ? 'font-mono text-xs text-foreground/85' : 'text-foreground/85'} title={s.fullTarget ?? s.target}>{s.target}</span>{s.detail && <span className="ml-1.5 text-2xs text-muted-foreground">{s.detail}</span>}{errorText}</>}
+        label={<>{s.verb && <span className="text-muted-foreground">{s.verb} </span>}<span className={category === 'read' && s.verb ? 'font-mono text-xs text-foreground-secondary' : 'text-foreground-secondary'} title={s.fullTarget ?? s.target}>{s.target}</span>{s.detail && <span className="ml-1.5 text-2xs text-muted-foreground">{s.detail}</span>}{errorText}</>}
         meta={<StatusMeta status={tool.status} />} hoverMeta={hoverMeta}
       />
     );
@@ -174,7 +174,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
     return (
       <ActivityLine
         data-testid="tool-row-swarm" icon={statusIcon(tool.status, <SwarmIcon className="text-muted-foreground" />)} tone={tone}
-        label={<><span className="text-foreground/85">{sw.label}</span>{sw.detail && <span className="ml-1.5 text-muted-foreground">{sw.detail}</span>}{errorText}</>}
+        label={<><span className="text-foreground-secondary">{sw.label}</span>{sw.detail && <span className="ml-1.5 text-muted-foreground">{sw.detail}</span>}{errorText}</>}
         meta={<StatusMeta status={tool.status} />} hoverMeta={hoverMeta}
       />
     );
@@ -185,7 +185,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
   return (
     <ActivityLine
       data-testid="tool-row-other" icon={statusIcon(tool.status, <Wrench className="text-muted-foreground" />)} tone={tone}
-      label={<><span className="text-foreground/85">{cleanLabel}</span>{preview && preview !== cleanLabel && <span className="ml-1.5 font-mono text-2xs text-muted-foreground">{preview}</span>}{errorText}</>}
+      label={<><span className="text-foreground-secondary">{cleanLabel}</span>{preview && preview !== cleanLabel && <span className="ml-1.5 font-mono text-2xs text-muted-foreground">{preview}</span>}{errorText}</>}
       meta={<StatusMeta status={tool.status} />} hoverMeta={hoverMeta}
     />
   );

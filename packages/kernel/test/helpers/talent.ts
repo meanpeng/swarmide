@@ -1,8 +1,8 @@
 import type { AssignmentId, BoardSeq, FieldRecord, ModelRef, PermissionProfile, Seat, StaffingRow } from '@swarmide/shared';
-import type { Orchestrator } from '../../src/orchestrator/orchestrator';
+import type { Coordinator as Orchestrator } from '../../src/orchestrator/coordinator';
 import type { TalentService } from '../../src/talent/service';
 
-type Assigned = { assignment: { id: AssignmentId } };
+type Assigned = { assignmentId: AssignmentId };
 type Delivered = { deliverySha: string };
 type Caller = Parameters<Orchestrator['handleMcpTool']>[0];
 
@@ -40,16 +40,16 @@ export function proposeTalentStaffing<Result extends { seats: Seat[] } | { propo
 }
 
 export function assignDelivery(orch: Orchestrator, lead: Caller, seatHandle: string, brief: string, checkers: string[]) {
-  return orch.handleMcpTool(lead, 'assign', { seatHandle, brief, checkers }) as Promise<Assigned>;
+  return orch.handleMcpTool(lead, 'assign', { title: '测试派活', seatHandle, brief, checkers }) as Promise<Assigned>;
 }
 
-export function submitDelivery(orch: Orchestrator, author: Caller, { assignment }: Assigned, summary: string) {
-  return orch.handleMcpTool(author, 'submit_for_review', { assignmentId: assignment.id, summary }) as Promise<Delivered>;
+export function submitDelivery(orch: Orchestrator, author: Caller, { assignmentId }: Assigned, summary: string) {
+  return orch.handleMcpTool(author, 'submit_for_review', { assignmentId, summary }) as Promise<Delivered>;
 }
 
-export function approveDelivery(orch: Orchestrator, reviewer: Caller, { assignment }: Assigned, round: number, delivery: Delivered) {
+export function approveDelivery(orch: Orchestrator, reviewer: Caller, { assignmentId }: Assigned, round: number, delivery: Delivered) {
   return orch.handleMcpTool(reviewer, 'review_verdict', {
-    assignmentId: assignment.id, round, reviewedSha: delivery.deliverySha, verdict: 'approve', blockers: [], suggestions: [],
+    assignmentId, round, reviewedSha: delivery.deliverySha, verdict: 'approve', blockers: [], suggestions: [],
   });
 }
 

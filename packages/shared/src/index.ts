@@ -5,12 +5,16 @@
 export * from './core';
 export * from './metrics';
 export * from './domain';
+export * from './board/turn-message';
+export type { BoardEvent } from './board/events';
 export * from './norm-event';
 export * from './engine';
+export * from './decisions';
 export * from './rpc';
 export * from './humanTime';
 export * from './delivery';
 export * from './ask-user';
 export * from './payloads';
 export * from './experience';
+export * from './plan';
 export * from './talent';

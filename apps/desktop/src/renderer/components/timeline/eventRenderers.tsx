@@ -1,0 +1,364 @@
+import React, { useState, type ReactNode } from 'react';
+import { ChevronRight, CornerDownRight, Scale, Terminal } from 'lucide-react';
+import {
+  parseGatePayload,
+  type BoardEvent,
+  type DraftAttachment,
+  type ReviewCheckResultPayload,
+  type Seat,
+  type SeatId,
+  type StaffingProposalPayload,
+  type UserMessagePayload,
+} from '@swarmide/shared';
+import type { PresentationKey } from '@swarmide/shared/v5';
+import { Badge } from '@/components/ui';
+import { cn } from '@/lib/utils';
+import { useSeatLiveStream } from '../../store/SwarmContext';
+import type { ToolStep, ToolTiming } from '../../store/timelineTypes';
+import { MarkdownContent } from '../MarkdownContent';
+import { PlainMessageText } from '../PlainMessageText';
+import { AttachmentStrip } from '../AttachmentStrip';
+import { StaffingCard } from '../cards/StaffingCard';
+import { RosterChangeCard, SeatRevisedRow, parseSeatRevisedEvent } from '../cards/RosterChangeCard';
+import { ReviewEscalationCard } from '../cards/ReviewEscalationCard';
+import { QuotaBlockedCard } from '../cards/QuotaBlockedCard';
+import { MergePreviewCard } from '../cards/MergePreviewCard';
+import { FieldRecordCard } from '../cards/FieldRecordCard';
+import { FieldRecordBatchCard } from '../cards/FieldRecordBatchCard';
+import { ProfileUpdateProposalCard } from '../cards/ProfileUpdateProposalCard';
+import { AskUserCard, AskUserReceiptNotice } from '../cards/AskUserCard';
+import { TurnBlock } from './TurnBlock';
+import { SystemNotice } from './SystemNotice';
+import { readTurnEnd } from './TurnEndRow';
+import { MessageHoverMeta } from './MessageHoverMeta';
+import { MemberWorkCard } from './MemberWorkCard';
+import { CompactCollabEvent, TurnTrigger } from './CompactCollabEvent';
+import { AutoApprovalSummary } from './AutoApprovalSummary';
+import { ExperienceRecalledRow, ExperienceRecordedRow, FieldRecordRecordedRow } from './NoticeRows';
+import {
+  askUserReceiptGateSeq,
+  isAutoApprovalSummary,
+  isDirectedSeatMessage,
+  isSteeredUserPayload,
+  parseExperienceRecalledEvent,
+  parseExperienceRecordedEvent,
+  parseFieldRecordAutoConfirmedEvent,
+} from './mainline';
+import { turnEndContext, type TurnRowContext } from './TimelineTurnRow';
+
+type ExtendedUserPayload = UserMessagePayload & { deliveryMode?: string; steered?: boolean; isSteer?: boolean };
+
+export interface TimelineRowContext extends TurnRowContext {
+  focusSeatId: SeatId | null;
+  seatById: Map<SeatId, Seat>;
+  staffingProposalBySeq: Map<number, { ev: BoardEvent; payload: StaffingProposalPayload }>;
+  decidedProposalWithDecisionSeq: Set<number>;
+  escalationGateSeqs: Set<number>;
+  rosterGateSeqs: ReadonlySet<number>;
+  askUserGateSeqs: ReadonlySet<number>;
+  onOpenDrawer: (seatId: SeatId) => void;
+}
+
+export interface TimelineEventRenderArgs {
+  ev: BoardEvent;
+  isHighlighted: boolean;
+  ctx: TimelineRowContext;
+  trigger?: BoardEvent;
+  inFold: boolean;
+}
+
+export type TimelineEventRenderer = (args: TimelineEventRenderArgs) => ReactNode;
+
+function wrapSeq(ev: BoardEvent, isHighlighted: boolean, node: ReactNode, cls = 'seq-highlight rounded-2xl p-1'): ReactNode {
+  return <div id={`board-seq-${ev.seq}`} className={isHighlighted ? cls : ''}>{node}</div>;
+}
+
+function CollapsibleUserBody({ body, steered }: { body: string; steered: boolean }) {
+  const lineCount = body.split('\n').length;
+  const long = body.length > 1200 || lineCount > 14;
+  const [expanded, setExpanded] = useState(false);
+  const clamped = long && !expanded;
+  return (
+    <>
+      <div className={cn('relative', clamped && 'max-h-[280px] overflow-hidden')}>
+        <PlainMessageText text={body} />
+        {clamped && (
+          <div aria-hidden="true" className={cn('pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t to-transparent', steered ? 'from-info/10' : 'from-secondary')} />
+        )}
+      </div>
+      {long && (
+        <button type="button" data-testid="user-message-toggle" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className="mt-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+          {expanded ? '收起' : `展开全部（${lineCount} 行）`}
+        </button>
+      )}
+    </>
+  );
+}
+
+function SystemDetailsRow({ seq, testId, isHighlighted, icon, summary, summaryClass, hasDetails = true, children }: {
+  seq: number;
+  testId: string;
+  isHighlighted: boolean;
+  icon: ReactNode;
+  summary: string;
+  summaryClass?: string;
+  hasDetails?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <details id={`board-seq-${seq}`} data-testid={testId} className={cn('group/details min-w-0', isHighlighted && 'seq-highlight rounded-md')}>
+      <summary className="group/activity flex min-h-7 w-full min-w-0 cursor-pointer list-none items-center gap-2 rounded-md px-1.5 text-left text-ui transition-colors hover:bg-accent [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center [&_svg]:size-3.5">{icon}</span>
+        <span className={cn('min-w-0 truncate group-hover/activity:text-foreground', summaryClass ?? 'text-muted-foreground')}>{summary}</span>
+        {hasDetails && <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground opacity-0 transition-[transform,opacity] duration-150 group-open/details:rotate-90 group-open/details:opacity-100 group-hover/activity:opacity-100" />}
+      </summary>
+      {hasDetails && children}
+    </details>
+  );
+}
+
+function LiveMemberWorkCard({ fallbackLine, ...props }: Omit<React.ComponentProps<typeof MemberWorkCard>, 'liveLine'> & { fallbackLine?: string }) {
+  const stream = useSeatLiveStream(props.runtime === 'running' ? props.senderSeatId : null);
+  return <MemberWorkCard {...props} liveLine={stream?.lastLine || fallbackLine} />;
+}
+
+export function renderGateCard(
+  ev: BoardEvent,
+  gate: NonNullable<ReturnType<typeof parseGatePayload>>,
+  ctx: TimelineRowContext,
+): ReactNode | null {
+  switch (gate.type) {
+    case 'staffing_proposal': return <StaffingCard taskId={ev.taskId} proposalSeq={ev.seq} payload={gate} />;
+    case 'review_escalation': return <ReviewEscalationCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
+    case 'quota_blocked': return <QuotaBlockedCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
+    case 'field_record': return <FieldRecordCard record={gate.record} />;
+    case 'field_record_batch': return <FieldRecordBatchCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
+    case 'profile_update_proposal': return <ProfileUpdateProposalCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
+    case 'roster_change': {
+      const mergedReceiptSeq = ctx.rosterGateSeqs.has(ev.seq) && typeof gate.receiptSeq === 'number' ? gate.receiptSeq : null;
+      return <>{mergedReceiptSeq !== null && <span id={`board-seq-${mergedReceiptSeq}`} aria-hidden="true" />}<RosterChangeCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} /></>;
+    }
+    case 'merge_preview': return <MergePreviewCard key={`${ev.taskId}-${ev.seq}`} taskId={ev.taskId} initialPayload={gate} />;
+    case 'ask_user': {
+      if (gate.status !== 'resolved') return null;
+      const askerSeatId = ev.from.kind === 'seat' ? ev.from.seatId : null;
+      const askerHandle = ev.fromSnapshot?.handle ?? (askerSeatId ? ctx.seatById.get(askerSeatId)?.handle : undefined) ?? gate.askerHandle ?? gate.seatHandle;
+      const mergedReceiptSeq = ctx.askUserGateSeqs.has(ev.seq) && typeof gate.receiptSeq === 'number' ? gate.receiptSeq : null;
+      return <>{mergedReceiptSeq !== null && <span id={`board-seq-${mergedReceiptSeq}`} aria-hidden="true" />}<AskUserCard payload={gate} askerHandle={askerHandle} /></>;
+    }
+    default: return null;
+  }
+}
+
+function renderUserMessageEvent({ ev, isHighlighted }: TimelineEventRenderArgs): ReactNode {
+  const userPayload = ev.payload as ExtendedUserPayload | null;
+  const attachments: DraftAttachment[] = Array.isArray(userPayload?.attachments) ? userPayload!.attachments : [];
+  const steered = isSteeredUserPayload(userPayload);
+  return (
+    <div id={`board-seq-${ev.seq}`} className={cn('group/msg flex flex-col items-end gap-1', isHighlighted && 'seq-highlight rounded-2xl')}>
+      {steered && (
+        <Badge data-testid="steer-message-tag" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
+          <CornerDownRight className="size-2.5" /><span>中途插话</span>
+        </Badge>
+      )}
+      {attachments.length > 0 && <AttachmentStrip attachments={attachments} compact className="justify-end max-w-[78%]" />}
+      <div data-testid="user-message-bubble" className={cn('max-w-[76%] rounded-2xl px-4 py-2 text-sm leading-relaxed text-foreground break-words', steered ? 'bg-info-subtle border border-info-line' : 'bg-secondary')}>
+        <CollapsibleUserBody body={ev.body} steered={steered} />
+      </div>
+      <MessageHoverMeta at={ev.createdAt} copyText={ev.body} className="-mt-0.5 h-4 pr-1" />
+    </div>
+  );
+}
+
+function renderStructuredNotice(ev: BoardEvent, isHighlighted: boolean, ctx: TimelineRowContext): ReactNode | undefined {
+  if (isAutoApprovalSummary(ev)) return <AutoApprovalSummary ev={ev} isHighlighted={isHighlighted} />;
+  const expRecorded = parseExperienceRecordedEvent(ev);
+  if (expRecorded) return <ExperienceRecordedRow ev={ev} payload={expRecorded} isHighlighted={isHighlighted} onOpenDrawer={ctx.onOpenDrawer} />;
+  const expRecalled = parseExperienceRecalledEvent(ev);
+  if (expRecalled) return <ExperienceRecalledRow ev={ev} payload={expRecalled} isHighlighted={isHighlighted} />;
+  const autoRecorded = parseFieldRecordAutoConfirmedEvent(ev);
+  if (autoRecorded) return <FieldRecordRecordedRow ev={ev} payload={autoRecorded} isHighlighted={isHighlighted} />;
+  return undefined;
+}
+
+function renderSystemEvent({ ev, isHighlighted, ctx }: TimelineEventRenderArgs): ReactNode {
+  const notice = renderStructuredNotice(ev, isHighlighted, ctx);
+  if (notice !== undefined) return notice;
+
+  const sysPayload = ev.payload as { type?: unknown; proposalSeq?: unknown } | null;
+  if (ev.from.kind === 'kernel' && sysPayload?.type === 'review_check_result') {
+    const { result } = ev.payload as ReviewCheckResultPayload;
+    const failed = result.status === 'failed' || (typeof result.exitCode === 'number' && result.exitCode !== 0);
+    return (
+      <SystemDetailsRow
+        seq={ev.seq} testId="review-check-result-card" isHighlighted={isHighlighted}
+        icon={<Terminal className={failed ? 'text-warning-subtle-foreground' : 'text-muted-foreground'} />}
+        summary={ev.body.split('\n')[0] || ev.body}
+        summaryClass={failed ? 'text-warning-subtle-foreground' : 'text-muted-foreground'}
+      >
+        <pre className="ml-[13px] mt-0.5 mb-1.5 max-h-64 overflow-auto border-l border-border pl-[17px] py-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{result.output || '命令没有输出'}</pre>
+      </SystemDetailsRow>
+    );
+  }
+  if (sysPayload?.type === 'review_arbitration') {
+    const [firstLine = ev.body, ...restLines] = ev.body.split('\n');
+    const detailsBody = restLines.join('\n').trim();
+    return (
+      <SystemDetailsRow
+        seq={ev.seq} testId="review-arbitration-card" isHighlighted={isHighlighted}
+        icon={<Scale className="text-muted-foreground" />} summary={firstLine} hasDetails={Boolean(detailsBody)}
+      >
+        <div className="ml-[13px] mt-0.5 mb-1.5 border-l border-border pl-[17px] py-1 text-ui text-muted-foreground">
+          <MarkdownContent content={detailsBody} compact preserveLineBreaks />
+        </div>
+      </SystemDetailsRow>
+    );
+  }
+  if (askUserReceiptGateSeq(ev) !== null) return wrapSeq(ev, isHighlighted, <AskUserReceiptNotice ev={ev} />, 'seq-highlight rounded-md');
+  const seatRevised = parseSeatRevisedEvent(ev);
+  if (seatRevised) return wrapSeq(ev, isHighlighted, <SeatRevisedRow payload={seatRevised} />, 'seq-highlight rounded-md');
+  if (sysPayload?.type === 'staffing_decision') {
+    const pSeq = Number(sysPayload.proposalSeq);
+    const linked = Number.isFinite(pSeq) ? ctx.staffingProposalBySeq.get(pSeq) : undefined;
+    if (linked && linked.payload.status !== 'pending') {
+      return wrapSeq(ev, isHighlighted, <StaffingCard taskId={linked.ev.taskId} proposalSeq={linked.ev.seq} payload={linked.payload} />);
+    }
+  }
+  return <SystemNotice ev={ev} isHighlighted={isHighlighted} />;
+}
+
+function renderCompactCollabEvent({ ev, isHighlighted, ctx, inFold }: TimelineEventRenderArgs): ReactNode {
+  return (
+    <CompactCollabEvent
+      ev={ev} handleOf={ctx.handleOf} isHighlighted={isHighlighted}
+      incoming={!inFold && Boolean(ctx.focusSeatId) && !(ev.from.kind === 'seat' && ev.from.seatId === ctx.focusSeatId)}
+    />
+  );
+}
+
+function renderAgentMessageEvent({ ev, isHighlighted, ctx, trigger, inFold }: TimelineEventRenderArgs): ReactNode {
+  const { leadSeatId, focusSeatId, projectDir, seatById, handleOf, onJumpToSeq, onOpenDrawer, onInspectTool, onOpenDiff } = ctx;
+  const senderSeatId = ev.from.kind === 'seat' ? ev.from.seatId : null;
+  const senderSeat = senderSeatId ? seatById.get(senderSeatId) ?? null : null;
+  const isMemberCard = senderSeatId !== null && senderSeatId !== (focusSeatId ?? leadSeatId);
+
+  if (isDirectedSeatMessage(ev) && (inFold || !isMemberCard)) {
+    return <CompactCollabEvent ev={ev} handleOf={handleOf} isHighlighted={isHighlighted} />;
+  }
+
+  const triggerRow = trigger ? <TurnTrigger ev={trigger} handleOf={handleOf} onJump={onJumpToSeq} /> : null;
+  const senderHandle = ev.fromSnapshot?.handle ?? senderSeat?.handle;
+  const turnEnd = readTurnEnd(ev.payload);
+  const extra = (ev.payload ?? {}) as { diffStat?: string; lastStreamLine?: string; segment?: unknown };
+  const isTurnMsg = Boolean((ev.kernelTurnId ?? ev.turnId) && (turnEnd || extra.segment === true));
+  const inspect = (tool: ToolStep, timing?: ToolTiming) => onInspectTool({ tool, timing, seatHandle: senderHandle });
+
+  if (isMemberCard && senderSeatId !== null) {
+    const memberTurn = isTurnMsg ? (
+      <TurnBlock loadSteps={ctx.loadTurnSteps} parts={[{ kind: 'steps', ev }]} final={turnEnd ? ev : null} anchors={false} renderEvent={() => null} onInspectTool={inspect} markdownClassName="text-ui" />
+    ) : undefined;
+    return (
+      <LiveMemberWorkCard
+        ev={ev} senderSeatId={senderSeatId}
+        handle={senderHandle ?? '协作成员'}
+        backend={ev.fromSnapshot?.backend ?? senderSeat?.model.backend ?? 'codex'}
+        modelId={ev.fromSnapshot?.modelId ?? senderSeat?.model.modelId ?? ''}
+        runtime={senderSeat?.runtime ?? 'idle'}
+        diffStat={extra.diffStat} fallbackLine={extra.lastStreamLine}
+        isHighlighted={isHighlighted} onOpenDrawer={onOpenDrawer}
+        recipientHandle={focusSeatId && ev.to.includes(focusSeatId) ? seatById.get(focusSeatId)?.handle : undefined}
+        incoming={!inFold && Boolean(focusSeatId)}
+        content={triggerRow && memberTurn ? <>{triggerRow}{memberTurn}</> : memberTurn}
+      />
+    );
+  }
+
+  if (isTurnMsg) {
+    return (
+      <div id={`board-seq-${ev.seq}`} className={cn('group/msg relative space-y-1', isHighlighted && 'seq-highlight rounded-xl')}>
+        {!turnEnd && <MessageHoverMeta at={ev.createdAt} className="absolute -bottom-4 right-0 h-4" />}
+        {triggerRow}
+        <TurnBlock
+          loadSteps={ctx.loadTurnSteps}
+          parts={[{ kind: 'steps', ev }]} final={turnEnd ? ev : null} anchors={false} renderEvent={() => null} onInspectTool={inspect}
+          end={turnEndContext(turnEnd ? ev : null, { leadSeatId, projectDir, onOpenDiff })}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div id={`board-seq-${ev.seq}`} className={cn('group/msg relative', isHighlighted && 'seq-highlight rounded-xl')}>
+      <MessageHoverMeta at={ev.createdAt} className="absolute -bottom-4 right-0 h-4" />
+      {ev.body && <MarkdownContent content={ev.body} />}
+    </div>
+  );
+}
+
+function renderGateEvent(args: TimelineEventRenderArgs): ReactNode {
+  const gate = parseGatePayload(args.ev.payload);
+  if (gate) {
+    const card = renderGateCard(args.ev, gate, args.ctx);
+    return card ? wrapSeq(args.ev, args.isHighlighted, card) : null;
+  }
+  return renderAgentMessageEvent(args);
+}
+
+/** Each declared payload selects one of the existing timeline renderers. */
+export const TIMELINE_RENDERERS = {
+  user_message: renderUserMessageEvent,
+  agent_message: renderAgentMessageEvent,
+  'agent_message:turn_message': renderAgentMessageEvent,
+  'agent_message:report_done': renderAgentMessageEvent,
+  'handoff:handoff': renderCompactCollabEvent,
+  'handoff:assign': renderCompactCollabEvent,
+  'handoff:review_round_feedback': renderCompactCollabEvent,
+  'handoff:work_resume': renderCompactCollabEvent,
+  'handoff:review_resume': renderCompactCollabEvent,
+  'handoff:delivery_check_failed': renderCompactCollabEvent,
+  'handoff:delivery_preflight_failed': renderCompactCollabEvent,
+  review_request: renderCompactCollabEvent,
+  review_verdict: renderCompactCollabEvent,
+  'gate:staffing_proposal': renderGateEvent,
+  'gate:roster_change': renderGateEvent,
+  'gate:review_escalation': renderGateEvent,
+  'gate:ask_user': renderGateEvent,
+  'gate:quota_blocked': renderGateEvent,
+  'gate:merge_preview': renderGateEvent,
+  'gate:field_record': renderGateEvent,
+  'gate:field_record_batch': renderGateEvent,
+  'gate:profile_update_proposal': renderGateEvent,
+  'gate:dispute': renderGateEvent,
+  'gate:pingpong_paused': renderGateEvent,
+  'system:experience_recalled': renderSystemEvent,
+  'system:experience_recorded': renderSystemEvent,
+  'system:auto_approval_summary': renderSystemEvent,
+  'system:field_record_auto_confirmed': renderSystemEvent,
+  'system:delivery_check_prepared': renderSystemEvent,
+  'system:review_check_result': renderSystemEvent,
+  'system:review_arbitration': renderSystemEvent,
+  'system:integration_conflict': renderSystemEvent,
+  'system:review_escalation_decision': renderSystemEvent,
+  'system:staffing_decision': renderSystemEvent,
+  'system:roster_change_decision': renderSystemEvent,
+  'system:quota_blocked_decision': renderSystemEvent,
+  'system:ask_user_answer': renderSystemEvent,
+  'system:ask_user_cancelled': renderSystemEvent,
+  'system:integration_check_result': renderSystemEvent,
+  'system:merge_applied': renderSystemEvent,
+  'system:merge_needs_reconcile': renderSystemEvent,
+  'system:checkpoint_rollback': renderSystemEvent,
+  'system:checkpoint_fork': renderSystemEvent,
+  'system:seat_revised': renderSystemEvent,
+  'system:seat_renamed': renderSystemEvent,
+  'system:request_staff': renderSystemEvent,
+  'system:context_reset': renderSystemEvent,
+  'system:member_failure': renderSystemEvent,
+  'system:stall': renderSystemEvent,
+  'system:foreign_commit': renderSystemEvent,
+  'system:context_compact_requested': renderSystemEvent,
+  'system:lead_full_access_handover': renderSystemEvent,
+  'system:quota_retry_failed': renderSystemEvent,
+  'system:workspace_member_dismissed': renderSystemEvent,
+  'system:workspace_member_revised': renderSystemEvent,
+} satisfies Record<PresentationKey, TimelineEventRenderer>;

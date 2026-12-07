@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
-  BackendKind, BackendModelList, EngineAdapter, EngineCapabilities, EngineSessionId, NormEvent, SessionHandle, ToolKind, TurnId,
+  AbsPath, ApprovalDecision, BackendKind, BackendModelList, Effort, EngineCapabilities, EngineSessionId, NormEvent,
+  PlanEntry, QuotaSnapshot, SessionHandle, SessionOpenOptions, SlashCommandItem, ToolKind, TurnId, UserTurnInput,
 } from '@swarmide/shared';
 import { Emitter } from '../util/emitter';
 import { newId } from '../util/ids';
@@ -52,7 +53,61 @@ export function defaultDeps(partial: Partial<AdapterDeps> & { bin: string | null
   };
 }
 
+export interface EngineAdapter {
+  readonly backend: BackendKind;
+  probe(): Promise<EngineCapabilities>;
+  open(opts: SessionOpenOptions): Promise<SessionHandle>;
+  send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId>;
+  steer(handle: SessionHandle, input: UserTurnInput): Promise<void>;
+  interrupt(handle: SessionHandle): Promise<void>;
+  respondApproval(handle: SessionHandle, nativeRequestId: string, decision: ApprovalDecision): Promise<void>;
+  compact(handle: SessionHandle): Promise<void>;
+  setModel(handle: SessionHandle, modelId: string, effort: Effort | null): Promise<void>;
+  close(handle: SessionHandle): Promise<void>;
+  readQuota(): Promise<QuotaSnapshot[]>;
+  onEvent(listener: (event: NormEvent) => void): () => void;
+}
+
+export type SessionPermissions = Pick<SessionOpenOptions, 'permission'> & { unattended: boolean };
+
+export function sessionPermissionFingerprint({ permission, unattended }: SessionPermissions): string {
+  return `${permission}:${unattended}`;
+}
+
+export interface SupplementalQuotaSource {
+  readonly backends: readonly BackendKind[];
+  read(now: number): Promise<Partial<Record<BackendKind, QuotaSnapshot[]>>>;
+}
+
+export interface AdapterTurnMetrics {
+  /** The adapter receives a native elapsed duration for the turn. */
+  readonly durationReported: boolean;
+  /** Whether turn totals can add cache usage or the adapter supplies a cumulative usage snapshot. */
+  readonly inputCacheSource: 'usage' | 'turn_end';
+}
+
+const TURN_METRICS: Record<BackendKind, AdapterTurnMetrics> = {
+  'claude-code': { durationReported: true, inputCacheSource: 'turn_end' },
+  codex: { durationReported: false, inputCacheSource: 'usage' },
+  antigravity: { durationReported: false, inputCacheSource: 'turn_end' },
+};
+
+export function turnMetricsFor(adapter: Pick<KernelAdapter, 'backend' | 'turnMetrics'>): AdapterTurnMetrics {
+  // Structural adapters injected by callers can keep the backend defaults or supply their own metrics policy.
+  return adapter.turnMetrics ?? TURN_METRICS[adapter.backend];
+}
+
 export interface KernelAdapter extends EngineAdapter {
+  readonly supplementalQuotaSource?: SupplementalQuotaSource;
+  readonly turnMetrics?: AdapterTurnMetrics;
+  /** Resolves backend-specific precedence between supplemental and native snapshots. */
+  refreshQuota?(supplemental: readonly QuotaSnapshot[]): Promise<QuotaSnapshot[]>;
+  listSlashCommands?(projectDir?: AbsPath | null): SlashCommandItem[];
+  /** False when the adapter manages its sandbox independently of the fallback preference. */
+  readonly sandboxFallback?: false | { unavailableNotice?: string };
+  supportsNativeSandbox?(): boolean;
+  /** Identifies open-time permission configuration without exposing settings or credentials. */
+  sessionConfigFingerprint?(permissions: SessionPermissions): string;
   readonly capabilities: EngineCapabilities;
   listModels(): Promise<BackendModelList>;
   compactMode(handle: SessionHandle): 'native' | 'summary_relay';
@@ -65,6 +120,10 @@ type NormEventBody = NormEvent extends infer E ? (E extends NormEvent ? Omit<E, 
 
 export abstract class AdapterBase {
   abstract readonly backend: BackendKind;
+  abstract readonly capabilities: EngineCapabilities;
+  get turnMetrics(): AdapterTurnMetrics { return TURN_METRICS[this.backend]; }
+  supportsNativeSandbox(): boolean { return this.capabilities.sandbox === 'cli'; }
+  sessionConfigFingerprint(permissions: SessionPermissions): string { return sessionPermissionFingerprint(permissions); }
   protected readonly events = new Emitter<NormEvent>();
   protected readonly control = new Emitter<AdapterControl>();
   protected version = 'unknown';
@@ -168,10 +227,10 @@ export function parseIsoMs(v: unknown): number | null {
 export function parsePlanEntries(
   raw: unknown,
   opts: { stepFirst?: boolean; camelInProgress?: boolean } = {},
-): { content: string; status: 'pending' | 'in_progress' | 'completed' }[] {
+): PlanEntry[] {
   return (Array.isArray(raw) ? raw : []).map((e: any) => ({
-    content: String((opts.stepFirst ? e?.step ?? e?.content : e?.content) ?? ''),
-    status: e?.status === 'completed'
+    content: String((opts.stepFirst ? e?.step ?? e?.content ?? e?.title : e?.content ?? e?.title) ?? ''),
+    status: e?.status === 'completed' || e?.status === 'done'
       ? 'completed'
       : e?.status === 'in_progress' || (opts.camelInProgress && e?.status === 'inProgress')
         ? 'in_progress'

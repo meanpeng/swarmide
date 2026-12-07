@@ -57,7 +57,7 @@ export function ExperienceEntryCard({
       data-testid={`experience-entry-${entry.id}`} data-status={entry.status} data-pinned={entry.pinned ? 'true' : 'false'}
       className={cn(
         'gap-2 rounded-xl shadow-none transition-colors', compact ? 'p-3' : 'p-3.5',
-        isExpired ? 'border-dashed border-border/80 bg-muted/25 opacity-80' : entry.pinned ? 'border-primary/30 bg-card' : 'bg-card',
+        isExpired ? 'border-dashed border-border bg-surface opacity-80' : entry.pinned ? 'border-faint-foreground bg-card' : 'bg-card',
       )}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -66,7 +66,7 @@ export function ExperienceEntryCard({
           <Badge variant={EXPERIENCE_CATEGORY_BADGE_VARIANT[entry.category]}>{EXPERIENCE_CATEGORY_LABEL[entry.category]}</Badge>
           {showScopeBadge && (
             <Badge variant={entry.scope === 'shared' ? 'success' : 'muted'}>
-              {entry.scope === 'shared' ? '工作区公共' : `@${entry.seatHandle ?? '未指定岗位'}${isHistoricalSeat ? ' · 历史档案' : ''}`}
+              {entry.scope === 'shared' ? '工作区公共' : `@${entry.seatHandle ?? '未指定成员'}${isHistoricalSeat ? ' · 历史档案' : ''}`}
             </Badge>
           )}
           {isExpired && <Badge variant="muted" data-testid="exp-badge-expired">已过期</Badge>}
@@ -114,14 +114,14 @@ export function ExperienceEntryCard({
       {entry.paths.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <FolderCode className="size-3 shrink-0 text-muted-foreground" />
-          {entry.paths.map((p) => <span key={p} className="rounded-md border border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{p}</span>)}
+          {entry.paths.map((p) => <span key={p} className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{p}</span>)}
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-2xs text-muted-foreground">
         {sourceTaskTitle && <span className="max-w-[180px] truncate">来源任务：{sourceTaskTitle}</span>}
         {modelParts.length > 0 && <span>来源模型：{modelParts.join(' · ')}</span>}
-        {entry.hitCount > 0 && <span className="tabular-nums">命中 {entry.hitCount} 次</span>}
+        {entry.hitCount > 0 && <span className="tabular-nums">主动查阅 {entry.hitCount} 次</span>}
         {updatedText && <span className="tabular-nums">更新于 {updatedText}</span>}
       </div>
 

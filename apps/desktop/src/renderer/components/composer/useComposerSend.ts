@@ -5,9 +5,9 @@ import type {
   FollowUpMode, KernelClient, MentionRejection, ModelRef, PermissionProfile, Seat, SeatId,
   Task, TaskId, TaskSnapshot,
 } from '@swarmide/shared';
-import type { DraftTaskConfig } from '../../store/SwarmContext';
+import { useSwarmControllers, type DraftTaskConfig } from '../../store/SwarmContext';
 import { isSameModelRef } from '../../store/SwarmStore';
-import type { QueuedMessageItem } from '../timeline/types';
+import type { QueuedMessageItem } from '../../store/timelineTypes';
 import { computeLocalRoute, describeRoute, extractDraftFromDoc, type TipTapNodeLike } from '../../lib/composerUtils';
 import { errorMessage } from '../shared';
 import { markInvalidMentionsInEditor, remapInheritedMentionsInEditor, resolveComposerFollowUp, resolveTargetSeatForRoute } from './SeatMentionNode';
@@ -30,6 +30,7 @@ export function useComposerSend({
   draftConfig, draftText, draftMentions, attachments, draftVersionRef, syncFromEditor, lookupHandle,
   createTask, upsertQueuedMessage, onClearAllDraft, closeAllTriggers,
 }: UseComposerSendParams) {
+  const ctl = useSwarmControllers();
   const [previewRoute, setPreviewRoute] = useState<ComposerRoute | null>(null);
   const [rejections, setRejections] = useState<MentionRejection[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -69,7 +70,7 @@ export function useComposerSend({
       return;
     }
     let cancelled = false;
-    void client.call('composer/previewRoute', { taskId: task.id, text: draftText, mentions: draftMentions, focusSeatId })
+    void ctl.workspace.previewRoute({ taskId: task.id, text: draftText, mentions: draftMentions, focusSeatId })
       .then((res) => {
         if (cancelled) return;
         setPreviewRoute(res.route);
@@ -78,7 +79,7 @@ export function useComposerSend({
       })
       .catch(() => { if (!cancelled) setPreviewRoute(computeLocalRoute(draftText, draftMentions, focusSeatId)); });
     return () => { cancelled = true; };
-  }, [client, task, draftText, draftMentions, focusSeatId, editor]);
+  }, [client, ctl, task, draftText, draftMentions, focusSeatId, editor]);
 
   const handleSend = useCallback(async () => {
     if (!client || !editor || sending) return;
@@ -116,7 +117,7 @@ export function useComposerSend({
       }
       const { requestedFollowUpMode } = resolveComposerFollowUp(outgoingTargetSeat, pendingModel ?? effectiveModel, capabilities, followUpOverride);
 
-      const res = await client.call('composer/send', {
+      const res = await ctl.workspace.send({
         taskId: sentTaskId, text, mentions, focusSeatId,
         attachments: attachments.length > 0 ? attachments : undefined,
         followUpMode: requestedFollowUpMode, clientMessageId,
@@ -144,7 +145,7 @@ export function useComposerSend({
         setSendError(sentTaskId ? `发送未确认（${detail}），草稿已保留，可重发（自动幂等去重）。` : `创建会话失败（${detail}），草稿已保留。`);
       }
     } finally { setSending(false); }
-  }, [client, editor, sending, attachments, draftVersionRef, task, snapshot, createTask, draftConfig, syncFromEditor, focusSeatId, activeSeat, effectiveModel, pendingSeatModels, setSeatModel, capabilities, followUpOverride, upsertQueuedMessage, onClearAllDraft, closeAllTriggers]);
+  }, [client, ctl, editor, sending, attachments, draftVersionRef, task, snapshot, createTask, draftConfig, syncFromEditor, focusSeatId, activeSeat, effectiveModel, pendingSeatModels, setSeatModel, capabilities, followUpOverride, upsertQueuedMessage, onClearAllDraft, closeAllTriggers]);
 
   const routeInfo = useMemo(() => describeRoute(previewRoute, lookupHandle), [previewRoute, lookupHandle]);
   return { rejections, sendError, setSendError, sending, setFollowUpOverride, targetSeat, pendingTargetModel, routeInfo, ...followUp, handleSend };

@@ -1,14 +1,15 @@
+import { attentionGateEvent, attentionGates } from '../../store/taskState';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, PenLine, X } from 'lucide-react';
 import {
   BACKEND_LABEL, FIELD_RECORD_CONFOUNDERS, PROFILE_LIMITS, ROLE_CATEGORIES, ROLE_CATEGORY_LABEL, formatLocalDateTime,
   type BackendKind, type BoardEvent, type BoardSeq, type Effort, type FieldRecord, type FieldRecordConfounder, type RoleCategory, type Seat, type TaskId,
 } from '@swarmide/shared';
-import { Button, Textarea } from '@/components/ui';
-import { useSwarmActions } from '../../store/SwarmContext';
+import { Button, Textarea, FeedbackLine } from '@/components/ui';
+import { useSwarmActions, useSwarmControllers } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
 import { formatEffortLabel, formatModelShortName } from '../../lib/avatars';
-import { FeedbackLine } from './cardPrimitives';
+
 import { CONFOUNDER_LABEL, RECORD_STATUS_LABEL, charCount, errorText, recordStatusOf } from './talentShared';
 
 const SELECT_CLASS = 'h-8 w-full rounded-lg border border-input bg-background px-2 text-ui text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60';
@@ -34,9 +35,10 @@ const sightingsFromRecords = (records: readonly FieldRecord[]): SegmentSighting[
     : []));
 
 function useSeatSegments(taskId: TaskId) {
-  const { client, boardEvents, pendingTalentGates, fieldRecords } = useShallowSwarm((st) => ({
+  const ctl = useSwarmControllers();
+  const { client, boardEvents, attention, fieldRecords } = useShallowSwarm((st) => ({
     client: st.client, boardEvents: st.boardEvents, fieldRecords: st.fieldRecords,
-    pendingTalentGates: st.snapshot?.task.id === taskId ? st.snapshot.pendingTalentGates : undefined,
+    attention: st.snapshot?.task.id === taskId ? st.snapshot.attention : undefined,
   }));
   const [scanned, setScanned] = useState<SegmentSighting[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -54,7 +56,7 @@ function useSeatSegments(taskId: TaskId) {
       let cursor = oldestLoaded;
       try {
         for (let i = 0; i < MAX_SCAN_PAGES && !cancelled; i++) {
-          const page = await client.call('board/page', { taskId, beforeSeq: cursor as BoardSeq, limit: 200 });
+          const page = await ctl.history.boardPage({ taskId, beforeSeq: cursor as BoardSeq, limit: 200 });
           if (!page.length) break;
           found.push(...sightingsFromEvents(page));
           cursor = page.reduce((min, e) => Math.min(min, e.seq), cursor);
@@ -64,13 +66,16 @@ function useSeatSegments(taskId: TaskId) {
       if (!cancelled) { setScanned(found); setScanning(false); }
     })();
     return () => { cancelled = true; };
-  }, [client, taskId, oldestLoaded]);
+  }, [client, ctl, taskId, oldestLoaded]);
 
   const sightings = useMemo(() => [
     ...scanned,
-    ...sightingsFromEvents([...boardEvents, ...(pendingTalentGates ?? [])].filter((e) => e.taskId === taskId)),
+    ...sightingsFromEvents([
+      ...boardEvents,
+      ...attentionGates(attention).filter((g) => g.lane === 'talent').map(attentionGateEvent),
+    ].filter((e) => e.taskId === taskId)),
     ...sightingsFromRecords(fieldRecords.filter((r) => r.taskId === taskId)),
-  ], [scanned, boardEvents, pendingTalentGates, fieldRecords, taskId]);
+  ], [scanned, boardEvents, attention, fieldRecords, taskId]);
 
   const segmentsOf = useCallback((seatId: string): SegmentOption[] => {
     const map = new Map<string, SegmentOption>();
@@ -136,7 +141,7 @@ export function UserFieldRecordForm({ taskId, taskTitle, seats, onClose }: { tas
   };
 
   if (!ordered.length) {
-    return <div className="rounded-xl border border-dashed border-border py-6 text-center text-ui text-muted-foreground">当前任务没有可评价的岗位</div>;
+    return <div className="rounded-xl border border-dashed border-border py-6 text-center text-ui text-muted-foreground">当前任务没有可评价的成员</div>;
   }
 
   return (
@@ -181,7 +186,7 @@ export function UserFieldRecordForm({ taskId, taskTitle, seats, onClose }: { tas
           {!currentHasSegment && segments.length > 0 && <p data-testid="user-field-record-current-hint">当前配置 {segmentLabel(seat.model)} 还没有可评价的执行记录。</p>}
           {segments.length === 0 && !scanning && (
             <p data-testid="user-field-record-no-segment" className="text-warning-subtle-foreground">
-              暂未找到 @{seat.handle} 可确定的模型执行段（需要该岗位有回合消息或已确认的实测记录），暂时无法评价。
+              暂未找到 @{seat.handle} 可确定的模型执行段（需要该成员有回合消息或已确认的实测记录），暂时无法评价。
             </p>
           )}
         </div>

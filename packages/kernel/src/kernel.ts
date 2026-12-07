@@ -8,7 +8,7 @@ import { CodexAdapter } from './adapters/codex';
 import { defaultDeps, type KernelAdapter } from './adapters/types';
 import { Store } from './db/store';
 import { SwarmMcpServer } from './mcp/server';
-import { Orchestrator, type OrchestratorOptions } from './orchestrator/orchestrator';
+import { Coordinator, type OrchestratorOptions } from './orchestrator/coordinator';
 import { RosterSync } from './roster/roster';
 import { RpcDispatcher } from './rpc/dispatcher';
 import { PidRegistry } from './util/proc';
@@ -25,7 +25,7 @@ export interface CreateKernelOptions {
 export interface KernelInstance {
   readonly dataDir: AbsPath; readonly store: Store; readonly adapters: Record<BackendKind, KernelAdapter>;
   readonly worktrees: WorktreeManager; readonly roster: RosterSync; readonly mcpServer: SwarmMcpServer | null;
-  readonly orchestrator: Orchestrator; readonly rpc: RpcDispatcher; readonly pids: PidRegistry;
+  readonly orchestrator: Coordinator; readonly rpc: RpcDispatcher; readonly pids: PidRegistry;
   close(inflight?: Promise<unknown>): Promise<void>;
 }
 
@@ -46,24 +46,38 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
     codex: opts.adapters?.codex ?? new CodexAdapter(defaultDeps({ bin: resolveBin('codex').path, pids, now }), { homeDirectory: path.resolve(dataDir, 'codex-home') }),
     antigravity: opts.adapters?.antigravity ?? new AgyAdapter(defaultDeps({ bin: resolveBin('antigravity').path, pids, now }), { homeDirectory: path.resolve(dataDir, 'agy-home') }),
   };
-  const orchestrator = new Orchestrator(store, adapters, worktrees, roster, null, {
+  const orchestrator = new Coordinator(store, adapters, worktrees, roster, null, {
     ...opts.orchestrator, dataDir: opts.orchestrator?.dataDir ?? dataDir,
     experienceMirrorEnabled: opts.orchestrator?.experienceMirrorEnabled ?? Boolean(opts.dataDir || dbPath !== ':memory:'), now,
   });
   await orchestrator.reconcileOnStartup();
   let mcpServer: SwarmMcpServer | null = null;
   if (opts.startMcp !== false) {
-    mcpServer = new SwarmMcpServer((ctx, toolName, args) => orchestrator.handleMcpTool(ctx, toolName, args), { socketPath: opts.socketPath, shimPath: opts.shimPath });
+    mcpServer = new SwarmMcpServer((ctx, toolName, args) => orchestrator.handleMcpTool(ctx, toolName, args), {
+      socketPath: opts.socketPath, shimPath: opts.shimPath, resolveSeatTools: (ctx) => orchestrator.seatToolProfile(ctx),
+    });
     await mcpServer.start();
     orchestrator.attachMcpServer(mcpServer);
   }
   const rpc = new RpcDispatcher(orchestrator);
   let closing: Promise<void> | null = null;
   const close = (inflight?: Promise<unknown>): Promise<void> => closing ??= (async () => {
-    // Set the orchestrator's closed flag before waiting for in-flight RPCs.
-    await Promise.all([orchestrator.shutdown(), inflight]);
+    // 1. Stop accepting new RPC & MCP requests immediately.
+    rpc.stopAccepting();
+    mcpServer?.stopAccepting();
+    // 2. Wait for in-flight RPC/MCP requests and active turns/sessions to finish cleanly.
+    const settled = await Promise.allSettled([
+      orchestrator.shutdown(),
+      rpc.drain(),
+      mcpServer?.drain(),
+      inflight,
+    ]);
+    // 3. Close MCP server (destroy idle sockets, unlink socket path, revoke grants).
     if (mcpServer) await mcpServer.close();
+    // 4. Close SQLite database last, after all writers have drained.
     store.close();
+    const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (firstRejected) throw firstRejected.reason;
   })();
   return { dataDir, store, adapters, worktrees, roster, mcpServer, orchestrator, rpc, pids, close };
 }

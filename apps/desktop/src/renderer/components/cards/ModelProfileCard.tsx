@@ -4,12 +4,12 @@ import {
   BACKEND_LABEL, PROFILE_CLAIM_KIND_LABEL, PROFILE_LIMITS, ROLE_CATEGORY_LABEL, formatLocalDateTime,
   type FieldRecord, type ModelProfileDetail, type ModelProfileSummary, type ProfileClaim, type ProfileClaimKind, type ProfileRevisionInfo,
 } from '@swarmide/shared';
-import { Badge, Button, Card } from '@/components/ui';
+import { Badge, Button, Card, FeedbackLine, FieldLabel } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { BackendIcon, formatEffortLabel, formatModelShortName } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
-import { FeedbackLine } from './cardPrimitives';
+
 import { FieldRecordList } from './FieldRecordList';
 import { confidenceBadge, errorText, formatMinutes, formatRatio, medianActiveMinutes, summarizeSlices } from './talentShared';
 
@@ -19,7 +19,7 @@ const STALE_DAYS = Math.round(PROFILE_LIMITS.STALE_AFTER_MS / 86_400_000);
 
 function MetricPill({ label, value, hint, testId }: { label: string; value: string; hint?: string; testId?: string }) {
   return (
-    <div data-testid={testId} className="min-w-0 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5">
+    <div data-testid={testId} className="min-w-0 rounded-lg border border-border bg-surface px-2.5 py-1.5">
       <div className="text-2xs text-muted-foreground">{label}</div>
       <div className={cn('truncate text-ui font-medium tabular-nums', value === '样本不足' ? 'text-muted-foreground' : 'text-foreground')}>{value}</div>
       {hint && <div className="truncate text-2xs text-muted-foreground">{hint}</div>}
@@ -34,7 +34,7 @@ function ClaimRow({ claim, evidence, missingEvidence, weak }: { claim: ProfileCl
     <div data-testid={`profile-claim-${claim.id}`} data-status={claim.status} className="min-w-0">
       <button
         type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}
-        className="group flex w-full min-w-0 items-start gap-1.5 rounded-md px-1 py-0.5 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60"
+        className="group flex w-full min-w-0 items-start gap-1.5 rounded-md px-1 py-0.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
       >
         <ChevronRight aria-hidden="true" className={cn('mt-1 size-3 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
         <span className={cn('min-w-0 flex-1 text-ui', weak || stale ? 'text-muted-foreground' : 'text-foreground')}>{claim.text}</span>
@@ -74,7 +74,7 @@ function SliceTable({ profile }: { profile: Pick<ModelProfileSummary, 'slices'> 
           {profile.slices.map((s) => {
             const head = summarizeSlices([s]);
             return (
-              <tr key={`${s.roleCategory}-${s.effort ?? 'default'}`} className="border-b border-border/60 last:border-0">
+              <tr key={`${s.roleCategory}-${s.effort ?? 'default'}`} className="border-b border-border last:border-0">
                 <td className="py-1 pr-2">{ROLE_CATEGORY_LABEL[s.roleCategory]}</td>
                 <td className="py-1 pr-2">{formatEffortLabel(s.effort) || '默认'}</td>
                 <td className="py-1 pr-2">{s.records} / {s.distinctTasks}{s.mixedExcluded ? <span className="text-muted-foreground">（{s.mixedExcluded} 未计入）</span> : null}</td>
@@ -154,7 +154,7 @@ function TaggedClaimBox({ testId, borderClass, title, claims, hideKind, renderCl
   if (!claims.length) return null;
   return (
     <div data-testid={testId} className={`space-y-0.5 rounded-lg border border-dashed ${borderClass} px-2 py-1.5`}>
-      <div className="text-2xs font-medium text-muted-foreground">{title}</div>
+      <FieldLabel>{title}</FieldLabel>
       <div className="space-y-0.5">
         {claims.map((c) => (
           <div key={c.id} className="flex items-start gap-1">
@@ -228,8 +228,8 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
             <Badge variant={badge.variant} data-testid="profile-confidence">{badge.label}</Badge>
           </div>
           <div className="text-2xs text-muted-foreground">
-            {BACKEND_LABEL[profile.backend]}<span className="mx-1.5 text-muted-foreground/50">·</span><span className="font-mono">{profile.profileKey}</span>
-            {profile.latestRev > 0 && <><span className="mx-1.5 text-muted-foreground/50">·</span>画像 r{profile.latestRev}</>}
+            {BACKEND_LABEL[profile.backend]}<span className="mx-1.5 text-faint-foreground">·</span><span className="font-mono">{profile.profileKey}</span>
+            {profile.latestRev > 0 && <><span className="mx-1.5 text-faint-foreground">·</span>画像 r{profile.latestRev}</>}
           </div>
         </div>
         <Button type="button" variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} data-testid={`model-profile-toggle-${profile.profileKey}`} className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground">
@@ -256,13 +256,13 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
             if (!list.length) return null;
             return (
               <div key={kind} className="space-y-0.5">
-                <div className="text-2xs font-medium text-muted-foreground">{PROFILE_CLAIM_KIND_LABEL[kind]}</div>
+                <FieldLabel>{PROFILE_CLAIM_KIND_LABEL[kind]}</FieldLabel>
                 <div className="space-y-0.5">{list.map((c) => renderClaim(c))}</div>
               </div>
             );
           })}
           <TaggedClaimBox testId="profile-observations" borderClass="border-border" title={`观察中（尚未经你批准晋升为稳定画像，仅供参考；晋升至少需要 ${PROFILE_LIMITS.STABLE_MIN_DISTINCT_TASKS} 个不同任务的证据）`} claims={observing} hideKind="observations" renderClaim={renderClaim} />
-          <TaggedClaimBox testId="profile-stale-claims" borderClass="border-warning/30" title={`已过时（超过 ${STALE_DAYS} 天没有新实测，需复核后再作参考）`} claims={staleClaims} renderClaim={renderClaim} />
+          <TaggedClaimBox testId="profile-stale-claims" borderClass="border-warning-line" title={`已过时（超过 ${STALE_DAYS} 天没有新实测，需复核后再作参考）`} claims={staleClaims} renderClaim={renderClaim} />
           {archivedCount > 0 && <p className="text-2xs text-muted-foreground">{archivedCount} 条已归档画像未显示，可在版本历史中回滚恢复。</p>}
         </div>
       ) : hasEvidence ? (
@@ -270,7 +270,7 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
       ) : null}
 
       {profile.prior && (
-        <div data-testid="profile-prior" className="rounded-lg bg-muted/30">
+        <div data-testid="profile-prior" className="rounded-lg bg-surface">
           <button type="button" aria-expanded={priorOpen} onClick={() => setPriorOpen((v) => !v)} data-testid="profile-prior-toggle" className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
             <ChevronRight aria-hidden="true" className={cn('size-3 transition-transform', priorOpen && 'rotate-90')} />
             外部先验（roster.md 原始调研）{hasEvidence ? '· 已有实测，仅供对照' : ''}
@@ -290,9 +290,9 @@ export function ModelProfileCard({ profile, fieldRecords }: { profile: ModelProf
           <FeedbackLine text={detailError} />
           {detail && (
             <>
-              <section className="space-y-1.5"><div className="text-2xs font-medium text-muted-foreground">按岗位类别 × 推理强度切片</div><SliceTable profile={detail} /></section>
+              <section className="space-y-1.5"><FieldLabel>按岗位类别 × 推理强度切片</FieldLabel><SliceTable profile={detail} /></section>
               <section className="space-y-1.5"><div className="flex items-center gap-1 text-2xs font-medium text-muted-foreground"><History className="size-3" />画像版本</div><RevisionList detail={detail} onRolledBack={() => void loadDetail()} /></section>
-              <section className="space-y-1.5"><div className="text-2xs font-medium text-muted-foreground">近期实测（{detail.recentRecords.length}）</div><FieldRecordList records={detail.recentRecords} compact emptyText="暂无实测记录" /></section>
+              <section className="space-y-1.5"><FieldLabel>近期实测（{detail.recentRecords.length}）</FieldLabel><FieldRecordList records={detail.recentRecords} compact emptyText="暂无实测记录" /></section>
             </>
           )}
         </div>

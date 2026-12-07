@@ -1,19 +1,33 @@
+import { boardFeedEvent, type StoredTurnMessage } from '../../../../../packages/kernel/src/util/turn-message';
+import { turnSteps } from '../../../../../packages/kernel/src/orchestrator/turn-summaries';
+import type { AttentionItem } from '@swarmide/shared/v5';
+import type { GateView } from '@swarmide/shared';
 import type { ReactNode } from 'react';
 import { expect } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
-  AbsPath, ApprovalId, ApprovalRequest, BoardEvent, BoardSeq, CommandName, CommandParams,
+  AbsPath, ApprovalId, ApprovalRequest, BoardEvent, BoardRecord, BoardSeq, CommandName, CommandParams,
   CommandResult, FieldRecord, FieldRecordId, KernelClient, ModelRef, RpcFrame, Seat,
-  SeatCharter, SeatId, StaffingRow, TaskId, TaskSummary, TurnStep,
+  SeatCharter, SeatId, StaffingRow, TaskId, TaskSummary, TurnId, TurnItemEvent, TurnStep,
 } from '@swarmide/shared';
 import { RpcDispatcher } from '../../../../../packages/kernel/src/rpc/dispatcher';
 import { makeEnv } from '../../../../../packages/kernel/test/helpers/flow';
 import type { SwarmDesktopApi } from '../../shared/desktopApi';
 import { App } from '../App';
+import { TooltipProvider } from '../components/ui';
 import { MessagePortKernelClient } from '../kernel/messagePortClient';
 import { SwarmProvider, useSwarm, type SwarmContextValue } from '../store/SwarmContext';
 import { createKernelTestHarness, createTempDir, seedStandardWorkspace, wrapKernelClient, type KernelTestHarness } from './kernelTestHarness';
+
+export function attentionFixture(view: GateView): Extract<AttentionItem, { source: 'gate' }> {
+  return {
+    source: 'gate', id: view.seq, taskId: view.taskId, owner: view.owner, lane: view.lane, status: view.status,
+    title: view.title, summary: view.title, actor: view.from?.kind === 'seat' ? view.from.seatId : 'kernel',
+    detail: view.payload as Extract<AttentionItem, { source: 'gate' }>['detail'], fromSnapshot: view.fromSnapshot,
+    createdAt: view.createdAt, updatedAt: view.updatedAt, countsAsTodo: view.lane === 'decision' && view.status === 'pending',
+  };
+}
 
 export type ToolStep = Extract<TurnStep, { kind: 'tool' }>;
 export const DEFAULT_LEAD_MODEL: ModelRef = { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' };
@@ -44,14 +58,38 @@ export const makeSeat = (overrides: Partial<Seat> = {}): Seat => ({
   statusReason: null, createdAt: 1000, dismissedAt: null, ...overrides,
 });
 
+/** Test fixture: a wire event built from loose fields, as if the kernel's board feed had produced it. */
 export function makeBoardEvent(
-  partial: Omit<Partial<BoardEvent>, 'seq'> & { seq?: number; kind: BoardEvent['kind'] },
+  partial: Omit<Partial<BoardRecord>, 'seq'> & { seq?: number; kind: BoardRecord['kind'] },
 ): BoardEvent {
   const { seq = 1, ...rest } = partial;
   return {
     taskId: 't' as TaskId, seq: seq as BoardSeq, from: { kind: 'kernel' }, to: [], body: '',
-    refs: [], fromSnapshot: null, payload: null, turnId: null, createdAt: seq * 1000, ...rest,
+    refs: [], fromSnapshot: null, payload: null, turnId: null, kernelTurnId: null, createdAt: seq * 1000, ...rest,
+  } as BoardEvent;
+}
+
+export function makeTurnFeedFixtures() {
+  const events = new Map<string, BoardRecord>();
+  const event = (raw: BoardRecord): BoardEvent => {
+    const payload = raw.payload as StoredTurnMessage | null;
+    if (!payload?.steps) return raw as BoardEvent;
+    const kernelTurnId = raw.kernelTurnId ?? `kt_${raw.turnId ?? raw.seq}`;
+    const text = payload.steps.flatMap((step) => step.kind === 'text' ? [step.text] : []).join('\n\n');
+    const stored = { ...raw, kernelTurnId, body: text || raw.body };
+    events.set(`${raw.taskId}:${kernelTurnId}:${raw.seq}`, stored);
+    return boardFeedEvent(stored);
   };
+  const steps = (params: CommandParams<'turn/steps'>) => ({
+    steps: turnSteps([...events.values()].filter((event) =>
+      event.taskId === params.taskId && event.kernelTurnId === params.kernelTurnId).sort((a, b) => a.seq - b.seq)),
+  });
+  return { event, steps };
+}
+
+export function textTurnDelta(taskId: TaskId, seatId: SeatId, delta: string, at: number, turnId: TurnId | null = null): TurnItemEvent {
+  const kernelTurnId = `kt_${turnId ?? seatId}`;
+  return { taskId, seatId, turnId, kernelTurnId, itemId: `${kernelTurnId}:1`, itemKind: 'text', phase: 'delta', delta, at };
 }
 
 export const makeApprovalRequest = (id: string, overrides: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -71,7 +109,7 @@ export const makeFieldRecord = (id: string, overrides: Partial<FieldRecord> = {}
 
 export const makeTaskSummary = (id: string, overrides: Partial<TaskSummary> = {}): TaskSummary => ({
   id: id as TaskId, title: id, projectDir: '/tmp/demo-repo' as AbsPath, status: 'active', updatedAt: 100,
-  memberHandles: [], anyRunning: false, pendingApprovals: 0, pendingDecisionGates: 0, failedSeatCount: 0, ...overrides,
+  memberHandles: [], anyRunning: false, todoCount: 0, failedSeatCount: 0, ...overrides,
 });
 
 export const makeToolStep = (over: Partial<ToolStep> = {}): ToolStep => ({
@@ -79,7 +117,7 @@ export const makeToolStep = (over: Partial<ToolStep> = {}): ToolStep => ({
 });
 
 export const renderWithSwarm = (client: KernelClient, ui: ReactNode) =>
-  render(<SwarmProvider injectedClient={client}>{ui}</SwarmProvider>);
+  render(<TooltipProvider delayDuration={0}><SwarmProvider injectedClient={client}>{ui}</SwarmProvider></TooltipProvider>);
 
 export async function renderApp(client: KernelClient, heading = '打开预览，我要调UI') {
   const view = render(<App injectedClient={client} />);
@@ -136,7 +174,7 @@ export function pausableClient(h: KernelTestHarness) {
     call: wrapped.client.call.bind(wrapped.client),
     on: ((event: string, listener: (...args: unknown[]) => void) =>
       wrapped.client.on(event as never, ((...args: unknown[]) => {
-        if (event === 'board/updated' && state.paused) return;
+        if ((event === 'board/updated' || event === 'attention/updated') && state.paused) return;
         listener(...args);
       }) as never)) as KernelClient['on'],
   };
@@ -234,8 +272,8 @@ export function fillSystemEvents(
 ) {
   const base = Date.now();
   for (let i = 0; i < count; i++) {
-    const ev = h.store.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: `填充 ${i}`, createdAt: base + i });
-    emit?.('board/appended', { event: ev });
+    const ev = h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: `填充 ${i}`, payload: { type: 'request_staff', reason: `填充 ${i}`, suggestedRole: null }, createdAt: base + i });
+    emit?.('board/appended', { event: boardFeedEvent(ev) });
   }
 }
 
@@ -259,16 +297,16 @@ export async function setupTalentTask(
   const proposalSeq = await h.proposeStaffing(taskId, '需要协作成员', rows);
   if (permission !== 'full_access') await h.client.call('staffing/decide', { taskId, proposalSeq, decision: 'approve' });
   for (const r of rows) {
-    await h.orch.handleMcpTool({ taskId, seatId: h.store.seatByHandle(taskId, r.handle)!.id, role: 'member' }, 'report_done', { summary: `${r.handle}完成` });
+    await h.orch.handleMcpTool({ taskId, seatId: h.store.tasks.seatByHandle(taskId, r.handle)!.id, role: 'member' }, 'report_done', { summary: `${r.handle}完成` });
   }
   return { taskId, leadId, leadHandle };
 }
 
 export function postSeatTurnMessage(h: KernelTestHarness, taskId: TaskId, seatId: SeatId, body = '回合内消息') {
-  const seat = h.store.getSeat(taskId, seatId)!;
-  const seg = h.store.openSegment(taskId, seatId) ?? h.store.segmentsOfSeat(taskId, seatId).at(-1);
+  const seat = h.store.tasks.getSeat(taskId, seatId)!;
+  const seg = h.store.talent.openSegment(taskId, seatId) ?? h.store.talent.segmentsOfSeat(taskId, seatId).at(-1);
   if (!seg) throw new Error(`seat ${seat.handle} has no model segment`);
-  h.store.appendEvent({
+  h.store.board.appendEvent({
     taskId, kind: 'agent_message', from: { kind: 'seat', seatId }, body, createdAt: Date.now(),
     fromSnapshot: { handle: seat.handle, backend: seg.backend, modelId: seg.modelId, effort: seg.effort, segmentId: seg.id },
   });

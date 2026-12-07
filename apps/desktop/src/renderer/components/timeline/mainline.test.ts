@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type {
   AbsPath,
-  BoardEvent,
+  AssignmentId,
+  BoardEvent, BoardRecord,
+  BoardSeq,
   ExperienceId,
   ExperienceRecalledEventPayload,
   ExperienceSystemEventPayload,
   SeatId,
   TaskId,
 } from '@swarmide/shared';
+import type { AssignmentView } from '@swarmide/shared/v5';
 import {
+  assignmentRunStatus,
   eventInvolvesSeat,
   groupTimelineItems,
   isExperienceRecordedEvent,
@@ -22,7 +26,7 @@ const LEAD_ID = 'seat_lead' as SeatId;
 const MEMBER_ID = 'seat_dev' as SeatId;
 const TASK_ID = 'tsk_1' as TaskId;
 
-const makeEvent = (partial: Omit<Partial<BoardEvent>, 'seq'> & { seq: number; kind: BoardEvent['kind'] }) =>
+const makeEvent = (partial: Omit<Partial<BoardRecord>, 'seq'> & { seq: number; kind: BoardRecord['kind'] }) =>
   makeBoardEvent({ taskId: TASK_ID, ...partial });
 
 function makeExperienceEvent(seq: number, overrides: Partial<ExperienceSystemEventPayload> = {}): BoardEvent {
@@ -37,7 +41,7 @@ function makeExperienceEvent(seq: number, overrides: Partial<ExperienceSystemEve
 function makeRecalledEvent(
   seq: number,
   overrides: Partial<ExperienceRecalledEventPayload> & Record<string, unknown> = {},
-  partial: Partial<BoardEvent> = {},
+  partial: Partial<BoardRecord> = {},
 ): BoardEvent {
   const payload = {
     type: 'experience_recalled', projectDir: '/tmp/demo-repo' as AbsPath, seatId: MEMBER_ID,
@@ -184,5 +188,43 @@ describe('parseExperienceRecalledEvent & mainline placement', () => {
     expect(grouped).toHaveLength(2);
     expect(grouped[0]).toMatchObject({ type: 'event', ev: { seq: 1 } });
     expect(grouped[1]).toMatchObject({ type: 'collab', key: 2 });
+  });
+});
+
+describe('team activity per assignment (V1 R-UI-2)', () => {
+  const ASG_A = 'asg_a' as AssignmentId;
+  const ASG_B = 'asg_b' as AssignmentId;
+  const REV = 'seat_rev' as SeatId;
+  const collab = (seq: number, kind: BoardRecord['kind'], payload: Record<string, unknown>) =>
+    makeEvent({ seq, kind, from: { kind: 'seat', seatId: MEMBER_ID }, to: [REV], payload });
+  const view = (over: Partial<AssignmentView> = {}): AssignmentView => ({
+    taskId: TASK_ID, id: ASG_A, title: 'P0-D2 安全契约', authorSeatId: MEMBER_ID, checkerSeatIds: [REV], state: 'accepted',
+    reviewRound: 2, handoffSeq: 1 as BoardSeq, totalBlockers: 4, createdAt: 0, updatedAt: 0,
+    rounds: [
+      { round: 1, preparedSeq: null, requestSeq: 3 as BoardSeq, deliverySha: 'a', verdict: 'changes_requested', verdictSeq: 4 as BoardSeq, blockers: 4, suggestions: 0, at: 0 },
+      { round: 2, preparedSeq: null, requestSeq: 6 as BoardSeq, deliverySha: 'b', verdict: 'approve', verdictSeq: 7 as BoardSeq, blockers: 0, suggestions: 1, at: 0 },
+    ],
+    ...over,
+  });
+
+  it('splits one stretch of team activity into one row per assignment, in first-seen order', () => {
+    const events = [
+      collab(3, 'review_request', { assignmentId: ASG_A, round: 1 }),
+      collab(4, 'review_verdict', { links: { assignment: ASG_B } }),
+      makeEvent({ seq: 5, kind: 'agent_message', from: { kind: 'seat', seatId: MEMBER_ID }, to: [REV] }),
+      collab(6, 'review_request', { assignmentId: ASG_A, round: 2 }),
+    ];
+    const items = groupTimelineItems(events, LEAD_ID);
+    expect(items.map((i) => i.type === 'collab' ? [i.assignmentId, i.events.map((e) => e.seq)] : i.type)).toEqual([
+      [ASG_A, [3, 6]], [ASG_B, [4]], [null, [5]],
+    ]);
+  });
+
+  it('describes where a run left its assignment from the projection, not from event text', () => {
+    expect(assignmentRunStatus(view(), new Set([6, 7]))).toBe('第 2 轮通过 · 累计 4 条阻断已清');
+    expect(assignmentRunStatus(view(), new Set([3, 4]))).toBe('第 1 轮退回 · 4 条阻断');
+    expect(assignmentRunStatus(view(), new Set([6]))).toBe('提交第 2 轮审查');
+    expect(assignmentRunStatus(view(), new Set([1]))).toBe('已派活');
+    expect(assignmentRunStatus(view({ rounds: [], state: 'working' }), new Set([99]))).toBe('进行中');
   });
 });

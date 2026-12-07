@@ -3,7 +3,7 @@ import { Collapsible as CollapsibleP, Progress as ProgressP, Separator as Separa
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
-const FIELD_CLS = 'flex w-full rounded-md border border-input bg-background px-2.5 text-ui text-foreground transition-colors outline-none placeholder:text-muted-foreground/75 focus-visible:border-ring/70 focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50';
+const FIELD_CLS = 'flex w-full rounded-md border border-input bg-background px-2.5 text-ui text-foreground transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring/70 focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50';
 
 const divSlot = (slot: string, base: string) =>
   ({ className, ...props }: React.ComponentProps<'div'>) => <div data-slot={slot} className={cn(base, className)} {...props} />;
@@ -47,10 +47,10 @@ export const badgeVariants = cva(
         secondary: 'border-transparent bg-secondary text-secondary-foreground',
         outline: 'border-border bg-background text-foreground',
         muted: 'border-transparent bg-muted text-muted-foreground',
-        destructive: 'border-destructive/20 bg-destructive/10 text-destructive-subtle-foreground',
-        warning: 'border-warning/25 bg-warning/10 text-warning-subtle-foreground',
-        success: 'border-success/25 bg-success/10 text-success-subtle-foreground',
-        info: 'border-info/25 bg-info/10 text-info-subtle-foreground',
+        destructive: 'border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground',
+        warning: 'border-warning-line bg-warning-subtle text-warning-subtle-foreground',
+        success: 'border-success-line bg-success-subtle text-success-subtle-foreground',
+        info: 'border-info-line bg-info-subtle text-info-subtle-foreground',
       },
     },
     defaultVariants: { variant: 'secondary' },
@@ -69,10 +69,10 @@ export const alertVariants = cva(
     variants: {
       variant: {
         default: 'border-border bg-card text-foreground [&>svg]:text-muted-foreground',
-        info: 'border-info/25 bg-info/5 text-foreground [&>svg]:text-info-subtle-foreground',
-        warning: 'border-warning/30 bg-warning/8 text-foreground [&>svg]:text-warning-subtle-foreground',
-        destructive: 'border-destructive/30 bg-destructive/8 text-destructive-subtle-foreground [&>svg]:text-destructive-subtle-foreground',
-        success: 'border-success/30 bg-success/8 text-foreground [&>svg]:text-success-subtle-foreground',
+        info: 'border-info-line bg-info-subtle text-foreground [&>svg]:text-info-subtle-foreground',
+        warning: 'border-warning-line bg-warning-subtle text-foreground [&>svg]:text-warning-subtle-foreground',
+        destructive: 'border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground [&>svg]:text-destructive-subtle-foreground',
+        success: 'border-success-line bg-success-subtle text-foreground [&>svg]:text-success-subtle-foreground',
       },
     },
     defaultVariants: { variant: 'default' },

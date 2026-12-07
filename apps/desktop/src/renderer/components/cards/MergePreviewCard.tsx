@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, GitMerge, RefreshCw, XCircle } from 'lucide-react';
 import type { MergeGatePayload, MergePreviewResult, ReviewCheckResult, TaskId, WorktreeCleanupReport } from '@swarmide/shared';
-import { Alert, AlertDescription, Badge, Button, Card } from '@/components/ui';
+import { Alert, AlertDescription, Badge, Button, Card, FeedbackLine } from '@/components/ui';
+import { useSwarmControllers } from '../../store/SwarmContext';
 import { errorMessage } from '../shared';
 import { useShallowSwarm } from '../useShallowSelector';
-import { CardIconBadge, FeedbackLine } from './cardPrimitives';
+import { DecisionCardHeader } from './cardPrimitives';
 
 interface BoundMergePreview extends MergePreviewResult { taskId: TaskId; }
 const CHECK_STATUS: Record<ReviewCheckResult['status'], string> = { passed: '通过', failed: '失败', unavailable: '未能执行', timed_out: '超时' };
@@ -14,6 +15,7 @@ export function MergePreviewCard({
 }: {
   taskId?: TaskId; initialPayload?: MergeGatePayload; autoRefresh?: boolean; refreshKey?: string | number; hideWhenEmpty?: boolean;
 }) {
+  const ctl = useSwarmControllers();
   const { client, snapshot } = useShallowSwarm((s) => ({ client: s.client, snapshot: s.snapshot }));
   const currentTaskId = explicitTaskId ?? snapshot?.task.id ?? null;
 
@@ -46,7 +48,7 @@ export function MergePreviewCard({
     const reqTaskId = currentTaskId, reqSeq = ++previewReqSeqRef.current;
     setBusy(true); setError(null); setSoftNote(null);
     try {
-      const res = await client.call('merge/preview', { taskId: reqTaskId });
+      const res = await ctl.git.mergePreview({ taskId: reqTaskId });
       if (!isLatestReq(reqTaskId, reqSeq)) return;
       setPreview({ taskId: reqTaskId, ...res });
       if (statusRef.current !== 'merged') setStatus('ready');
@@ -65,17 +67,17 @@ export function MergePreviewCard({
 
   useEffect(() => {
     if (!client || !currentTaskId) return;
-    return client.on('merge/checkUpdated', ({ taskId }) => {
+    return ctl.git.onMergeCheckUpdated(({ taskId }) => {
       if (taskId === currentTaskIdRef.current && statusRef.current !== 'merged' && !applyingRef.current) void autoLoadRef.current(true);
     });
-  }, [client, currentTaskId]);
+  }, [client, ctl, currentTaskId]);
 
   const runChecks = async () => {
     if (!client || !currentTaskId || preview?.taskId !== currentTaskId || startingCheck.current === currentTaskId) return;
     const taskId = currentTaskId;
     startingCheck.current = taskId; setBusy(true); setError(null);
     try {
-      await client.call('merge/check', { taskId, expectedTargetHead: preview.targetHead, expectedCandidateSha: preview.candidateSha });
+      await ctl.git.mergeCheck({ taskId, expectedTargetHead: preview.targetHead, expectedCandidateSha: preview.candidateSha });
       if (currentTaskIdRef.current === taskId) await autoLoadRef.current(false);
     } catch (err) {
       if (currentTaskIdRef.current === taskId) { setError(errorMessage(err)); setBusy(false); }
@@ -87,11 +89,11 @@ export function MergePreviewCard({
     const reqTaskId = currentTaskId, applySeq = ++previewReqSeqRef.current;
     applyingRef.current = true; setBusy(true); setError(null);
     try {
-      const res = await client.call('merge/apply', { taskId: reqTaskId, expectedTargetHead: preview.targetHead, expectedCandidateSha: preview.candidateSha });
+      const res = await ctl.git.mergeApply({ taskId: reqTaskId, expectedTargetHead: preview.targetHead, expectedCandidateSha: preview.candidateSha });
       if (!isLatestReq(reqTaskId, applySeq)) return;
       setStatus(res.status); setMergedSha(res.mergedSha); setRetained(res.cleanup?.retained ?? []);
       if (res.status === 'stale' || res.status === 'conflict') {
-        const refreshed = await client.call('merge/preview', { taskId: reqTaskId });
+        const refreshed = await ctl.git.mergePreview({ taskId: reqTaskId });
         if (isLatestReq(reqTaskId, applySeq)) setPreview({ taskId: reqTaskId, ...refreshed });
       }
     } catch (err) {
@@ -112,18 +114,14 @@ export function MergePreviewCard({
 
   return (
     <Card className="rounded-xl bg-card p-3.5 shadow-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <CardIconBadge tone="success"><GitMerge className="size-4" /></CardIconBadge>
-          <div>
-            <div className="text-ui font-semibold text-foreground">合入预览与确认</div>
-            <div className="text-xs text-muted-foreground">仅合入本地目标分支，不会自动推送到远端</div>
-          </div>
-        </div>
-        <Button type="button" variant="outline" size="sm" disabled={busy || !currentTaskId} onClick={() => void loadPreview(false)}>
-          <RefreshCw className={`size-3 ${busy ? 'animate-spin' : ''}`} />刷新预览
-        </Button>
-      </div>
+      <DecisionCardHeader
+        icon={<GitMerge className="size-3.5" />} tone="success" title="合入预览与确认" description="仅合入本地目标分支，不会自动推送到远端"
+        aside={(
+          <Button type="button" variant="outline" size="sm" disabled={busy || !currentTaskId} onClick={() => void loadPreview(false)}>
+            <RefreshCw className={`size-3 ${busy ? 'animate-spin' : ''}`} />刷新预览
+          </Button>
+        )}
+      />
 
       {status === 'stale' && <Alert variant="warning"><AlertTriangle className="size-4" /><AlertDescription className="text-xs text-warning-subtle-foreground">目标分支或候选提交已变化。请核对刷新后的预览，再确认合入。</AlertDescription></Alert>}
       {status === 'conflict' && dirtyOverlap.length === 0 && <Alert variant="destructive"><AlertDescription className="text-xs text-destructive-subtle-foreground">检测到合入冲突，请检查目标分支和候选变更。</AlertDescription></Alert>}
@@ -147,7 +145,7 @@ export function MergePreviewCard({
       <FeedbackLine text={error} size="xs" />
 
       {boundPreview ? (
-        <div className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+        <div className="space-y-2.5 rounded-lg border border-border bg-surface p-3 text-xs">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <div><div className="text-2xs text-muted-foreground">目标分支</div><div className="mt-0.5 font-mono font-medium text-foreground">{boundPreview.targetBranch} <span className="text-muted-foreground">({boundPreview.targetHead})</span></div></div>
             <div><div className="text-2xs text-muted-foreground">候选提交 SHA</div><div data-testid="merge-candidate-sha" className="mt-0.5 font-mono font-medium text-foreground">{boundPreview.candidateSha}</div></div>

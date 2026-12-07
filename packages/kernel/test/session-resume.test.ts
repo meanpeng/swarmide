@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import type { BackendKind, EngineSessionId, RpcEvents, SessionHandle, SessionOpenOptions, TaskId } from '@swarmide/shared';
-import { Orchestrator } from '../src/orchestrator/orchestrator';
+import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
 import { RosterSync } from '../src/roster/roster';
 import { WorktreeManager } from '../src/worktree/manager';
 import { Store } from '../src/db/store';
@@ -89,9 +89,9 @@ async function firstTurn(rig: Rig, orch: Orchestrator, backend: BackendKind) {
     adapter.emitNorm(usage);
   }
   adapter.finish(handle, 'end_turn', totals);
-  await waitFor(() => rig.store.getSeat(taskId, leadId)!.runtime === 'idle', 'first turn ended');
+  await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)!.runtime === 'idle', 'first turn ended');
   // The CLI reported real usage for that session.
-  rig.store.updateSession(handle.sessionId, {
+  rig.store.runtime.updateSession(handle.sessionId, {
     context: { usedTokens: 448_000, windowTokens: 1_000_000, fraction: 0.448, usedProvenance: 'reported', windowProvenance: 'reported', updatedAt: 1 },
   });
   return { taskId, leadId, firstSession: handle.sessionId, nativeId: handle.nativeId };
@@ -111,27 +111,27 @@ for (const backend of BACKENDS) {
     try {
       const first = rig.boot();
       const { taskId, leadId, firstSession, nativeId } = await firstTurn(rig, first, backend);
-      assert.equal(rig.store.getSession(firstSession)!.state, 'ready', 'no clean shutdown: the row is left ready');
+      assert.equal(rig.store.runtime.getSession(firstSession)!.state, 'ready', 'no clean shutdown: the row is left ready');
 
       const restarted = rig.boot();
       await restarted.reconcileOnStartup();
-      assert.equal(rig.store.getSession(firstSession)!.state, 'closed', 'startup closes rows of dead processes');
+      assert.equal(rig.store.runtime.getSession(firstSession)!.state, 'closed', 'startup closes rows of dead processes');
 
       const sent = await nextTurn(rig, restarted, backend, taskId, '重启后第一句');
       const open = rig.adapters[backend].opens.at(-1)!;
       assert.equal(open.resumeNativeId, nativeId, 'resumes the original native session');
-      const resumed = rig.store.getSession(sent.handle.sessionId as EngineSessionId)!;
+      const resumed = rig.store.runtime.getSession(sent.handle.sessionId as EngineSessionId)!;
       assert.equal(resumed.nativeId, nativeId);
       assert.equal(resumed.state, 'ready');
       assert.equal(resumed.context?.usedTokens, 448_000, 'context usage carries over instead of dropping to zero');
       assert.deepEqual(resumed.inputCache, { inputTokens: 100, cachedInputTokens: 70 });
       const totals = { inputTokens: 25, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 5, reasoningTokens: null };
       rig.adapters[backend].finish(sent.handle, 'end_turn', totals);
-      assert.deepEqual(rig.store.getSession(resumed.id)?.inputCache, {
+      assert.deepEqual(rig.store.runtime.getSession(resumed.id)?.inputCache, {
         inputTokens: backend === 'codex' ? 100 : 125, cachedInputTokens: 70,
       });
       assert.doesNotMatch(sent.input.text, /摘要接力/, 'a real resume needs no summary relay');
-      assert.notEqual(rig.store.getSeat(taskId, leadId)!.runtime, 'failed');
+      assert.notEqual(rig.store.tasks.getSeat(taskId, leadId)!.runtime, 'failed');
     } finally {
       await rig.cleanup();
     }
@@ -142,18 +142,18 @@ for (const backend of BACKENDS) {
     try {
       const first = rig.boot();
       const { taskId, leadId, firstSession, nativeId } = await firstTurn(rig, first, backend);
-      const prev = rig.store.getSession(firstSession)!;
+      const prev = rig.store.runtime.getSession(firstSession)!;
       // What the broken run left behind: a newer row stuck in `starting` with no native id.
-      rig.store.insertSession({ ...prev, id: 'es_stuck' as EngineSessionId, nativeId: null, state: 'starting', previousSessionId: prev.id, createdAt: prev.createdAt + 1, closedAt: null, context: null });
+      rig.store.runtime.insertSession({ ...prev, id: 'es_stuck' as EngineSessionId, nativeId: null, state: 'starting', previousSessionId: prev.id, createdAt: prev.createdAt + 1, closedAt: null, context: null });
 
       const restarted = rig.boot();
       await restarted.reconcileOnStartup();
-      assert.equal(rig.store.getSession('es_stuck' as EngineSessionId)!.state, 'crashed');
+      assert.equal(rig.store.runtime.getSession('es_stuck' as EngineSessionId)!.state, 'crashed');
 
       const sent = await nextTurn(rig, restarted, backend, taskId, '继续');
       assert.equal(rig.adapters[backend].opens.at(-1)!.resumeNativeId, nativeId);
-      assert.equal(rig.store.getSession(sent.handle.sessionId as EngineSessionId)!.nativeId, nativeId);
-      assert.notEqual(rig.store.getSeat(taskId, leadId)!.runtime, 'failed');
+      assert.equal(rig.store.runtime.getSession(sent.handle.sessionId as EngineSessionId)!.nativeId, nativeId);
+      assert.notEqual(rig.store.tasks.getSeat(taskId, leadId)!.runtime, 'failed');
     } finally {
       await rig.cleanup();
     }
@@ -173,10 +173,10 @@ for (const backend of BACKENDS) {
       assert.ok(opens.at(-2)!.resumeNativeId, 'tried to resume first');
       assert.equal(opens.at(-1)!.resumeNativeId, null, 'then opened a fresh session');
       assert.match(sent.input.text, /摘要接力/);
-      assert.equal(rig.store.getSession(sent.handle.sessionId)?.inputCache, null);
+      assert.equal(rig.store.runtime.getSession(sent.handle.sessionId)?.inputCache, null);
       assert.match(sent.input.text, /第一句/, 'the relay carries recent board history');
       assert.ok(rig.notices.some((m) => m.includes('上下文无法恢复')), 'the user is told the context could not be restored');
-      assert.notEqual(rig.store.getSeat(taskId, leadId)!.runtime, 'failed');
+      assert.notEqual(rig.store.tasks.getSeat(taskId, leadId)!.runtime, 'failed');
     } finally {
       await rig.cleanup();
     }
@@ -193,7 +193,7 @@ test('two concurrent opens for the same seat share one session (no competing fre
 
     let release!: () => void;
     rig.adapters.antigravity.gate = new Promise<void>((r) => (release = r));
-    const seat = rig.store.getSeat(taskId, leadId)!;
+    const seat = rig.store.tasks.getSeat(taskId, leadId)!;
     const ensure = (restarted as unknown as { ensureSessionHandle(s: typeof seat): Promise<{ handle: SessionHandle }> }).ensureSessionHandle.bind(restarted);
     const opensBefore = rig.adapters.antigravity.opens.length;
     const a = ensure(seat);
@@ -219,23 +219,94 @@ test('streamed speed stays visible across tool calls, counts thought deltas, and
     codex.emitNorm({ sessionId: handle.sessionId, backend: 'codex', turnId: null, at: codex.clock, type: 'thought_delta', messageId: null, text: '先思考方案' });
     codex.clock += 300;
     codex.emitNorm({ sessionId: handle.sessionId, backend: 'codex', turnId: null, at: codex.clock, type: 'thought_delta', messageId: null, text: '继续分析边界' });
-    assert.equal(rig.store.getSession(handle.sessionId)?.rate?.basis, 'live');
+    assert.equal(rig.store.runtime.getSession(handle.sessionId)?.rate?.basis, 'live');
 
     // 工具执行期间不闪烁清零，保持上一刻速率
     codex.tool(handle, 'tool', 'in_progress');
-    assert.equal(rig.store.getSession(handle.sessionId)?.rate?.basis, 'live');
+    assert.equal(rig.store.runtime.getSession(handle.sessionId)?.rate?.basis, 'live');
     codex.tool(handle, 'tool', 'completed');
     codex.clock += 300;
     codex.text(handle, 'resumed');
     codex.clock += 300;
     codex.text(handle, 'more output');
-    assert.equal(rig.store.getSession(handle.sessionId)?.rate?.basis, 'live');
+    assert.equal(rig.store.runtime.getSession(handle.sessionId)?.rate?.basis, 'live');
 
     // 回合结束后持久化为 turn_avg（不再清空为 unknown）
     codex.finish(handle);
-    const ended = rig.store.getSession(handle.sessionId)?.rate;
+    const ended = rig.store.runtime.getSession(handle.sessionId)?.rate;
     assert.equal(ended?.basis, 'turn_avg');
     assert.ok((ended?.tokensPerSecond ?? 0) > 0);
+  } finally {
+    await rig.cleanup();
+  }
+});
+
+test('context_reset persists across failed open + retry and across restart: never resumes pre-reset nativeId', async () => {
+  const rig = makeRig();
+  try {
+    const orch = rig.boot();
+    const { taskId, leadId, nativeId } = await firstTurn(rig, orch, 'claude-code');
+    const adapter = rig.adapters['claude-code'];
+
+    // Explicitly reset seat context
+    await orch.resetSeatSession(taskId, leadId);
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Next open transiently fails (consumes in-memory freshSessionPending)
+    const origOpen = adapter.open.bind(adapter);
+    let failOnce = true;
+    adapter.open = async (opts) => {
+      if (failOnce) {
+        failOnce = false;
+        adapter.opens.push(opts);
+        throw new Error('transient auth failure after reset');
+      }
+      return origOpen(opts);
+    };
+
+    const opensBefore = adapter.opens.length;
+    orch.sendMessage({ taskId, text: '重置后首条消息', mentions: [], focusSeatId: null, clientMessageId: 'reset-fail-1' });
+    await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)?.runtime === 'failed', 'seat failed after open error');
+
+    // Retry in-process must STILL pass resumeNativeId=null (persisted context_reset truncates pre-reset nativeId!)
+    await orch.retrySeat(taskId, leadId);
+    await waitFor(() => adapter.sent.length === 2, 'retried turn sent');
+    const postResetOpens = adapter.opens.slice(opensBefore);
+    assert.deepEqual(
+      postResetOpens.map((o) => o.resumeNativeId),
+      [null, null],
+      'both failed post-reset open and retry open must pass resumeNativeId=null',
+    );
+    assert.notEqual(adapter.sent[1]!.handle.nativeId, nativeId);
+    assert.equal(adapter.sent[1]!.input.text.includes('摘要接力包'), false, 'retry after reset must not relay pre-reset summary');
+    adapter.finish(adapter.sent[1]!.handle, 'end_turn');
+    await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)?.runtime === 'idle', 'retried turn idle');
+
+    // Now test the exact same flow ACROSS A SIMULATED PROCESS RESTART (fresh Coordinator + reconcileOnStartup)
+    const preRestartNativeId = adapter.sent[1]!.handle.nativeId;
+    await orch.resetSeatSession(taskId, leadId);
+    await new Promise((r) => setTimeout(r, 5));
+
+    failOnce = true;
+    const opensBeforeRestartCase = adapter.opens.length;
+    orch.sendMessage({ taskId, text: '跨重启重置后首条消息', mentions: [], focusSeatId: null, clientMessageId: 'reset-fail-restart-2' });
+    await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)?.runtime === 'failed', 'seat failed before restart');
+
+    // Boot a brand-new Coordinator on the same shared SQLite Store (in-memory freshSessionPending is empty!)
+    await orch.shutdown();
+    const restarted = rig.boot();
+    await restarted.reconcileOnStartup();
+    await restarted.retrySeat(taskId, leadId);
+    await waitFor(() => adapter.sent.length === 3, 'restarted retry turn sent');
+
+    const restartOpens = adapter.opens.slice(opensBeforeRestartCase);
+    assert.deepEqual(
+      restartOpens.map((o) => o.resumeNativeId),
+      [null, null],
+      'failed open before restart and retry open after restart must both pass resumeNativeId=null',
+    );
+    assert.notEqual(adapter.sent[2]!.handle.nativeId, preRestartNativeId);
+    assert.equal(adapter.sent[2]!.input.text.includes('摘要接力包'), false, 'restarted retry after reset must not relay pre-reset summary');
   } finally {
     await rig.cleanup();
   }

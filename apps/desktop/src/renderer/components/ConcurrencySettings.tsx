@@ -8,7 +8,7 @@ import {
   type ConcurrencySettings as ConcurrencyConfig,
 } from '@swarmide/shared';
 import { Button, Input } from '@/components/ui';
-import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';
+import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 
 const DEFAULT_CONFIG: ConcurrencyConfig = {
   maxGlobalConcurrent: DEFAULT_MAX_GLOBAL_CONCURRENT,
@@ -94,6 +94,7 @@ function LimitRow({ id, title, description, value, disabled, onChange }: LimitRo
 /** 「成员并发」：可调单引擎并发上限与全局成员并发上限，修改后即时持久化并触发队列调度。 */
 export function ConcurrencySettings() {
   const { pushNotice } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const client = useSwarmSelector((s) => s.client);
   const [settings, setSettings] = useState<ConcurrencyConfig | null>(null);
   const [busy, setBusy] = useState(false);
@@ -101,23 +102,23 @@ export function ConcurrencySettings() {
   useEffect(() => {
     if (!client) return;
     let alive = true;
-    void client.call('concurrencySettings/get', {})
+    void ctl.settings.getConcurrency()
       .then((s) => { if (alive) setSettings(s); })
       .catch(() => { if (alive) setSettings(DEFAULT_CONFIG); });
     return () => { alive = false; };
-  }, [client]);
+  }, [client, ctl]);
 
   const save = useCallback(async (patch: Partial<ConcurrencyConfig>) => {
     if (!client) return;
     setBusy(true);
     try {
-      setSettings(await client.call('concurrencySettings/set', patch));
+      setSettings(await ctl.settings.setConcurrency(patch));
     } catch (err) {
       pushNotice('error', `保存成员并发设置失败：${err instanceof Error ? err.message : String(err)}`, null);
     } finally {
       setBusy(false);
     }
-  }, [client, pushNotice]);
+  }, [client, ctl, pushNotice]);
 
   const isDefault = Boolean(
     settings &&

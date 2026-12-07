@@ -8,6 +8,8 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-verify-'));
 const checks = [
   ['typecheck', ['run', 'typecheck']],
+  ['size', ['run', 'check:size']],
+  ['deadfiles', ['run', 'check:deadfiles']],
   ['test', ['test']],
   ['build', ['run', 'build']],
 ];

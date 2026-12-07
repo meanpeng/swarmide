@@ -1,13 +1,14 @@
+import type { AttentionItem } from '@swarmide/shared/v5';
+import { attentionGateEvent, attentionGates } from '../../store/taskState';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CornerDownLeft, HelpCircle, Loader2, PauseCircle, Timer, X } from 'lucide-react';
 import {
-  isRecommendedLabel, parseGatePayload, recommendedOptionIndex,
+  isRecommendedLabel, recommendedOptionIndex,
   type AskUserGatePayload, type AskUserQuestion, type AskUserQuestionAnswer, type BoardEvent, type BoardSeq, type TaskId,
 } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button, Input } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { useSwarmActions } from '../../store/SwarmContext';
-import { useShallowSwarm } from '../useShallowSelector';
+import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
 import { errorMessage, useIntervalNow } from '../shared';
 import { askUserQuestionsOf } from './AskUserCard';
@@ -192,7 +193,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
   );
 
   return (
-    <div ref={rootRef} data-testid="ask-user-panel" data-collapsed={collapsed} className="mx-auto flex max-h-full w-full max-w-[780px] min-h-0 flex-col overflow-hidden rounded-2xl border border-info/30 bg-card shadow-md">
+    <div ref={rootRef} data-testid="ask-user-panel" data-collapsed={collapsed} className="mx-auto flex max-h-full w-full max-w-[780px] min-h-0 flex-col overflow-hidden rounded-2xl border border-info-line bg-card shadow-md">
       {collapsed ? (
         <div className="flex items-center gap-2 px-3.5 py-1.5">
           <HelpCircle className="size-3.5 shrink-0 text-info-subtle-foreground" />
@@ -235,7 +236,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
                     disabled={busy !== null} data-testid={`ask-user-option-${i}`} onClick={() => pickOption(option)}
                     className={cn(
                       'flex w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left text-ui transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-                      selected ? 'border-info bg-info/10 text-foreground' : 'border-transparent bg-muted/40 text-foreground hover:border-info/30 hover:bg-info/5',
+                      selected ? 'border-info bg-info-subtle text-foreground' : 'border-transparent bg-surface text-foreground hover:border-info-line hover:bg-info-subtle',
                     )}
                   >
                     <span className={cn('flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-semibold tabular-nums', selected ? 'bg-info text-info-foreground' : 'bg-background text-muted-foreground ring-1 ring-border')}>{i + 1}</span>
@@ -246,7 +247,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
               })}
               <div
                 data-testid="ask-user-other-row" onClick={() => otherInputRef.current?.focus()}
-                className={cn('flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-1 text-ui transition-colors', draft.custom.trim() ? 'border-info bg-info/10' : 'border-transparent bg-muted/40 focus-within:border-info/40')}
+                className={cn('flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-1 text-ui transition-colors', draft.custom.trim() ? 'border-info bg-info-subtle' : 'border-transparent bg-surface focus-within:border-info-line')}
               >
                 <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-background text-2xs font-semibold text-muted-foreground ring-1 ring-border tabular-nums">{q.options.length + 1}</span>
                 <Input
@@ -268,7 +269,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
             </div>
           )}
 
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-secondary/40 px-3.5 py-1.5">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-surface px-3.5 py-1.5">
             <span data-testid="ask-user-hint" className="min-w-0 truncate text-2xs text-muted-foreground">
               {isLast && unanswered > 0 ? `还有 ${unanswered} 题未作答或跳过` : draft.skipped ? '本题已跳过' : '按数字键选择，Enter 继续'}
             </span>
@@ -293,26 +294,18 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
 
 export function selectPendingUserAsk(
   taskId: TaskId | null,
-  pendingGates: readonly { event: BoardEvent }[] | undefined,
-  boardEvents: readonly BoardEvent[],
+  attention: readonly AttentionItem[] | undefined,
 ): { event: BoardEvent; payload: AskUserGatePayload } | null {
-  if (!taskId) return null;
-  const source = pendingGates ? pendingGates.map((g) => g.event) : boardEvents;
-  let best: { event: BoardEvent; payload: AskUserGatePayload } | null = null;
-  for (const ev of source) {
-    if (ev.taskId !== taskId || ev.kind !== 'gate') continue;
-    const gate = parseGatePayload(ev.payload);
-    if (gate?.type !== 'ask_user' || gate.status !== 'pending' || gate.decisionOwner === 'lead') continue;
-    if (!best || ev.seq < best.event.seq) best = { event: ev, payload: gate };
-  }
-  return best;
+  const item = attentionGates(attention).toSorted((a, b) => a.id - b.id).find((gate) =>
+    gate.taskId === taskId && gate.status === 'pending' && gate.lane === 'decision' && gate.detail.type === 'ask_user');
+  return item?.detail.type === 'ask_user' ? { event: attentionGateEvent(item), payload: item.detail } : null;
 }
 
 export function AskUserPanel() {
   const { answerAskUser, pauseAskUserTimeout, cancelAskUser } = useSwarmActions();
-  const { snapshot, boardEvents } = useShallowSwarm((s) => ({ snapshot: s.snapshot, boardEvents: s.boardEvents }));
+  const snapshot = useSwarmSelector((s) => s.snapshot);
   const [doneKeys, setDoneKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const pending = selectPendingUserAsk(snapshot?.task.id ?? null, snapshot?.pendingDecisionGates, boardEvents);
+  const pending = selectPendingUserAsk(snapshot?.task.id ?? null, snapshot?.attention);
   if (!pending) return null;
   const { event, payload } = pending;
   const key = `${event.taskId}:${event.seq}`;

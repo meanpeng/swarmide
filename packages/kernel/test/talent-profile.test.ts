@@ -1,3 +1,4 @@
+import { gatesInLane } from './helpers/attention';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,20 +6,22 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   PROFILE_LIMITS,
-  type BackendKind, type BackendModelList, type BoardSeq, type FieldRecord,
+  type BackendKind, type BackendModelList, type BoardSeq, type Effort, type FieldRecord,
   type FieldRecordAutoConfirmedPayload, type FieldRecordBatchGatePayload, type FieldRecordId,
   type ProfileUpdateProposalPayload, type SeatId, type TaskId,
 } from '@swarmide/shared';
 import { Store } from '../src/db/store';
-import { Orchestrator } from '../src/orchestrator/orchestrator';
+import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
 import { RosterSync } from '../src/roster/roster';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { canonicalModelId, profileKeyOf } from '../src/talent/keys';
-import { MANAGED } from '../src/talent/mirror';
+import { MANAGED, writeRosterMirror } from '../src/talent/mirror';
+import { sha256 } from '../src/util/ids';
 import { gitOrThrow } from '../src/worktree/git';
 import { WorktreeManager } from '../src/worktree/manager';
 import { FlowAdapter, makeFakeAdapters } from './helpers/flow';
 import { approveDelivery, assignDelivery, CODEX_LEAD, createTalentTask, proposeTalentStaffing, seatSpec, submitDelivery, submitRecords } from './helpers/talent';
+import { databaseForTest } from './helpers/kernel';
 
 const INITIAL_ROSTER = `# 人才库
 
@@ -103,7 +106,7 @@ test('M0: model segment attribution on switch_model, mixed_switch excluded from 
   const revCtx = { taskId, seatId: revId, role: 'member' as const };
 
   // Initial hire segment extracts effort='high' and canonical profileKey
-  const segs0 = env.store.segmentsOfSeat(taskId, devId);
+  const segs0 = env.store.talent.segmentsOfSeat(taskId, devId);
   assert.equal(segs0.length, 1);
   assert.equal(segs0[0]!.profileKey, 'antigravity::gemini-4-neon');
   assert.equal(segs0[0]!.effort, 'high');
@@ -119,27 +122,39 @@ test('M0: model segment attribution on switch_model, mixed_switch excluded from 
   const devHandle1 = env.agy.sent.at(-1)?.handle;
   assert.ok(devHandle1, 'expected dev turn to start on antigravity adapter');
   env.advance(4 * 60_000);
-  env.agy.finish(devHandle1);
-  for (let i = 0; i < 100 && env.store.getSeat(taskId, devId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(env.store.getSeat(taskId, devId)!.runtime, 'idle');
+  env.agy.finish(devHandle1, 'end_turn', {
+    inputTokens: 100, outputTokens: 321, cachedInputTokens: null, cacheWriteTokens: null, reasoningTokens: null,
+  });
+  for (let i = 0; i < 100 && env.store.tasks.getSeat(taskId, devId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.store.tasks.getSeat(taskId, devId)!.runtime, 'idle');
 
-  const devWt1 = env.store.worktree(taskId, devId)!;
+  const devWt1 = env.store.runtime.worktree(taskId, devId)!;
   fs.writeFileSync(path.join(devWt1.path, 'f1.txt'), 'ok1\n', 'utf8');
   const sub1 = await submitDelivery(env.orch, devCtx, asg1, '完成功能一');
   // Verify board_events.fromSnapshot carries effort
-  const reqEv1 = env.store.seatEventsOfKind(taskId, devId, 'review_request')[0]!;
-  const fullReqEv1 = env.store.getEvent(taskId, reqEv1.seq as BoardSeq)!;
+  const reqEv1 = env.store.talent.seatEventsOfKind(taskId, devId, 'review_request')[0]!;
+  const fullReqEv1 = env.store.board.getEvent(taskId, reqEv1.seq as BoardSeq)!;
   assert.equal(fullReqEv1.fromSnapshot?.effort, null);
   assert.equal(fullReqEv1.fromSnapshot?.modelId, 'gemini-4-neon-high');
 
   env.advance(60_000);
   await approveDelivery(env.orch, revCtx, asg1, 1, sub1);
-  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asg1.assignment.id });
+  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asg1.assignmentId });
+
+  const reviewerSession = env.store.tasks.getSeat(taskId, revId)?.currentSessionId;
+  const reviewerTurn = env.codex.sent.find(({ handle }) => handle.sessionId === reviewerSession);
+  assert.ok(reviewerTurn);
+  await env.orch.handleMcpTool(leadCtx, 'switch_model', {
+    seatHandle: '审查', backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium',
+  });
+  env.codex.finish(reviewerTurn.handle);
+  for (let i = 0; i < 100 && env.store.tasks.getSeat(taskId, revId)?.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.store.tasks.getSeat(taskId, revId)?.runtime, 'idle');
 
   // Switch dev to codex / gpt-6.2-astra (xhigh) -> opens segment 2
   env.advance(5 * 60_000);
   await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: '开发', backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'xhigh' });
-  const segs1 = env.store.segmentsOfSeat(taskId, devId);
+  const segs1 = env.store.talent.segmentsOfSeat(taskId, devId);
   assert.equal(segs1.length, 2);
   assert.ok(segs1[0]!.endedAt !== null);
   assert.equal(segs1[1]!.profileKey, 'codex::gpt-6.2-astra');
@@ -152,19 +167,19 @@ test('M0: model segment attribution on switch_model, mixed_switch excluded from 
   env.advance(60_000);
   fs.writeFileSync(path.join(devWt1.path, 'f2.txt'), 'draft\n', 'utf8');
   const sub2r1 = await submitDelivery(env.orch, devCtx, asg2, '功能二初版');
-  const reqEv2 = env.store.getEvent(taskId, env.store.seatEventsOfKind(taskId, devId, 'review_request').at(-1)!.seq as BoardSeq)!;
+  const reqEv2 = env.store.board.getEvent(taskId, env.store.talent.seatEventsOfKind(taskId, devId, 'review_request').at(-1)!.seq as BoardSeq)!;
   assert.equal(reqEv2.fromSnapshot?.effort, 'xhigh');
 
   env.advance(60_000);
   await env.orch.handleMcpTool(revCtx, 'review_verdict', {
-    assignmentId: asg2.assignment.id, round: 1, reviewedSha: sub2r1.deliverySha, verdict: 'changes_requested',
+    assignmentId: asg2.assignmentId, round: 1, reviewedSha: sub2r1.deliverySha, verdict: 'changes_requested',
     blockers: [{ file: 'f2.txt', line: 1, repro: 'check', why: '未处理边界' }], suggestions: [],
   });
 
   // Mid-delivery switch to gemini-4-neon (medium) -> segment 3
   env.advance(60_000);
   await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: '开发', backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'medium' });
-  const segs2 = env.store.segmentsOfSeat(taskId, devId);
+  const segs2 = env.store.talent.segmentsOfSeat(taskId, devId);
   assert.equal(segs2.length, 3);
 
   env.advance(60_000);
@@ -172,7 +187,28 @@ test('M0: model segment attribution on switch_model, mixed_switch excluded from 
   const sub2r2 = await submitDelivery(env.orch, devCtx, asg2, '功能二修复');
   env.advance(60_000);
   await approveDelivery(env.orch, revCtx, asg2, 2, sub2r2);
-  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asg2.assignment.id });
+  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asg2.assignmentId });
+
+  const observed = await env.orch.handleMcpTool(leadCtx, 'talent_profile_get', {
+    profileKey: 'antigravity::gemini-4-neon',
+  }) as { totals: { records: number }; execution: Array<{ effort: string; firstReview: { passed: number; total: number }; activeWorkMinutes: number }> };
+  assert.equal(observed.totals.records, 0);
+  assert.deepEqual(observed.execution.find((slice) => slice.effort === 'high')?.firstReview, { passed: 1, total: 1 });
+  assert.equal(observed.execution.find((slice) => slice.effort === 'high')?.activeWorkMinutes, 4);
+  assert.deepEqual(observed.execution.find((slice) => slice.effort === 'medium')?.firstReview, { passed: 0, total: 0 });
+  const health = await env.rpc.call('task/metrics', { taskId });
+  assert.deepEqual(health.firstReview, { passed: 1, total: 2 });
+  assert.equal(health.acceptedDeliveries, 2);
+  assert.deepEqual(health.firstReviewByPanel, [
+    { reviewers: [{ backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }], missingVerdicts: 0, passed: 1, total: 1 },
+    { reviewers: [{ backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium' }], missingVerdicts: 0, passed: 0, total: 1 },
+  ]);
+  assert.equal(health.outputByBackend.antigravity?.tokens, 321);
+  assert.equal(health.outputByBackend.antigravity?.reportedTurns, 1);
+  assert.equal(health.mcpCalls.knowledgeReads, 1);
+  assert.equal(health.mcpCalls.knowledgeWrites, 0);
+  assert.ok(health.mcpCalls.total > 1);
+  assert.deepEqual((await env.rpc.call('task/metrics', { taskId })).mcpCalls, health.mcpCalls);
 
   // Submit L1 records for all 3 segments of dev
   const submitted = await submitRecords(env.orch, leadCtx, [
@@ -182,9 +218,9 @@ test('M0: model segment attribution on switch_model, mixed_switch excluded from 
   ]);
   assert.equal(submitted.mode, 'auto_confirmed');
 
-  const rSeg0 = env.store.fieldRecord(submitted.records[0]!.id)!;
-  const rSeg1 = env.store.fieldRecord(submitted.records[1]!.id)!;
-  const rSeg2 = env.store.fieldRecord(submitted.records[2]!.id)!;
+  const rSeg0 = env.store.talent.fieldRecord(submitted.records[0]!.id)!;
+  const rSeg1 = env.store.talent.fieldRecord(submitted.records[1]!.id)!;
+  const rSeg2 = env.store.talent.fieldRecord(submitted.records[2]!.id)!;
 
   // Segment 1: clean, activeWorkMinutes=4 (NOT wallMinutes=35!), belongs to antigravity::gemini-4-neon (high)
   assert.equal(rSeg0.profileKey, 'antigravity::gemini-4-neon');
@@ -247,8 +283,8 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   // Assign both devs on the same file to trigger a real integration_conflict on devB
   const asgA = await assignDelivery(env.orch, leadCtx, '甲开发', '改 shared.txt', ['审查官']);
   const asgB = await assignDelivery(env.orch, leadCtx, '乙开发', '改 shared.txt 冲突测试', ['审查官']);
-  const wtA = env.store.worktree(taskId, devA)!;
-  const wtB = env.store.worktree(taskId, devB)!;
+  const wtA = env.store.runtime.worktree(taskId, devA)!;
+  const wtB = env.store.runtime.worktree(taskId, devB)!;
 
   // DevA round 1: Reviewer submits 3 raw blockers:
   //  - 1 missing line -> auto-demoted by sanitizer
@@ -259,7 +295,7 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   const subA1 = await submitDelivery(env.orch, devACtx, asgA, '甲初版');
   env.advance(60_000);
   await env.orch.handleMcpTool(revCtx, 'review_verdict', {
-    assignmentId: asgA.assignment.id, round: 1, reviewedSha: subA1.deliverySha, verdict: 'changes_requested',
+    assignmentId: asgA.assignmentId, round: 1, reviewedSha: subA1.deliverySha, verdict: 'changes_requested',
     blockers: [
       { file: 'shared.txt', line: null, repro: 'missing line', why: '缺行号应自动降级' },
       { file: 'shared.txt', line: 1, repro: 'r1', why: '脱离前提的假阻断' },
@@ -270,7 +306,7 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   // Lead arbitrates index 0 ('脱离前提的假阻断') -> demoted; index 1 remains
   env.advance(60_000);
   await env.orch.handleMcpTool(leadCtx, 'arbitrate_review', {
-    assignmentId: asgA.assignment.id, round: 1, demoteIndices: [0], rationale: '该项脱离单进程架构前提，降级为建议',
+    assignmentId: asgA.assignmentId, round: 1, demoteIndices: [0], rationale: '该项脱离单进程架构前提，降级为建议',
   });
 
   // DevA round 2: Reviewer raises 1 blocker -> escalates (maxReviewRounds=2) -> lead waives it!
@@ -279,15 +315,15 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   const subA2 = await submitDelivery(env.orch, devACtx, asgA, '甲修复版');
   env.advance(60_000);
   await env.orch.handleMcpTool(revCtx, 'review_verdict', {
-    assignmentId: asgA.assignment.id, round: 2, reviewedSha: subA2.deliverySha, verdict: 'changes_requested',
+    assignmentId: asgA.assignmentId, round: 2, reviewedSha: subA2.deliverySha, verdict: 'changes_requested',
     blockers: [{ file: 'shared.txt', line: 1, repro: 'r3', why: '后续可改进项' }], suggestions: [],
   });
-  const escGate = env.store.pendingGates(taskId, ['review_escalation']).at(-1)!;
+  const escGate = env.store.gates.pendingGates(taskId, ['review_escalation']).at(-1)!;
   env.advance(60_000);
   await env.orch.handleMcpTool(leadCtx, 'resolve_decision', {
     gateSeq: escGate.seq, decision: 'waive', rationale: '留待下期处理，本次豁免合入',
   });
-  const mergeA = await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgA.assignment.id }) as { status: string };
+  const mergeA = await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgA.assignmentId }) as { status: string };
   assert.equal(mergeA.status, 'merged');
 
   // DevB: edits same line -> approved round 1 -> accept_and_merge hits REAL integration_conflict -> resolves & resubmits round 2 -> approved & merged
@@ -296,12 +332,24 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   const subB1 = await submitDelivery(env.orch, devBCtx, asgB, '乙初版');
   env.advance(60_000);
   await approveDelivery(env.orch, revCtx, asgB, 1, subB1);
+  // Drain microtasks so the accepted assignment is the published baseline.
+  for (let i = 0; i < 4; i++) await new Promise<void>((r) => queueMicrotask(r));
+  assert.equal(env.orch.getTaskSnapshot(taskId).assignments.find((a) => a.id === asgB.assignmentId)?.state, 'accepted');
+  const conflictAssignmentUpdates: unknown[] = [];
+  const unsubConflictProj = env.orch.onEvent((event, payload) => {
+    if (event === 'assignment/updated') conflictAssignmentUpdates.push(payload);
+  });
   env.advance(60_000);
-  const mergeBConflict = await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgB.assignment.id }) as { status: string };
+  const mergeBConflict = await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgB.assignmentId }) as { status: string };
   assert.equal(mergeBConflict.status, 'conflict');
+  for (let i = 0; i < 4; i++) await new Promise<void>((r) => queueMicrotask(r));
+  unsubConflictProj();
+  const snapAfterConflict = env.orch.getTaskSnapshot(taskId).assignments.find((a) => a.id === asgB.assignmentId);
+  assert.equal(snapAfterConflict?.state, 'changes_requested');
+  assert.deepEqual(conflictAssignmentUpdates, [{ taskId, assignment: snapAfterConflict }]);
 
   // DevB merges integration branch, resolves conflict, resubmits round 2
-  const integrationBranch = env.store.getTask(taskId)!.integrationBranch!;
+  const integrationBranch = env.store.tasks.getTask(taskId)!.integrationBranch!;
   try { await gitOrThrow(wtB.path, ['merge', integrationBranch]); } catch { /* expected conflict */ }
   fs.writeFileSync(path.join(wtB.path, 'shared.txt'), 'line1-A2-and-B\nline2\n', 'utf8');
   await gitOrThrow(wtB.path, ['add', 'shared.txt']);
@@ -311,17 +359,9 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   env.advance(60_000);
   await approveDelivery(env.orch, revCtx, asgB, 2, subB2);
   env.advance(60_000);
-  const mergeBOk = await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgB.assignment.id }) as { status: string; closingChecklist?: string };
+  const mergeBOk = await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgB.assignmentId }) as { status: string; closingChecklist?: string };
   assert.equal(mergeBOk.status, 'merged');
-  // Unified closing checklist appears on the final merge!
-  assert.ok(mergeBOk.closingChecklist);
-  assert.match(mergeBOk.closingChecklist, /统一收尾清单/);
-  assert.match(mergeBOk.closingChecklist, /复盘本任务是否遇到跨任务可复用的暗坑/);
-  assert.match(mergeBOk.closingChecklist, /模型简历总结（L3/);
-  assert.match(mergeBOk.closingChecklist, /已剔除合入冲突 1 轮/);
-  assert.match(mergeBOk.closingChecklist, /仲裁降级 1/);
-  assert.match(mergeBOk.closingChecklist, /缺项降级 1/);
-  assert.match(mergeBOk.closingChecklist, /豁免 1 单列/);
+  assert.equal(mergeBOk.closingChecklist, undefined);
 
   // Submit L1 records (devA marked with confounder 'spec_change'; devB clean despite integration_conflict!)
   const sub = await submitRecords(env.orch, leadCtx, [
@@ -330,7 +370,7 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
     { seatHandle: '乙开发', summary: '独立实现稳健，一次通过功能审查' },
   ]);
 
-  const revRec = env.store.fieldRecord(sub.records.find((r) => r.seatHandle === '审查官')!.id)!;
+  const revRec = env.store.talent.fieldRecord(sub.records.find((r) => r.seatHandle === '审查官')!.id)!;
   // raw=4 (3 in r1 + 1 in r2), autoDemoted=1, arbitrated=1, waived=1, upheld=1 (NOT equal to raised!)
   assert.equal(revRec.metrics.blockersRaised, 4);
   assert.equal(revRec.metrics.blockersAutoDemoted, 1);
@@ -338,7 +378,7 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   assert.equal(revRec.metrics.blockersWaived, 1);
   assert.equal(revRec.metrics.blockersUpheld, 1);
 
-  const devBRec = env.store.fieldRecord(sub.records.find((r) => r.seatHandle === '乙开发')!.id)!;
+  const devBRec = env.store.talent.fieldRecord(sub.records.find((r) => r.seatHandle === '乙开发')!.id)!;
   // integration_conflict round was stripped: qualityReworkRounds=0, firstPassDeliveries=1!
   assert.equal(devBRec.metrics.integrationConflictRounds, 1);
   assert.equal(devBRec.metrics.qualityReworkRounds, 0);
@@ -353,23 +393,6 @@ test('M0: upheld blocker rate (auto-demoted + arbitrated + waived separated), in
   assert.equal(medSlice.reworkDeliveries, 1);
   assert.equal(medSlice.firstPassDeliveries, 1);
   assert.equal(medSlice.qualityReworkRounds, 0);
-
-  // Verify lossless legacy migration backfill on review_verdicts when raw_blockers_count is NULL
-  env.store.kernelDb.run(
-    'INSERT INTO review_verdicts(id, task_id, assignment_id, checker_seat_id, round, reviewed_sha, verdict, blockers_json, suggestions_json, created_at, raw_blockers_count, auto_demoted_count) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,0)',
-    'rv_legacy_1', taskId, asgA.assignment.id, revId, 99, '0'.repeat(40), 'changes_requested',
-    JSON.stringify([{ file: 'a.ts', line: 1, repro: 'x', why: 'y' }]),
-    JSON.stringify(['[主控仲裁降级] a.ts:2 | fake', '[降级为建议·缺 line] a.ts | no line']),
-    env.now(),
-  );
-  const reopened = new Store(env.dbPath);
-  try {
-    const migrated = reopened.kernelDb.get('SELECT raw_blockers_count, auto_demoted_count FROM review_verdicts WHERE id = ?', 'rv_legacy_1')!;
-    assert.equal(migrated.raw_blockers_count, 3);
-    assert.equal(migrated.auto_demoted_count, 1);
-  } finally {
-    reopened.close();
-  }
 });
 
 test('M0+M1: SQLite-first tx, dedupeKey idempotency, draft read isolation, managed-block mirror & sha256 conflict protection', async (t) => {
@@ -384,8 +407,8 @@ test('M0+M1: SQLite-first tx, dedupeKey idempotency, draft read isolation, manag
     seatSpec('研发二', '设计', { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }),
   ]);
   await env.rpc.call('staffing/decide', { taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' });
-  const dev1Id = env.store.seatByHandle(taskId, '研发一')!.id;
-  const dev2Id = env.store.seatByHandle(taskId, '研发二')!.id;
+  const dev1Id = env.store.tasks.seatByHandle(taskId, '研发一')!.id;
+  const dev2Id = env.store.tasks.seatByHandle(taskId, '研发二')!.id;
   await env.orch.handleMcpTool({ taskId, seatId: dev1Id, role: 'member' }, 'report_done', { summary: '完成实现排查' });
   await env.orch.handleMcpTool({ taskId, seatId: dev2Id, role: 'member' }, 'report_done', { summary: '完成设计方案' });
 
@@ -436,7 +459,7 @@ test('M0+M1: SQLite-first tx, dedupeKey idempotency, draft read isolation, manag
     { seatHandle: '研发一', summary: '拆解复杂问题有条理，定位缺陷准确' },
   ]);
   assert.equal(retrySame.records[0]!.outcome, 'deduplicated');
-  assert.equal(env.store.fieldRecords(taskId).length, 2);
+  assert.equal(env.store.talent.fieldRecords(taskId).length, 2);
 
   // Lead can update confirmed records, rewrite ignored/revoked records, and revoke records directly via revoke_field_records
   const retryEdit = await submitRecords(env.orch, leadCtx, [
@@ -445,10 +468,10 @@ test('M0+M1: SQLite-first tx, dedupeKey idempotency, draft read isolation, manag
   ]);
   assert.equal(retryEdit.records[0]!.outcome, 'updated');
   assert.equal(retryEdit.records[1]!.outcome, 'updated');
-  assert.equal(env.store.fieldRecords(taskId).length, 2);
+  assert.equal(env.store.talent.fieldRecords(taskId).length, 2);
   // Restore original confirmed state of 研发一 and revoke 研发二 via lead MCP tool revoke_field_records
   await env.orch.handleMcpTool(leadCtx, 'revoke_field_records', { seatHandle: '研发二', reason: '测试主控撤销' });
-  assert.equal(env.store.fieldRecord(retryEdit.records[1]!.id)!.status, 'revoked');
+  assert.equal(env.store.talent.fieldRecord(retryEdit.records[1]!.id)!.status, 'revoked');
   const restored = await env.rpc.call('fieldRecord/confirm', { id: retryEdit.records[0]!.id, edits: { summary: '拆解复杂问题有条理，定位缺陷准确' } });
   assert.equal(restored.status, 'confirmed');
   const renderedAfter = fs.readFileSync(env.rosterPath, 'utf8');
@@ -458,7 +481,7 @@ test('M0+M1: SQLite-first tx, dedupeKey idempotency, draft read isolation, manag
   fs.writeFileSync(env.rosterPath, handEdited, 'utf8');
 
   // Trigger another write via userCreateFieldRecord -> SQLite commits, mirror detects sha256 mismatch and refuses overwrite
-  const leadSeat = env.store.getSeat(taskId, created.task.leadSeatId)!;
+  const leadSeat = env.store.tasks.getSeat(taskId, created.task.leadSeatId)!;
   const userRec = await env.rpc.call('fieldRecord/userCreate', {
     taskId, seatId: leadSeat.id, summary: '主控任务拆分合理，推进节奏稳',
   });
@@ -475,11 +498,48 @@ test('M0+M1: SQLite-first tx, dedupeKey idempotency, draft read isolation, manag
   const imported = await env.rpc.call('talent/resolveMirrorConflict', { strategy: 'import' });
   assert.equal(imported.imported, 1);
   assert.equal(imported.mirror.state, 'synced');
-  assert.equal(env.store.fieldRecord(rec1Id)!.summary, '手工润色后的评价文本');
+  assert.equal(env.store.talent.fieldRecord(rec1Id)!.summary, '手工润色后的评价文本');
   const syncedDisk = fs.readFileSync(env.rosterPath, 'utf8');
   assert.ok(syncedDisk.includes('手工润色后的评价文本'));
   assert.ok(syncedDisk.includes('主控任务拆分合理，推进节奏稳'));
   assert.ok(syncedDisk.startsWith(INITIAL_ROSTER));
+});
+
+test('mirror without a render baseline adopts a stale render but still guards real hand edits', async (t) => {
+  const env = makeRealEnv(t, { initialRoster: INITIAL_ROSTER });
+  const created = await createTalentTask(env.orch, '镜像基线', null);
+  const staffed = await proposeTalentStaffing(env.orch, created.leadCtx, [
+    seatSpec('研发一', '实现', { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium' }),
+  ]);
+  assert.ok(staffed);
+  const devId = env.store.tasks.seatByHandle(created.task.id, '研发一')!.id;
+  await env.orch.handleMcpTool({ taskId: created.task.id, seatId: devId, role: 'member' }, 'report_done', { summary: '完成实现' });
+  await submitRecords(env.orch, created.leadCtx, [{ seatHandle: '研发一', summary: '首版稳，返修快' }]);
+  const staleRender = fs.readFileSync(env.rosterPath, 'utf8');
+  assert.ok(staleRender.includes('首版稳，返修快'));
+  const shaKey = `roster_mirror_sha:${sha256(path.resolve(env.rosterPath)).slice(0, 16)}`;
+  const dropBaseline = () => env.store.talent.clearRosterMirrorFlags(shaKey, shaKey);
+
+  // Old render with a changed profiles block and no baseline (e.g. after offline migration): adopt, no conflict.
+  dropBaseline();
+  fs.writeFileSync(env.rosterPath, staleRender.replace('## 模型实测画像', '## 模型实测画像（旧版渲染）'), 'utf8');
+  const adopted = writeRosterMirror(env.store, env.rosterPath, Date.now());
+  assert.equal(adopted.state, 'synced');
+  assert.ok(!fs.readFileSync(env.rosterPath, 'utf8').includes('旧版渲染'));
+  assert.ok(fs.readFileSync(env.rosterPath, 'utf8').startsWith(INITIAL_ROSTER));
+
+  // Hand-edited summary or a foreign record line without a baseline must still pause the mirror.
+  for (const edit of [
+    (text: string) => text.replace('首版稳，返修快', '手工改写的评价'),
+    (text: string) => text.replace(MANAGED.records.end, `- 2026-01-01 | 任务 | x | 手工补记 <!-- fr:fr_unknown -->\n${MANAGED.records.end}`),
+  ]) {
+    dropBaseline();
+    const edited = edit(fs.readFileSync(env.rosterPath, 'utf8'));
+    fs.writeFileSync(env.rosterPath, edited, 'utf8');
+    assert.equal(writeRosterMirror(env.store, env.rosterPath, Date.now()).state, 'conflict');
+    assert.equal(fs.readFileSync(env.rosterPath, 'utf8'), edited);
+    writeRosterMirror(env.store, env.rosterPath, Date.now(), { force: true });
+  }
 });
 
 test('M0: hard guards block non-lead/readonly seats, lead self-evaluation, paths/project names/URLs/secrets', async (t) => {
@@ -502,7 +562,6 @@ test('M0: hard guards block non-lead/readonly seats, lead self-evaluation, paths
   // 1. Read-only / member seat rejected on all résumé tools (even if role claim were spoofed!)
   for (const [tool, args] of [
     ['submit_field_records', { records: [{ seatHandle: '只读审查', summary: '正常描述' }] }],
-    ['draft_field_record', { seatHandle: '只读审查', summary: '正常描述' }],
     ['propose_profile_update', { profileKey: 'codex::gpt-6.2-astra', rationale: '测试理由', ops: [] }],
     ['talent_profile_get', { profileKey: 'codex::gpt-6.2-astra' }],
     ['check_resources', { refresh: false }],
@@ -511,14 +570,15 @@ test('M0: hard guards block non-lead/readonly seats, lead self-evaluation, paths
     // Even spoofing ctx.role='lead' while seatId is a member seat must be rejected by DB seat.role check
     await assert.rejects(() => env.orch.handleMcpTool({ taskId, seatId: memberId, role: 'lead' }, tool, args as Record<string, unknown>), /forbidden|lead|主控/);
   }
+  // Legacy draft_field_record tool is removed in v3
+  await assert.rejects(
+    () => env.orch.handleMcpTool(leadCtx, 'draft_field_record', { seatHandle: '只读审查', summary: '正常描述' }),
+    /unknown MCP tool/,
+  );
 
   // 2. Lead cannot self-evaluate its own seat, and cannot use its own seat's record as L3 evidence
   await assert.rejects(
     () => env.orch.handleMcpTool(leadCtx, 'submit_field_records', { records: [{ seatHandle: '主控', summary: '统筹很稳' }] }),
-    /主控不能给自身座位写定性评价/,
-  );
-  await assert.rejects(
-    () => env.orch.handleMcpTool(leadCtx, 'draft_field_record', { seatHandle: '主控', summary: '统筹很稳' }),
     /主控不能给自身座位写定性评价/,
   );
   const leadUserRec = await env.rpc.call('fieldRecord/userCreate', { taskId, seatId: leadId, summary: '用户评价主控拆解清晰' });
@@ -576,12 +636,12 @@ test('M2: full_access auto-confirm + one-click undo cascade, L3 distinctTasks>=2
   const rec1Id = sub1.records[0]!.id;
 
   // Verify full_access emitted a lightweight system notice with undo payload and NO delivery for that notice seq
-  const noticeEv = env.store.getEvent(t1.task.id, sub1.seq!)!;
+  const noticeEv = env.store.board.getEvent(t1.task.id, sub1.seq!)!;
   assert.equal(noticeEv.kind, 'system');
   const noticePayload = noticeEv.payload as FieldRecordAutoConfirmedPayload;
   assert.equal(noticePayload.type, 'field_record_auto_confirmed');
   assert.deepEqual(noticePayload.undo.params.recordIds, [rec1Id]);
-  assert.ok(!env.store.deliveriesFor(t1.task.id, t1.task.leadSeatId, ['pending', 'delivered', 'consumed']).some((d) => d.seq === sub1.seq));
+  assert.ok(!env.store.board.deliveriesFor(t1.task.id, t1.task.leadSeatId, ['pending', 'delivered', 'consumed']).some((d) => d.seq === sub1.seq));
 
   // Attempt to bind a draft (unconfirmed) record or cross-model record to propose_profile_update -> MUST FAIL
   const tDraft = await createTalentTask(env.orch, '草稿拦截验证', dir1, 'ask');
@@ -590,7 +650,7 @@ test('M2: full_access auto-confirm + one-click undo cascade, L3 distinctTasks>=2
     seatSpec('临时审查', '审查', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
   ]);
   await env.rpc.call('staffing/decide', { taskId: tDraft.task.id, proposalSeq: pD.proposalSeq, decision: 'approve' });
-  const tmpRevId = env.store.seatByHandle(tDraft.task.id, '临时审查')!.id;
+  const tmpRevId = env.store.tasks.seatByHandle(tDraft.task.id, '临时审查')!.id;
   await env.orch.handleMcpTool({ taskId: tDraft.task.id, seatId: tmpRevId, role: 'member' }, 'report_done', { summary: '完成临时审查' });
   const draftBatch = await submitRecords(env.orch, leadDCtx, [{ seatHandle: '临时审查', summary: '尚未确认的草稿记录' }]);
   await assert.rejects(
@@ -626,7 +686,7 @@ test('M2: full_access auto-confirm + one-click undo cascade, L3 distinctTasks>=2
   }) as { gateSeq: BoardSeq; status: string; rev: number };
   assert.equal(prop1.status, 'auto_approved');
   assert.equal(prop1.rev, 1);
-  const gate1 = env.store.getEvent(t1.task.id, prop1.gateSeq)!;
+  const gate1 = env.store.board.getEvent(t1.task.id, prop1.gateSeq)!;
   assert.equal(gate1.kind, 'gate');
   assert.equal((gate1.payload as ProfileUpdateProposalPayload).status, 'approved');
 
@@ -685,12 +745,12 @@ test('M2: full_access auto-confirm + one-click undo cascade, L3 distinctTasks>=2
   const afterUndo = await env.rpc.call('talent/profile', { profileKey: 'codex::gpt-6.2-astra' });
   assert.equal(afterUndo.totals.records, 1); // only rec2 remains
   assert.equal(afterUndo.claims[0]!.status, 'archived'); // cascaded archive on empty evidence
-  assert.ok((env.store.getEvent(t1.task.id, sub1.seq!)!.payload as FieldRecordAutoConfirmedPayload).revokedAt);
+  assert.ok((env.store.board.getEvent(t1.task.id, sub1.seq!)!.payload as FieldRecordAutoConfirmedPayload).revokedAt);
   assert.ok(!fs.readFileSync(env.rosterPath, 'utf8').includes('并发锁审查敏锐'));
   void s1;
 });
 
-test('M1: unified closingChecklist (brainstorm reveal, readonly report_done, archiveTask never wakes lead) & check_resources compact profile', async (t) => {
+test('M1: read-only completion stays lightweight and check_resources shows cold-start and recorded profiles', async (t) => {
   const env = makeRealEnv(t, {
     initialRoster: INITIAL_ROSTER,
     models: {
@@ -702,11 +762,16 @@ test('M1: unified closingChecklist (brainstorm reveal, readonly report_done, arc
       'claude-code': [{ modelId: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['high'], isDefault: true }],
     },
   });
-  env.roster.syncFromFile();
   const created = await createTalentTask(env.orch, '无合入脑暴与只读收尾');
   const taskId = created.task.id;
   const leadId = created.task.leadSeatId;
   const leadCtx = created.leadCtx;
+
+  const cold = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false }) as {
+    backends: Array<{ backend: BackendKind; models: Array<{ profile?: string }> }>;
+  };
+  assert.equal(cold.backends.find((b) => b.backend === 'codex')!.models[0]!.profile, '无实测');
+  env.roster.syncFromFile();
 
   const staffed = await proposeTalentStaffing(env.orch, leadCtx, [
     seatSpec('架构师甲', '架构设计', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
@@ -715,26 +780,18 @@ test('M1: unified closingChecklist (brainstorm reveal, readonly report_done, arc
   const aId = staffed.seats[0]!.id;
   const bId = staffed.seats[1]!.id;
 
-  // 1. Brainstorm reveal attaches a lightweight closing_checklist to the same lead delivery batch (no duplicate)
-  await env.orch.handleMcpTool(leadCtx, 'start_brainstorm', { topic: '设计方案', participants: ['架构师甲', '架构师乙'] });
-  await env.orch.handleMcpTool({ taskId, seatId: aId, role: 'member' }, 'submit_brainstorm', { draft: '方案甲详情' });
-  await env.orch.handleMcpTool({ taskId, seatId: bId, role: 'member' }, 'submit_brainstorm', { draft: '方案乙详情' });
+  // 1. Read-only completion sends the report without an automatic evaluation follow-up.
+  const asgA = await env.orch.handleMcpTool(leadCtx, 'assign', { title: '测试派活', seatHandle: '架构师甲', brief: '设计方案甲' }) as { assignmentId: string };
+  const asgB = await env.orch.handleMcpTool(leadCtx, 'assign', { title: '测试派活', seatHandle: '架构师乙', brief: '设计方案乙' }) as { assignmentId: string };
+  await env.orch.handleMcpTool({ taskId, seatId: aId, role: 'member' }, 'report_done', { assignmentId: asgA.assignmentId, summary: '方案甲详情' });
+  assert.equal(env.store.talent.kernelEventsOfType(taskId, 'closing_checklist').length, 0);
+  await env.orch.handleMcpTool({ taskId, seatId: bId, role: 'member' }, 'report_done', { assignmentId: asgB.assignmentId, summary: '方案乙详情' });
 
-  const hintsAfterBs = env.store.kernelEventsOfType(taskId, 'closing_checklist');
-  assert.equal(hintsAfterBs.length, 1);
-  assert.equal(hintsAfterBs[0]!.payload.trigger, 'brainstorm');
-
-  // Read-only report_done for the same already-reminded segments must NOT duplicate closing_checklist
-  await env.orch.handleMcpTool({ taskId, seatId: aId, role: 'member' }, 'report_done', { summary: '补充完成汇报' });
-  assert.equal(env.store.kernelEventsOfType(taskId, 'closing_checklist').length, 1);
-
+  assert.equal(env.store.talent.kernelEventsOfType(taskId, 'closing_checklist').length, 0);
   // Record L1 for astra so check_resources shows empirical profile, while gemini-4-neon shows 1-line prior, gemini-4-flash shows 无实测
   const submittedL1 = await submitRecords(env.orch, leadCtx, [{ seatHandle: '架构师甲', roleCategory: 'design', summary: '架构方案落地性强，权衡克制' }]);
   assert.equal(submittedL1.mode, 'auto_confirmed');
-  assert.equal(submittedL1.l3ReviewCandidates?.length, 1);
-  assert.equal(submittedL1.l3ReviewCandidates?.[0]?.profileKey, 'codex::gpt-6.2-astra');
-  assert.equal(submittedL1.l3ReviewCandidates?.[0]?.uncitedConfirmed, 1);
-  assert.match(submittedL1.profileUpdateHint ?? '', /propose_profile_update/);
+  assert.equal('profileUpdateHint' in submittedL1, false);
 
   // 2. check_resources compact profile (default true) vs includeProfiles: false
   const resDefault = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false }) as {
@@ -746,7 +803,7 @@ test('M1: unified closingChecklist (brainstorm reveal, readonly report_done, arc
   assert.match(astraModel.profile, /设计/);
 
   const neonModel = resDefault.backends.find((b) => b.backend === 'antigravity')!.models.find((m) => m.modelId === 'gemini-4-neon-high')!;
-  assert.match(neonModel.profile ?? '', /无实测｜先验：/);
+  assert.match(neonModel.profile ?? '', /执行观测/);
 
   const flashModel = resDefault.backends.find((b) => b.backend === 'antigravity')!.models.find((m) => m.modelId === 'gemini-4-flash')!;
   assert.equal(flashModel.profile, '无实测');
@@ -770,12 +827,12 @@ test('M1: unified closingChecklist (brainstorm reveal, readonly report_done, arc
   const s3 = await proposeTalentStaffing(env.orch, lead3Ctx, [
     seatSpec('调研员', '调研', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
   ]);
-  const deliveriesBeforeArchive = env.store.deliveriesFor(t3.task.id, t3.task.leadSeatId, ['pending', 'delivered']).length;
-  const headBeforeArchive = env.store.headSeq(t3.task.id);
+  const deliveriesBeforeArchive = env.store.board.deliveriesFor(t3.task.id, t3.task.leadSeatId, ['pending', 'delivered']).length;
+  const headBeforeArchive = env.store.board.headSeq(t3.task.id);
   await env.orch.archiveTask(t3.task.id);
-  assert.equal(env.store.headSeq(t3.task.id), headBeforeArchive);
-  assert.equal(env.store.deliveriesFor(t3.task.id, t3.task.leadSeatId, ['pending', 'delivered']).length, deliveriesBeforeArchive);
-  assert.equal(env.store.kernelEventsOfType(t3.task.id, 'closing_checklist').length, 0);
+  assert.equal(env.store.board.headSeq(t3.task.id), headBeforeArchive);
+  assert.equal(env.store.board.deliveriesFor(t3.task.id, t3.task.leadSeatId, ['pending', 'delivered']).length, deliveriesBeforeArchive);
+  assert.equal(env.store.talent.kernelEventsOfType(t3.task.id, 'closing_checklist').length, 0);
   assert.equal(canonicalModelId('gemini-4-neon-xhigh'), 'gemini-4-neon');
   assert.equal(profileKeyOf('antigravity', 'gemini-4-neon-high'), 'antigravity::gemini-4-neon');
   void s3;
@@ -821,9 +878,9 @@ test('R1 regressions: same-model L1 guard, generic absolute path + legacy draft 
   }
 
   // Legacy dirty draft already in DB: confirming WITHOUT edits MUST still reject path leakage
-  const cand = env.store.candidates()[0]!;
+  const cand = env.store.talent.candidates()[0]!;
   const legacyDraftId = 'fr_legacy_dirty_1' as FieldRecordId;
-  env.store.insertFieldRecord({
+  env.store.talent.insertFieldRecord({
     id: legacyDraftId, candidateId: cand.id, taskId, seatHandle: '空干活成员',
     summary: '升级前草稿包含 /data/demo/readme 路径',
     metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null },
@@ -937,29 +994,29 @@ test('R1 regressions: per-segment L2 dedup, upgraded legacy switch, per-segment 
   const roCtx = { taskId, seatId: roId, role: 'member' as const };
 
   // 1. Live turn span included on report_done before turn_end (blocker #16) & per-segment output tokens on live switch (blocker #11)
-  await env.orch.handleMcpTool(leadCtx, 'assign', { seatHandle: '只读一', brief: '做方案分析' });
+  await env.orch.handleMcpTool(leadCtx, 'assign', { title: '测试派活', seatHandle: '只读一', brief: '做方案分析' });
   for (let i = 0; i < 100 && env.codex.sent.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
   const roHandle = env.codex.sent.at(-1)!.handle;
   env.advance(2 * 60_000);
   // Emit report_done WHILE the turn is still running (ended_at is still NULL)
   await env.orch.handleMcpTool(roCtx, 'report_done', { summary: '分析完毕' });
-  const roSeg1 = env.store.segmentsOfSeat(taskId, roId)[0]!;
+  const roSeg1 = env.store.talent.segmentsOfSeat(taskId, roId)[0]!;
   const subRo = await submitRecords(env.orch, leadCtx, [{ seatHandle: '只读一', segmentId: roSeg1.id, summary: '分析结论简洁准确' }]);
-  assert.equal(env.store.fieldRecord(subRo.records[0]!.id)!.metrics.activeWorkMinutes, 2);
+  assert.equal(env.store.talent.fieldRecord(subRo.records[0]!.id)!.metrics.activeWorkMinutes, 2);
 
   // Finish turn A with 100 output tokens, live-switch to xhigh on the SAME codex session, run turn B with 200 output tokens
   env.codex.finish(roHandle, 'end_turn', { inputTokens: 100, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 100, reasoningTokens: null });
-  for (let i = 0; i < 100 && env.store.getSeat(taskId, roId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 100 && env.store.tasks.getSeat(taskId, roId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
   await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: '只读一', backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'xhigh' });
-  const roSeg2 = env.store.segmentsOfSeat(taskId, roId)[1]!;
-  await env.orch.handleMcpTool(leadCtx, 'assign', { seatHandle: '只读一', brief: '高档深度复核' });
+  const roSeg2 = env.store.talent.segmentsOfSeat(taskId, roId)[1]!;
+  await env.orch.handleMcpTool(leadCtx, 'assign', { title: '测试派活', seatHandle: '只读一', brief: '高档深度复核' });
   for (let i = 0; i < 100 && env.codex.sent.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
   env.codex.finish(env.codex.sent.at(-1)!.handle, 'end_turn', { inputTokens: 200, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 200, reasoningTokens: null });
-  for (let i = 0; i < 100 && env.store.getSeat(taskId, roId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 100 && env.store.tasks.getSeat(taskId, roId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
   await env.orch.handleMcpTool(roCtx, 'report_done', { summary: '高档复核完成' });
   const subRo2 = await submitRecords(env.orch, leadCtx, [{ seatHandle: '只读一', segmentId: roSeg2.id, summary: '高档推理透彻' }]);
-  assert.equal(env.store.segmentOutputTokens(roSeg1.id), 100);
-  assert.equal(env.store.fieldRecord(subRo2.records[0]!.id)!.metrics.outputTokens, 200);
+  assert.equal(env.store.talent.segmentOutputTokens(roSeg1.id), 100);
+  assert.equal(env.store.talent.fieldRecord(subRo2.records[0]!.id)!.metrics.outputTokens, 200);
 
   // Multi-evaluator dedup on the SAME segment (blocker #6): adding 2 user records on roSeg1 must NOT multiply activeWorkMinutes!
   await env.rpc.call('fieldRecord/userCreate', { taskId, seatId: roId, segmentId: roSeg1.id, summary: '用户补充评价一' });
@@ -970,15 +1027,15 @@ test('R1 regressions: per-segment L2 dedup, upgraded legacy switch, per-segment 
   assert.equal(medSlice.activeWorkMinutes, 2); // counted ONCE, NOT 6!
 
   // 2. Per-delivery mixed exclusion (blocker #12): dev completes delivery A cleanly, then starts delivery B and switches mid-delivery
-  const devSeg1 = env.store.segmentsOfSeat(taskId, devId)[0]!;
+  const devSeg1 = env.store.talent.segmentsOfSeat(taskId, devId)[0]!;
   const asgClean = await assignDelivery(env.orch, leadCtx, '全栈', '独立交付甲', ['复核']);
-  const devWt = env.store.worktree(taskId, devId)!;
+  const devWt = env.store.runtime.worktree(taskId, devId)!;
   env.advance(60_000);
   fs.writeFileSync(path.join(devWt.path, 'clean.txt'), 'ok\n', 'utf8');
   const subClean = await submitDelivery(env.orch, devCtx, asgClean, '独立交付甲');
   env.advance(60_000);
   await approveDelivery(env.orch, revCtx, asgClean, 1, subClean);
-  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgClean.assignment.id });
+  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgClean.assignmentId });
 
   // Delivery B starts under devSeg1, then switches model mid-delivery to antigravity
   env.advance(60_000);
@@ -988,7 +1045,7 @@ test('R1 regressions: per-segment L2 dedup, upgraded legacy switch, per-segment 
   const subMix1 = await submitDelivery(env.orch, devCtx, asgMix, '接力初版');
   env.advance(60_000);
   await env.orch.handleMcpTool(revCtx, 'review_verdict', {
-    assignmentId: asgMix.assignment.id, round: 1, reviewedSha: subMix1.deliverySha, verdict: 'changes_requested',
+    assignmentId: asgMix.assignmentId, round: 1, reviewedSha: subMix1.deliverySha, verdict: 'changes_requested',
     blockers: [{ file: 'mix.txt', line: 1, repro: 'r', why: '补细节' }], suggestions: [],
   });
   env.advance(60_000);
@@ -998,10 +1055,10 @@ test('R1 regressions: per-segment L2 dedup, upgraded legacy switch, per-segment 
   const subMix2 = await submitDelivery(env.orch, devCtx, asgMix, '接力修复');
   env.advance(60_000);
   await approveDelivery(env.orch, revCtx, asgMix, 2, subMix2);
-  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgMix.assignment.id });
+  await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asgMix.assignmentId });
 
   const subDev = await submitRecords(env.orch, leadCtx, [{ seatHandle: '全栈', segmentId: devSeg1.id, summary: '独立交付一次过，第二项中途切换' }]);
-  const devRec = env.store.fieldRecord(subDev.records[0]!.id)!;
+  const devRec = env.store.talent.fieldRecord(subDev.records[0]!.id)!;
   assert.equal(devRec.attributionQuality, 'clean');
   assert.equal(devRec.metrics.deliveries, 1);
   assert.equal(devRec.metrics.firstPassDeliveries, 1);
@@ -1012,30 +1069,25 @@ test('R1 regressions: per-segment L2 dedup, upgraded legacy switch, per-segment 
   assert.equal(highImpl.firstPassDeliveries, 1);
   assert.equal(highImpl.mixedExcluded, 1);
 
-  // 3. Upgraded legacy seat with NO segments yet: calling switch_model directly MUST backfill closed legacy segment (blocker #10)
-  env.store.kernelDb.run('DELETE FROM seat_model_segments WHERE task_id = ? AND seat_id = ?', taskId, revId);
-  assert.equal(env.store.segmentsOfSeat(taskId, revId).length, 0);
+  // 3. v3 switch_model closes the existing hire segment and opens a clean 'switch' segment without fabricating legacy rows
   env.advance(60_000);
   await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: '复核', backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' });
-  const revSegs = env.store.segmentsOfSeat(taskId, revId);
+  const revSegs = env.store.talent.segmentsOfSeat(taskId, revId);
   assert.equal(revSegs.length, 2);
-  assert.equal(revSegs[0]!.reason, 'legacy');
+  assert.equal(revSegs[0]!.reason, 'hire');
   assert.equal(revSegs[0]!.profileKey, 'antigravity::gemini-4-neon');
   assert.ok(revSegs[0]!.endedAt !== null);
   assert.equal(revSegs[1]!.reason, 'switch');
-  // The pre-switch reviews are still traceable on the backfilled legacy segment!
-  const reports = env.orch.talent.segmentReports(env.store.getTask(taskId)!);
-  assert.ok(reports.some((r) => r.segment.id === revSegs[0]!.id && (r.result.metrics.verdictsGiven ?? 0) >= 3));
 });
 
-test('R1 regressions: legacy roster dedup on revoke, import never overwrites unimported edits, draft retry confounders & ask->full_access sync, readonly 2-seat closing', async (t) => {
+test('R1 regressions: legacy roster dedup on revoke, import never overwrites unimported edits, draft retry confounders & ask->full_access sync', async (t) => {
   const legacyLine = '- 2026-12-03 | 旧任务 | 审查官 | gpt-6.2-astra（high） | 抓真并发缺陷准';
   const env = makeRealEnv(t, { initialRoster: `${INITIAL_ROSTER}\n## 实测记录\n\n${legacyLine}\n` });
   env.roster.syncFromFile();
-  const cand = env.store.candidates().find((c) => c.model.modelId === 'gpt-6.2-astra')!;
+  const cand = env.store.talent.candidates().find((c) => c.model.modelId === 'gpt-6.2-astra')!;
   // 1. Upgraded legacy record present in BOTH SQLite and roster.md (blocker #7)
   const legacyDbId = 'fr_legacy_upgraded' as FieldRecordId;
-  env.store.insertFieldRecord({
+  env.store.talent.insertFieldRecord({
     id: legacyDbId, candidateId: cand.id, taskId: null, seatHandle: '审查官', summary: '抓真并发缺陷准',
     metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null },
     confirmedByUser: true, status: 'confirmed', createdAt: Date.UTC(2026, 11, 3),
@@ -1050,7 +1102,6 @@ test('R1 regressions: legacy roster dedup on revoke, import never overwrites uni
   assert.equal(listAfterRevoke.filter((r) => r.summary === '抓真并发缺陷准').length, 0);
 
   // 2. Ask mode draft retry updates confounders + ask->full_access upgrades draft AND resolves old gate (blocker #9)
-  //    AND pure read-only 2-seat positive closing_checklist trigger (suggestion)
   const created = await createTalentTask(env.orch, '只读与草稿切换回归', null, 'ask');
   const taskId = created.task.id;
   const leadCtx = created.leadCtx;
@@ -1059,38 +1110,32 @@ test('R1 regressions: legacy roster dedup on revoke, import never overwrites uni
     seatSpec('调研乙', '调研', { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }),
   ]);
   await env.rpc.call('staffing/decide', { taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-  const seatA = env.store.seatByHandle(taskId, '调研甲')!;
-  const seatB = env.store.seatByHandle(taskId, '调研乙')!;
+  const seatA = env.store.tasks.seatByHandle(taskId, '调研甲')!;
+  const seatB = env.store.tasks.seatByHandle(taskId, '调研乙')!;
 
-  await env.orch.handleMcpTool(leadCtx, 'assign', { seatHandle: '调研甲', brief: '只读调研甲' });
-  await env.orch.handleMcpTool(leadCtx, 'assign', { seatHandle: '调研乙', brief: '只读调研乙' });
-  // First read-only seat reports done -> second seat still open -> no closing_checklist yet
+  await env.orch.handleMcpTool(leadCtx, 'assign', { title: '测试派活', seatHandle: '调研甲', brief: '只读调研甲' });
+  await env.orch.handleMcpTool(leadCtx, 'assign', { title: '测试派活', seatHandle: '调研乙', brief: '只读调研乙' });
   await env.orch.handleMcpTool({ taskId, seatId: seatA.id, role: 'member' }, 'report_done', { summary: '甲调研完成' });
-  assert.equal(env.store.kernelEventsOfType(taskId, 'closing_checklist').length, 0);
-  // Second read-only seat reports done -> all read-only assignments reported -> closing_checklist fires!
   await env.orch.handleMcpTool({ taskId, seatId: seatB.id, role: 'member' }, 'report_done', { summary: '乙调研完成' });
-  const hints = env.store.kernelEventsOfType(taskId, 'closing_checklist');
-  assert.equal(hints.length, 1);
-  assert.equal(hints[0]!.payload.trigger, 'readonly_done');
 
   // Draft under ask mode without confounders, then retry WITH confounders -> confounders updated!
   const d1 = await submitRecords(env.orch, leadCtx, [{ seatHandle: '调研甲', summary: '初版评价' }]);
   const gateSeq = d1.seq!;
   const recAId = d1.records[0]!.id;
-  assert.deepEqual(env.store.fieldRecord(recAId)!.confounders, []);
+  assert.deepEqual(env.store.talent.fieldRecord(recAId)!.confounders, []);
 
   await env.orch.handleMcpTool(leadCtx, 'submit_field_records', {
     records: [{ seatHandle: '调研甲', summary: '补充环境干扰说明', confounders: ['env_infra'] }],
   });
-  assert.deepEqual(env.store.fieldRecord(recAId)!.confounders, ['env_infra']);
+  assert.deepEqual(env.store.talent.fieldRecord(recAId)!.confounders, ['env_infra']);
 
   // Switch lead to full_access and resubmit -> DB confirmed AND old batch gate resolved!
   await env.rpc.call('seat/setPermission', { taskId, seatId: created.task.leadSeatId, permission: 'full_access', confirmFullAccess: true });
   await env.orch.handleMcpTool(leadCtx, 'submit_field_records', {
     records: [{ seatHandle: '调研甲', summary: '最终确认摘要', confounders: ['env_infra'] }],
   });
-  assert.equal(env.store.fieldRecord(recAId)!.status, 'confirmed');
-  const oldGate = env.store.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload;
+  assert.equal(env.store.talent.fieldRecord(recAId)!.status, 'confirmed');
+  const oldGate = env.store.board.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload;
   assert.equal(oldGate.status, 'resolved');
   assert.equal(oldGate.records[0]!.status, 'confirmed');
 
@@ -1123,7 +1168,7 @@ test('R1 regressions: legacy roster dedup on revoke, import never overwrites uni
   assert.ok(fs.readFileSync(env.rosterPath, 'utf8').includes('方案视角清晰'));
 });
 
-test('R2 regressions: mixed heading+summary import guard, immutable legacy source dedup, CJK path/2-char project guard, mid-turn model pinning, 90d mirror staleness refresh & unreported null outputTokens', async (t) => {
+test('R2 regressions: mixed heading+summary import guard, summary-edited revoked record never resurrects roster.md copy, CJK path/2-char project guard, mid-turn model pinning, 90d mirror staleness refresh & unreported null outputTokens', async (t) => {
   const start = Date.UTC(2026, 0, 1, 10, 0, 0);
   const legacySame = '- 2026-12-03 | 旧任务 | 审查官 | gpt-6.2-astra（high） | 抓真并发缺陷准';
   const legacyDistinct = '- 2026-11-01 | 另任务 | 审查官 | gemini-4-neon（high） | 抓真并发缺陷准';
@@ -1132,12 +1177,12 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
     startMs: start,
   });
   env.roster.syncFromFile();
-  const astraCand = env.store.candidates().find((c) => c.model.modelId === 'gpt-6.2-astra')!;
+  const astraCand = env.store.talent.candidates().find((c) => c.model.modelId === 'gpt-6.2-astra')!;
 
-  // 1. Immutable legacy source key: editing summary via confirmFieldRecord then revoking MUST NOT resurrect legacySame,
-  //    while distinct historical hand-written entry (different date & model) stays visible!
+  // 1. Editing summary via confirmFieldRecord then revoking MUST NOT resurrect any hand-written roster.md line:
+  //    fieldRecord/list is strictly SQLite-backed (one-way mirror, zero roster.md dual-read).
   const legacyId = 'fr_r2_legacy' as FieldRecordId;
-  env.store.insertFieldRecord({
+  env.store.talent.insertFieldRecord({
     id: legacyId, candidateId: astraCand.id, taskId: null, seatHandle: '审查官', summary: '抓真并发缺陷准',
     metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null },
     confirmedByUser: true, status: 'confirmed', createdAt: Date.UTC(2026, 11, 3, 12, 0, 0),
@@ -1147,7 +1192,29 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
   const afterRevoke = await env.rpc.call('fieldRecord/list', {});
   assert.ok(!afterRevoke.some((r) => r.id === legacyId));
   assert.ok(!afterRevoke.some((r) => r.seatHandle.includes('旧任务')));
-  assert.ok(afterRevoke.some((r) => r.seatHandle.includes('另任务')));
+  assert.ok(!afterRevoke.some((r) => r.seatHandle.includes('另任务')));
+  assert.ok(!afterRevoke.some((r) => r.id.startsWith('fr_roster_')));
+
+  // 1b. Batch confirm (`fieldRecord/decideBatch`) editing a draft's summary then revoking MUST ALSO never resurrect roster.md copy!
+  const tBatch = await createTalentTask(env.orch, '批量编辑撤销验证', null, 'ask');
+  const stBatch = await proposeTalentStaffing<{ proposalSeq: BoardSeq }>(env.orch, tBatch.leadCtx, [
+    seatSpec('批量审查', '审查', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
+  ]);
+  await env.rpc.call('staffing/decide', { taskId: tBatch.task.id, proposalSeq: stBatch.proposalSeq, decision: 'approve' });
+  const batchSeat = env.store.tasks.seatByHandle(tBatch.task.id, '批量审查')!;
+  await env.orch.handleMcpTool({ taskId: tBatch.task.id, seatId: batchSeat.id, role: 'member' }, 'report_done', { summary: '完成批量审查' });
+  const batchSub = await submitRecords(env.orch, tBatch.leadCtx, [{ seatHandle: '批量审查', summary: '批量初始手写摘要' }]);
+  const batchRecId = batchSub.records[0]!.id;
+  fs.appendFileSync(env.rosterPath, '\n- 2026-01-01 | 批量旧任务 | 批量审查 | gpt-6.2-astra（high） | 批量初始手写摘要\n', 'utf8');
+  assert.equal((await env.rpc.call('fieldRecord/list', {})).some((r) => r.summary === '批量初始手写摘要'), false);
+  await env.rpc.call('fieldRecord/decideBatch', {
+    taskId: tBatch.task.id,
+    gateSeq: batchSub.seq!,
+    items: [{ recordId: batchRecId, action: 'confirm', summary: '批量确认时润色后的新摘要' }],
+  });
+  await env.rpc.call('fieldRecord/revoke', { recordIds: [batchRecId] });
+  const afterBatchRevoke = await env.rpc.call('fieldRecord/list', {});
+  assert.equal(afterBatchRevoke.some((r) => r.summary === '批量初始手写摘要' || r.summary === '批量确认时润色后的新摘要'), false);
 
   // 2. CJK absolute paths & 2-char CJK project name guard (while normal slash terms pass)
   const projCjk = path.join(env.tmpDir, '星河');
@@ -1186,7 +1253,7 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
   assert.ok(impMixed.skipped.some((s) => s.includes('非摘要改动')));
   assert.equal(fs.readFileSync(env.rosterPath, 'utf8'), mixedEdit);
   // Zero DB write on conflict!
-  assert.equal(env.store.fieldRecord(recCjkId)!.summary, '前端/后端/测试协同设计稳健，一次过1/2复杂场景');
+  assert.equal(env.store.talent.fieldRecord(recCjkId)!.summary, '前端/后端/测试协同设计稳健，一次过1/2复杂场景');
 
   // Restore heading while keeping the edited summary -> retry import succeeds cleanly
   const fixedHeading = mixedEdit.replace('## 人工改写的记录标题', '## 模型实测记录（SwarmIDE 内核托管区块，请勿手改）');
@@ -1195,7 +1262,7 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
   assert.equal(impFixed.imported, 1);
   assert.equal(impFixed.mirror.state, 'synced');
   assert.equal(impFixed.skipped.length, 0);
-  assert.equal(env.store.fieldRecord(recCjkId)!.summary, '导入验证改写后的新摘要');
+  assert.equal(env.store.talent.fieldRecord(recCjkId)!.summary, '导入验证改写后的新摘要');
 
   // 4. Mid-turn model switch pinning:
   //    a) In-flight lead running model A (gpt-6.2-astra) switched mid-turn to model B (claude-opus-5-5) STILL cannot evaluate A!
@@ -1207,23 +1274,23 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
     seatSpec('分析员', '分析', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
   ]);
   const analystId = stPin.seats[0]!.id;
-  const analystSegA = env.store.segmentsOfSeat(tPin.task.id, analystId)[0]!;
+  const analystSegA = env.store.talent.segmentsOfSeat(tPin.task.id, analystId)[0]!;
 
   // Start in-flight turns on BOTH lead (running gpt-6.2-astra) and analyst (running gpt-6.2-astra)
   const sentBeforeLead = env.codex.sent.length;
   await env.rpc.call('composer/send', { taskId: tPin.task.id, text: '主控开始分析', mentions: [], focusSeatId: null, clientMessageId: 'cm_pin_lead' });
   for (let i = 0; i < 100 && env.codex.sent.length <= sentBeforeLead; i++) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(env.store.getSeat(tPin.task.id, leadPinId)!.runtime, 'running');
+  assert.equal(env.store.tasks.getSeat(tPin.task.id, leadPinId)!.runtime, 'running');
   const sentBeforeAnalyst = env.codex.sent.length;
-  await env.orch.handleMcpTool(leadPinCtx, 'assign', { seatHandle: '分析员', brief: '分析员开工' });
+  await env.orch.handleMcpTool(leadPinCtx, 'assign', { title: '测试派活', seatHandle: '分析员', brief: '分析员开工' });
   for (let i = 0; i < 100 && env.codex.sent.length <= sentBeforeAnalyst; i++) await new Promise((r) => setTimeout(r, 20));
   const analystHandle = env.codex.sent.at(-1)!.handle;
-  assert.equal(env.store.getSeat(tPin.task.id, analystId)!.runtime, 'running');
+  assert.equal(env.store.tasks.getSeat(tPin.task.id, analystId)!.runtime, 'running');
 
   // Switch BOTH seats' configured model mid-turn via setSeatModel
   env.advance(60_000);
   await env.rpc.call('seat/setModel', { taskId: tPin.task.id, seatId: analystId, model: { backend: 'codex', modelId: 'gpt-6.3-mini', effort: 'medium' } });
-  const analystSegs = env.store.segmentsOfSeat(tPin.task.id, analystId);
+  const analystSegs = env.store.talent.segmentsOfSeat(tPin.task.id, analystId);
   assert.equal(analystSegs.length, 2);
   const analystSegB = analystSegs[1]!;
 
@@ -1233,9 +1300,6 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
   await env.rpc.call('seat/setModel', { taskId: tPin.task.id, seatId: leadPinId, model: { backend: 'codex', modelId: 'gpt-6.3-mini', effort: 'high' } });
 
   // Analyst's mid-turn report_done stays pinned to segment A (even if lead shares the same model); segment B has NO substantive work
-  const reportsPin = env.orch.talent.segmentReports(env.store.getTask(tPin.task.id)!);
-  assert.ok(reportsPin.some((r) => r.segment.id === analystSegA.id));
-  assert.ok(!reportsPin.some((r) => r.segment.id === analystSegB.id));
   const subSegA = await submitRecords(env.orch, leadPinCtx, [{ seatHandle: '分析员', segmentId: analystSegA.id, summary: '在途回合汇报归属到启动时执行段' }]);
   assert.equal(subSegA.records[0]!.segmentId, analystSegA.id);
   assert.equal(subSegA.records[0]!.profileKey, 'codex::gpt-6.2-astra');
@@ -1247,10 +1311,10 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
 
   // 5. Unreported outputTokens=null MUST remain null (NOT 0), while explicit outputTokens=0 returns 0
   env.codex.finish(analystHandle, 'end_turn', { inputTokens: 150, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null });
-  for (let i = 0; i < 100 && env.store.getSeat(tPin.task.id, analystId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(env.store.segmentOutputTokens(analystSegA.id), null);
-  env.store.addSegmentOutputTokens(tPin.task.id, analystId, analystSegB.id, 0);
-  assert.equal(env.store.segmentOutputTokens(analystSegB.id), 0);
+  for (let i = 0; i < 100 && env.store.tasks.getSeat(tPin.task.id, analystId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.store.talent.segmentOutputTokens(analystSegA.id), null);
+  env.store.talent.addSegmentOutputTokens(tPin.task.id, analystId, analystSegB.id, 0);
+  assert.equal(env.store.talent.segmentOutputTokens(analystSegB.id), 0);
 
   // 6. 90-day staleness boundary refreshes a clean mirror automatically on talent/profiles (while still respecting conflicts)
   //    Give gemini-4-neon a second task record so we can promote a stable claim, then advance 91 days
@@ -1275,40 +1339,13 @@ test('R2 regressions: mixed heading+summary import guard, immutable legacy sourc
   assert.ok(fs.readFileSync(env.rosterPath, 'utf8').includes('复杂方案权衡稳健（陈旧'));
 });
 
-test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/divergence), 1-to-1 legacy model match, single-segment root path + short ASCII project guard, mid-turn appendFinal snapshot & live span activeWorkMinutes', async (t) => {
-  const legacyModelA = '- 2026-12-03 | 任务甲 | 审查 | model-a（high） | 一次通过';
-  const legacyModelAMini = '- 2026-12-03 | 任务乙 | 审查 | model-a-mini（high） | 一次通过';
+test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/divergence), single-segment root path + short ASCII project guard, mid-turn appendFinal snapshot & live span activeWorkMinutes', async (t) => {
   const env = makeRealEnv(t, {
-    initialRoster: `${INITIAL_ROSTER}\n## 实测记录\n\n${legacyModelA}\n${legacyModelAMini}\n`,
+    initialRoster: INITIAL_ROSTER,
   });
   env.roster.syncFromFile();
 
-  // 1. Exact 1-to-1 legacy model matching: `model-a` in DB must NOT swallow `model-a-mini` on same date/seat/summary!
-  const candA = {
-    id: 'cand_model_a' as FieldRecord['candidateId'], name: 'Model A',
-    model: { backend: 'codex' as BackendKind, modelId: 'model-a', effort: 'high' as const },
-    strengths: '', weaknesses: '', available: true, rosterAnchor: null,
-  };
-  env.store.upsertCandidate(candA);
-  const dbModelAId = 'fr_r3_model_a' as FieldRecordId;
-  env.store.insertFieldRecord({
-    id: dbModelAId, candidateId: candA.id, taskId: null, seatHandle: '审查', summary: '一次通过',
-    metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null },
-    confirmedByUser: true, status: 'confirmed', createdAt: Date.UTC(2026, 11, 3, 12, 0, 0),
-  });
-  const listBefore = await env.rpc.call('fieldRecord/list', {});
-  const oncePassBefore = listBefore.filter((r) => r.summary === '一次通过');
-  assert.equal(oncePassBefore.length, 2);
-  assert.ok(oncePassBefore.some((r) => r.id === dbModelAId));
-  assert.ok(oncePassBefore.some((r) => r.seatHandle.includes('任务乙')));
-  // Revoking DB model-a hides ONLY model-a; hand-written model-a-mini stays visible!
-  await env.rpc.call('fieldRecord/revoke', { recordIds: [dbModelAId] });
-  const listAfter = await env.rpc.call('fieldRecord/list', {});
-  const oncePassAfter = listAfter.filter((r) => r.summary === '一次通过');
-  assert.equal(oncePassAfter.length, 1);
-  assert.ok(oncePassAfter[0]!.seatHandle.includes('任务乙'));
-
-  // 2. Single-segment root paths + short ASCII project names (without false positives on common lowercase tech terms / slash expressions)
+  // 1. Single-segment root paths + short ASCII project names (without false positives on common lowercase tech terms / slash expressions)
   const projQx = path.join(env.tmpDir, 'QX');
   const projDb = path.join(env.tmpDir, 'db');
   fs.mkdirSync(projQx, { recursive: true });
@@ -1366,8 +1403,8 @@ test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/div
   assert.equal(threeWay.imported, 1);
   assert.equal(threeWay.skipped.length, 0);
   assert.equal(threeWay.mirror.state, 'synced');
-  assert.equal(env.store.fieldRecord(recAId)!.summary, '甲在文件里润色');
-  assert.equal(env.store.fieldRecord(recBId)!.summary, '乙在应用内润色'); // MUST NOT be clobbered by old disk!
+  assert.equal(env.store.talent.fieldRecord(recAId)!.summary, '甲在文件里润色');
+  assert.equal(env.store.talent.fieldRecord(recBId)!.summary, '乙在应用内润色'); // MUST NOT be clobbered by old disk!
 
   //    b) Swap fr:ID tags between recA and recB -> import returns conflict with ZERO DB writes!
   const after3WayDisk = fs.readFileSync(env.rosterPath, 'utf8');
@@ -1379,8 +1416,8 @@ test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/div
   const impSwap = await env.rpc.call('talent/resolveMirrorConflict', { strategy: 'import' });
   assert.equal(impSwap.imported, 0);
   assert.equal(impSwap.mirror.state, 'conflict');
-  assert.equal(env.store.fieldRecord(recAId)!.summary, '甲在文件里润色');
-  assert.equal(env.store.fieldRecord(recBId)!.summary, '乙在应用内润色');
+  assert.equal(env.store.talent.fieldRecord(recAId)!.summary, '甲在文件里润色');
+  assert.equal(env.store.talent.fieldRecord(recBId)!.summary, '乙在应用内润色');
 
   //    c) Two-sided divergent edit on the SAME record recA (disk says X, DB says Y) -> conflict with ZERO DB writes!
   fs.writeFileSync(env.rosterPath, after3WayDisk.replace('甲在文件里润色', '甲磁盘分歧版本'), 'utf8');
@@ -1389,7 +1426,7 @@ test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/div
   assert.equal(impDiv.imported, 0);
   assert.equal(impDiv.mirror.state, 'conflict');
   assert.ok(impDiv.skipped.some((s) => s.includes('双向分歧')));
-  assert.equal(env.store.fieldRecord(recAId)!.summary, '甲应用分歧版本');
+  assert.equal(env.store.talent.fieldRecord(recAId)!.summary, '甲应用分歧版本');
 
   // 4. Mid-turn live switch:
   //    a) A runs 1 min -> live-switch to B (closes segA) -> 1 min later A calls report_done BEFORE turn_end:
@@ -1401,17 +1438,17 @@ test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/div
     seatSpec('研判', '调研', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
   ]);
   const mId = stMid.seats[0]!.id;
-  const segA = env.store.segmentsOfSeat(tMid.task.id, mId)[0]!;
+  const segA = env.store.talent.segmentsOfSeat(tMid.task.id, mId)[0]!;
 
   const sentBefore = env.codex.sent.length;
-  await env.orch.handleMcpTool(lMidCtx, 'assign', { seatHandle: '研判', brief: '研判任务' });
+  await env.orch.handleMcpTool(lMidCtx, 'assign', { title: '测试派活', seatHandle: '研判', brief: '研判任务' });
   for (let i = 0; i < 100 && env.codex.sent.length <= sentBefore; i++) await new Promise((r) => setTimeout(r, 20));
   const mHandle = env.codex.sent.at(-1)!.handle;
 
   // 1 min into A's turn -> switch configured model to B (closes segA.endedAt, opens segB)
   env.advance(60_000);
   await env.rpc.call('seat/setModel', { taskId: tMid.task.id, seatId: mId, model: { backend: 'codex', modelId: 'gpt-6.3-mini', effort: 'medium' } });
-  const segB = env.store.segmentsOfSeat(tMid.task.id, mId)[1]!;
+  const segB = env.store.talent.segmentsOfSeat(tMid.task.id, mId)[1]!;
 
   // 1 min later (total 2 min elapsed on A's live turn), A emits report_done while still running!
   env.advance(60_000);
@@ -1419,16 +1456,16 @@ test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/div
 
   // Snapshot L1 BEFORE turn_end: segA MUST already show activeWorkMinutes === 2; segB MUST show null!
   const subA = await submitRecords(env.orch, lMidCtx, [{ seatHandle: '研判', segmentId: segA.id, summary: 'A模型研判准确' }]);
-  assert.equal(env.store.fieldRecord(subA.records[0]!.id)!.metrics.activeWorkMinutes, 2);
+  assert.equal(env.store.talent.fieldRecord(subA.records[0]!.id)!.metrics.activeWorkMinutes, 2);
   const userB = await env.rpc.call('fieldRecord/userCreate', { taskId: tMid.task.id, seatId: mId, segmentId: segB.id, summary: 'B尚未执行' });
   assert.equal(userB.metrics.activeWorkMinutes, null);
 
   // Now finish A's turn with text -> appendFinal MUST stamp modelId='gpt-6.2-astra' and segmentId=segA.id (NOT B)!
   env.codex.text(mHandle, '研判总结已完成');
   env.codex.finish(mHandle, 'end_turn');
-  for (let i = 0; i < 100 && env.store.getSeat(tMid.task.id, mId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
-  const finalMsg = env.store.seatEventsOfKind(tMid.task.id, mId, 'agent_message')
-    .map((e) => env.store.getEvent(tMid.task.id, e.seq as BoardSeq)!)
+  for (let i = 0; i < 100 && env.store.tasks.getSeat(tMid.task.id, mId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
+  const finalMsg = env.store.talent.seatEventsOfKind(tMid.task.id, mId, 'agent_message')
+    .map((e) => env.store.board.getEvent(tMid.task.id, e.seq as BoardSeq)!)
     .find((e) => e.body.includes('研判总结已完成'));
   assert.ok(finalMsg, 'expected appendFinal agent_message');
   assert.equal(finalMsg.fromSnapshot?.modelId, 'gpt-6.2-astra');
@@ -1436,52 +1473,11 @@ test('R3 regressions: 3-way import (no DB clobber, zero write on swapped IDs/div
   assert.equal(finalMsg.fromSnapshot?.segmentId, segA.id);
 });
 
-test('R4 regressions: task/rename before or after revoke preserves immutable legacy source, crashed orphan span never inflates activeWorkMinutes across restart, post-order CJK project context & single-segment CJK root path guard', async (t) => {
-  const legacyTaskOld = '- 2026-12-03 | 原任务名 | 审查 | model-a（high） | 一次通过';
-  const legacyTaskOld2 = '- 2026-12-03 | 原任务名二 | 审查 | model-a（high） | 一次通过二';
-  const legacyMini = '- 2026-12-03 | 原任务名 | 审查 | model-a-mini（high） | 一次通过';
-  const env = makeRealEnv(t, {
-    initialRoster: `${INITIAL_ROSTER}\n## 实测记录\n\n${legacyTaskOld}\n${legacyTaskOld2}\n${legacyMini}\n`,
-  });
+test('R4 regressions: crashed orphan span never inflates activeWorkMinutes across restart, post-order CJK project context & single-segment CJK root path guard', async (t) => {
+  const env = makeRealEnv(t, { initialRoster: INITIAL_ROSTER });
   env.roster.syncFromFile();
-  const candA = {
-    id: 'cand_r4_a' as FieldRecord['candidateId'], name: 'Model A',
-    model: { backend: 'codex' as BackendKind, modelId: 'model-a', effort: 'high' as const },
-    strengths: '', weaknesses: '', available: true, rosterAnchor: null,
-  };
-  env.store.upsertCandidate(candA);
 
-  // 1a. Revoke first, then task/rename -> old record MUST stay hidden (not resurrect as fr_roster_*), while model-a-mini stays visible
-  const t1 = await createTalentTask(env.orch, '原任务名');
-  const rec1Id = 'fr_r4_legacy_1' as FieldRecordId;
-  // Simulate legacy unpinned row (legacy_source_key=NULL) migrated on DB reopen
-  env.store.kernelDb.run(
-    'INSERT INTO field_records(id,candidate_id,task_id,seat_handle,summary,metrics_json,confirmed_by_user,created_at,status,legacy_source_key) VALUES (?,?,?,?,?,?,?,?,?,NULL)',
-    rec1Id, candA.id, t1.task.id, '审查', '一次通过', '{}', 1, Date.UTC(2026, 11, 3, 12, 0, 0), 'confirmed',
-  );
-  // Reopen Store to trigger migration backfill of legacy_source_key
-  const migratedStore = new Store(env.dbPath);
-  migratedStore.close();
-
-  await env.rpc.call('fieldRecord/revoke', { recordIds: [rec1Id] });
-  await env.rpc.call('task/rename', { taskId: t1.task.id, title: '改名后的新任务标题' });
-  const listAfter1 = await env.rpc.call('fieldRecord/list', {});
-  assert.equal(listAfter1.filter((r) => r.summary === '一次通过').length, 1);
-  assert.ok(listAfter1.find((r) => r.summary === '一次通过')!.candidateId.includes('model-a-mini'));
-
-  // 1b. Reverse order: task/rename FIRST, then revoke -> also MUST stay hidden!
-  const t2 = await createTalentTask(env.orch, '原任务名二');
-  const rec2Id = 'fr_r4_legacy_2' as FieldRecordId;
-  env.store.kernelDb.run(
-    'INSERT INTO field_records(id,candidate_id,task_id,seat_handle,summary,metrics_json,confirmed_by_user,created_at,status,legacy_source_key) VALUES (?,?,?,?,?,?,?,?,?,NULL)',
-    rec2Id, candA.id, t2.task.id, '审查', '一次通过二', '{}', 1, Date.UTC(2026, 11, 3, 12, 0, 0), 'confirmed',
-  );
-  await env.rpc.call('task/rename', { taskId: t2.task.id, title: '先改名再撤销的新标题' });
-  await env.rpc.call('fieldRecord/revoke', { recordIds: [rec2Id] });
-  const listAfter2 = await env.rpc.call('fieldRecord/list', {});
-  assert.equal(listAfter2.filter((r) => r.summary === '一次通过二').length, 0);
-
-  // 2. Post-order CJK project context (`排查 db 项目中的问题`) & single-segment CJK root path (`在 /研发 下核对`)
+  // 1. Post-order CJK project context (`排查 db 项目中的问题`) & single-segment CJK root path (`在 /研发 下核对`)
   const projDb = path.join(env.tmpDir, 'db');
   fs.mkdirSync(projDb, { recursive: true });
   const tGuard = await createTalentTask(env.orch, '中文词序与单段中文根路径', projDb);
@@ -1508,9 +1504,9 @@ test('R4 regressions: task/rename before or after revoke preserves immutable leg
     seatSpec('模型岗', '分析', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }),
   ]);
   const crashSeatId = stCrash.seats[0]!.id;
-  const segB = env.store.segmentsOfSeat(tCrash.task.id, crashSeatId)[0]!;
+  const segB = env.store.talent.segmentsOfSeat(tCrash.task.id, crashSeatId)[0]!;
   // Simulate a crashed turn on segment B that left an orphan open span (ended_at=NULL) in SQLite
-  env.store.openTurnSpan('span_orphan_crash_b', tCrash.task.id, crashSeatId, segB.id, env.now());
+  env.store.talent.openTurnSpan('span_orphan_crash_b', tCrash.task.id, crashSeatId, segB.id, env.now());
 
   // Simulate process restart 1 day later with a fresh Orchestrator + TurnStream over the SAME SQLite store
   env.advance(24 * 60 * 60 * 1000);
@@ -1524,9 +1520,9 @@ test('R4 regressions: task/rename before or after revoke preserves immutable leg
   const restartedRpc = new RpcDispatcher(restartedOrch);
   try {
     await restartedRpc.call('seat/setModel', { taskId: tCrash.task.id, seatId: crashSeatId, model: { backend: 'codex', modelId: 'gpt-6.3-mini', effort: 'medium' } });
-    const segC = env.store.segmentsOfSeat(tCrash.task.id, crashSeatId)[1]!;
+    const segC = env.store.talent.segmentsOfSeat(tCrash.task.id, crashSeatId)[1]!;
     const sentBeforeC = restartedCodex.sent.length;
-    await restartedOrch.handleMcpTool(lCrashCtx, 'assign', { seatHandle: '模型岗', brief: '重启后由C执行' });
+    await restartedOrch.handleMcpTool(lCrashCtx, 'assign', { title: '测试派活', seatHandle: '模型岗', brief: '重启后由C执行' });
     for (let i = 0; i < 100 && restartedCodex.sent.length <= sentBeforeC; i++) await new Promise((r) => setTimeout(r, 20));
     env.advance(60_000);
 
@@ -1551,8 +1547,8 @@ test('fieldRecord/decideBatch expectedDrafts optimistic concurrency enforces exa
     seatSpec('研发乙', '设计', { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }),
   ]);
   await env.rpc.call('staffing/decide', { taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-  const seatA = env.store.seatByHandle(taskId, '研发甲')!;
-  const seatB = env.store.seatByHandle(taskId, '研发乙')!;
+  const seatA = env.store.tasks.seatByHandle(taskId, '研发甲')!;
+  const seatB = env.store.tasks.seatByHandle(taskId, '研发乙')!;
   await env.orch.handleMcpTool({ taskId, seatId: seatA.id, role: 'member' }, 'report_done', { summary: '甲完成' });
   await env.orch.handleMcpTool({ taskId, seatId: seatB.id, role: 'member' }, 'report_done', { summary: '乙完成' });
 
@@ -1574,9 +1570,9 @@ test('fieldRecord/decideBatch expectedDrafts optimistic concurrency enforces exa
     }),
     (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'conflict',
   );
-  assert.equal(env.store.fieldRecord(rec1Id)!.status, 'draft');
-  assert.equal(env.store.fieldRecord(rec2Id)!.status, 'draft');
-  assert.equal((env.store.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
+  assert.equal(env.store.talent.fieldRecord(rec1Id)!.status, 'draft');
+  assert.equal(env.store.talent.fieldRecord(rec2Id)!.status, 'draft');
+  assert.equal((env.store.board.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
 
   // Case B (modified summary): lead updates rec2 summary in place -> stale summary in expectedDrafts MUST fail with conflict & zero DB writes
   await env.orch.handleMcpTool(leadCtx, 'submit_field_records', {
@@ -1592,13 +1588,13 @@ test('fieldRecord/decideBatch expectedDrafts optimistic concurrency enforces exa
     }),
     (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'conflict',
   );
-  assert.equal(env.store.fieldRecord(rec1Id)!.status, 'draft');
-  assert.equal(env.store.fieldRecord(rec2Id)!.status, 'draft');
-  assert.equal((env.store.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
+  assert.equal(env.store.talent.fieldRecord(rec1Id)!.status, 'draft');
+  assert.equal(env.store.talent.fieldRecord(rec2Id)!.status, 'draft');
+  assert.equal((env.store.board.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
 
   // Case C (shrunk draft set): revoking rec2 leaves only rec1 as draft -> passing both in expectedDrafts MUST fail with conflict & zero DB writes
   await env.rpc.call('fieldRecord/revoke', { recordIds: [rec2Id] });
-  assert.equal((env.store.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
+  assert.equal((env.store.board.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
   await assert.rejects(
     () => env.rpc.call('fieldRecord/decideBatch', {
       taskId, gateSeq, decision: 'confirm_all',
@@ -1609,8 +1605,8 @@ test('fieldRecord/decideBatch expectedDrafts optimistic concurrency enforces exa
     }),
     (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'conflict',
   );
-  assert.equal(env.store.fieldRecord(rec1Id)!.status, 'draft');
-  assert.equal((env.store.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
+  assert.equal(env.store.talent.fieldRecord(rec1Id)!.status, 'draft');
+  assert.equal((env.store.board.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'pending');
 
   // Case D (exact match): matching expectedDrafts succeeds and resolves the gate
   const decided = await env.rpc.call('fieldRecord/decideBatch', {
@@ -1621,8 +1617,8 @@ test('fieldRecord/decideBatch expectedDrafts optimistic concurrency enforces exa
   assert.equal(decided.confirmed.length, 1);
   assert.equal(decided.confirmed[0]!.id, rec1Id);
   assert.equal(decided.confirmed[0]!.summary, '甲最终确认摘要');
-  assert.equal(env.store.fieldRecord(rec1Id)!.status, 'confirmed');
-  assert.equal((env.store.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'resolved');
+  assert.equal(env.store.talent.fieldRecord(rec1Id)!.status, 'confirmed');
+  assert.equal((env.store.board.getEvent(taskId, gateSeq)!.payload as FieldRecordBatchGatePayload).status, 'resolved');
 });
 
 test('TaskSnapshot.pendingTalentGates returns unresolved talent gates beyond 200-event page window independently of pendingDecisionGates', async (t) => {
@@ -1635,8 +1631,8 @@ test('TaskSnapshot.pendingTalentGates returns unresolved talent gates beyond 200
     seatSpec('架构岗', '设计', { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }),
   ]);
   await env.rpc.call('staffing/decide', { taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-  const implSeat = env.store.seatByHandle(taskId, '实现岗')!;
-  const archSeat = env.store.seatByHandle(taskId, '架构岗')!;
+  const implSeat = env.store.tasks.seatByHandle(taskId, '实现岗')!;
+  const archSeat = env.store.tasks.seatByHandle(taskId, '架构岗')!;
   await env.orch.handleMcpTool({ taskId, seatId: implSeat.id, role: 'member' }, 'report_done', { summary: '实现完成' });
   await env.orch.handleMcpTool({ taskId, seatId: archSeat.id, role: 'member' }, 'report_done', { summary: '架构完成' });
 
@@ -1659,8 +1655,8 @@ test('TaskSnapshot.pendingTalentGates returns unresolved talent gates beyond 200
 
   // 3. Push > 200 subsequent board events so BOTH gates fall strictly outside the latest 200-event board/page window
   for (let i = 0; i < 210; i++) {
-    env.store.appendEvent({
-      taskId, kind: 'system', from: { kind: 'kernel' }, body: `后续看板消息 #${i + 1}`, createdAt: env.now() + i,
+    env.store.board.appendEvent({
+      taskId, kind: 'system', from: { kind: 'kernel' }, body: `后续看板消息 #${i + 1}`, payload: { type: 'request_staff', reason: `后续看板消息 #${i + 1}`, suggestedRole: null }, createdAt: env.now() + i,
     });
   }
   const page = await env.rpc.call('board/page', { taskId, limit: 200 });
@@ -1669,10 +1665,10 @@ test('TaskSnapshot.pendingTalentGates returns unresolved talent gates beyond 200
 
   // 4. task/get MUST surface both gates in pendingTalentGates (asc by seq), while leaving pendingDecisionGates untouched!
   const snap = await env.rpc.call('task/get', { taskId });
-  assert.deepEqual((snap.pendingTalentGates ?? []).map((e) => e.seq), [batchSeq, propSeq]);
-  assert.equal((snap.pendingDecisionGates ?? []).length, 0);
+  assert.deepEqual((gatesInLane(snap, 'talent') ?? []).map((e) => e.id), [batchSeq, propSeq]);
+  assert.equal((gatesInLane(snap, 'decision') ?? []).length, 0);
   const listItem = (await env.rpc.call('task/list', {})).find((t) => t.id === taskId)!;
-  assert.equal(listItem.pendingDecisionGates, 0);
+  assert.equal(listItem.todoCount, 0);
 
   // 5. Resolve batch gate -> pendingTalentGates drops batchSeq and keeps propSeq
   await env.rpc.call('fieldRecord/decideBatch', {
@@ -1680,12 +1676,12 @@ test('TaskSnapshot.pendingTalentGates returns unresolved talent gates beyond 200
     expectedDrafts: [{ recordId: batchRecId, summary: '实现边界覆盖完整' }],
   });
   const snapAfterBatch = await env.rpc.call('task/get', { taskId });
-  assert.deepEqual((snapAfterBatch.pendingTalentGates ?? []).map((e) => e.seq), [propSeq]);
+  assert.deepEqual((gatesInLane(snapAfterBatch, 'talent') ?? []).map((e) => e.id), [propSeq]);
 
   // 6. Decide proposal gate -> pendingTalentGates becomes empty
   await env.rpc.call('talent/decideProfileProposal', { taskId, gateSeq: propSeq, decision: 'reject' });
   const snapAfterProp = await env.rpc.call('task/get', { taskId });
-  assert.deepEqual(snapAfterProp.pendingTalentGates ?? [], []);
+  assert.deepEqual(gatesInLane(snapAfterProp, 'talent') ?? [], []);
 });
 
 test('R1 patch regressions: duplicate same-segment batch submission normalizes gate & expectedDrafts, and fieldRecord/confirm rolls back atomically if gate update fails', async (t) => {
@@ -1698,8 +1694,8 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
     seatSpec('开发乙', '实现', { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }),
   ]);
   await env.rpc.call('staffing/decide', { taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
-  const seatA = env.store.seatByHandle(taskId, '开发甲')!;
-  const seatB = env.store.seatByHandle(taskId, '开发乙')!;
+  const seatA = env.store.tasks.seatByHandle(taskId, '开发甲')!;
+  const seatB = env.store.tasks.seatByHandle(taskId, '开发乙')!;
   await env.orch.handleMcpTool({ taskId, seatId: seatA.id, role: 'member' }, 'report_done', { summary: '甲完成' });
   await env.orch.handleMcpTool({ taskId, seatId: seatB.id, role: 'member' }, 'report_done', { summary: '乙完成' });
 
@@ -1714,8 +1710,8 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
 
   // Read gate card from task/get -> MUST be normalized to 1 unique recordId with final summary
   const snap1 = await env.rpc.call('task/get', { taskId });
-  assert.equal(snap1.pendingTalentGates?.length, 1);
-  const gatePayload1 = snap1.pendingTalentGates![0]!.payload as FieldRecordBatchGatePayload;
+  assert.equal(gatesInLane(snap1, 'talent')?.length, 1);
+  const gatePayload1 = gatesInLane(snap1, 'talent')![0]!.detail as FieldRecordBatchGatePayload;
   assert.equal(gatePayload1.records.length, 1);
   assert.equal(gatePayload1.records[0]!.id, recAId);
   assert.equal(gatePayload1.records[0]!.summary, '第二版最终评价');
@@ -1731,7 +1727,7 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
     }),
     (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'bad_request',
   );
-  assert.equal(env.store.fieldRecord(recAId)!.status, 'draft');
+  assert.equal(env.store.talent.fieldRecord(recAId)!.status, 'draft');
 
   // Legacy pre-existing card with identical duplicate (recordId, summary) entries MUST succeed cleanly
   const decided1 = await env.rpc.call('fieldRecord/decideBatch', {
@@ -1742,8 +1738,8 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
     ],
   });
   assert.equal(decided1.confirmed.length, 1);
-  assert.equal(env.store.fieldRecord(recAId)!.status, 'confirmed');
-  assert.equal((env.store.getEvent(taskId, gateSeq1)!.payload as FieldRecordBatchGatePayload).status, 'resolved');
+  assert.equal(env.store.talent.fieldRecord(recAId)!.status, 'confirmed');
+  assert.equal((env.store.board.getEvent(taskId, gateSeq1)!.payload as FieldRecordBatchGatePayload).status, 'resolved');
 
   // 2. Single-record confirmFieldRecord atomicity: if board_events UPDATE fails, field_records & roster.md MUST stay untouched!
   const subB = await submitRecords(env.orch, leadCtx, [{ seatHandle: '开发乙', summary: '乙原子回滚核验摘要' }]);
@@ -1752,10 +1748,10 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
   const rosterBeforeFail = fs.readFileSync(env.rosterPath, 'utf8');
   assert.ok(!rosterBeforeFail.includes('乙原子回滚核验摘要'));
 
-  // Inject a temporary SQLite trigger that aborts ONLY board_events.payload_json updates
-  env.store.kernelDb.run(`
-      CREATE TEMP TRIGGER fail_board_event_payload_update
-      BEFORE UPDATE OF payload_json ON board_events
+  // Inject a temporary SQLite trigger that aborts ONLY gates.state_json updates
+  databaseForTest(env.store).run(`
+      CREATE TEMP TRIGGER fail_gate_state_update
+      BEFORE UPDATE OF state_json ON gates
       BEGIN
         SELECT RAISE(ABORT, 'simulated_gate_update_fail');
       END
@@ -1766,16 +1762,16 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
       /simulated_gate_update_fail/,
     );
   } finally {
-    env.store.kernelDb.run('DROP TRIGGER IF EXISTS temp.fail_board_event_payload_update');
+    databaseForTest(env.store).run('DROP TRIGGER IF EXISTS temp.fail_gate_state_update');
   }
 
   // Full rollback verified: field_records still draft, roster.md untouched, gate still pending with draft
-  assert.equal(env.store.fieldRecord(recBId)!.status, 'draft');
-  assert.equal(env.store.fieldRecord(recBId)!.decidedAt, null);
+  assert.equal(env.store.talent.fieldRecord(recBId)!.status, 'draft');
+  assert.equal(env.store.talent.fieldRecord(recBId)!.decidedAt, null);
   assert.equal(fs.readFileSync(env.rosterPath, 'utf8'), rosterBeforeFail);
   const snapAfterFail = await env.rpc.call('task/get', { taskId });
-  assert.equal(snapAfterFail.pendingTalentGates?.length, 1);
-  const gatePayload2 = snapAfterFail.pendingTalentGates![0]!.payload as FieldRecordBatchGatePayload;
+  assert.equal(gatesInLane(snapAfterFail, 'talent')?.length, 1);
+  const gatePayload2 = gatesInLane(snapAfterFail, 'talent')![0]!.detail as FieldRecordBatchGatePayload;
   assert.equal(gatePayload2.status, 'pending');
   assert.equal(gatePayload2.records[0]!.status, 'draft');
 
@@ -1785,8 +1781,132 @@ test('R1 patch regressions: duplicate same-segment batch submission normalizes g
     expectedDrafts: gatePayload2.records.filter((r) => r.status === 'draft').map((r) => ({ recordId: r.id, summary: r.summary })),
   });
   assert.equal(decided2.confirmed.length, 1);
-  assert.equal(env.store.fieldRecord(recBId)!.status, 'confirmed');
+  assert.equal(env.store.talent.fieldRecord(recBId)!.status, 'confirmed');
   assert.ok(fs.readFileSync(env.rosterPath, 'utf8').includes('乙原子回滚核验摘要'));
   const snapFinal = await env.rpc.call('task/get', { taskId });
-  assert.deepEqual(snapFinal.pendingTalentGates ?? [], []);
+  assert.deepEqual(gatesInLane(snapFinal, 'talent') ?? [], []);
+});
+
+test('talent_profile_get list mode, recordLimit, recordIds lookup, and blocking promote on observations', async (t) => {
+  const env = makeRealEnv(t);
+
+  // Create 10 distinct tasks for codex::gpt-6.2-sol and 1 task for claude-code::sonnet (zero-claim legacy alias)
+  const solRecIds: FieldRecordId[] = [];
+  let lastLeadCtx!: { taskId: TaskId; seatId: SeatId; role: 'lead' };
+  let memberCtx!: { taskId: TaskId; seatId: SeatId; role: 'member' };
+  for (let i = 1; i <= 10; i++) {
+    env.advance(60_000);
+    const tk = await createTalentTask(env.orch, `实测任务 ${i}`);
+    lastLeadCtx = tk.leadCtx;
+    const hired = await proposeTalentStaffing(env.orch, tk.leadCtx, [
+      seatSpec(`审查${i}`, '代码审查', { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'high' }),
+    ]);
+    const sid = hired.seats[0]!.id;
+    memberCtx = { taskId: tk.task.id, seatId: sid, role: 'member' };
+    await env.orch.handleMcpTool(memberCtx, 'report_done', { summary: `第 ${i} 轮审查结论` });
+    const sub = await submitRecords(env.orch, tk.leadCtx, [{ seatHandle: `审查${i}`, summary: `实测记录序号 ${i}` }]);
+    solRecIds.push(sub.records[0]!.id);
+  }
+
+  // Add one record on a second model (zero claims) to verify list mode + cross-profile recordIds isolation
+  env.advance(60_000);
+  const tkOther = await createTalentTask(env.orch, '旧别名模型任务');
+  const hiredOther = await proposeTalentStaffing(env.orch, tkOther.leadCtx, [
+    seatSpec('旧模成员', '代码审查', { backend: 'claude-code', modelId: 'sonnet', effort: null }),
+  ]);
+  await env.orch.handleMcpTool({ taskId: tkOther.task.id, seatId: hiredOther.seats[0]!.id, role: 'member' }, 'report_done', { summary: '旧模完成' });
+  const subOther = await submitRecords(env.orch, tkOther.leadCtx, [{ seatHandle: '旧模成员', summary: '旧别名实测记录' }]);
+  const otherRecId = subOther.records[0]!.id;
+
+  // 1. Add an observations claim (allowed) -> attempting to promote it MUST be rejected even with 2+ distinct tasks!
+  const addObs = await env.orch.handleMcpTool(lastLeadCtx, 'propose_profile_update', {
+    profileKey: 'codex::gpt-6.2-sol',
+    rationale: '记录初步观察',
+    ops: [{ op: 'add', kind: 'observations', text: '高档审查边界深挖稳定', evidenceRecordIds: [solRecIds[0]!] }],
+  }) as { status: string };
+  assert.equal(addObs.status, 'auto_approved');
+  const obsClaimId = (await env.rpc.call('talent/profile', { profileKey: 'codex::gpt-6.2-sol' })).claims[0]!.id;
+
+  await assert.rejects(
+    () => env.orch.handleMcpTool(lastLeadCtx, 'propose_profile_update', {
+      profileKey: 'codex::gpt-6.2-sol',
+      rationale: '误尝试晋升观察条款',
+      ops: [{ op: 'promote', claimId: obsClaimId, evidenceRecordIds: [solRecIds[1]!] }],
+    }),
+    /observations 条款不可晋升为 stable/,
+  );
+
+  // 2. talent_profile_get({}) returns all known profiles including zero-claim models; member is still rejected
+  const listed = await env.orch.handleMcpTool(lastLeadCtx, 'talent_profile_get', {}) as {
+    profiles: Array<{ profileKey: string; activeClaims: number; totals: { records: number } }>;
+  };
+  const byKey = new Map(listed.profiles.map((p) => [p.profileKey, p]));
+  assert.equal(byKey.get('codex::gpt-6.2-sol')?.totals.records, 10);
+  assert.equal(byKey.get('codex::gpt-6.2-sol')?.activeClaims, 1);
+  assert.equal(byKey.get('claude-code::sonnet')?.totals.records, 1);
+  assert.equal(byKey.get('claude-code::sonnet')?.activeClaims, 0);
+
+  await assert.rejects(() => env.orch.handleMcpTool(memberCtx, 'talent_profile_get', {}), /forbidden|lead|主控/);
+  await assert.rejects(() => env.orch.handleMcpTool({ ...memberCtx, role: 'lead' }, 'talent_profile_get', {}), /forbidden|lead|主控/);
+  await assert.rejects(() => env.orch.handleMcpTool(lastLeadCtx, 'talent_profile_get', { recordLimit: 20 }), /请提供 profileKey/);
+
+  // 3. Default recordLimit=8, expanded recordLimit=20 returns all 10 confirmed records
+  const defRes = await env.orch.handleMcpTool(lastLeadCtx, 'talent_profile_get', { profileKey: 'codex::gpt-6.2-sol' }) as {
+    recentRecords: Array<{ id: string }>; totalConfirmedRecords: number;
+  };
+  assert.equal(defRes.recentRecords.length, 8);
+  assert.equal(defRes.totalConfirmedRecords, 10);
+
+  const fullRes = await env.orch.handleMcpTool(lastLeadCtx, 'talent_profile_get', {
+    profileKey: 'codex::gpt-6.2-sol', recordLimit: 20, recordIds: [solRecIds[0]!, otherRecId, 'fr_nonexistent'],
+  }) as {
+    recentRecords: Array<{ id: string }>;
+    totalConfirmedRecords: number;
+    requestedRecords?: Array<{ id: string; summary: string }>;
+    missingRecordIds?: string[];
+  };
+  assert.equal(fullRes.recentRecords.length, 10);
+  assert.equal(fullRes.totalConfirmedRecords, 10);
+  // Only the oldest record belonging to codex::gpt-6.2-sol is returned; foreign-profile and nonexistent IDs stay in missingRecordIds
+  assert.deepEqual(fullRes.requestedRecords?.map((r) => r.id), [solRecIds[0]!]);
+  assert.equal(fullRes.requestedRecords?.[0]?.summary, '实测记录序号 1');
+  assert.deepEqual(fullRes.missingRecordIds, [otherRecId, 'fr_nonexistent']);
+});
+
+test('check_resources carries costTier and per-tier résumé together; metric-bearing tiers that lose ratios are flagged', async (t) => {
+  const models = (ids: string[]) => ids.map((modelId, i) => ({ modelId, label: modelId, efforts: ['low', 'medium', 'high', 'xhigh'] as Effort[], isDefault: i === 0 }));
+  const env = makeRealEnv(t, { initialRoster: INITIAL_ROSTER, models: { codex: models(['gpt-6.2-sol', 'gpt-6.2-astra']) } });
+  env.roster.syncFromFile();
+  const created = await createTalentTask(env.orch, '档位简历预算');
+  const cand = env.store.talent.candidates().find((c) => c.model.modelId === 'gpt-6.2-astra')!;
+  const seed = (key: string, effort: Effort, role: 'impl' | 'review', n: number, metrics: Record<string, number>, tag: string) => {
+    for (let i = 0; i < n; i++) {
+      const id = `fr_${tag}_${effort}_${role}_${i}` as FieldRecordId;
+      env.store.talent.insertFieldRecord({
+        id, candidateId: cand.id, taskId: null, seatHandle: '成员', summary: `${role}${i}`, metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null, ...metrics },
+        confirmedByUser: true, status: 'confirmed', createdAt: Date.UTC(2026, 11, 3) + i, profileKey: key, backend: 'codex', modelId: key.split('::')[1]!, effort, roleCategory: role,
+        segmentId: `seg_${tag}_${effort}_${role}_${i}`, taskGroupKey: `grp_${tag}_${i % 3}`,
+      });
+    }
+  };
+  // sol: one tier fits fully; astra: the reviewer's repro (4 efforts x 12 records with ratios), which cannot fit in 110 chars.
+  seed('codex::gpt-6.2-sol', 'high', 'impl', 2, { deliveries: 1, firstPassDeliveries: 1 }, 'sol');
+  for (const e of ['low', 'medium', 'high', 'xhigh'] as Effort[]) {
+    seed('codex::gpt-6.2-astra', e, 'impl', 6, { deliveries: 2, firstPassDeliveries: 1 }, 'astra');
+    seed('codex::gpt-6.2-astra', e, 'review', 6, { blockersRaised: 2, blockersUpheld: 1, verdictsGiven: 1 }, 'astra');
+  }
+  const res = await env.orch.handleMcpTool(created.leadCtx, 'check_resources', { refresh: false }) as {
+    backends: Array<{ backend: BackendKind; models: Array<{ modelId: string; costTier: string; profile?: string }> }>;
+  };
+  const codex = res.backends.find((b) => b.backend === 'codex')!.models;
+  const sol = codex.find((m) => m.modelId === 'gpt-6.2-sol')!;
+  const astra = codex.find((m) => m.modelId === 'gpt-6.2-astra')!;
+  assert.equal(sol.costTier, '中');
+  assert.equal(astra.costTier, '很高');
+  assert.match(sol.profile!, /high×2 实现过2\/2/);
+  assert.doesNotMatch(sol.profile!, /talent_profile_get/);
+  assert.ok([...astra.profile!].length <= 110, astra.profile);
+  assert.match(astra.profile!, /略\d档→talent_profile_get/);
+  assert.match(astra.profile!, /实现过6\/12/);
+  assert.ok(JSON.stringify(res).length < 4000, `check_resources size ${JSON.stringify(res).length}`);
 });

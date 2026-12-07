@@ -30,7 +30,7 @@ function PathChips({ paths }: { paths: readonly string[] }) {
   if (!paths.length) return null;
   return (
     <div className="flex flex-wrap gap-1">
-      {paths.map((p) => <span key={p} className="rounded border border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{p}</span>)}
+      {paths.map((p) => <span key={p} className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{p}</span>)}
     </div>
   );
 }
@@ -46,7 +46,7 @@ function FoldableNoticeRow({
 }) {
   return (
     <div id={`board-seq-${seq}`} data-testid={testId} data-seq={seq} {...dataAttr} className={cn('min-w-0', isHighlighted && 'seq-highlight rounded-xl')}>
-      <div className="group/activity flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 transition-colors hover:bg-accent/50">
+      <div className="group/activity flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 transition-colors hover:bg-accent">
         <button
           type="button" data-testid={toggleTestId} aria-expanded={open} aria-controls={detailsId} onClick={onToggle}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm py-1 text-left text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
@@ -58,7 +58,7 @@ function FoldableNoticeRow({
         {action && <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">{action}</div>}
       </div>
       {error && (
-        <div role="alert" data-testid={errorTestId} className="ml-[30px] mt-1 rounded-lg border border-destructive/25 bg-destructive/8 px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground">
+        <div role="alert" data-testid={errorTestId} className="ml-[30px] mt-1 rounded-lg border border-destructive-line bg-destructive-subtle px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground">
           {error}
         </div>
       )}
@@ -110,7 +110,7 @@ export function ExperienceRecordedRow({ ev, payload, isHighlighted, onOpenDrawer
   );
   const actionLabel = EXPERIENCE_ACTION_LABEL[payload.action];
   const categoryLabel = EXPERIENCE_CATEGORY_LABEL[payload.category];
-  const scopeLabel = payload.scope === 'shared' ? '工作区公共' : payload.seatHandle ? `岗位 @${payload.seatHandle}` : '岗位';
+  const scopeLabel = payload.scope === 'shared' ? '工作区公共' : payload.seatHandle ? `成员 @${payload.seatHandle}` : '成员';
   const matchedEntry = experienceEntries.find((e) => e.id === payload.entryId) ?? null;
   const targetSeat = snapshot?.seats.find((s) => s.id === payload.actorSeatId) ?? (payload.seatHandle ? snapshot?.seats.find((s) => s.handle === payload.seatHandle) : undefined) ?? null;
 
@@ -145,7 +145,7 @@ export function ExperienceRecordedRow({ ev, payload, isHighlighted, onOpenDrawer
       {targetSeat && onOpenDrawer && (
         <div className="pt-0.5">
           <Button type="button" variant="outline" size="sm" data-testid={`exp-notice-open-drawer-${ev.seq}`} onClick={() => onOpenDrawer(targetSeat.id)} className="h-6 px-2 text-2xs">
-            <ExternalLink className="size-3" />查看 @{targetSeat.handle} 岗位经验
+            <ExternalLink className="size-3" />查看 @{targetSeat.handle} 成员经验
           </Button>
         </div>
       )}
@@ -267,7 +267,7 @@ export function ExperienceRecalledRow({ ev, payload, isHighlighted }: {
       label={
         <>
           <span className="shrink-0 text-muted-foreground group-hover/activity:text-foreground">@{payload.seatHandle} 命中 {count} 条经验</span>
-          <span className="min-w-0 truncate text-muted-foreground/70">「{first.title}」{count > 1 ? ' 等' : ''}</span>
+          <span className="min-w-0 truncate text-muted-foreground">「{first.title}」{count > 1 ? ' 等' : ''}</span>
         </>
       }
     >
@@ -276,7 +276,7 @@ export function ExperienceRecalledRow({ ev, payload, isHighlighted }: {
           const { entry, unavailable } = resolve(item.id);
           const expired = entry?.status === 'expired';
           const busy = Boolean(expiring[item.id]);
-          const scopeLabel = item.scope === 'shared' ? '公共' : item.seatHandle ? `岗位 @${item.seatHandle}` : '岗位';
+          const scopeLabel = item.scope === 'shared' ? '公共' : item.seatHandle ? `成员 @${item.seatHandle}` : '成员';
           return (
             <li key={item.id} data-testid={`exp-recall-item-${item.id}`} data-status={entry?.status ?? 'unknown'} className="space-y-1">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -302,7 +302,7 @@ export function ExperienceRecalledRow({ ev, payload, isHighlighted }: {
                 <p className="flex items-center gap-1 text-muted-foreground"><Loader2 className="size-3 animate-spin" />正在加载详情…</p>
               )}
               {expireErrors[item.id] && (
-                <div role="alert" data-testid={`exp-recall-error-${item.id}`} className="rounded-lg border border-destructive/25 bg-destructive/8 px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground">
+                <div role="alert" data-testid={`exp-recall-error-${item.id}`} className="rounded-lg border border-destructive-line bg-destructive-subtle px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground">
                   {expireErrors[item.id]}
                 </div>
               )}

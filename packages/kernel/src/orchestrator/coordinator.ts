@@ -1,43 +1,47 @@
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AbsPath, ApprovalDecision, ApprovalId, AssignmentId, BackendKind, BoardSeq, CommandParams, ComposerDraft,
-  DraftAttachment, DraftMention, EventName, ExperienceCleanupParams, ExperienceCreateParams,
-  ExperienceExportParams, ExperienceId, ExperienceListParams, ExperienceStatus, ExperienceUpdatePatch,
-  AnswerAskUserParams, ConcurrencySettings, DecisionOwner, ExpectedFieldRecordDraft, FieldRecordBatchDecision, FieldRecordBatchItemDecision, FieldRecordConfounder, FieldRecordId, FieldRecordListParams, HiringModelSettings, RoleCategory, SubscriptionTierSettings, ModelRef, PermissionProfile, PermissionSettingsPatch, QueuedMessageId,
-  ReviewEscalationDecision, RpcEvents, Seat, SeatId, StaffingRow, TaskId, TaskSnapshot,
+import {
+  type AbsPath, type AnswerAskUserParams, type BackendKind, type BoardSeq, type CommandParams, type DraftAttachment, type DraftMention,
+  type EventName, type ExperienceCleanupParams, type ExperienceCreateParams, type ExperienceExportParams, type ExperienceId,
+  type ExperienceListParams, type ExperienceStatus, type ExperienceUpdatePatch, type FieldRecordListParams, type ModelRef,
+  type PermissionProfile, type PermissionSettingsPatch, type QueuedMessageId, type ReviewEscalationDecision, type RpcEvents,
+  type Seat, type SeatId, type StaffingRow, type TaskId, type TaskSnapshot, type ComposerDraft,
 } from '@swarmide/shared';
+import type { KernelEvents } from '../util/kernel-events';
 import type { KernelAdapter } from '../adapters/types';
-import type { Store } from '../db/store';
+import { Store } from '../db/store';
 import { KernelError } from '../errors';
+import { buildAssignmentViews } from './assignment-views';
+import { buildAttention } from './attention';
+import { turnStepsOf } from './turn-summaries';
 import { ExperienceService } from '../experience/service';
+import { dispatchRegisteredMcpTool, type McpDispatchServices } from '../mcp/registry';
 import type { McpCallerContext, SwarmMcpServer } from '../mcp/server';
+import { resolveSeatToolProfile, type SeatToolProfile } from '../mcp/tools';
 import type { RosterSync } from '../roster/roster';
 import { TalentService } from '../talent/service';
-import { Emitter } from '../util/emitter';
-import type { WorktreeManager } from '../worktree/manager';
 import { TerminalManager } from '../terminal/manager';
-import { ghChecks, ghPrCreate, gitPush } from '../worktree/remote';
-import { commitWorkspace, getGitWorkspaceStatus, listWorkspaceFiles, revertWorkspaceFile } from '../worktree/workspace';
+import { Emitter } from '../util/emitter';
+import { toolTurnScope } from '../util/turn-scope';
+import type { WorktreeManager } from '../worktree/manager';
 import { ApprovalDesk } from './approvals';
 import { AssignmentFlow } from './assignment-flow';
 import { AutoApprovalLedger } from './auto-approval-ledger';
-import { BlindBrainstorm } from './brainstorm';
 import { forkOrigin, TurnCheckpoints } from './checkpoints';
-import { assertLead, emitSeat, isLeadFullAccess, requireTask, type OrchestratorContext, resolveActiveSeat } from './context';
+import { emitSeat, isLeadFullAccess, requireTask, type OrchestratorContext, resolveActiveSeat } from './context';
 import type { AiCommandReviewer } from './decision-reviewer';
 import { DeliveryReader } from './deliveries';
 import { DecisionGates } from './gates';
-import { isHiringModelDisabled } from './hiring-models';
 import { IntegrationChecks } from './integration-checks';
 import { MailboxScheduler } from './mailbox-scheduler';
-import { withSessionHints } from './policy';
+import { reconcileMergeIntentsOnStartup, resolveMergeReconcileIntent } from './merge-intent';
+import { computeSeatSessionHints, ProjectionPublisher } from './projection-publisher';
 import { ReviewChecks } from './review-checks';
 import { RosterService } from './roster-service';
+import { SeatPlans } from './seat-plans';
 import { SessionPool } from './session-pool';
 import { TurnStream } from './turn-stream';
 import { WorktreeFlow } from './worktree-flow';
-import { toolTurnScope } from '../util/turn-scope';
 
 export interface OrchestratorOptions {
   dataDir?: AbsPath;
@@ -51,27 +55,31 @@ export interface OrchestratorOptions {
   aiReviewer?: AiCommandReviewer;
 }
 
+/** How many recent turn summaries the task snapshot carries; older pages use `turn/summaries`. */
+const RECENT_TURN_SUMMARIES = 100;
+
 export class Coordinator {
-  private readonly eventBus = new Emitter<{ event: EventName; payload: RpcEvents[EventName] }>();
+  private readonly eventBus = new Emitter<{ event: EventName; payload: KernelEvents[EventName] }>();
   private closed = false;
   private readonly ctx: OrchestratorContext;
   private readonly turns: TurnStream;
-  private readonly checkpoints: TurnCheckpoints;
-  private readonly gates: DecisionGates;
-  private readonly approvals: ApprovalDesk;
-  private readonly deliveries: DeliveryReader;
   private readonly wtFlow: WorktreeFlow;
-  private readonly brainstorm: BlindBrainstorm;
-  private readonly sessions: SessionPool;
-  private readonly rosterService: RosterService;
-  private readonly assignments: AssignmentFlow;
-  private readonly reviewChecks: ReviewChecks;
-  private readonly integrationChecks: IntegrationChecks;
-  private readonly mailbox: MailboxScheduler;
+  private readonly projections: ProjectionPublisher;
   private readonly rewinding = new Set<TaskId>();
+  readonly checkpoints: TurnCheckpoints;
+  readonly gates: DecisionGates;
+  readonly approvals: ApprovalDesk;
+  readonly deliveries: DeliveryReader;
+  readonly sessions: SessionPool;
+  readonly rosterService: RosterService;
+  readonly assignments: AssignmentFlow;
+  readonly reviewChecks: ReviewChecks;
+  readonly integrationChecks: IntegrationChecks;
+  readonly mailbox: MailboxScheduler;
   readonly experience: ExperienceService;
   readonly talent: TalentService;
-  readonly terminals: TerminalManager = new TerminalManager((event, payload) => this.eventBus.emit({ event, payload }));
+  readonly seatPlans: SeatPlans;
+  readonly terminals: TerminalManager = new TerminalManager((event, payload) => this.emitDomainEvent(event, payload));
 
   constructor(
     readonly store: Store,
@@ -85,18 +93,18 @@ export class Coordinator {
     const ledger = new AutoApprovalLedger();
     this.ctx = {
       store, adapters, worktrees, maxReviewRounds: opts.maxReviewRounds ?? 2,
-      now: () => now(), emit: (event, payload) => this.eventBus.emit({ event, payload }),
+      now: () => now(), emit: (event, payload) => this.emitDomainEvent(event, payload),
       drainQueue: () => this.mailbox.drainQueue(), isClosed: () => this.closed,
-      isSeatInOpenBrainstorm: (tid, sid) => this.brainstorm.isDrafting(tid, sid),
       resolveTargetSeat: (tid, h) => resolveActiveSeat(store, tid, h),
     };
 
     this.turns = new TurnStream(this.ctx);
+    this.seatPlans = new SeatPlans(this.ctx);
     this.checkpoints = new TurnCheckpoints(this.ctx);
     this.experience = new ExperienceService({
       store, dataDir: opts.dataDir ?? path.join(os.homedir(), 'Library/Application Support/SwarmIDE'),
-      mirrorEnabled: opts.experienceMirrorEnabled ?? Boolean(opts.dataDir || store.kernelDb.file !== ':memory:'),
-      now: () => now(), emit: (event, payload) => this.eventBus.emit({ event, payload }),
+      mirrorEnabled: opts.experienceMirrorEnabled ?? Boolean(opts.dataDir || !Store.isInMemory(store)),
+      now: () => now(), emit: (event, payload) => this.emitDomainEvent(event, payload),
       getActiveTurnKey: (sid) => this.turns.get(sid)?.kernelTurnId ?? null,
     });
     this.gates = new DecisionGates(this.ctx, this.turns, (tid, sid) => this.retrySeat(tid, sid), async (tid) => {
@@ -105,7 +113,7 @@ export class Coordinator {
       for (const sessionId of this.turns.activeSessionIdsOfTask(tid)) await this.sessions.interruptHandle(sessionId).catch(() => false);
     });
     this.talent = new TalentService({
-      store, roster, now: () => now(), emit: (event, payload) => this.eventBus.emit({ event, payload }),
+      store, roster, now: () => now(), emit: (event, payload) => this.emitDomainEvent(event, payload),
       flushSegment: (tid, sid) => this.turns.flushSegment(tid, sid), drainQueue: () => this.mailbox.drainQueue(),
       getActiveTurnModel: (sid) => this.turns.activeTurnIdentity(sid),
     });
@@ -113,64 +121,93 @@ export class Coordinator {
     this.wtFlow = new WorktreeFlow(this.ctx, (tid) => this.turns.activeSessionIdsOfTask(tid));
     this.approvals = new ApprovalDesk(
       this.ctx,
-      { isForceReadOnly: (tid, sid) => this.brainstorm.isDrafting(tid, sid), getHandle: (id) => this.sessions.getHandle(id), hasActiveTurn: (sid) => this.turns.has(sid) },
+      { getHandle: (id) => this.sessions.getHandle(id), hasActiveTurn: (sid) => this.turns.has(sid) },
       ledger, undefined, opts.aiReviewer,
     );
-    this.brainstorm = new BlindBrainstorm(this.ctx, this.turns, {
-      resolveSeat: (tid, h) => this.ctx.resolveTargetSeat(tid, h),
-      hasLiveSession: (id) => this.sessions.hasHandle(id),
-      dropSession: (s) => this.sessions.dropSeatSession(s),
-      onRevealed: (tid) => this.talent.appendNoMergeClosingHint(tid, 'brainstorm'),
-    });
     this.sessions = new SessionPool(this.ctx, {
       turns: this.turns, checkpoints: this.checkpoints, approvals: this.approvals, gates: this.gates, wtFlow: this.wtFlow, ledger, roster,
-      experience: this.experience, maxCrashRestarts: opts.maxCrashRestarts ?? 3,
+      experience: this.experience, seatPlans: this.seatPlans, maxCrashRestarts: opts.maxCrashRestarts ?? 3,
       clearSteerLock: (sid) => this.mailbox.clearSteerLock(sid),
       pendingSteer: (sid) => this.mailbox.pendingSteer(sid),
       checkStall: (tid) => this.mailbox.checkStall(tid),
+      touchSeatPlans: (tid) => this.seatPlans.touch(tid),
       retrySeat: (tid, sid) => this.retrySeat(tid, sid),
+      governanceBusyReason: (tid, sid) => this.rosterService.governanceBusyReason(tid, sid),
     }, mcpServer);
     this.reviewChecks = new ReviewChecks(this.ctx);
     this.integrationChecks = new IntegrationChecks(this.ctx);
     this.assignments = new AssignmentFlow(this.ctx, {
-      turns: this.turns, deliveries: this.deliveries, gates: this.gates, wtFlow: this.wtFlow, brainstorm: this.brainstorm,
-      integrationChecks: this.integrationChecks, experience: this.experience, talent: this.talent,
+      turns: this.turns, deliveries: this.deliveries, gates: this.gates, wtFlow: this.wtFlow,
+      integrationChecks: this.integrationChecks, experience: this.experience,
       isReviewCheckRunning: (aid, cid, r) => this.reviewChecks.isRunningFor(aid, cid, r),
       dropSeatSession: (s) => this.sessions.dropSeatSession(s),
+      touchSeatPlans: (tid) => this.seatPlans.touch(tid),
     });
     this.rosterService = new RosterService(this.ctx, {
       turns: this.turns, gates: this.gates, wtFlow: this.wtFlow, roster, sessions: this.sessions,
       isAssigning: (sid) => this.assignments.isAssigning(sid),
-      cancelReviewChecks: async (tid, cid) => { await Promise.all([this.reviewChecks.cancel(tid, cid), cid === undefined ? this.integrationChecks.cancel(tid) : undefined]); },
+      hasReviewCheckForSeat: (tid, sid) => this.reviewChecks.hasRunningForSeat(tid, sid),
+      cancelReviewChecks: async (tid, cid) => {
+        await Promise.all([
+          this.reviewChecks.cancel(tid, cid),
+          ...(cid === undefined ? [this.integrationChecks.cancel(tid), this.assignments.cancelPreflights(tid)] : []),
+        ]);
+      },
       clearSteerLock: (sid) => this.mailbox.clearSteerLock(sid),
       reconcileEscalations: (tid) => this.assignments.reconcileEscalations(tid),
       getTaskSnapshot: (tid) => this.getTaskSnapshot(tid),
+      touchSeatPlans: (tid) => this.seatPlans.touch(tid),
       closeTerminals: (tid, sid) => (sid ? this.terminals.closeSeat(tid, sid) : this.terminals.closeTask(tid)),
-      afterExperienceMigration: (dir, h, tid) => this.experience.afterSeatHandleMigration(dir, h, tid),
+      publishMemberRename: (dirs, handle, taskId) => this.experience.publishMemberRename(dirs, handle, taskId),
+      mergeSeatExperiencesInTx: (dir, src, tgt, handle, at, rk) => this.experience.mergeSeatExperiencesInTx(dir, src, tgt, handle, at, rk),
+      publishSeatMerge: (dirs, src, tgt, tid) => this.experience.publishSeatMerge(dirs, src, tgt, tid),
+      countSeatExperiences: (id) => this.experience.countSeatExperiences(id),
     });
     this.mailbox = new MailboxScheduler(this.ctx, {
       turns: this.turns, sessions: this.sessions,
       isRetiring: (sid) => this.rosterService.isRetiring(sid),
       isRewinding: (tid) => this.rewinding.has(tid),
-      hasReviewChecks: (tid) => this.reviewChecks.hasRunning(tid),
+      hasReviewChecks: (tid) => this.reviewChecks.hasRunning(tid) || this.assignments.hasPreflight(tid),
     }, { maxGlobalConcurrent: opts.maxGlobalConcurrent, maxPerBackendConcurrent: opts.maxPerBackendConcurrent, pingpongLimit: opts.pingpongLimit });
+    this.projections = new ProjectionPublisher({
+      store,
+      rosterService: this.rosterService,
+      isClosed: () => this.closed,
+      emitProjection: (event, payload) => {
+        if (!this.closed) this.eventBus.emit({ event, payload });
+      },
+    });
+  }
+
+  private emitDomainEvent<E extends EventName>(event: E, payload: KernelEvents[E]): void {
+    this.eventBus.emit({ event, payload });
+    this.projections.onDomainEvent(event, payload);
+    if (event === 'seat/updated') this.seatPlans.touch((payload as RpcEvents['seat/updated']).seat.taskId);
   }
 
   attachMcpServer(server: SwarmMcpServer): void { this.sessions.attachMcpServer(server); }
-  onEvent(listener: <E extends EventName>(event: E, payload: RpcEvents[E]) => void): () => void {
+  seatToolProfile(ctx: McpCallerContext): SeatToolProfile {
+    if (ctx.role === 'lead') return { role: 'lead' };
+    const seat = this.store.tasks.getSeat(ctx.taskId, ctx.seatId);
+    return seat ? resolveSeatToolProfile(seat, this.store.workflow.assignmentsOf(ctx.taskId)) : { role: ctx.role };
+  }
+  onEvent(listener: <E extends EventName>(event: E, payload: KernelEvents[E]) => void): () => void {
     return this.eventBus.on(({ event, payload }) => listener(event, payload as never));
   }
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.seatPlans.close();
+    this.projections.close();
     await this.terminals.shutdown();
     this.gates.shutdown();
-    await Promise.all([this.sessions.shutdown(), this.reviewChecks.cancel(), this.integrationChecks.cancel()]);
+    await Promise.all([this.sessions.shutdown(), this.reviewChecks.cancel(), this.integrationChecks.cancel(), this.assignments.cancelPreflights()]);
   }
   async reconcileOnStartup(): Promise<void> {
+    await reconcileMergeIntentsOnStartup(this.ctx, (tid) => this.wtFlow.cleanupTask(tid, (seat) => this.sessions.dropSeatSession(seat)));
     await this.rosterService.reconcileOnStartup();
-    this.experience.reconcilePendingMirrors();
+    await this.experience.reconcilePendingMirrors();
     this.roster.flushMirrorIfNeeded();
-    for (const task of this.store.listTasks(false)) {
+    for (const task of this.store.tasks.listTasks(false)) {
       if (task.status !== 'active' && task.status !== 'paused') continue;
       if (isLeadFullAccess(this.store, task.id)) this.gates.syncDecisionOwnership(task.id);
       this.gates.restoreAskTimeouts(task.id);
@@ -178,11 +215,74 @@ export class Coordinator {
   }
   ensureSessionHandle(seat: Seat) { return this.sessions.ensureHandle(seat); }
 
-  probeBackends() { return this.sessions.probeBackends(); }
+  private assertNotRewinding(taskId: TaskId): void {
+    if (this.rewinding.has(taskId)) throw new KernelError('conflict', '任务正在回退，请稍后重试');
+  }
+
+  async trackTaskMutation<T>(taskId: TaskId, apply: () => Promise<T>): Promise<T> {
+    this.assertNotRewinding(taskId);
+    return this.wtFlow.trackOperation(taskId, apply);
+  }
+
+  private cancelPendingLaunches(taskId: TaskId, stateFor: (turn: { launchState: 'preparing' | 'sending' | 'sent' }) => 'pending' | 'unknown_outcome', holdCancelled = false): void {
+    for (const seat of this.store.tasks.listSeats(taskId)) this.mailbox.cancelSteer(seat.id);
+    for (const turn of this.turns.cancelPendingStartupTurns(taskId)) {
+      this.mailbox.clearSteerLock(turn.seatId);
+      if (holdCancelled) this.sessions.holdCancelledLaunch(turn);
+      this.store.board.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, stateFor(turn), this.ctx.now());
+      this.store.tasks.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
+      emitSeat(this.ctx, taskId, turn.seatId);
+    }
+  }
+
   listTasks(opts: { query?: string; includeArchived?: boolean } = {}) { return this.rosterService.listTasks(opts); }
   createTask(params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile }) { return this.rosterService.createTask(params); }
   renameTask(taskId: TaskId, title: string) { return this.rosterService.renameTask(taskId, title); }
   archiveTask(taskId: TaskId) { this.assertNotRewinding(taskId); return this.rosterService.archiveTask(taskId); }
+
+  getTaskSnapshot(taskId: TaskId): TaskSnapshot {
+    const task = requireTask(this.store, taskId);
+    const seats = this.store.tasks.listSeats(taskId);
+    const sessions = this.store.runtime.sessionsOfTask(taskId);
+    const assignments = buildAssignmentViews(this.store, taskId);
+    const attention = buildAttention(this.store, taskId);
+    const seatPlans = this.seatPlans.forTask(taskId);
+    const idleRosterSeatIds = this.rosterService.idleRosterSeatIds(task);
+    const seatSessionHints = computeSeatSessionHints(seats, sessions, this.store.board.contextResetEvents(taskId));
+    this.projections.seedTaskSnapshot(taskId, {
+      assignments,
+      attention,
+      idleSeatIds: idleRosterSeatIds,
+    });
+    return {
+      task, seats, sessions, asOfEventSeq: 0,
+      worktrees: this.store.runtime.worktrees(taskId),
+      headSeq: this.store.board.headSeq(taskId), activeTurns: this.turns.snapshots(taskId), queue: this.store.board.listQueued(taskId),
+      seatSessionHints,
+      seatPlans,
+      idleRosterSeatIds,
+      turnSummaries: this.store.turnSummaries.recent(taskId, RECENT_TURN_SUMMARIES),
+      assignments,
+      attention,
+    };
+  }
+
+  boardPage(taskId: TaskId, beforeSeq: BoardSeq | undefined, limit: number) {
+    requireTask(this.store, taskId);
+    return this.store.board.page(taskId, beforeSeq, Math.min(Math.max(limit, 1), 200));
+  }
+
+  turnSteps(taskId: TaskId, kernelTurnId: string) {
+    requireTask(this.store, taskId);
+    return { steps: turnStepsOf(this.store, taskId, kernelTurnId) };
+  }
+
+  turnSummaries(p: CommandParams<'turn/summaries'>) {
+    requireTask(this.store, p.taskId);
+    if (p.kernelTurnIds) return this.store.turnSummaries.byIds(p.taskId, p.kernelTurnIds);
+    if (p.fromSeq !== undefined && p.toSeq !== undefined) return this.store.turnSummaries.bySeqRange(p.taskId, p.fromSeq, p.toSeq);
+    throw new KernelError('bad_request', 'turn/summaries 需要 kernelTurnIds，或同时提供 fromSeq 与 toSeq');
+  }
 
   getTurnCheckpoint(params: CommandParams<'checkpoint/get'>) { return this.checkpoints.get(params); }
 
@@ -194,50 +294,34 @@ export class Coordinator {
       this.checkpoints.rollback(params, seat, () => this.sessions.dropSeatSession(seat))));
   }
 
-  private assertNotRewinding(taskId: TaskId): void {
-    if (this.rewinding.has(taskId)) throw new KernelError('conflict', '任务正在回退，请稍后重试');
-  }
-
-  private async trackTaskMutation<T>(taskId: TaskId, apply: () => Promise<T>): Promise<T> {
-    this.assertNotRewinding(taskId);
-    return this.wtFlow.trackOperation(taskId, apply);
-  }
-
-  private cancelPendingLaunches(taskId: TaskId, stateFor: (turn: { launchState: 'preparing' | 'sending' | 'sent' }) => 'pending' | 'unknown_outcome', holdCancelled = false): void {
-    for (const seat of this.store.listSeats(taskId)) this.mailbox.cancelSteer(seat.id);
-    for (const turn of this.turns.cancelPendingStartupTurns(taskId)) {
-      this.mailbox.clearSteerLock(turn.seatId);
-      if (holdCancelled) this.sessions.holdCancelledLaunch(turn);
-      this.store.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, stateFor(turn), this.ctx.now());
-      this.store.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
-      emitSeat(this.ctx, taskId, turn.seatId);
-    }
-  }
-
   private async rollbackTask(params: CommandParams<'checkpoint/rollback'>) {
     const { taskId } = params;
     this.rewinding.add(taskId);
     try {
       const result = await this.checkpoints.rollbackTask(params, async () => {
-        const seats = this.store.listSeats(taskId);
+        const seats = this.store.tasks.listSeats(taskId);
         this.cancelPendingLaunches(taskId, () => 'unknown_outcome');
         await Promise.all([
           ...seats.map((seat) => this.sessions.stopForTaskRollback(seat)),
           this.wtFlow.settled(taskId),
         ]);
         await Promise.all([
-          ...this.store.listSeats(taskId).map((seat) => this.sessions.stopForTaskRollback(seat)),
+          ...this.store.tasks.listSeats(taskId).map((seat) => this.sessions.stopForTaskRollback(seat)),
           this.reviewChecks.cancel(taskId),
           this.integrationChecks.cancel(taskId),
+          this.assignments.cancelPreflights(taskId),
         ]);
-      }, (seat) => this.rosterService.dismissSeat(taskId, seat.id, true, { cascadeWorkspaceRoster: false }), async () => {
+      }, (seat) => this.rosterService.dismissSeat(taskId, seat.id, true, {
+        cascadeWorkspaceRoster: false,
+        preserveWorkspaceRoster: this.store.board.wasSeatPromoted(taskId, seat.id),
+      }), async () => {
         const origin = forkOrigin(this.store, taskId);
-        if (!origin || origin.isolatedWorktree === false || this.store.worktree(taskId, null)) return;
+        if (!origin || origin.isolatedWorktree === false || this.store.runtime.worktree(taskId, null)) return;
         const worktree = await this.worktrees.ensureIntegration(taskId);
         if (!worktree) throw new KernelError('conflict', '分叉任务的独立工作树已不可用');
         this.ctx.emit('worktree/updated', { worktree });
       });
-      for (const seat of this.store.listSeats(taskId)) this.gates.resolveQuotaGatesOfSeat(taskId, seat.id, 'superseded');
+      for (const seat of this.store.tasks.listSeats(taskId)) this.gates.resolveQuotaGatesOfSeat(taskId, seat.id, 'superseded');
       return result;
     } finally {
       this.rewinding.delete(taskId);
@@ -247,52 +331,28 @@ export class Coordinator {
 
   async forkTurn(params: CommandParams<'checkpoint/fork'>) {
     const { checkpoint, origin, source, projectDir, repo } = await this.checkpoints.forkSource(params);
-    const task = this.store.getTask(source.taskId)!;
-    const lead = this.store.getSeat(task.id, task.leadSeatId)!;
+    const task = this.store.tasks.getTask(source.taskId)!;
+    const lead = this.store.tasks.getSeat(task.id, task.leadSeatId)!;
     return this.rosterService.createTask({
       title: `${task.title} · 分叉 #${source.seq}`, projectDir, lead: lead.model, permission: lead.permission,
     }, { checkpoint, origin, repo });
   }
 
-  getTaskSnapshot(taskId: TaskId): TaskSnapshot {
-    const task = requireTask(this.store, taskId);
-    return {
-      task, seats: this.store.listSeats(taskId), sessions: this.store.sessionsOfTask(taskId),
-      pendingApprovals: this.store.pendingApprovals(taskId).map(withSessionHints), worktrees: this.store.worktrees(taskId),
-      headSeq: this.store.headSeq(taskId), activeTurns: this.turns.snapshots(taskId), queue: this.store.listQueued(taskId),
-      pendingDecisionGates: this.gates.pending(taskId, 'user'),
-      pendingTalentGates: this.store.pendingGates(taskId, ['field_record_batch', 'profile_update_proposal']),
-      seatAssignments: this.deliveries.seatAssignments(taskId),
-      idleRosterSeatIds: this.rosterService.idleRosterSeatIds(task),
-    };
-  }
-
-  boardPage(taskId: TaskId, beforeSeq: BoardSeq | undefined, limit: number) {
-    requireTask(this.store, taskId);
-    return this.store.page(taskId, beforeSeq, Math.min(Math.max(limit, 1), 200));
-  }
-  search(query: string, limit = 50) { return this.store.search(query, Math.min(Math.max(limit, 1), 200)); }
-
-  mentionCandidates(taskId: TaskId) { return this.rosterService.mentionCandidates(taskId); }
-  workspaceMentionCandidates(projectDir: AbsPath) { return this.rosterService.workspaceMentionCandidates(projectDir); }
-  previewRoute(draft: ComposerDraft) { return this.mailbox.previewRoute(draft); }
+  // ---- Cross-domain tracked mutations & task guards ----
   sendMessage(params: ComposerDraft & { clientMessageId: string }) { this.assertNotRewinding(params.taskId); return this.mailbox.sendMessage(params); }
   listQueue(taskId: TaskId) { return this.mailbox.listQueue(taskId); }
   updateQueued(params: { taskId: TaskId; queueId: QueuedMessageId; text: string; mentions: DraftMention[]; attachments?: DraftAttachment[] }) { this.assertNotRewinding(params.taskId); return this.mailbox.updateQueued(params); }
   removeQueued(taskId: TaskId, queueId: QueuedMessageId) { this.assertNotRewinding(taskId); return this.mailbox.removeQueued(taskId, queueId); }
   sendQueuedNow(taskId: TaskId, queueId: QueuedMessageId, strategy?: 'steer' | 'interrupt') { return this.trackTaskMutation(taskId, () => this.mailbox.sendQueuedNow(taskId, queueId, strategy)); }
-  checkStall(taskId: TaskId) { this.mailbox.checkStall(taskId); }
   drainQueue() { this.mailbox.drainQueue(); }
 
   proposeStaffing(taskId: TaskId, callerSeatId: SeatId, rationale: string | undefined, rows: StaffingRow[]) { this.assertNotRewinding(taskId); return this.rosterService.proposeStaffing(taskId, callerSeatId, rationale, rows); }
   decideStaffing(params: { taskId: TaskId; proposalSeq: BoardSeq; decision: 'approve' | 'reject'; rows?: StaffingRow[] }) { return this.trackTaskMutation(params.taskId, () => this.rosterService.decideStaffing(params)); }
+  decideRosterChange(params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' }) { return this.trackTaskMutation(params.taskId, () => this.rosterService.decideRosterChange(params)); }
   dismissSeat(taskId: TaskId, seatId: SeatId, discardUnmergedWork: boolean, options?: { cascadeWorkspaceRoster?: boolean }) {
     return this.trackTaskMutation(taskId, () => this.rosterService.dismissSeat(taskId, seatId, discardUnmergedWork, {
       ...options, preserveWorkspaceRoster: options?.cascadeWorkspaceRoster === false,
     }));
-  }
-  clearIdleRoster(taskId: TaskId, seatIds: SeatId[]) {
-    return this.trackTaskMutation(taskId, () => this.rosterService.clearIdleRoster(taskId, seatIds));
   }
   renameSeat(taskId: TaskId, seatId: SeatId, handle: string) { return this.trackTaskMutation(taskId, () => this.rosterService.renameSeat(taskId, seatId, handle)); }
   retrySeat(taskId: TaskId, seatId: SeatId) { return this.trackTaskMutation(taskId, () => this.rosterService.retrySeat(taskId, seatId)); }
@@ -305,22 +365,11 @@ export class Coordinator {
       return seat;
     });
   }
-  getPermissionSettings() { return this.sessions.getPermissionSettings(); }
   setPermissionSettings(patch: PermissionSettingsPatch) { return this.sessions.setPermissionSettings(patch); }
-  testAiAutoApproval(candidateKey?: string) { return this.sessions.testAiAutoApproval(candidateKey); }
-  getHiringModelSettings() { return this.sessions.getHiringModelSettings(); }
-  setHiringModelSettings(settings: HiringModelSettings) { return this.sessions.setHiringModelSettings(settings); }
-  getSubscriptionTiers() { return this.sessions.getSubscriptionTiers(); }
-  setSubscriptionTiers(settings: SubscriptionTierSettings) { return this.sessions.setSubscriptionTiers(settings); }
   getConcurrencySettings() { return this.mailbox.getConcurrencySettings(); }
-  setConcurrencySettings(patch: Partial<ConcurrencySettings>) { return this.mailbox.setConcurrencySettings(patch); }
-  interruptSession(taskId: TaskId, seatId: SeatId) { return this.sessions.interruptSession(taskId, seatId); }
   compactSession(taskId: TaskId, seatId: SeatId) { return this.trackTaskMutation(taskId, () => this.sessions.compactSession(taskId, seatId)); }
   resetSeatSession(taskId: TaskId, seatId: SeatId) { return this.trackTaskMutation(taskId, () => this.sessions.resetSeatSession(taskId, seatId)); }
-  respondApproval(approvalId: ApprovalId, decision: ApprovalDecision) { return this.approvals.respond(approvalId, decision); }
-  async respondApprovalBatch(approvalIds: ApprovalId[], decision: ApprovalDecision) { return { results: await this.approvals.respondBatch(approvalIds, decision) }; }
   listTaskAllowlist(taskId: TaskId) { return this.approvals.listTaskAllowlist(taskId); }
-  revokeTaskAllow(taskId: TaskId, seatId: SeatId, pattern: string) { return this.approvals.revokeTaskAllow(taskId, seatId, pattern); }
 
   decideQuotaBlocked(params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'wait' }) { this.assertNotRewinding(params.taskId); return this.gates.decideQuotaBlocked(params); }
   answerAskUser(params: AnswerAskUserParams) { this.assertNotRewinding(params.taskId); return this.gates.answerAskUser(params); }
@@ -330,45 +379,26 @@ export class Coordinator {
   mergePreview(taskId: TaskId) { return this.assignments.mergePreview(taskId); }
   mergeCheck(taskId: TaskId, expectedTargetHead: string, expectedCandidateSha: string) { this.assertNotRewinding(taskId); return this.integrationChecks.start(taskId, expectedTargetHead, expectedCandidateSha); }
   mergeApply(taskId: TaskId, expectedTargetHead: string, expectedCandidateSha: string) { return this.trackTaskMutation(taskId, () => this.assignments.mergeApply(taskId, expectedTargetHead, expectedCandidateSha)); }
-  listDeliveries(taskId: TaskId) { return this.deliveries.list(taskId); }
-  deliveryDiff(taskId: TaskId, assignmentId: AssignmentId) { return this.deliveries.diff(taskId, assignmentId); }
-  listWorkspaceFiles(projectDir: AbsPath, limit?: number) { return listWorkspaceFiles(projectDir, limit); }
-  getGitStatus(projectDir: AbsPath) { return getGitWorkspaceStatus(projectDir); }
-  commitWorkspace(projectDir: AbsPath, message: string, paths?: string[]) { return commitWorkspace(projectDir, message, paths); }
-  revertWorkspaceFile(projectDir: AbsPath, relPath: string) { return revertWorkspaceFile(projectDir, relPath); }
-  // ---- 终端与源码管理 ----
+  resolveMergeReconcile(taskId: TaskId, intentId: string, note?: string) {
+    return resolveMergeReconcileIntent(this.store, taskId, intentId, this.ctx.now(), note);
+  }
+
   openTerminal(p: { taskId: TaskId; seatId?: SeatId | null; cols?: number; rows?: number }) {
     const task = requireTask(this.store, p.taskId, `任务不存在：${p.taskId}`);
     if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能打开终端');
     const seatId = p.seatId ?? null;
-    if (seatId && !this.store.getSeat(p.taskId, seatId)) throw new KernelError('not_found', `成员不存在：${seatId}`);
-    const cwd = (seatId ? this.store.worktree(p.taskId, seatId)?.path : null) ?? this.store.worktree(p.taskId, null)?.path ?? task.projectDir;
+    if (seatId && !this.store.tasks.getSeat(p.taskId, seatId)) throw new KernelError('not_found', `成员不存在：${seatId}`);
+    const cwd = (seatId ? this.store.runtime.worktree(p.taskId, seatId)?.path : null) ?? this.store.runtime.worktree(p.taskId, null)?.path ?? task.projectDir;
     if (!cwd) throw new KernelError('bad_request', '该任务没有绑定项目目录，无法打开终端');
     return this.terminals.open({ taskId: p.taskId, seatId, cwd, cols: p.cols, rows: p.rows });
   }
-  gitPush(projectDir: AbsPath, remote?: string) { return gitPush(projectDir, remote); }
-  gitPrCreate(projectDir: AbsPath, p: { title: string; body?: string; base?: string; draft?: boolean }) { return ghPrCreate(projectDir, p); }
-  gitChecks(projectDir: AbsPath) { return ghChecks(projectDir); }
-  listSlashCommands(projectDir?: AbsPath | null, backend?: BackendKind) { return this.sessions.listSlashCommands(projectDir, backend); }
-  refreshQuota(backend?: BackendKind) { return this.sessions.refreshQuota(backend); }
-  listModels(backend?: BackendKind) { return this.sessions.listModels(backend); }
-  listTalent() { return this.rosterService.listTalent(); }
-  listFieldRecords(params?: FieldRecordListParams) { return this.talent.listFieldRecords(params ?? {}); }
-  confirmFieldRecord(id: FieldRecordId, edits?: Partial<{ summary: string }>) { return this.talent.confirmFieldRecord(id, edits); }
-  decideFieldRecordBatch(p: { taskId: TaskId; gateSeq: BoardSeq; decision?: FieldRecordBatchDecision; items?: FieldRecordBatchItemDecision[]; expectedDrafts?: ExpectedFieldRecordDraft[] }) { return this.talent.decideFieldRecordBatch(p); }
-  revokeFieldRecords(p: { recordIds?: FieldRecordId[]; taskId?: TaskId; reason?: string }) { return this.talent.revokeFieldRecords(p ?? {}); }
-  userCreateFieldRecord(p: { taskId: TaskId; seatId: SeatId; summary: string; roleCategory?: RoleCategory; confounders?: FieldRecordConfounder[]; segmentId?: string }) { return this.talent.userCreateFieldRecord(p); }
-  listTalentProfiles() { return this.talent.listProfiles(); }
-  getTalentProfile(profileKey: string) { return this.talent.getProfile(profileKey); }
-  decideProfileProposal(p: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' }) { return this.talent.decideProfileProposal(p); }
-  rollbackProfileRevision(p: { profileKey: string; rev: number }) { return this.talent.rollbackProfileRevision(p); }
-  resolveRosterMirrorConflict(strategy: 'overwrite' | 'import') { return this.talent.resolveMirrorConflict(strategy); }
 
+  // ---- Convenience facades used by direct in-process callers/tests ----
+  listFieldRecords(params?: FieldRecordListParams) { return this.talent.listFieldRecords(params ?? {}); }
   listExperiences(p: ExperienceListParams) { return this.experience.list(p); }
   getExperience(id: ExperienceId) { return this.experience.get(id); }
   createExperience(p: ExperienceCreateParams) { return this.experience.create(p); }
   updateExperience(id: ExperienceId, patch: ExperienceUpdatePatch) { return this.experience.update(id, patch); }
-  setExperiencePinned(id: ExperienceId, pinned: boolean) { return this.experience.setPinned(id, pinned); }
   setExperienceStatus(id: ExperienceId, status: ExperienceStatus) { return this.experience.setStatus(id, status); }
   deleteExperience(id: ExperienceId) { return this.experience.delete(id); }
   promoteExperience(id: ExperienceId) { return this.experience.promote(id); }
@@ -376,136 +406,36 @@ export class Coordinator {
   cleanupExperiences(p: ExperienceCleanupParams) { return this.experience.cleanup(p); }
   exportExperiences(p: ExperienceExportParams) { return this.experience.exportToWorkspace(p); }
 
-  private requireLeadFullAccess(seat: Seat): void {
-    const task = this.store.getTask(seat.taskId);
-    if (task?.leadSeatId !== seat.id || seat.permission !== 'full_access' || (task.status !== 'active' && task.status !== 'paused')) {
-      throw new KernelError('bad_request', '只有开启完全放行的任务主控可以执行此操作');
-    }
-  }
-
-  private resolveDecision(seat: Seat, args: Record<string, unknown>) {
-    this.requireLeadFullAccess(seat);
-    const taskId = seat.taskId;
-    const gateSeq = args.gateSeq as BoardSeq;
-    if (!Number.isSafeInteger(gateSeq) || gateSeq < 1) throw new KernelError('bad_request', '请提供有效的 gateSeq');
-    const gate = this.store.getEvent(taskId, gateSeq);
-    const payload = gate?.payload as (DecisionOwner & { type?: string }) | null;
-    if (gate?.kind !== 'gate' || payload?.decisionOwner !== 'lead') throw new KernelError('not_found', '该事项未交给主控裁决');
-    const decision = args.decision;
-    switch (payload.type) {
-      case 'staffing_proposal':
-        if (decision === 'approve' || decision === 'reject') return this.rosterService.decideStaffing({ taskId, proposalSeq: gateSeq, decision }, 'lead');
-        break;
-      case 'ask_user':
-        if (decision === 'answer') return this.gates.answerAskUser({
-          taskId, gateSeq, answer: typeof args.answer === 'string' ? args.answer : '', selectedOption: typeof args.selectedOption === 'string' ? args.selectedOption : null,
-          ...(Array.isArray(args.answers) ? { answers: args.answers as AnswerAskUserParams['answers'] } : {}),
-        }, 'lead');
-        break;
-      case 'review_escalation':
-        if (decision === 'reopen' || decision === 'waive') {
-          const rationale = typeof args.rationale === 'string' ? args.rationale.trim() : '';
-          if (!rationale) throw new KernelError('bad_request', '请写明主控裁决理由（rationale）');
-          return this.assignments.decideEscalation({ taskId, gateSeq, decision }, rationale);
-        }
-        break;
-      case 'quota_blocked':
-        if (decision === 'wait') return this.gates.decideQuotaBlocked({ taskId, gateSeq, decision }, 'lead');
-        break;
-    }
-    throw new KernelError('bad_request', '此决策不适用于当前事项');
+  private mcpServices(): McpDispatchServices {
+    return {
+      store: this.store,
+      ctx: this.ctx,
+      mailbox: this.mailbox,
+      assignments: this.assignments,
+      reviewChecks: this.reviewChecks,
+      integrationChecks: this.integrationChecks,
+      gates: this.gates,
+      rosterService: this.rosterService,
+      sessions: this.sessions,
+      checkpoints: this.checkpoints,
+      experience: this.experience,
+      talent: this.talent,
+      rollbackTurn: (params) => this.rollbackTurn(params),
+      forkTurn: (params) => this.forkTurn(params),
+    };
   }
 
   /** Runs a swarm tool inside the caller's turn so the events it writes for that seat carry the turn id. */
   handleMcpTool(ctx: McpCallerContext, toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const dispatch = () => dispatchRegisteredMcpTool(this.mcpServices(), ctx, toolName, args);
     const invoke = () => {
       const turn = this.turns.get(ctx.seatId);
-      if (!turn || turn.taskId !== ctx.taskId) return this.dispatchMcpTool(ctx, toolName, args);
+      if (!turn || turn.taskId !== ctx.taskId) return dispatch();
       return toolTurnScope.run(
-        { taskId: ctx.taskId, seatId: ctx.seatId, currentTurnId: () => (this.turns.isCurrent(ctx.seatId, turn) ? turn.turnId : null), segmentId: turn.segmentId, model: turn.model },
-        () => this.dispatchMcpTool(ctx, toolName, args),
+        { taskId: ctx.taskId, seatId: ctx.seatId, currentTurnId: () => (this.turns.isCurrent(ctx.seatId, turn) ? turn.turnId : null), currentKernelTurnId: () => (this.turns.isCurrent(ctx.seatId, turn) ? turn.kernelTurnId : null), segmentId: turn.segmentId, model: turn.model },
+        dispatch,
       );
     };
     return this.trackTaskMutation(ctx.taskId, invoke);
-  }
-
-  private async dispatchMcpTool(ctx: McpCallerContext, toolName: string, args: Record<string, unknown>): Promise<unknown> {
-    const { taskId, seatId, role } = ctx;
-    const seat = this.store.getSeat(taskId, seatId);
-    if (!seat || seat.lifecycle !== 'active') throw new KernelError('conflict', 'seat is no longer active in this task');
-    switch (toolName) {
-      case 'board_post': return this.mailbox.boardPost(taskId, seat, args);
-      case 'board_read': return this.mailbox.boardRead(taskId, seat, args);
-      case 'handoff': return this.mailbox.handoff(taskId, seat, args);
-      case 'prepare_delivery_check': return this.assignments.prepareDeliveryCheck(taskId, seat, args);
-      case 'submit_for_review': return this.assignments.submitForReview(taskId, seat, args);
-      case 'run_review_check': return this.reviewChecks.request(taskId, seat, args);
-      case 'review_verdict': return this.assignments.reviewVerdict(taskId, seat, args);
-      case 'dispute': return this.assignments.dispute(taskId, seat, args);
-      case 'ask_user': return this.gates.askUser(taskId, seat, args);
-      case 'request_staff': return this.rosterService.requestStaff(taskId, seat, args);
-      case 'report_done': return this.assignments.reportDone(taskId, seat, args);
-      case 'submit_brainstorm': return this.brainstorm.submit(taskId, seat, args);
-      case 'experience_search': return this.experience.mcpSearch(taskId, seat, args);
-      case 'experience_get': return this.experience.mcpGet(taskId, seat, args);
-      case 'experience_record': return this.experience.mcpRecord(taskId, seat, args);
-      case 'experience_promote': assertLead(role); return this.experience.mcpPromote(taskId, seat, args);
-      case 'seat_context': assertLead(seat.role); return this.sessions.mcpSeatContext(taskId, args);
-      case 'rollback_seat': {
-        assertLead(seat.role);
-        if (args.mode !== 'keep_changes' && args.mode !== 'restore_files') throw new KernelError('bad_request', '请选择成员回退方式');
-        const target = this.ctx.resolveTargetSeat(taskId, String(args.seatHandle ?? ''));
-        return this.rollbackTurn({ ...await this.checkpoints.memberTarget(taskId, target, args.turnSeq, 'before'), mode: args.mode, confirmed: true });
-      }
-      case 'fork_seat': {
-        assertLead(seat.role);
-        const phase = args.phase ?? 'after';
-        if (phase !== 'before' && phase !== 'after') throw new KernelError('bad_request', '请选择成员回合开始前或结束后的检查点');
-        const target = this.ctx.resolveTargetSeat(taskId, String(args.seatHandle ?? ''));
-        return this.forkTurn({ ...await this.checkpoints.memberTarget(taskId, target, args.turnSeq, phase), phase });
-      }
-      case 'set_task_contract': assertLead(role); return this.assignments.setTaskContract(taskId, args);
-      case 'propose_staffing': {
-        assertLead(seat.role);
-        const rows = (args.rows ?? []) as StaffingRow[];
-        const hiring = this.sessions.getHiringModelSettings();
-        const hasDisabled = Array.isArray(rows) && rows.some((r) =>
-          typeof r?.model?.backend === 'string' && typeof r.model.modelId === 'string'
-          && isHiringModelDisabled(hiring, r.model.backend as BackendKind, r.model.modelId.trim()));
-        const proposal = this.rosterService.proposeStaffing(
-          taskId, seatId, typeof args.rationale === 'string' ? args.rationale : undefined,
-          rows, hasDisabled ? await this.sessions.listModels() : undefined,
-        );
-        return isLeadFullAccess(this.store, taskId)
-          ? { ...await this.rosterService.decideStaffing({ taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' }, 'lead'), proposalSeq: proposal.proposalSeq }
-          : proposal;
-      }
-      case 'pending_decisions': this.requireLeadFullAccess(seat); return this.gates.pending(taskId, 'lead');
-      case 'resolve_decision': return this.resolveDecision(seat, args);
-      case 'resume_collaboration': this.requireLeadFullAccess(seat); return this.mailbox.resumeCollaboration(taskId);
-      case 'retry_seat': {
-        this.requireLeadFullAccess(seat);
-        const handle = String(args.seatHandle ?? '').trim().replace(/^@/, '');
-        const target = this.store.getSeat(taskId, handle as SeatId) ?? this.store.seatByHandle(taskId, handle);
-        if (!target || target.role !== 'member') throw new KernelError('not_found', '任务中没有该成员');
-        return this.rosterService.retrySeat(taskId, target.id);
-      }
-      case 'assign': assertLead(role); return this.assignments.assign(taskId, seat, args);
-      case 'dismiss': assertLead(role); return this.rosterService.mcpDismiss(taskId, args);
-      case 'rename_seat': assertLead(role); return this.rosterService.mcpRenameSeat(taskId, args);
-      case 'start_brainstorm': assertLead(role); return this.brainstorm.start(taskId, seat, args);
-      case 'arbitrate_review': assertLead(role); return this.assignments.arbitrateReview(taskId, seat, args);
-      case 'accept_and_merge': assertLead(role); return this.assignments.acceptAndMerge(taskId, seat, args);
-      case 'run_integration_checks': assertLead(role); return this.integrationChecks.runInWorktree(taskId, args);
-      case 'switch_model': assertLead(role); return this.sessions.switchModel(taskId, args);
-      case 'check_resources': assertLead(role); assertLead(seat.role); return this.talent.attachProfiles(await this.sessions.mcpCheckResources(taskId, args), args.includeProfiles !== false);
-      case 'draft_field_record': assertLead(role); assertLead(seat.role); return this.talent.draftFieldRecord(taskId, seat, args);
-      case 'submit_field_records': assertLead(role); assertLead(seat.role); return this.talent.submitFieldRecords(taskId, seat, args);
-      case 'revoke_field_records': assertLead(role); assertLead(seat.role); return this.talent.mcpRevokeFieldRecords(taskId, seat, args);
-      case 'propose_profile_update': assertLead(role); assertLead(seat.role); return this.talent.proposeProfileUpdate(taskId, seat, args);
-      case 'talent_profile_get': assertLead(role); assertLead(seat.role); return this.talent.mcpProfileGet(args);
-      case 'sync_worktree': assertLead(role); return this.assignments.syncWorktree(taskId, args);
-      default: throw new KernelError('bad_request', `unknown MCP tool: ${toolName}`);
-    }
   }
 }

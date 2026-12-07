@@ -164,25 +164,25 @@ test('accept_and_merge returns integrationWorktree and run_integration_checks ex
   await assert.rejects(env.orch.handleMcpTool(lead, 'run_integration_checks', { scripts: ['check && echo bad'] }), /检查脚本名/);
 
   await env.orch.handleMcpTool(lead, 'set_task_contract', { doneCriteria: ['集成检查通过'], integrationChecks: ['check'] });
-  const { assignment } = await env.orch.handleMcpTool(lead, 'assign', {
+  const { assignmentId } = await env.orch.handleMcpTool(lead, 'assign', { title: '测试派活',
     seatHandle: '开发', brief: '更新 state.txt', checkers: ['审查'],
-  }) as { assignment: Assignment };
+  }) as { assignmentId: Assignment['id'] };
 
-  const seatWt = env.store.worktree(task.id, dev!.id)!.path;
+  const seatWt = env.store.runtime.worktree(task.id, dev!.id)!.path;
   write(seatWt, 'state.txt', 'from-seat-delivery\n');
   const sub = await env.orch.handleMcpTool({ taskId: task.id, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
-    assignmentId: assignment.id, summary: '完成 state.txt 修改',
+    assignmentId, summary: '完成 state.txt 修改',
   }) as { deliverySha: string; reviewRound: number };
   await env.orch.handleMcpTool({ taskId: task.id, seatId: rev!.id, role: 'member' }, 'review_verdict', {
-    assignmentId: assignment.id, round: sub.reviewRound, reviewedSha: sub.deliverySha, verdict: 'approve',
+    assignmentId, round: sub.reviewRound, reviewedSha: sub.deliverySha, verdict: 'approve',
   });
 
-  const merged = await env.orch.handleMcpTool(lead, 'accept_and_merge', { assignmentId: assignment.id }) as {
+  const merged = await env.orch.handleMcpTool(lead, 'accept_and_merge', { assignmentId }) as {
     status: string; integrationHead?: string; integrationWorktree?: string;
   };
   assert.equal(merged.status, 'merged');
   assert.ok(merged.integrationWorktree, 'accept_and_merge must return integrationWorktree for Git tasks');
-  assert.equal(fs.realpathSync(merged.integrationWorktree), fs.realpathSync(env.store.worktree(task.id, null)!.path));
+  assert.equal(fs.realpathSync(merged.integrationWorktree), fs.realpathSync(env.store.runtime.worktree(task.id, null)!.path));
 
   // Main branch still has base state, while run_integration_checks runs in integration worktree and passes
   assert.equal(fs.readFileSync(path.join(repo, 'state.txt'), 'utf8').trim(), 'from-main-base');
@@ -216,10 +216,10 @@ test('accept_and_merge returns integrationWorktree and run_integration_checks ex
     { handle: '文档', access: 'write', backend: 'codex', modelId: 'm' },
     { handle: '复核', access: 'read', backend: 'antigravity', modelId: 'm', checks: ['文档'] },
   ]);
-  const ngAsg = await env.orch.handleMcpTool(ngLead, 'assign', { seatHandle: '文档', brief: '起草说明', checkers: ['复核'] }) as { assignment: Assignment };
-  const ngSub = await env.orch.handleMcpTool({ taskId: nonGit.task.id, seatId: ngDev!.id, role: 'member' }, 'submit_for_review', { assignmentId: ngAsg.assignment.id, summary: '完成' }) as { deliverySha: string; reviewRound: number };
-  await env.orch.handleMcpTool({ taskId: nonGit.task.id, seatId: ngRev!.id, role: 'member' }, 'review_verdict', { assignmentId: ngAsg.assignment.id, round: ngSub.reviewRound, reviewedSha: ngSub.deliverySha, verdict: 'approve' });
-  const ngMerged = await env.orch.handleMcpTool(ngLead, 'accept_and_merge', { assignmentId: ngAsg.assignment.id }) as { status: string; integrationWorktree?: string };
+  const ngAsg = await env.orch.handleMcpTool(ngLead, 'assign', { title: '测试派活', seatHandle: '文档', brief: '起草说明', checkers: ['复核'] }) as { assignmentId: Assignment['id'] };
+  const ngSub = await env.orch.handleMcpTool({ taskId: nonGit.task.id, seatId: ngDev!.id, role: 'member' }, 'submit_for_review', { assignmentId: ngAsg.assignmentId, summary: '完成' }) as { deliverySha: string; reviewRound: number };
+  await env.orch.handleMcpTool({ taskId: nonGit.task.id, seatId: ngRev!.id, role: 'member' }, 'review_verdict', { assignmentId: ngAsg.assignmentId, round: ngSub.reviewRound, reviewedSha: ngSub.deliverySha, verdict: 'approve' });
+  const ngMerged = await env.orch.handleMcpTool(ngLead, 'accept_and_merge', { assignmentId: ngAsg.assignmentId }) as { status: string; integrationWorktree?: string };
   assert.equal(ngMerged.status, 'accepted_no_worktree');
   assert.equal(ngMerged.integrationWorktree, undefined);
 });

@@ -93,9 +93,9 @@ export function TopBar() {
               return (
                 <Button key={seat.id} type="button" variant="ghost" size="sm" onClick={() => setFocusSeatId(isFocused ? null : seat.id)}
                   className={cn('h-6 rounded-full p-0.5 xl:pl-1 xl:pr-2 text-xs border shrink-0',
-                    isFocused ? 'bg-info/10 border-info/30 text-info-subtle-foreground hover:bg-info/15' : 'bg-secondary/70 border-border text-foreground hover:bg-accent')}
+                    isFocused ? 'bg-info-subtle border-info-line text-info-subtle-foreground hover:bg-info-subtle' : 'bg-muted border-border text-foreground hover:bg-accent')}
                   title={isFocused ? `@${seat.handle}：点击返回全局对话` : `@${seat.handle}：点击切入聚焦视角`}>
-                  <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} shape="circle" />
+                  <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} />
                   <span className="hidden xl:inline max-w-[72px] truncate">{seat.handle}</span>
                 </Button>
               );
@@ -113,7 +113,7 @@ export function TopBar() {
 
       <div className="flex items-center gap-1.5 shrink-0 no-drag">
         {backgroundPendingCount > 0 && (
-          <Button type="button" variant="ghost" size="sm" data-testid="global-approval-badge" title="其他后台任务有待你处理的事项" onClick={() => setApprovalTrayOpen(true)} className="h-7 rounded-full border border-warning/30 bg-warning/10 px-2.5 text-xs text-warning-subtle-foreground hover:bg-warning/15">
+          <Button type="button" variant="ghost" size="sm" data-testid="global-approval-badge" title="其他后台任务有待你处理的事项" onClick={() => setApprovalTrayOpen(true)} className="h-7 rounded-full border border-warning-line bg-warning-subtle px-2.5 text-xs text-warning-subtle-foreground hover:bg-warning-subtle">
             <ShieldAlert className="size-3.5 text-warning-subtle-foreground" />
             <span>待你处理</span>
             <Badge variant="warning" className="h-4 min-w-4 border-transparent bg-warning px-1 py-0 text-2xs font-semibold text-warning-foreground tabular-nums">{backgroundPendingCount}</Badge>

@@ -22,16 +22,16 @@ test('native title events from lead upgrade fallback title without overwriting u
     mentions: [], focusSeatId: null, clientMessageId: 'msg-1',
   });
   await flush(30);
-  const placeholder = k.store.getTask(t1.task.id)!.title;
+  const placeholder = k.store.tasks.getTask(t1.task.id)!.title;
   assert.ok(placeholder.endsWith('…'));
 
-  const leadSession1 = k.store.getSeat(t1.task.id, lead1.id)!.currentSessionId!;
+  const leadSession1 = k.store.tasks.getSeat(t1.task.id, lead1.id)!.currentSessionId!;
   codex.emitNorm({ sessionId: leadSession1, backend: 'codex', turnId: null, at: Date.now(), type: 'title', title: '模型切换与多账号额度设计' });
-  assert.equal(k.store.getTask(t1.task.id)!.title, '模型切换与多账号额度设计');
+  assert.equal(k.store.tasks.getTask(t1.task.id)!.title, '模型切换与多账号额度设计');
 
   // 后续再次推送不会反复覆写已升级标题
   codex.emitNorm({ sessionId: leadSession1, backend: 'codex', turnId: null, at: Date.now(), type: 'title', title: '另一个标题' });
-  assert.equal(k.store.getTask(t1.task.id)!.title, '模型切换与多账号额度设计');
+  assert.equal(k.store.tasks.getTask(t1.task.id)!.title, '模型切换与多账号额度设计');
 
   // 2. 用户手动重命名后，原生 title 不覆盖用户标题
   const t2 = await k.orchestrator.createTask({
@@ -43,9 +43,9 @@ test('native title events from lead upgrade fallback title without overwriting u
   k.orchestrator.sendMessage({ taskId: t2.task.id, text: '排查登录报错', mentions: [], focusSeatId: null, clientMessageId: 'msg-2' });
   await flush(30);
   k.orchestrator.renameTask(t2.task.id, '我的自定义标题');
-  const leadSession2 = k.store.getSeat(t2.task.id, lead2.id)!.currentSessionId!;
+  const leadSession2 = k.store.tasks.getSeat(t2.task.id, lead2.id)!.currentSessionId!;
   claude.emitNorm({ sessionId: leadSession2, backend: 'claude-code', turnId: null, at: Date.now(), type: 'title', title: 'AI 自动标题' });
-  assert.equal(k.store.getTask(t2.task.id)!.title, '我的自定义标题');
+  assert.equal(k.store.tasks.getTask(t2.task.id)!.title, '我的自定义标题');
 
   // 3. 子代理发出的 title 事件不会修改主任务标题
   const t3 = await k.orchestrator.createTask({
@@ -58,8 +58,8 @@ test('native title events from lead upgrade fallback title without overwriting u
   }]);
   k.orchestrator.sendMessage({ taskId: t3.task.id, text: '让后端开发看下', mentions: [{ seatId: member!.id, handle: '后端开发', start: 0, end: 5 }], focusSeatId: member!.id, clientMessageId: 'msg-3' });
   await flush(30);
-  const beforeTitle = k.store.getTask(t3.task.id)!.title;
-  const memberSession = k.store.getSeat(t3.task.id, member!.id)!.currentSessionId!;
+  const beforeTitle = k.store.tasks.getTask(t3.task.id)!.title;
+  const memberSession = k.store.tasks.getSeat(t3.task.id, member!.id)!.currentSessionId!;
   codex.emitNorm({ sessionId: memberSession, backend: 'codex', turnId: null, at: Date.now(), type: 'title', title: '子代理私有标题' });
-  assert.equal(k.store.getTask(t3.task.id)!.title, beforeTitle);
+  assert.equal(k.store.tasks.getTask(t3.task.id)!.title, beforeTitle);
 });

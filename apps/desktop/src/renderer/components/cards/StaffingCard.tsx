@@ -11,7 +11,8 @@ import { BackendIcon, SeatAvatar, formatEffortLabel, formatModelShortName } from
 import { summarizeBackendQuotaPools } from '../../lib/metricsFormat';
 import { MarkdownContent } from '../MarkdownContent';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
-import { CardIconBadge, CardShell, ReceiptDot } from './cardPrimitives';
+import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
+import { EphemeralTag } from '../EphemeralTag';
 
 const normalizeRow = (row: StaffingRow): StaffingRow => ({
   ...row, model: { ...row.model }, permission: row.access === 'read' ? 'read_only' : row.permission,
@@ -61,7 +62,7 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
       <ActivityDisclosure
         data-testid={`staffing-receipt-${proposalSeq}`} open={receiptOpen} onOpenChange={setReceiptOpen}
         icon={approved ? <CheckCircle2 className="text-muted-foreground" /> : <XCircle className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">{approved ? '已批准招聘' : '已拒绝招聘'}</span><ReceiptDot />{payload.rows.map((r) => `${approved ? '@' : ''}${r.handle}（${formatModelShortName(r.model.modelId)}）`).join('、')}</>}
+        label={<><span className="text-foreground-secondary">{approved ? '已批准招聘' : '已拒绝招聘'}</span><ReceiptDot />{payload.rows.map((r) => `${approved ? '@' : ''}${r.handle}（${formatModelShortName(r.model.modelId)}）`).join('、')}</>}
       >
         {payload.rationale && <div className="text-muted-foreground"><MarkdownContent content={payload.rationale} compact preserveLineBreaks /></div>}
         <div className="divide-y divide-border">
@@ -72,6 +73,7 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
                 <div className="flex min-w-0 items-center gap-2">
                   <SeatAvatar handle={r.handle} size={18} />
                   <span className="shrink-0 font-medium text-foreground">{r.handle}</span>
+                  {r.ephemeral && <EphemeralTag />}
                   <div className="min-w-0 truncate text-muted-foreground"><MarkdownContent content={r.charter.responsibility} inline /></div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
@@ -110,20 +112,15 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
 
   return (
     <CardShell inDock={inDock} data-testid={`staffing-card-${proposalSeq}`}>
-      <div className="flex items-start gap-2">
-        <CardIconBadge tone="info" className="mt-0.5"><UserPlus className="size-3.5" /></CardIconBadge>
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-ui font-semibold text-foreground">招聘计划审批</span>
-            <span className="text-xs text-muted-foreground">{rows.length} 个职位</span>
+      <DecisionCardHeader
+        icon={<UserPlus className="size-3.5" />} tone="info" pending={!inDock}
+        title="招聘计划审批" detail={`${rows.length} 名成员`}
+        description={payload.rationale ? (
+          <div onClick={() => setRationaleExpanded((v) => !v)} className={`cursor-pointer ${rationaleExpanded ? '' : 'line-clamp-2'}`} title={payload.rationale}>
+            <MarkdownContent content={payload.rationale} compact preserveLineBreaks />
           </div>
-          {payload.rationale && (
-            <div onClick={() => setRationaleExpanded((v) => !v)} className={`mt-0.5 cursor-pointer text-xs text-muted-foreground ${rationaleExpanded ? '' : 'line-clamp-2'}`} title={payload.rationale}>
-              <MarkdownContent content={payload.rationale} compact preserveLineBreaks />
-            </div>
-          )}
-        </div>
-      </div>
+        ) : undefined}
+      />
 
       {quotaWarnings.length > 0 && (
         <Alert variant="destructive" className="rounded-md px-2.5 py-1.5">
@@ -144,17 +141,18 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
 
           return (
             <div key={idx} data-testid={`staffing-row-${idx}`}>
-              <div className="flex items-center justify-between gap-3 px-3 py-2 transition-colors hover:bg-muted/40">
+              <div className="flex items-center justify-between gap-3 px-3 py-2 transition-colors hover:bg-surface">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <SeatAvatar handle={row.handle} size={20} />
                   <span className="shrink-0 text-ui font-semibold text-foreground">{row.handle}</span>
+                  {row.ephemeral && <EphemeralTag />}
                   <div className="min-w-0 truncate text-xs text-muted-foreground" title={row.charter.responsibility}>
                     <MarkdownContent content={row.charter.responsibility} inline />
                   </div>
                   {row.checks.length > 0 && <span className="hidden shrink-0 text-2xs text-info-subtle-foreground sm:inline-block">审 {row.checks.map((c) => `@${c}`).join('、')}</span>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button type="button" onClick={() => setEditingIdx(isEditing ? null : idx)} className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-accent" title={`${BACKEND_LABEL[row.model.backend]} · ${row.model.modelId}（点击调整）`}>
+                  <button type="button" onClick={() => setEditingIdx(isEditing ? null : idx)} className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-accent" title={`${BACKEND_LABEL[row.model.backend]} · ${row.model.modelId}（点击调整）`}>
                     <BackendIcon backend={row.model.backend} size={11} />
                     <span className="max-w-[120px] truncate">{formatModelShortName(row.model.modelId)}</span>
                     {effShort && <span className="text-muted-foreground">· {effShort}</span>}
@@ -173,17 +171,17 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
                     <Badge variant="warning" data-testid="agy-full-access-note" className="rounded-md"><ShieldCheck className="size-3 shrink-0" /><span>Antigravity 的完全放行仍可能要求确认</span></Badge>
                   )}
                   {row.permission === 'full_access' && (
-                    <Badge variant="destructive" className="rounded-md"><ShieldAlert className="size-3 shrink-0" /><span>该职位请求「完全放行」，批准开工前将要求二次确认</span></Badge>
+                    <Badge variant="destructive" className="rounded-md"><ShieldAlert className="size-3 shrink-0" /><span>该成员请求「完全放行」，批准开工前将要求二次确认</span></Badge>
                   )}
                 </div>
               )}
 
               {isEditing && (
-                <div data-testid={`staffing-editor-${idx}`} className="space-y-2 border-t border-border bg-muted/30 px-3 py-2.5">
+                <div data-testid={`staffing-editor-${idx}`} className="space-y-2 border-t border-border bg-surface px-3 py-2.5">
                   <div className="grid grid-cols-12 gap-2">
                     <label className="col-span-3 space-y-1">
-                      <span className="block text-2xs text-muted-foreground">职位名</span>
-                      <Input value={row.handle} onChange={(e) => updateRow(idx, { handle: e.target.value })} aria-label="职位名称" className="h-7 px-2 text-xs font-medium" />
+                      <span className="block text-2xs text-muted-foreground">成员名</span>
+                      <Input value={row.handle} onChange={(e) => updateRow(idx, { handle: e.target.value })} aria-label="成员名称" className="h-7 px-2 text-xs font-medium" />
                     </label>
                     <SelectField label="后端" className="col-span-3" value={row.model.backend} aria-label="后端" onChange={(e) => handleBackendChange(idx, e.target.value as BackendKind)}>
                       {(['claude-code', 'codex', 'antigravity'] as const).map((b) => (
@@ -211,7 +209,7 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
                       <option value="read">只读岗</option>
                       <option value="write">写入岗（独立工作树）</option>
                     </SelectField>
-                    <SelectField label="审批策略" disabled={row.access === 'read'} value={row.access === 'read' ? 'read_only' : row.permission} aria-label="审批策略" onChange={(e) => { const p = e.target.value as PermissionProfile; updateRow(idx, { permission: p, access: p === 'read_only' ? 'read' : 'write' }); }} selectClassName={row.permission === 'full_access' ? 'border-destructive/40 bg-destructive/8 font-medium text-destructive-subtle-foreground' : ''}>
+                    <SelectField label="审批策略" disabled={row.access === 'read'} value={row.access === 'read' ? 'read_only' : row.permission} aria-label="审批策略" onChange={(e) => { const p = e.target.value as PermissionProfile; updateRow(idx, { permission: p, access: p === 'read_only' ? 'read' : 'write' }); }} selectClassName={row.permission === 'full_access' ? 'border-destructive-line bg-destructive-subtle font-medium text-destructive-subtle-foreground' : ''}>
                       <option value="read_only">只读模式</option>
                       <option value="ask">每次确认</option>
                       <option value="auto_edit">自动编辑</option>
@@ -246,11 +244,11 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
       </div>
 
       <Dialog open={confirmFullAccessModal} onOpenChange={setConfirmFullAccessModal}>
-        <DialogContent aria-label="确认批准完全放行职位" aria-labelledby={undefined} className="sm:max-w-[420px]">
+        <DialogContent aria-label="确认批准完全放行成员" aria-labelledby={undefined} className="sm:max-w-[420px]">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-sm text-destructive-subtle-foreground"><ShieldAlert className="size-4" /><span>二次确认：包含「完全放行」职位</span></DialogTitle>
+            <DialogTitle className="flex items-center gap-2 text-sm text-destructive-subtle-foreground"><ShieldAlert className="size-4" /><span>二次确认：包含「完全放行」成员</span></DialogTitle>
             <DialogDescription className="pt-1 text-ui leading-relaxed text-muted-foreground">
-              以下职位将以 <strong className="text-destructive-subtle-foreground">完全放行 (full_access)</strong> 启动：
+              以下成员将以 <strong className="text-destructive-subtle-foreground">完全放行 (full_access)</strong> 启动：
               <strong className="mx-1 text-foreground">{fullAccessRows.map((r) => `@${r.handle}`).join('、')}</strong>
               。它们可免审批执行常规命令与文件修改（硬门禁仍会拦截）。确认批准开工？
             </DialogDescription>

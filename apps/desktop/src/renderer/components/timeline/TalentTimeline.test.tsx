@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import type { BoardSeq, FieldRecordId, ModelRef, TaskId } from '@swarmide/shared';
+import type { BoardSeq, ModelRef } from '@swarmide/shared';
 import { createKernelTestHarness, type KernelTestHarness } from '../../test/kernelTestHarness';
 import { TimelineView } from '../TimelineView';
 import { humanizeToolName, isEventBackedSwarmStep } from './toolMeta';
@@ -57,8 +57,8 @@ describe('Timeline field_record_batch card', () => {
     const receipt = await screen.findByTestId(`field-record-batch-receipt-${batch.seq}`);
     expect(receipt).toHaveTextContent('已确认 1');
     expect(receipt).toHaveTextContent('已忽略 1');
-    expect(h.store.fieldRecord(devId)).toMatchObject({ status: 'confirmed', summary: '边界推理扎实，缺陷定位快' });
-    expect(h.store.fieldRecord(designId)?.status).toBe('ignored');
+    expect(h.store.talent.fieldRecord(devId)).toMatchObject({ status: 'confirmed', summary: '边界推理扎实，缺陷定位快' });
+    expect(h.store.talent.fieldRecord(designId)?.status).toBe('ignored');
   });
 
   it('shows a friendly refresh note on expectedDrafts conflict, resets only changed drafts, and succeeds on re-confirm', async () => {
@@ -78,14 +78,14 @@ describe('Timeline field_record_batch card', () => {
 
     const note = await within(card).findByTestId(`field-record-batch-conflict-${first.seq}`);
     expect(note).toHaveTextContent('请重新核对后再提交');
-    expect(h.store.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
+    expect(h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
     await waitFor(() => expect(within(card).getAllByRole('checkbox')).toHaveLength(2));
     expect(within(card).getByTestId(`field-record-batch-summary-${devId}`)).toHaveValue('我改过的摘要');
 
     state.paused = false;
     fireEvent.click(within(card).getByTestId(`field-record-batch-submit-${first.seq}`));
     await screen.findByTestId(`field-record-batch-receipt-${first.seq}`);
-    const confirmed = h.store.fieldRecordsFiltered({ status: 'confirmed', taskId });
+    const confirmed = h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId });
     expect(confirmed.map((r) => r.summary).sort()).toEqual(['主控追加的草稿', '我改过的摘要']);
   });
 });
@@ -115,7 +115,7 @@ describe('Timeline profile_update_proposal card', () => {
     const receipt = await screen.findByTestId(`profile-proposal-receipt-${proposal.gateSeq}`);
     expect(receipt).toHaveTextContent('画像变更已批准');
     expect(receipt).toHaveTextContent('版本 r1');
-    expect(h.store.latestRevision('codex::gpt-6.2-astra')).toBe(1);
+    expect(h.store.talent.latestRevision('codex::gpt-6.2-astra')).toBe(1);
   });
 });
 
@@ -144,7 +144,7 @@ describe('Timeline full_access auto-recorded notice', () => {
       expect(btn).toBeDisabled();
     });
     expect(screen.getByTestId('field-record-recorded-row')).toHaveAttribute('data-revoked', 'true');
-    for (const r of sub.records) expect(h.store.fieldRecord(r.id)?.status).toBe('revoked');
+    for (const r of sub.records) expect(h.store.talent.fieldRecord(r.id)?.status).toBe('revoked');
   });
 
   it('labels new talent MCP tools in Chinese and treats board-backed ones as event-backed', () => {
@@ -178,13 +178,13 @@ describe('Round-1 review regressions (timeline)', () => {
     await submitFieldRecords(h, taskId, leadId, [{ seatHandle: '后端开发', summary: '主控改写的草稿' }]);
     fireEvent.click(within(card).getByTestId(`field-record-batch-submit-${batch.seq}`));
     await within(card).findByTestId(`field-record-batch-conflict-${batch.seq}`);
-    expect(h.store.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
+    expect(h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId })).toHaveLength(0);
     await waitFor(() => expect(within(card).getByTestId(`field-record-batch-summary-${devId}`)).toHaveValue('主控改写的草稿'));
 
     fireEvent.click(within(card).getByTestId(`field-record-batch-submit-${batch.seq}`));
     const receipt = await within(orphan).findByTestId(`field-record-batch-receipt-${batch.seq}`);
     expect(receipt).toHaveTextContent('已确认 1');
-    expect(h.store.fieldRecord(devId)).toMatchObject({ status: 'confirmed', summary: '主控改写的草稿' });
+    expect(h.store.talent.fieldRecord(devId)).toMatchObject({ status: 'confirmed', summary: '主控改写的草稿' });
     await act(async () => { await ref.current!.refreshActiveSnapshot(); });
     expect(within(screen.getByTestId('timeline-orphan-talent-gates')).getByTestId(`field-record-batch-receipt-${batch.seq}`)).toHaveTextContent('已确认 1');
   });
@@ -213,7 +213,7 @@ describe('Round-1 review regressions (timeline)', () => {
     fireEvent.click(within(card).getByTestId(`field-record-batch-submit-${batch.seq}`));
     const receipt = await screen.findByTestId(`field-record-batch-receipt-${batch.seq}`);
     expect(receipt).toHaveTextContent('已确认 1');
-    expect(h.store.fieldRecord(devId)).toMatchObject({ status: 'confirmed', summary: '主控在旧卡上改写' });
+    expect(h.store.talent.fieldRecord(devId)).toMatchObject({ status: 'confirmed', summary: '主控在旧卡上改写' });
   });
 
   it('switches a profile proposal card to its versioned receipt from the decision result while pushes are paused', async () => {

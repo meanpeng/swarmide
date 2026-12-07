@@ -5,14 +5,14 @@ import {
   type BoardSeq, type ExpectedFieldRecordDraft, type FieldRecord, type FieldRecordBatchGatePayload,
   type FieldRecordBatchItemDecision, type FieldRecordId, type TaskId,
 } from '@swarmide/shared';
-import { Badge, Button, Textarea } from '@/components/ui';
+import { Badge, Button, Textarea, FeedbackLine } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar, formatEffortLabel } from '../../lib/avatars';
 import { MarkdownContent } from '../MarkdownContent';
 import { useMountedRef } from '../shared';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
-import { CardIconBadge, CardShell, FeedbackLine, ReceiptDot } from './cardPrimitives';
+import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
 import { ATTRIBUTION_LABEL, CONFOUNDER_LABEL, RECORD_STATUS_LABEL, charCount, errorText, isRpcConflict, recordMetricPills, recordStatusOf } from './talentShared';
 import { useAuthoritativeTalentGate } from './useAuthoritativeTalentGate';
 
@@ -75,7 +75,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
       <ActivityDisclosure
         data-testid={`field-record-batch-receipt-${gateSeq}`} open={receiptOpen} onOpenChange={setReceiptOpen}
         icon={<CheckCircle2 className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">实测记录已处理</span><ReceiptDot />{parts.join(' · ') || `${records.length} 条`}</>}
+        label={<><span className="text-foreground-secondary">实测记录已处理</span><ReceiptDot />{parts.join(' · ') || `${records.length} 条`}</>}
       >
         {records.map((rec) => (
           <div key={rec.id} className="space-y-0.5">
@@ -144,17 +144,13 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
 
   return (
     <CardShell data-testid={`field-record-batch-card-${gateSeq}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <CardIconBadge tone="success"><BookCheck className="size-3.5" /></CardIconBadge>
-          <span className="text-ui font-semibold text-foreground">实测记录批量确认</span>
-          <Badge variant="muted">{drafts.length} 条待确认</Badge>
-        </div>
-        <span className="text-2xs text-muted-foreground">取消勾选的记录会被忽略，不写入人才库</span>
-      </div>
+      <DecisionCardHeader
+        icon={<BookCheck className="size-3.5" />} tone="success" title="实测记录批量确认"
+        detail={`${drafts.length} 条待确认`} description="取消勾选的记录会被忽略，不写入人才库"
+      />
 
       {conflictNote && (
-        <div role="status" data-testid={`field-record-batch-conflict-${gateSeq}`} className="flex items-start gap-1.5 rounded-lg border border-warning/25 bg-warning/8 px-2.5 py-1.5 text-2xs text-warning-subtle-foreground">
+        <div role="status" data-testid={`field-record-batch-conflict-${gateSeq}`} className="flex items-start gap-1.5 rounded-lg border border-warning-line bg-warning-subtle px-2.5 py-1.5 text-2xs text-warning-subtle-foreground">
           <RefreshCw className="mt-0.5 size-3 shrink-0" /><span>{conflictNote}</span>
         </div>
       )}
@@ -165,7 +161,7 @@ export function FieldRecordBatchCard({ taskId, gateSeq, payload: boardPayload }:
           const len = charCount(st.summary.trim());
           const over = len > PROFILE_LIMITS.SUMMARY_MAX_LEN;
           return (
-            <div key={rec.id} data-testid={`field-record-batch-item-${rec.id}`} className={cn('space-y-1.5 rounded-lg border border-border bg-muted/30 p-2.5', !st.include && 'opacity-60')}>
+            <div key={rec.id} data-testid={`field-record-batch-item-${rec.id}`} className={cn('space-y-1.5 rounded-lg border border-border bg-surface p-2.5', !st.include && 'opacity-60')}>
               <div className="flex items-start gap-2">
                 <input
                   type="checkbox" checked={st.include} aria-label={`写入 @${rec.seatHandle} 的实测记录`}

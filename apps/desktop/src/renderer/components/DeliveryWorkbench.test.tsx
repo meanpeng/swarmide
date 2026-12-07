@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AssignmentId, DeliverySummary, Seat } from '@swarmide/shared';
+import { databaseForTest } from '../../../../../packages/kernel/test/helpers/kernel';
 import { App } from '../App';
 import {
   createKernelTestHarness,
@@ -71,21 +72,22 @@ async function seedRealDeliveryWorkspace(opts: { includeReviewReplay?: boolean }
   const h = createKernelTestHarness();
   const seed = await seedStandardWorkspace(h, { projectDir: repo.repoDir, includeReviewReplay: opts.includeReviewReplay, withoutPendingItems: true });
   const now = Date.now();
+  const db = databaseForTest(h.store);
   h.store.tx(() => {
-    h.store.updateTask(seed.taskUiId, { baseSha: shaMerged, integrationBranch: 'swarm/ui/_integration' }, now);
-    h.store.updateTaskExt(seed.taskUiId, { nonGit: false, repoRoot: repo.repoDir, targetBranch: 'main' });
-    h.store.db.prepare('DELETE FROM worktrees WHERE task_id = ? AND seat_id IS NULL').run(seed.taskUiId);
-    h.store.insertWorktree({ taskId: seed.taskUiId, seatId: null, repoRoot: repo.repoDir, path: integrationPath as never, branch: 'swarm/ui/_integration', baseSha: shaMerged, headSha: candidateSha, dirty: false, clonedDeps: [], state: 'ready', createdAt: now - 3600_000 });
-    h.store.db.prepare('DELETE FROM assignments WHERE task_id = ? AND id = ?').run(seed.taskUiId, 'asg-backend-motion');
-    h.store.updateAssignment(seed.taskUiId, 'asg-ui-1' as AssignmentId, { deliverySha: shaChangesReq }, now - 6 * 60_000);
-    h.store.db.prepare('UPDATE review_verdicts SET reviewed_sha = ? WHERE task_id = ? AND assignment_id = ?').run(shaChangesReq, seed.taskUiId, 'asg-ui-1');
-    h.store.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { deliverySha: shaInReview }, now - 3 * 60_000);
-    h.store.updateAssignment(seed.taskUiId, 'asg-ui-3' as AssignmentId, { deliverySha: shaAccepted }, now - 20 * 60_000);
-    h.store.insertAssignment({ id: 'asg-ui-4' as AssignmentId, taskId: seed.taskUiId, seatId: seed.backendId, brief: '缓存 TTL 调整', state: 'accepted', reviewRound: 1, checkerSeatIds: [seed.reviewerId], deliverySha: shaMerged, createdAt: now - 120 * 60_000, updatedAt: now - 90 * 60_000 });
+    h.store.tasks.updateTask(seed.taskUiId, { baseSha: shaMerged, integrationBranch: 'swarm/ui/_integration' }, now);
+    h.store.tasks.updateTaskExt(seed.taskUiId, { nonGit: false, repoRoot: repo.repoDir, targetBranch: 'main' });
+    db.run('DELETE FROM worktrees WHERE task_id = ? AND seat_id IS NULL', seed.taskUiId);
+    h.store.runtime.insertWorktree({ taskId: seed.taskUiId, seatId: null, repoRoot: repo.repoDir, path: integrationPath as never, branch: 'swarm/ui/_integration', baseSha: shaMerged, headSha: candidateSha, dirty: false, clonedDeps: [], state: 'ready', createdAt: now - 3600_000 });
+    db.run('DELETE FROM assignments WHERE task_id = ? AND id = ?', seed.taskUiId, 'asg-backend-motion');
+    h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-1' as AssignmentId, { deliverySha: shaChangesReq }, now - 6 * 60_000);
+    db.run('UPDATE review_verdicts SET reviewed_sha = ? WHERE task_id = ? AND assignment_id = ?', shaChangesReq, seed.taskUiId, 'asg-ui-1');
+    h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { deliverySha: shaInReview }, now - 3 * 60_000);
+    h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-3' as AssignmentId, { deliverySha: shaAccepted }, now - 20 * 60_000);
+    h.store.workflow.insertAssignment({ title: '缓存 TTL 调整', id: 'asg-ui-4' as AssignmentId, taskId: seed.taskUiId, seatId: seed.backendId, brief: '缓存 TTL 调整', state: 'accepted', reviewRound: 1, checkerSeatIds: [seed.reviewerId], deliverySha: shaMerged, createdAt: now - 120 * 60_000, updatedAt: now - 90 * 60_000 });
     if (seed.taskReplayId) {
-      h.store.updateTask(seed.taskReplayId, { baseSha: shaMerged }, now - 30_000);
-      h.store.updateTaskExt(seed.taskReplayId, { nonGit: false, repoRoot: repo.repoDir, targetBranch: 'main' });
-      h.store.updateAssignment(seed.taskReplayId, 'asg_rr1' as AssignmentId, { deliverySha: shaRr1 }, now - 40 * 60_000);
+      h.store.tasks.updateTask(seed.taskReplayId, { baseSha: shaMerged }, now - 30_000);
+      h.store.tasks.updateTaskExt(seed.taskReplayId, { nonGit: false, repoRoot: repo.repoDir, targetBranch: 'main' });
+      h.store.workflow.updateAssignment(seed.taskReplayId, 'asg_rr1' as AssignmentId, { deliverySha: shaRr1 }, now - 40 * 60_000);
     }
   });
   return { h, seed, repo, candidateSha };
@@ -98,11 +100,11 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     expect(deliveryColumnOf('escalated')).toBe('changes_requested');
     const mk = (id: string, status: DeliverySummary['status'], updatedAt: number) => ({ assignmentId: id, status, updatedAt }) as DeliverySummary;
     expect(groupDeliveries([mk('a', 'working', 1), mk('b', 'escalated', 2), mk('c', 'changes_requested', 5)]).changes_requested.map((d) => d.assignmentId)).toEqual(['c', 'b']);
-    expect(deriveSeatDoing({ id: 's1', runtime: 'idle' } as Seat, undefined, [], { seatId: 's1', assignmentId: 'a1', title: '实现登录', state: 'in_review', reviewRound: 2, updatedAt: 1 } as never)).toBe('实现登录 · 第 2 轮审查中');
+    expect(deriveSeatDoing({ id: 's1', runtime: 'idle' } as Seat, undefined, { authorSeatId: 's1', assignmentId: 'a1', title: '实现登录', state: 'in_review', reviewRound: 2, updatedAt: 1 } as never)).toBe('实现登录 · 第 2 轮审查中');
 
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
-    h.store.updateSeat(seed.taskSoloId, seed.soloLeadId, { runtime: 'failed', statusReason: '模拟失败' });
+    h.store.tasks.updateSeat(seed.taskSoloId, seed.soloLeadId, { runtime: 'failed', statusReason: '模拟失败' });
     render(<App injectedClient={h.client} />);
     const row = await screen.findByTestId(`sidebar-task-${seed.taskSoloId}`);
     await waitFor(() => expect(within(row).getByTestId(`sidebar-task-status-${seed.taskSoloId}`)).toHaveAttribute('data-status', 'error'));
@@ -145,7 +147,7 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
   it('BoardView renders 5 columns (escalated in 需修改), jumps to Diff on card click, and toggles EventLog', async () => {
     const user = userEvent.setup();
     const { h, seed } = await seedRealDeliveryWorkspace();
-    h.store.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { state: 'escalated' }, Date.now());
+    h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { state: 'escalated' }, Date.now());
     render(<App injectedClient={h.client} />);
     await screen.findByTestId('context-headline', {}, { timeout: 5000 });
     await user.click(getViewTab('看板'));

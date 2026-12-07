@@ -33,13 +33,13 @@ export function describeRoute(
   route: ComposerRoute | null,
   seatHandleLookup: (seatId: SeatId) => string | null,
 ): { kind: 'direct' | 'lead_orchestrate' | 'lead_default' | 'focus' | 'invalid'; label: string; targetHandle?: string; mentionCount?: number } {
-  if (!route) return { kind: 'invalid', label: '包含失效 @ 职位，无法发送' };
+  if (!route) return { kind: 'invalid', label: '包含失效 @ 成员，无法发送' };
   if (route.mode === 'direct' || route.mode === 'focus') {
     const handle = seatHandleLookup(route.seatId) ?? route.seatId;
     return { kind: route.mode, label: `${route.mode === 'direct' ? '直达' : '聚焦直达'} → @${handle}`, targetHandle: handle };
   }
   return route.mentions.length > 0
-    ? { kind: 'lead_orchestrate', label: `主控编排（涉及 ${route.mentions.length} 个已雇佣职位）`, mentionCount: route.mentions.length }
+    ? { kind: 'lead_orchestrate', label: `主控编排（涉及 ${route.mentions.length} 个已雇佣成员）`, mentionCount: route.mentions.length }
     : { kind: 'lead_default', label: '发给主控' };
 }
 

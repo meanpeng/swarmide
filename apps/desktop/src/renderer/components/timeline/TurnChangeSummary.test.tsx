@@ -1,32 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { SeatId, TurnId } from '@swarmide/shared';
-import { TurnChangeSummary } from './TurnChangeSummary';
-import { makeBoardEvent, makeToolStep } from '../../test/componentTestHelpers';
+import type { TurnFiles } from '@swarmide/shared/v5';
+import { TurnFilesList, TurnFilesStat } from './TurnChangeSummary';
 
-const ev = makeBoardEvent({
-  kind: 'agent_message', from: { kind: 'seat', seatId: 's' as SeatId }, turnId: 'turn-1' as TurnId, createdAt: 0,
-  payload: {
-    steps: [makeToolStep({ toolCallId: 'e1', name: 'Edit', toolKind: 'edit', title: 'Edit /r/a.ts', input: { file_path: '/r/a.ts', old_string: 'x', new_string: 'y\nz' } })],
-  },
-});
+describe('turn file changes', () => {
+  it('says the change set is unknown, with the reason, instead of guessing from tool calls', () => {
+    const files = { status: 'unavailable', reason: 'user_workdir' } as const;
+    render(<><TurnFilesStat files={files} /><TurnFilesList files={files} projectDir="/r" /></>);
+    expect(screen.getByTestId('turn-files-stat')).toHaveTextContent('改动未知');
+    expect(screen.getByTestId('turn-files-unavailable')).toHaveTextContent('分不清哪些是你自己的改动');
+  });
 
-describe('TurnChangeSummary', () => {
-  it('starts folded to one line and lists the files only when clicked', async () => {
+  it('sums lines in the stat and lists every file with a link to the diff', async () => {
     const onOpenDiff = vi.fn();
-    render(<TurnChangeSummary turnEvents={[ev]} projectDir="/r" onOpenDiff={onOpenDiff} />);
-
-    const toggle = screen.getByTestId('turn-change-summary-toggle');
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveTextContent('已修改 1 个文件');
-    expect(screen.queryByTestId('turn-change-summary-files')).not.toBeInTheDocument();
-
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('turn-change-summary-files')).toHaveTextContent('a.ts');
-
+    const files: TurnFiles = { status: 'observed', items: [{ path: 'src/a.ts', additions: 2, deletions: 1 }, { path: 'b.md', additions: 3, deletions: 0, untracked: true }] };
+    render(<><TurnFilesStat files={files} /><TurnFilesList files={files} projectDir="/r" onOpenDiff={onOpenDiff} /></>);
+    expect(screen.getByTestId('turn-files-stat')).toHaveTextContent('改 2 文件+5−1');
+    expect(screen.getByTestId('turn-change-summary-files')).toHaveTextContent('src/a.ts');
     await userEvent.click(screen.getByTestId('turn-change-summary-open-diff'));
     expect(onOpenDiff).toHaveBeenCalledOnce();
+  });
+
+  it('shows nothing when the turn changed no files', () => {
+    const { container } = render(<TurnFilesStat files={{ status: 'observed', items: [] }} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

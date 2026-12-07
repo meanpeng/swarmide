@@ -8,10 +8,10 @@ import { stripVTControlCharacters } from 'node:util';
 import type { ReviewCheckResult } from '@swarmide/shared';
 import { augmentedPath, resolveNodeBin } from '../adapters/bins';
 import { killGroup } from '../util/transport';
-import { gitOrThrow } from '../worktree/git';
+import { execCmd, gitOrThrow } from '../worktree/git';
 
 const SANDBOX = '/usr/bin/sandbox-exec';
-const CHECK_TIMEOUT_MS = 120_000;
+export const CHECK_TIMEOUT_MS = 120_000;
 const OUTPUT_BYTES = 8_000;
 const READY = 'swarmide-review-check-ready\n';
 const TOOL_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
@@ -27,6 +27,12 @@ export interface ExtendedReviewCheckResult extends ReviewCheckResult {
 }
 
 const SAFE_FILTER_TOKEN = /^[\w@.+:,/*-]+$/;
+const SAFE_WORKSPACE = /^[\w@.+-]+(?:\/[\w@.+-]+)*$/;
+
+export function isSafeReviewCheckWorkspace(workspace: string): boolean {
+  return SAFE_WORKSPACE.test(workspace) && !workspace.startsWith('-') &&
+    !workspace.includes('..') && !workspace.split('/').includes('.');
+}
 
 export function splitReviewCheckFilter(filter?: string): string[] {
   if (typeof filter !== 'string') return [];
@@ -46,12 +52,14 @@ export function isSafeReviewCheckFilter(filter: string): boolean {
 
 const XCRUN_SANDBOX_RE = /(?:libxcrun\.dylib.*(?:not permitted|sandbox|blocked|failed|cannot)|xcrun:\s*error:.*(?:sandbox|not permitted|dlopen|CommandLineTools|unable to find utility)|dlopen\([^)]*(?:libxcrun|CommandLineTools)[^)]*\))/i;
 const LOCALHOST_SANDBOX_RE = /(?:getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)\s+localhost\b|\bENOTFOUND\s+localhost\b|\b(?:EACCES|EPERM)\b.*\b(?:127\.0\.0\.1|::1|localhost)\b|\blisten\s+(?:EACCES|EPERM)\b)/i;
+const PTY_SANDBOX_RE = /\bposix_spawnp failed\b[^\n]*(?:\n[ \t]*at\b[^\n]*){0,8}?(?:\bnode-pty\b|\bUnixTerminal\b)/i;
 
 export function detectSandboxLimitation(logs: string): { sandboxLimited: true; sandboxNotice: string } | null {
   if (!logs) return null;
   const reasons: string[] = [];
   if (XCRUN_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱屏蔽了 macOS CommandLineTools / libxcrun（例如用例调用了 git）');
   if (LOCALHOST_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱禁用了网络与 localhost 解析（例如 vitest 或本地端口用例）');
+  if (PTY_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱限制了 node-pty 创建伪终端（PTY）');
   if (reasons.length === 0) return null;
   return {
     sandboxLimited: true,
@@ -86,17 +94,165 @@ async function regularFile(file: string): Promise<Buffer | null> {
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return null; }
 }
 
-async function hasMatchingDependencies(repo: string, snapshot: string): Promise<boolean> {
+type DependencyReuse = { roots: string[] } | { reason: string };
+const DEPENDENCIES_CHANGED = '候选依赖有新增、升级或锁定来源变化，无法复用本机 node_modules。';
+const DEPENDENCIES_MISSING = '本机 node_modules 缺少候选所需的包或已安装版本不匹配，无法复用。';
+const LOCK_NOT_COMPARABLE = '无法确认候选与本机依赖锁定信息一致，未复用本机 node_modules。';
+
+function jsonObject(file: Buffer | null): Record<string, unknown> | null {
+  if (!file) return null;
+  try { return asObject(JSON.parse(file.toString('utf8'))); }
+  catch { return null; }
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function portableParts(loc: string): string[] | null {
+  const parts = loc.split('/');
+  return parts.every((part) => part && part !== '.' && part !== '..' && !/[\\:\x00-\x1f\x7f]/.test(part)) ? parts : null;
+}
+
+async function entryStat(file: string): Promise<fs.Stats | null> {
+  try { return await fsp.lstat(file); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function installedPackageLocation(
+  repo: string, snapshot: string, location: string, entry: Record<string, unknown>, mayBeOmitted: boolean,
+): Promise<'present' | 'omitted' | 'mismatch'> {
+  const dir = path.join(repo, location);
+  const stat = await entryStat(dir);
+  // npm may omit optional packages on this platform or when their install scripts are unavailable.
+  if (!stat) return mayBeOmitted ? 'omitted' : 'mismatch';
+  if (entry.link === true) {
+    const target = entry.resolved;
+    if (!stat.isSymbolicLink() || typeof target !== 'string' || !portableParts(target)) return 'mismatch';
+    const link = await fsp.readlink(dir);
+    if (path.isAbsolute(link) || path.resolve(path.dirname(dir), link) !== path.join(repo, target)) return 'mismatch';
+    const local = await fsp.realpath(dir).catch(() => null);
+    const candidate = await fsp.realpath(path.join(snapshot, target)).catch(() => null);
+    return local === path.join(repo, target) && candidate === path.join(snapshot, target) ? 'present' : 'mismatch';
+  }
+  if (!stat.isDirectory() || await fsp.realpath(dir) !== dir) return 'mismatch';
+  const manifest = jsonObject(await regularFile(path.join(dir, 'package.json')));
+  return typeof entry.version === 'string' && manifest?.version === entry.version ? 'present' : 'mismatch';
+}
+
+/** The candidate may drop packages. Each remaining installed package must match its locked identity. */
+export async function hasMatchingDependencies(repo: string, snapshot: string): Promise<DependencyReuse> {
+  [repo, snapshot] = await Promise.all([fsp.realpath(repo), fsp.realpath(snapshot)]);
+  const roots = new Set<string>();
   let locked = false;
   for (const file of ['npm-shrinkwrap.json', 'package-lock.json']) {
     const [local, candidate] = await Promise.all([regularFile(path.join(repo, file)), regularFile(path.join(snapshot, file))]);
-    if (local === null && candidate === null) continue;
-    if (!local || !candidate || !local.equals(candidate)) return false;
+    if (!local && !candidate) continue;
+    if (!local || !candidate) return { reason: LOCK_NOT_COMPARABLE };
     locked = true;
+    const localLock = jsonObject(local), candidateLock = jsonObject(candidate);
+    const localPackages = asObject(localLock?.packages), candidatePackages = asObject(candidateLock?.packages);
+    if (!localPackages || !candidatePackages) {
+      // npm v1 lockfiles lack packages paths. Preserve exact-match reuse for those files.
+      if (localLock?.lockfileVersion !== 1 || !local.equals(candidate)) return { reason: LOCK_NOT_COMPARABLE };
+      roots.add('');
+      continue;
+    }
+
+    const installed: Array<{ location: string; root: string; entry: Record<string, unknown>; mayBeOmitted: boolean }> = [];
+    for (const [location, value] of Object.entries(candidatePackages)) {
+      const parts = location === '' ? [] : portableParts(location);
+      if (!parts) return { reason: LOCK_NOT_COMPARABLE };
+      const entry = asObject(value), original = Object.hasOwn(localPackages, location) ? asObject(localPackages[location]) : null;
+      if (!entry) return { reason: LOCK_NOT_COMPARABLE };
+      if (!original || entry.version !== original.version || entry.resolved !== original.resolved ||
+        entry.integrity !== original.integrity || entry.link !== original.link) return { reason: DEPENDENCIES_CHANGED };
+      const modules = parts.indexOf('node_modules');
+      if (modules !== -1) {
+        const mayBeOmitted = entry.link !== true
+          && (original.optional === true || original.devOptional === true)
+          && (entry.optional === true || entry.devOptional === true);
+        installed.push({ location, root: parts.slice(0, modules).join('/'), entry, mayBeOmitted });
+      }
+    }
+    for (const { location, root, entry, mayBeOmitted } of installed) {
+      const state = await installedPackageLocation(repo, snapshot, location, entry, mayBeOmitted);
+      if (state === 'mismatch') return { reason: DEPENDENCIES_MISSING };
+      if (state === 'present') roots.add(root);
+    }
   }
-  if (locked) return true;
+  if (locked) return { roots: [...roots] };
   const [local, candidate] = await Promise.all([regularFile(path.join(repo, 'package.json')), regularFile(path.join(snapshot, 'package.json'))]);
-  return Boolean(local && candidate && local.equals(candidate));
+  return local && candidate && local.equals(candidate) ? { roots: [''] } : { reason: LOCK_NOT_COMPARABLE };
+}
+
+async function reuseDependencies(
+  sources: readonly string[],
+  snapshot: string,
+  clone: (repo: string, snapshot: string) => Promise<string[]>,
+  signal: AbortSignal,
+): Promise<string | null> {
+  let reason = '本机 node_modules 不存在，未能复用依赖。';
+  const tried = new Set<string>();
+  for (const dir of sources) {
+    signal.throwIfAborted();
+    const source = await fsp.realpath(dir).catch(() => null);
+    if (!source || tried.has(source)) continue;
+    tried.add(source);
+    let matching: DependencyReuse;
+    try {
+      if (!(await entryStat(path.join(source, 'node_modules')))?.isDirectory()) continue;
+      matching = await hasMatchingDependencies(source, snapshot);
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      continue;
+    }
+    if ('reason' in matching) {
+      reason = matching.reason;
+      continue;
+    }
+    return copyDependencyRoots(source, snapshot, matching.roots, clone, signal);
+  }
+  return reason;
+}
+
+async function copyDependencyRoots(
+  source: string,
+  snapshot: string,
+  roots: string[],
+  clone: (repo: string, snapshot: string) => Promise<string[]>,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (roots.length === 0) return null;
+  for (const relative of roots) {
+    const target = path.join(snapshot, relative);
+    if (await fsp.realpath(target).catch(() => null) !== target || await entryStat(path.join(target, 'node_modules'))) {
+      return '候选依赖目录无法安全写入，未复用本机 node_modules。';
+    }
+  }
+  // The general worktree cloner can copy other configured directories. Only move node_modules into the snapshot.
+  const staging = await fsp.mkdtemp(path.join(path.dirname(snapshot), 'dependencies-'));
+  try {
+    for (const relative of roots) {
+      signal.throwIfAborted();
+      const dst = path.join(staging, relative);
+      await fsp.mkdir(dst, { recursive: true });
+      const reused = await clone(path.join(source, relative), dst);
+      if (!reused.includes('node_modules') || !(await entryStat(path.join(dst, 'node_modules')))?.isDirectory()) {
+        return '本机 node_modules 不存在或复制失败，未能完整复用依赖。';
+      }
+    }
+    signal.throwIfAborted();
+    for (const relative of roots) {
+      await fsp.rename(path.join(staging, relative, 'node_modules'), path.join(snapshot, relative, 'node_modules'));
+    }
+    return null;
+  } finally {
+    await removeDirTree(staging);
+  }
 }
 
 export function excerpt(output: string): string {
@@ -157,19 +313,20 @@ export function spawnCapturedProcess(
   });
 }
 
-async function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, script: string, filterTokens: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
-  const npmArgs = filterTokens.length > 0 ? ['run', script, '--', ...filterTokens] : ['run', script];
-  const command = filterTokens.length > 0 ? `npm run ${script} -- ${filterTokens.join(' ')}` : `npm run ${script}`;
+async function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, npmArgs: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
+  const command = ['npm', ...npmArgs].join(' ');
   const { exitCode, logs, timedOut, ready, startupError } = await spawnCapturedProcess(
     SANDBOX,
     ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, ...npmArgs],
     { cwd, env, timeoutMs: CHECK_TIMEOUT_MS, outputBytes: OUTPUT_BYTES, signal, readyMarker: READY },
   );
   if (timedOut) return { command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') };
-  if (!ready || signal.aborted || exitCode === null || exitCode === 126 || exitCode === 127 || (exitCode !== 0 && missingTool(logs))) {
+  const dependencyOrCommandMissing = exitCode === 127 || (exitCode !== 0 && missingTool(logs));
+  if (!ready || signal.aborted || exitCode === null || exitCode === 126 || dependencyOrCommandMissing) {
+    const reason = dependencyOrCommandMissing && ready ? '检查所需的命令或模块不可用。' : '沙箱或检查命令未能正常运行。';
     const base: ExtendedReviewCheckResult = {
       command, status: 'unavailable', exitCode: ready ? exitCode : null,
-      output: [signal.aborted ? '检查已取消。' : startupError ?? '沙箱或检查命令未能正常运行。', logs].filter(Boolean).join('\n'),
+      output: [signal.aborted ? '检查已取消。' : startupError ?? reason, logs].filter(Boolean).join('\n'),
     };
     return signal.aborted ? base : withSandboxNotice(base, logs);
   }
@@ -191,12 +348,53 @@ export async function removeDirTree(dir: string): Promise<void> {
   finally { proc.noAsar = prev; }
 }
 
-export async function runReviewCheck(repo: string, sha: string, script: string, signal: AbortSignal, cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>, filter?: string): Promise<ExtendedReviewCheckResult> {
-  if (filter !== undefined && !isSafeReviewCheckFilter(filter)) {
-    return { command: 'npm run ' + script, status: 'unavailable', exitCode: null, output: '无效的 filter 参数。' };
+interface ReviewCheckOptions {
+  depSources?: readonly string[];
+  workspace?: string;
+  filter?: string;
+}
+
+function reviewCheckArgs(script: string, { workspace, filter }: ReviewCheckOptions): string[] {
+  const args = ['run', script];
+  if (workspace !== undefined) args.push(`--workspace=${workspace}`);
+  if (filter !== undefined) args.push('--', ...splitReviewCheckFilter(filter));
+  return args;
+}
+
+export function reviewCheckCommand(script: string, options: ReviewCheckOptions): string {
+  return ['npm', ...reviewCheckArgs(script, options)].join(' ');
+}
+
+async function prepareSnapshot(
+  root: string, cwd: string, repo: string, sha: string, env: NodeJS.ProcessEnv, node: string, npm: string, signal: AbortSignal,
+): Promise<void> {
+  const opts = { env, signal };
+  const format = sha.length === 64 ? '--object-format=sha256' : '--object-format=sha1';
+  await gitOrThrow(cwd, ['init', '--quiet', '--template=', format], 15_000, opts);
+  await gitOrThrow(cwd, ['fetch', '--quiet', '--no-tags', '--depth=1', pathToFileURL(repo).href, sha], 45_000, opts);
+  const archive = path.join(root, 'snapshot.tar');
+  await gitOrThrow(cwd, ['archive', '--format=tar', `--output=${archive}`, sha], 30_000, opts);
+  const extract = await execCmd(SANDBOX, cwd, ['-p', sandboxProfile(root, node, npm), '/usr/bin/tar', '-xf', archive], 30_000, opts);
+  signal.throwIfAborted();
+  if (extract.code !== 0) throw new Error(extract.stderr.trim() || '无法解包审查快照。');
+  await fsp.unlink(archive);
+  // Keep isolated Git metadata for checks that inspect the reviewed commit.
+  await gitOrThrow(cwd, ['read-tree', sha], 30_000, opts);
+  await gitOrThrow(cwd, ['update-ref', '--no-deref', 'HEAD', sha], 15_000, opts);
+}
+
+export async function runReviewCheck(
+  repo: string, sha: string, script: string, signal: AbortSignal,
+  cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>, options: ReviewCheckOptions = {},
+): Promise<ExtendedReviewCheckResult> {
+  const { depSources = [repo], workspace, filter } = options;
+  if (workspace !== undefined && !isSafeReviewCheckWorkspace(workspace)) {
+    return { command: 'npm run ' + script, status: 'unavailable', exitCode: null, output: '无效的 workspace 参数。' };
   }
-  const filterTokens = splitReviewCheckFilter(filter);
-  const command = filterTokens.length > 0 ? `npm run ${script} -- ${filterTokens.join(' ')}` : `npm run ${script}`;
+  if (filter !== undefined && !isSafeReviewCheckFilter(filter)) {
+    return { command: reviewCheckCommand(script, { workspace }), status: 'unavailable', exitCode: null, output: '无效的 filter 参数。' };
+  }
+  const command = reviewCheckCommand(script, options);
   let root: string | undefined;
   try {
     if (process.platform !== 'darwin') throw new Error('审查复跑需要 macOS 沙箱。');
@@ -211,15 +409,12 @@ export async function runReviewCheck(repo: string, sha: string, script: string, 
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
       npm_config_globalconfig: '/dev/null', npm_config_offline: 'true',
     };
-    const gitOptions = { env, signal };
-    await gitOrThrow(cwd, ['init', '--quiet', '--template='], 15_000, gitOptions);
-    await gitOrThrow(cwd, ['fetch', '--quiet', '--no-tags', '--depth=1', pathToFileURL(repo).href, sha], 45_000, gitOptions);
-    await gitOrThrow(cwd, ['checkout', '--quiet', '--detach', sha], 30_000, gitOptions);
+    if (workspace !== undefined) env.npm_config_include_workspace_root = 'false';
+    await prepareSnapshot(root, cwd, repo, sha, env, node, cli, signal);
+    const reuseNote = await reuseDependencies(depSources, cwd, cloneDependencies, signal);
     signal.throwIfAborted();
-    const reused = await hasMatchingDependencies(repo, cwd) ? await cloneDependencies(repo, cwd) : [];
-    signal.throwIfAborted();
-    const result = await execute(root, cwd, env, node, cli, script, filterTokens, signal);
-    if (result.status !== 'passed' && reused.length === 0) result.output += '\n未复用本机依赖。若日志提示依赖缺失，请先在项目目录准备与这次提交匹配的依赖。';
+    const result = await execute(root, cwd, env, node, cli, reviewCheckArgs(script, options), signal);
+    if (result.status !== 'passed' && reuseNote) result.output = [result.output, reuseNote].filter(Boolean).join('\n');
     return result;
   } catch (error) {
     return { command, status: 'unavailable', exitCode: null, output: excerpt((error as Error).message) };

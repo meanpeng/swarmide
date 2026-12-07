@@ -269,7 +269,7 @@ test('agy-readonly-default-deny (D2): mode default + host auto-rejects writes (s
   await a.send(h, { text: 'create ro.txt' });
   await transport.idle();
   const ap = ofType(evs, 'approval_request')[0]!;
-  assert.ok(isApprovalRaw(ap.rawInput) && ap.rawInput.autoDecision?.decision === 'deny' && /只读岗位/.test(ap.rawInput.autoDecision.reason));
+  assert.ok(isApprovalRaw(ap.rawInput) && ap.rawInput.autoDecision?.decision === 'deny' && /只读成员/.test(ap.rawInput.autoDecision.reason));
   const resp = transport.written.find((w) => w.id === 'jetski-acp-front:2');
   assert.deepEqual(resp.result, { outcome: { outcome: 'selected', optionId: 'deny' } });
   assert.equal(ofType(evs, 'tool_update').at(-1)!.status, 'failed');
@@ -345,6 +345,39 @@ test('agy: a BypassSandbox retry reaches the host marked as a sandbox escape', a
     assert.ok(isApprovalRaw(escape!.rawInput) && escape!.rawInput.sandboxEscape === true);
     assert.equal(escape!.title, '沙箱外执行 curl https://example.com');
     assert.ok(isApprovalRaw(inside!.rawInput) && inside!.rawInput.sandboxEscape === undefined);
+  } finally {
+    await adapter.shutdown();
+  }
+});
+
+test('agy-plan: update_steps tool_call emits normalized plan (preserving tool_call) and deduplicates matching native plan', async () => {
+  const setup = promptSetup();
+  const sessionId = setup.find((frame) => frame.msg?.result?.sessionId)?.msg.result.sessionId;
+  const upd = (update: object): Frame => ({ dir: 'in', msg: { method: 'session/update', params: { sessionId, update } } });
+  const { deps, transport } = replayRig([
+    ...setup, promptRequest(51),
+    upd({ sessionUpdate: 'tool_call', toolCallId: 'tc_u1', name: 'update_steps', kind: 'other', title: 'update_steps', status: 'completed', rawInput: { steps: [{ title: '调研', status: 'done' }, { title: '编码', status: 'in_progress' }] } }),
+    upd({ sessionUpdate: 'plan', entries: [{ content: '调研', status: 'completed' }, { content: '编码', status: 'in_progress' }] }),
+    upd({ sessionUpdate: 'tool_call', toolCallId: 'tc_u2', name: 'update_steps', kind: 'other', title: 'update_steps', status: 'completed', rawInput: { steps: [{ title: '调研', status: 'done' }, { title: '编码', status: 'done' }] } }),
+    { dir: 'in', msg: { id: 51, result: { stopReason: 'end_turn' } } },
+    promptRequest(52),
+    upd({ sessionUpdate: 'tool_call', toolCallId: 'tc_u3', name: 'update_steps', kind: 'other', title: 'update_steps', status: 'completed', rawInput: { steps: [{ title: '调研', status: 'done' }, { title: '编码', status: 'done' }] } }),
+    { dir: 'in', msg: { id: 52, result: { stopReason: 'end_turn' } } },
+  ], 'jsonrpc');
+  const adapter = new AgyAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const handle = await adapter.open(openOpts({ modelId: 'gemini-4-hydrogen', effort: 'medium', permission: 'auto_edit' }));
+    await adapter.send(handle, { text: 'plan please' });
+    await transport.idle();
+    await adapter.send(handle, { text: 'new turn confirm same plan' });
+    await transport.idle();
+    const plans = ofType(events, 'plan');
+    assert.equal(plans.length, 3, 'intra-turn duplicate deduped, while new turn re-emits identical checklist for stale refresh');
+    assert.deepEqual(plans[0]!.entries, [{ content: '调研', status: 'completed' }, { content: '编码', status: 'in_progress' }]);
+    assert.deepEqual(plans[1]!.entries, [{ content: '调研', status: 'completed' }, { content: '编码', status: 'completed' }]);
+    assert.deepEqual(plans[2]!.entries, [{ content: '调研', status: 'completed' }, { content: '编码', status: 'completed' }]);
+    assert.equal(ofType(events, 'tool_call').filter((t) => t.name === 'update_steps').length, 3, 'update_steps tool_call events stay preserved');
   } finally {
     await adapter.shutdown();
   }

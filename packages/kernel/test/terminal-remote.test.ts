@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { test, type TestContext } from 'node:test';
-import type { AbsPath, RpcEvents, TaskId } from '@swarmide/shared';
+import type { AbsPath, RpcEvents, SeatId, TaskId } from '@swarmide/shared';
 import { memoryKernel } from './helpers/kernel';
 import { ownProcessGroup, signalGroup } from '../src/terminal/pty-node';
 import { TerminalManager, type PtyProcess, type PtySpawner } from '../src/terminal/manager';
@@ -37,14 +37,15 @@ test('terminal manager: open/write/history/exit/close lifecycle and per-task cap
   const cwd = tmp('term-cwd-') as AbsPath;
   const t = m.open({ taskId: taskA, seatId: null, cwd });
   assert.equal(t.exited, false);
+  assert.equal(t.endOffset, 0);
   m.write(t.id, 'ls\r');
   assert.deepEqual(ptys[0]!.written, ['ls\r']);
   ptys[0]!.emit('hel');
   ptys[0]!.emit('lo');
-  assert.deepEqual(m.history(t.id), { data: 'hello' }, 'history is updated immediately');
+  assert.deepEqual(m.history(t.id), { data: 'hello', startOffset: 0, endOffset: 5 }, 'history is updated immediately');
   assert.equal(events.length, 0, 'output is coalesced, not sent per chunk');
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(events, [['terminal/output', { terminalId: t.id, data: 'hello' }]], 'one event for the burst');
+  assert.deepEqual(events, [['terminal/output', { terminalId: t.id, data: 'hello', offset: 0, endOffset: 5 }]], 'one event for the burst');
   m.resize(t.id, 120, 40);
   assert.deepEqual(ptys[0]!.sizes, [[120, 40]]);
   ptys[0]!.exit(0);
@@ -428,4 +429,78 @@ test('gh pr create: Enterprise hosts, failed default lookups and push URLs (fork
   // several different push URLs behind one remote are ambiguous
   await gitOrThrow(work, ['remote', 'set-url', '--add', '--push', 'origin', 'git@ghe.corp.com:other/fork.git']);
   await assert.rejects(ghPrCreate(work, { title: 't' }, gh), /多个不同的推送地址/);
+});
+
+test('terminal stream cursor: history + live terminal/output handoff has zero duplicates and zero gaps across coalescing & eviction', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-term-cursor-'));
+  try {
+    let emitData!: (d: string) => void;
+    let emitExit!: (code: number | null) => void;
+    const spawner: PtySpawner = () => ({
+      onData: (cb) => { emitData = cb; },
+      onExit: (cb) => { emitExit = cb; },
+      write: () => {},
+      resize: () => {},
+      kill: () => {},
+    });
+
+    const liveEvents: Array<RpcEvents['terminal/output']> = [];
+    const tm = new TerminalManager((ev, payload) => {
+      if (ev === 'terminal/output') liveEvents.push(payload as RpcEvents['terminal/output']);
+    }, spawner);
+
+    const session = tm.open({ taskId: 'tsk_term' as TaskId, seatId: null as SeatId | null, cwd: base as AbsPath });
+    assert.equal(session.endOffset, 0);
+
+    // Emit chunk 1 and wait for flush
+    emitData('line-1\n');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(liveEvents.length, 1);
+    assert.deepEqual(liveEvents[0], { terminalId: session.id, data: 'line-1\n', offset: 0, endOffset: 7 });
+
+    // Simulate client attaching mid-burst:
+    // chunk 2 arrives (buffered in 2ms coalescer), client reads history() BEFORE flush, then chunk 3 arrives BEFORE flush!
+    emitData('line-2\n');
+    const snap = tm.history(session.id);
+    assert.deepEqual(snap, { data: 'line-1\nline-2\n', startOffset: 0, endOffset: 14 });
+    emitData('line-3\n');
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Coalesced live event covers [7, 21) = "line-2\nline-3\n"
+    assert.equal(liveEvents.length, 2);
+    assert.deepEqual(liveEvents[1], { terminalId: session.id, data: 'line-2\nline-3\n', offset: 7, endOffset: 21 });
+
+    // Cursor-based client stitcher: start from history snapshot, apply buffered/live event using offset/endOffset
+    let rendered = snap.data;
+    let cursor = snap.endOffset;
+    const applyLive = (ev: RpcEvents['terminal/output']) => {
+      const start = ev.offset ?? cursor;
+      const end = ev.endOffset ?? (start + ev.data.length);
+      if (end <= cursor) return;
+      const sliceFrom = Math.max(0, cursor - start);
+      rendered += ev.data.slice(sliceFrom);
+      cursor = end;
+    };
+    applyLive(liveEvents[0]!); // completely before cursor -> skipped
+    applyLive(liveEvents[1]!); // partially overlaps [7, 14), appends only [14, 21) = "line-3\n"
+    assert.equal(rendered, 'line-1\nline-2\nline-3\n', 'exact stitch with zero duplicates and zero gaps');
+    assert.equal(cursor, 21);
+
+    // Verify ring-buffer eviction advances startOffset while keeping startOffset + data.length === endOffset
+    const bigChunk = 'Z'.repeat(300 * 1024);
+    emitData(bigChunk);
+    const afterBig = tm.history(session.id);
+    assert.equal(afterBig.endOffset, 21 + bigChunk.length);
+    assert.equal(afterBig.startOffset + afterBig.data.length, afterBig.endOffset);
+    assert.ok(afterBig.startOffset > 0, 'startOffset must advance on history eviction');
+
+    // Exit truncation keeps invariant
+    emitExit(0);
+    const afterExit = tm.history(session.id);
+    assert.equal(afterExit.endOffset, 21 + bigChunk.length);
+    assert.equal(afterExit.startOffset + afterExit.data.length, afterExit.endOffset);
+    await tm.shutdown();
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });

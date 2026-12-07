@@ -5,11 +5,13 @@ import type {
 } from '@swarmide/shared';
 import type { v2 } from '@swarmide/shared/codex';
 import { contextUsage, num, quotaStatus } from '../metrics/context';
+import { DisposableStore } from '../util/disposable';
 import { JsonRpcError, JsonRpcPeer, type IncomingNotification, type IncomingRequest, type RpcId } from '../util/jsonrpc';
 import { descendantsOf, killTree, matchOrphans, type OrphanItem } from '../util/proc';
 import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
 import { CodexHome } from './codex-home';
+import { fetchMagpieQuotas } from './magpie-quota';
 import type { ApprovalRaw } from './approval-raw';
 import { AdapterBase, AdapterError, parsePlanEntries, type AdapterDeps, type KernelAdapter } from './types';
 
@@ -84,6 +86,11 @@ const IGNORED_NOTIFICATIONS = new Set([
 
 export class CodexAdapter extends AdapterBase implements KernelAdapter {
   readonly backend = 'codex' as const;
+  readonly sandboxFallback = false;
+  readonly supplementalQuotaSource = {
+    backends: ['codex', 'claude-code'] as const,
+    read: async (now: number) => (await fetchMagpieQuotas({ now }))?.byBackend ?? {},
+  };
   private readonly servers = new Map<string, CodexServer>();
   private readonly sessions = new Map<EngineSessionId, CodexSession>();
   private readonly byThread = new Map<string, CodexSession>();
@@ -182,23 +189,23 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
   private async resumeThread(srv: CodexServer, params: v2.ThreadResumeParams): Promise<v2.ThreadResumeResponse> {
     let onClosed!: () => void;
     const closed = new Promise<void>((r) => { onClosed = r; });
-    const unsub = srv.peer.notifications.on((n) => {
+    const resources = new DisposableStore();
+    resources.add(srv.peer.notifications.on((n) => {
       if (n.method === 'thread/closed' && (n.params as v2.ThreadClosedNotification | null)?.threadId === params.threadId) onClosed();
-    });
-    const unwatch = srv.proc.onExit(onClosed);
+    }));
+    resources.add(srv.proc.onExit(onClosed));
     const resume = () => srv.peer.request<v2.ThreadResumeResponse>('thread/resume', params, 120000);
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const pending = srv.unsubscribing.get(params.threadId);
       if (pending) await pending;
       try { return await resume(); } catch (err) {
         if (!(err instanceof JsonRpcError) || !/\bthread \S+ is closing\b/i.test(err.message)) throw err;
-        timer = setTimeout(onClosed, 10000);
-        timer.unref();
+        const timer = setTimeout(onClosed, 10000).unref();
+        resources.add(() => clearTimeout(timer));
         await closed;
         return await resume();
       }
-    } finally { clearTimeout(timer); unsub(); unwatch(); }
+    } finally { resources.dispose(); }
   }
 
   private get(handle: SessionHandle): CodexSession { return this.requireSession(this.sessions, handle); }
@@ -304,6 +311,10 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
   async shutdown(): Promise<void> {
     for (const s of [...this.sessions.values()]) s.closing = true;
     await Promise.all([...this.servers.values()].map((srv) => srv.proc.close()));
+  }
+
+  async refreshQuota(supplemental: readonly QuotaSnapshot[]): Promise<QuotaSnapshot[]> {
+    return supplemental.length ? [...supplemental] : this.readQuota();
   }
 
   async readQuota(): Promise<QuotaSnapshot[]> {
@@ -519,7 +530,7 @@ export class CodexAdapter extends AdapterBase implements KernelAdapter {
     if (unresolved.length > 0) {
       for (const id of unresolved) s.frozen.add(id);
       const cmds = orphans.filter((o) => unresolved.includes(o.id)).map((o) => o.command).join(' | ');
-      this.control.emit({ type: 'write_lock', sessionId: sid, frozen: true, reason: `Codex 中断后仍有命令无法唯一匹配到进程，已冻结该职位工作树写锁：${cmds}` });
+      this.control.emit({ type: 'write_lock', sessionId: sid, frozen: true, reason: `Codex 中断后仍有命令无法唯一匹配到进程，已冻结该成员工作树写锁：${cmds}` });
       this.emitEv(sid, null, { type: 'error', kind: 'backend', message: `中断后残留命令无法唯一匹配（${unresolved.length} 个），写锁已冻结`, retryable: false });
     }
     return { killed, unresolved };

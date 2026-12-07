@@ -1,7 +1,7 @@
 import os from 'node:os';
 import type {
   ApprovalDecision, ApprovalOption, BackendModelList, Effort, EngineCapabilities, EngineSessionId, PermissionProfile,
-  QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, StopReason, TokenTotals, ToolKind, ToolStatus, TurnId, UserTurnInput,
+  QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, SlashCommandItem, StopReason, TokenTotals, ToolKind, ToolStatus, TurnId, UserTurnInput,
 } from '@swarmide/shared';
 import { contextUsage, emptyTotals, num, quotaStatus } from '../metrics/context';
 import { JsonRpcError, JsonRpcPeer, type IncomingNotification, type IncomingRequest, type RpcId } from '../util/jsonrpc';
@@ -62,7 +62,7 @@ interface AgySession {
   handle: SessionHandle; opts: SessionOpenOptions; acpId: string; modelId: string; front: Front;
   turn: AgyTurn | null; turnSeq: number; lastUsed: number | null; commands: Set<string> | null;
   compactPre: number | null; approvals: Map<string, { rpcId: RpcId; options: ApprovalOption[] }>;
-  expected: { model: string; tier: string | null } | null; replaying: boolean; closing: boolean;
+  expected: { model: string; tier: string | null } | null; replaying: boolean; closing: boolean; lastPlan: string | null;
 }
 interface Front {
   key: string;
@@ -175,7 +175,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const handle: SessionHandle = { sessionId: opts.sessionId, backend: this.backend, nativeId: '', pid: f.proc.pid };
     const s: AgySession = {
       handle, opts, front: f, acpId: opts.resumeNativeId ?? '', modelId: composeAgyModelId(opts.modelId, opts.effort), turn: null, turnSeq: 0,
-      lastUsed: null, commands: null, compactPre: null, approvals: new Map(), expected: null, replaying: false, closing: false,
+      lastUsed: null, commands: null, compactPre: null, approvals: new Map(), expected: null, replaying: false, closing: false, lastPlan: null,
     };
     const params = { cwd: opts.cwd, mcpServers, ...(meta ? { _meta: meta } : {}) };
     try {
@@ -250,7 +250,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
     const id = this.nextTurnId(s.acpId, ++s.turnSeq);
     const turn: AgyTurn = { id, modelId: splitAgyModelId(s.modelId).model, startedAt: this.deps.now(), interrupted: false, compact, text: [], totals: null, pendingSteer: null };
-    s.turn = turn;
+    s.turn = turn; s.lastPlan = null;
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
     this.requestPrompt(s, input, (reply) => this.settlePrompt(s, turn, reply));
     return id;
@@ -313,7 +313,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     if (turn.pendingSteer) throw new AdapterError('busy', 'agy is still accepting the previous steer');
     return new Promise<void>((resolve, reject) => {
       const steer: PendingSteer = { text: input.text, precedingChunks: turn.text.length, resolve, reject };
-      turn.pendingSteer = steer;
+      turn.pendingSteer = steer; s.lastPlan = null;
       this.requestPrompt(s, input, (reply) => {
         if (s.turn !== turn || this.sessions.get(handle.sessionId) !== s) return;
         if (turn.pendingSteer !== steer) this.settlePrompt(s, turn, reply);
@@ -357,6 +357,12 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const s = this.get(handle);
     if (this.compactMode(handle) !== 'native') throw new AdapterError('unsupported', 'agy does not advertise /compact; use summary relay');
     await this.prompt(s, { text: '/compact' }, true);
+  }
+
+  listSlashCommands(): SlashCommandItem[] {
+    return this.getAvailableCommands().map(({ name, description }) => ({
+      name, description: description.slice(0, 120) || 'Antigravity 指令', source: 'agy', action: 'prompt', promptTemplate: `/${name} `,
+    }));
   }
 
   getAvailableCommands(): { name: string; description: string }[] {
@@ -440,7 +446,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const paths = [...new Set([...pathsFromInput(input), ...(Array.isArray(tc.locations) ? tc.locations.map((l: any) => String(l.path ?? '')).filter(Boolean) : [])])];
     let auto: ApprovalRaw['autoDecision'];
     if (swarmTool) auto = { decision: 'allow', reason: '本地 swarm-mcp 工具，宿主自动批准' };
-    else if (s.opts.permission === 'read_only' && !READ_LIKE.has(kind)) auto = { decision: 'deny', reason: '只读岗位：宿主拒绝写/执行' };
+    else if (s.opts.permission === 'read_only' && !READ_LIKE.has(kind)) auto = { decision: 'deny', reason: '只读成员：宿主拒绝写/执行' };
     if (auto || options.length === 0) {
       const { optionId, refusedAllow } = pickOption(options, auto?.decision === 'allow' ? { decision: 'allow', scope: 'once' } : { decision: 'deny', message: auto?.reason ?? '' });
       f.peer.respond(r.id, { outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } });
@@ -451,6 +457,11 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const sandboxEscape = input?.BypassSandbox === true;
     const raw: ApprovalRaw = { tool: name, kind: approvalKindFromTool(kind), swarmTool, ...(READ_LIKE.has(kind) ? { readOnly: true } : {}), input, ...(sandboxEscape ? { sandboxEscape } : {}), ...(auto ? { autoDecision: auto } : {}) };
     this.emitEv(sid, turnId, { type: 'approval_request', nativeRequestId: nativeId, toolCallId: tc.toolCallId ? String(tc.toolCallId) : null, title: `${sandboxEscape ? '沙箱外执行 ' : ''}${String(tc.title ?? name)}`, command, paths, rawInput: raw, options });
+  }
+
+  private emitPlan(s: AgySession, turnId: TurnId | null, raw: unknown): void {
+    const entries = parsePlanEntries(raw), sig = JSON.stringify(entries);
+    if (sig !== s.lastPlan) { s.lastPlan = sig; this.emitEv(s.handle.sessionId, turnId, { type: 'plan', entries }); }
   }
 
   private onNotification(f: Front, n: IncomingNotification): void {
@@ -476,8 +487,9 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
       }
       case 'tool_call': {
         if (s.replaying) return;
-        const name = String(u.name ?? u.title ?? 'tool');
-        this.emitEv(sid, turnId, { type: 'tool_call', toolCallId: String(u.toolCallId), name, kind: acpKind(u.kind, name), title: String(u.title ?? name), input: u.rawInput ?? u.args ?? null, status: acpStatus(u.status) });
+        const name = String(u.name ?? u.title ?? 'tool'), input = u.rawInput ?? u.args ?? null;
+        this.emitEv(sid, turnId, { type: 'tool_call', toolCallId: String(u.toolCallId), name, kind: acpKind(u.kind, name), title: String(u.title ?? name), input, status: acpStatus(u.status) });
+        if (name === 'update_steps' && Array.isArray((input as { steps?: unknown } | null)?.steps)) this.emitPlan(s, turnId, (input as { steps: unknown[] }).steps);
         return;
       }
       case 'tool_call_update': {
@@ -489,9 +501,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
         this.emitEv(sid, turnId, { type: 'tool_update', toolCallId: String(u.toolCallId), status, ...(out !== undefined ? (status === 'failed' ? { error: out } : { output: out }) : {}) });
         return;
       }
-      case 'plan':
-        this.emitEv(sid, turnId, { type: 'plan', entries: parsePlanEntries(u.entries) });
-        return;
+      case 'plan': return this.emitPlan(s, turnId, u.entries);
       case 'usage_update': {
         const used = num(u.used), size = num(u.size);
         this.emitEv(sid, turnId, { type: 'usage', modelId: s.turn?.modelId ?? splitAgyModelId(s.modelId).model, context: contextUsage(used, size, 'reported', 'reported', this.deps.now()), turnTotals: null });

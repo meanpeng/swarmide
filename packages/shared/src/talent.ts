@@ -9,8 +9,8 @@
  *   user-approved `profile_update_proposal` gate and versioned in revisions.
  * SQLite is the single source of truth; roster.md only mirrors two kernel-managed blocks.
  */
-import type { BackendKind, BoardSeq, Effort, EpochMs, FieldRecordId, SeatId, TaskId } from './core';
-import type { FieldRecord } from './domain';
+import type { BackendKind, BoardSeq, CandidateId, Effort, EpochMs, FieldRecordId, SeatId, TaskId } from './core';
+import type { ReviewPanelStats } from './metrics';
 
 export type RoleCategory = 'impl' | 'review' | 'design' | 'verify' | 'debug' | 'lead';
 export const ROLE_CATEGORIES: readonly RoleCategory[] = ['impl', 'review', 'design', 'verify', 'debug', 'lead'];
@@ -57,6 +57,44 @@ export interface ModelSegment {
   endedAt: EpochMs | null;
 }
 
+export interface FieldRecord {
+  id: FieldRecordId;
+  candidateId: CandidateId;
+  taskId: TaskId | null;
+  seatHandle: string;
+  summary: string;
+  metrics: {
+    reviewRounds: number | null;
+    blockersRaised: number | null;
+    /** Raised minus auto-demoted, arbitrated and waived blockers (waived are reported separately). */
+    blockersUpheld: number | null;
+    wallMinutes: number | null;
+    outputTokens: number | null;
+  } & FieldRecordMetricsV2;
+  /** Mirrors `status === 'confirmed'` (kept for older clients). */
+  confirmedByUser: boolean;
+  createdAt: EpochMs;
+  status?: FieldRecordStatus;
+  /** `${backend}::${canonicalModelId}` of the model segment that actually did the work. */
+  profileKey?: string | null;
+  backend?: BackendKind | null;
+  modelId?: string | null;
+  effort?: Effort | null;
+  roleCategory?: RoleCategory | null;
+  seatId?: SeatId | null;
+  segmentId?: string | null;
+  evaluator?: FieldRecordEvaluator | null;
+  attributionQuality?: AttributionQuality;
+  confounders?: FieldRecordConfounder[];
+  /** Generalized task label used in global mirrors (role category + short task hash; never the raw title). */
+  taskLabel?: string | null;
+  /** Immutable logical task grouping key preserved when `taskId` is cleared (e.g. v2->v3 offline migration). */
+  taskGroupKey?: string | null;
+  batchSeq?: BoardSeq | null;
+  decidedAt?: EpochMs | null;
+  revokedAt?: EpochMs | null;
+}
+
 export interface FieldRecordMetricsV2 {
   /** Deliveries (assignments) cleanly completed within this model segment. */
   deliveries?: number | null;
@@ -73,7 +111,6 @@ export interface FieldRecordMetricsV2 {
   /** Blockers waived by an escalation decision; reported separately, outside the upheld-rate denominator. */
   blockersWaived?: number | null;
   verdictsGiven?: number | null;
-  brainstormDrafts?: number | null;
   reportsDone?: number | null;
   /** Sum of actual turn execution spans in this segment; null when no turn history exists. */
   activeWorkMinutes?: number | null;
@@ -96,6 +133,18 @@ export interface ProfileSliceMetrics {
   blockersWaived: number;
   verdictsGiven: number;
   activeWorkMinutes: number | null;
+}
+
+/** Objective observations from model execution segments, independent of submitted field records. */
+export interface ProfileExecutionSlice {
+  effort: Effort | null;
+  roleCategory: RoleCategory;
+  segments: number;
+  firstReview: { passed: number; total: number };
+  firstReviewByPanel: ReviewPanelStats[];
+  qualityReworkRounds: number;
+  activeWorkMinutes: number | null;
+  output: { tokens: number; reportedTurns: number; finishedTurns: number } | null;
 }
 
 export interface ProfileClaim {
@@ -144,6 +193,7 @@ export interface ProfileRevisionInfo {
 }
 
 export interface ModelProfileDetail extends ModelProfileSummary {
+  execution?: ProfileExecutionSlice[];
   recentRecords: FieldRecord[];
   revisions: ProfileRevisionInfo[];
 }

@@ -6,12 +6,14 @@ import { ApprovalGroups } from './cards/ApprovalGroups';
 
 export function ApprovalTrayModal() {
   const { setApprovalTrayOpen, getTaskTitle, selectTask, setCenterTab } = useSwarmActions();
-  const { allPendingApprovals, activeTaskId, approvalTrayOpen, tasks, globalPendingCount } = useShallowSwarm((s) => ({
+  const { allPendingApprovals, activeTaskId, approvalTrayOpen, tasks, globalPendingCount, decisionTodoByTask } = useShallowSwarm((s) => ({
     allPendingApprovals: s.allPendingApprovals, activeTaskId: s.activeTaskId, approvalTrayOpen: s.approvalTrayOpen,
-    tasks: s.tasks, globalPendingCount: s.globalPendingCount,
+    tasks: s.tasks, globalPendingCount: s.globalPendingCount, decisionTodoByTask: s.decisionTodoByTask,
   }));
   const jumpToTaskChat = (taskId: Parameters<typeof selectTask>[0]) => { setApprovalTrayOpen(false); setCenterTab('chat'); void selectTask(taskId); };
-  const decisionTasks = tasks.filter((t) => (t.pendingDecisionGates ?? 0) > 0);
+  const decisionTasks = tasks.map((task) => ({
+    ...task, decisionCount: decisionTodoByTask[task.id] ?? 0,
+  })).filter((task) => task.decisionCount > 0);
   const approvalTaskIds = [...new Set(allPendingApprovals.map((ap) => ap.taskId))];
 
   return (
@@ -28,10 +30,10 @@ export function ApprovalTrayModal() {
           {decisionTasks.length > 0 && (
             <div className="space-y-1.5">
               {decisionTasks.map((t) => (
-                <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-secondary/50 px-3 py-2 text-xs">
+                <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="truncate font-medium text-foreground">{t.title}</span>
-                    <Badge variant="warning" className="shrink-0">{t.pendingDecisionGates} 项待决策</Badge>
+                    <Badge variant="warning" className="shrink-0">{t.decisionCount} 项待决策</Badge>
                   </div>
                   {t.id !== activeTaskId && (
                     <Button type="button" variant="link" size="sm" onClick={() => jumpToTaskChat(t.id)} className="h-auto p-0 text-xs text-info-subtle-foreground shrink-0">

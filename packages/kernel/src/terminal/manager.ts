@@ -8,8 +8,11 @@ import { randomUUID } from 'node:crypto';
 import type { AbsPath, RpcEvents, SeatId, TaskId, TerminalSession } from '@swarmide/shared';
 import { augmentedPath } from '../adapters/bins';
 import { KernelError } from '../errors';
+import { DisposableStore } from '../util/disposable';
 import { gitEnv } from '../worktree/git';
-import { nodePtySpawner } from './pty-node';
+import { nodePtySpawner, type PtyProcess, type PtySpawner } from './pty-node';
+
+export type { PtyProcess, PtySpawner };
 
 const HISTORY_LIMIT = 256 * 1024;
 const MAX_PER_TASK = 8;
@@ -19,15 +22,6 @@ const EXITED_HISTORY_LIMIT = 16 * 1024;
 /** Output is coalesced for this long before it is sent, so bursts (builds, cat) become few RPC events. */
 const FLUSH_MS = 2;
 const FLUSH_BYTES = 64 * 1024;
-
-export interface PtyProcess {
-  write(data: string): void;
-  resize(cols: number, rows: number): void;
-  kill(): void | Promise<void>;
-  onData(cb: (data: string) => void): void;
-  onExit(cb: (code: number | null) => void): void;
-}
-export type PtySpawner = (opts: { shell: string; cwd: string; cols: number; rows: number; env: NodeJS.ProcessEnv }) => PtyProcess;
 
 export function defaultShell(env: NodeJS.ProcessEnv = process.env): string {
   const s = env.SHELL;
@@ -48,7 +42,17 @@ export function terminalEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
 
 const clampDim = (n: number | undefined, d: number) => Math.min(500, Math.max(10, Math.floor(n ?? d)));
 
-interface Entry { info: TerminalSession; pty: PtyProcess; history: string; pending: string; timer: ReturnType<typeof setTimeout> | null }
+interface Entry {
+  info: TerminalSession;
+  pty: PtyProcess;
+  resources: DisposableStore;
+  history: string;
+  historyStartOffset: number;
+  totalChars: number;
+  pending: string;
+  pendingOffset: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 export class TerminalManager {
   private readonly terms = new Map<string, Entry>();
@@ -69,31 +73,50 @@ export class TerminalManager {
     const id = `term_${randomUUID().slice(0, 8)}`;
     const info: TerminalSession = { id, taskId: p.taskId, seatId: p.seatId, cwd: p.cwd, shell, createdAt: this.now(), exited: false, exitCode: null };
     const pty = this.spawner({ shell, cwd: p.cwd, cols: clampDim(p.cols, 100), rows: clampDim(p.rows, 24), env: terminalEnv() });
-    const entry: Entry = { info, pty, history: '', pending: '', timer: null };
-    const flush = () => {
+    const resources = new DisposableStore();
+    const entry: Entry = { info, pty, resources, history: '', historyStartOffset: 0, totalChars: 0, pending: '', pendingOffset: 0, timer: null };
+    const flush = resources.add(() => {
       if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
       if (!entry.pending) return;
       const data = entry.pending;
+      const offset = entry.pendingOffset;
+      const endOffset = offset + data.length;
       entry.pending = '';
-      this.emit('terminal/output', { terminalId: id, data });
-    };
+      entry.pendingOffset = endOffset;
+      this.emit('terminal/output', { terminalId: id, data, offset, endOffset });
+    });
     this.terms.set(id, entry);
-    pty.onData((data) => {
+    let onData: ((data: string) => void) | undefined = (data) => {
+      if (!data) return;
+      if (entry.pending.length === 0) entry.pendingOffset = entry.totalChars;
+      entry.totalChars += data.length;
       entry.history += data;
-      if (entry.history.length > HISTORY_LIMIT) entry.history = entry.history.slice(-HISTORY_LIMIT);
+      if (entry.history.length > HISTORY_LIMIT) {
+        const dropped = entry.history.length - HISTORY_LIMIT;
+        entry.history = entry.history.slice(dropped);
+        entry.historyStartOffset += dropped;
+      }
       entry.pending += data;
       if (entry.pending.length >= FLUSH_BYTES) flush();
       else if (!entry.timer) entry.timer = setTimeout(flush, FLUSH_MS);
-    });
-    pty.onExit((code) => {
+    };
+    let onExit: ((code: number | null) => void) | undefined = (code) => {
       if (entry.info.exited) return;
-      flush();
+      resources.dispose();
       entry.info = { ...entry.info, exited: true, exitCode: code };
-      if (entry.history.length > EXITED_HISTORY_LIMIT) entry.history = entry.history.slice(-EXITED_HISTORY_LIMIT);
+      if (entry.history.length > EXITED_HISTORY_LIMIT) {
+        const dropped = entry.history.length - EXITED_HISTORY_LIMIT;
+        entry.history = entry.history.slice(dropped);
+        entry.historyStartOffset += dropped;
+      }
       this.evictExited(p.taskId);
       this.emit('terminal/exit', { terminalId: id, exitCode: code });
-    });
-    return { ...info };
+    };
+    // PtyProcess callbacks live until exit. Drop their references to manager state on either exit or close.
+    resources.add(() => { onData = undefined; onExit = undefined; });
+    pty.onData((data) => onData?.(data));
+    pty.onExit((code) => onExit?.(code));
+    return { ...entry.info, endOffset: entry.totalChars };
   }
 
   private evictExited(taskId: TaskId): void {
@@ -108,9 +131,12 @@ export class TerminalManager {
   }
 
   list(taskId?: TaskId): TerminalSession[] {
-    return [...this.terms.values()].filter((e) => !taskId || e.info.taskId === taskId).map((e) => ({ ...e.info }));
+    return [...this.terms.values()].filter((e) => !taskId || e.info.taskId === taskId).map((e) => ({ ...e.info, endOffset: e.totalChars }));
   }
-  history(id: string): { data: string } { return { data: this.get(id).history }; }
+  history(id: string): { data: string; startOffset: number; endOffset: number } {
+    const e = this.get(id);
+    return { data: e.history, startOffset: e.historyStartOffset, endOffset: e.totalChars };
+  }
   write(id: string, data: string): { ok: true } {
     const e = this.get(id);
     if (e.info.exited) throw new KernelError('conflict', '终端已退出');
@@ -128,7 +154,10 @@ export class TerminalManager {
     const e = this.get(id);
     this.terms.delete(id);
     if (e.info.exited) return Promise.resolve({ ok: true as const });
-    const done = Promise.resolve(e.pty.kill()).catch(() => undefined).finally(() => { this.closing.delete(id); });
+    const done = Promise.resolve().then(() => e.pty.kill()).catch(() => undefined).finally(() => {
+      this.closing.delete(id);
+      e.resources.dispose();
+    });
     this.closing.set(id, { taskId: e.info.taskId, seatId: e.info.seatId, done });
     return done.then(() => ({ ok: true as const }));
   }

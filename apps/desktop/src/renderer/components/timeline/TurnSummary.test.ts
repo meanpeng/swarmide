@@ -1,27 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { SeatId, TurnId } from '@swarmide/shared';
-import { summarizeTurnChanges } from './TurnChangeSummary';
 import { readTurnEnd } from './TurnEndRow';
 import { previewText } from './TurnMinimap';
-import { makeBoardEvent, makeToolStep } from '../../test/componentTestHelpers';
-
-const agentEvent = (steps: unknown[]) =>
-  makeBoardEvent({ kind: 'agent_message', from: { kind: 'seat', seatId: 's' as SeatId }, payload: { steps }, turnId: 'turn-1' as TurnId, createdAt: 0 });
-
-const edit = (path: string, oldStr: string, newStr: string, status: 'completed' | 'failed' = 'completed') =>
-  makeToolStep({ toolCallId: `${path}-${status}-${newStr.length}`, name: 'Edit', toolKind: 'edit', title: `Edit ${path}`, status, input: { file_path: path, old_string: oldStr, new_string: newStr } });
 
 describe('turn summary helpers', () => {
-  it('sums successful edits per file across the turn and ignores failed ones', () => {
-    const changes = summarizeTurnChanges([
-      agentEvent([edit('/r/a.ts', 'x', 'y\nz')]),
-      agentEvent([edit('/r/a.ts', 'q', 'w'), edit('/r/b.ts', 'm', 'n', 'failed')]),
-    ]);
-    expect(changes).toHaveLength(1);
-    expect(changes[0]).toMatchObject({ path: '/r/a.ts', name: 'a.ts' });
-    expect(changes[0]!.additions).toBeGreaterThanOrEqual(3);
-  });
-
   it('reads the turn outcome only when the kernel recorded one', () => {
     expect(readTurnEnd({ steps: [], turnEnd: { stopReason: 'interrupted', durationMs: 4200 } })).toEqual({ stopReason: 'interrupted', durationMs: 4200 });
     expect(readTurnEnd({ steps: [] })).toBeNull();

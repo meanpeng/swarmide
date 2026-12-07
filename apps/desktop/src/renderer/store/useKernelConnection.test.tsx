@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, waitFor } from '@testing-library/react';
 import type { BackendModelList, EngineSessionId, SeatId, TaskId } from '@swarmide/shared';
 import { expect, it } from 'vitest';

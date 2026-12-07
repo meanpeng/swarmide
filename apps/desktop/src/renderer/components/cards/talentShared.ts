@@ -35,8 +35,7 @@ export function confidenceBadge(confidence: ProfileConfidence): { label: string;
 export const recordStatusOf = (r: Pick<FieldRecord, 'status' | 'confirmedByUser'>): FieldRecordStatus =>
   r.status ?? (r.confirmedByUser ? 'confirmed' : 'draft');
 
-export const isRpcConflict = (err: unknown): boolean =>
-  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'conflict';
+export { isRpcConflict } from '../shared';
 
 export const errorText = (err: unknown): string => errorMessage(err, '操作失败，请重试');
 

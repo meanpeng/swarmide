@@ -40,7 +40,7 @@ export const SeatMention = memo(function SeatMention({
 
   const label = (
     <>
-      <SeatAvatar handle={seat.handle} size={15} runtime={seat.runtime} shape="circle" />
+      <SeatAvatar handle={seat.handle} size={15} runtime={seat.runtime} />
       <span>{token}</span>
     </>
   );
@@ -72,7 +72,7 @@ export const SeatMention = memo(function SeatMention({
       data-seat-id={seat.id}
       onClick={handleClick}
       title={seat.role === 'lead' ? '点击回到主控会话' : `点击跳转到 @${seat.handle} 的会话`}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-1 py-0 align-middle font-medium text-info-subtle-foreground transition-colors hover:bg-info/12 hover:text-info focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-1 py-0 align-middle font-medium text-info-subtle-foreground transition-colors hover:bg-info-subtle hover:text-info focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       {label}
     </button>

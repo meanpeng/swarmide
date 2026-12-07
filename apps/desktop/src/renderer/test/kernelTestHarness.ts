@@ -1,6 +1,6 @@
 /**
  * Test-only in-memory real-kernel harness for desktop renderer tests.
- * Drives REAL SQLite (`:memory:`) Store + Orchestrator + RpcDispatcher + MessagePortKernelClient + FakeKernelAdapter.
+ * Drives REAL SQLite (`:memory:`) Store + Coordinator + RpcDispatcher + MessagePortKernelClient + FakeKernelAdapter.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,17 +11,17 @@ import { afterEach } from 'vitest';
 import {
   formatLocalDateTime,
   type AbsPath, type ApprovalDecision, type ApprovalId, type Assignment, type AssignmentId,
-  type BackendKind, type BackendModelList, type BoardEvent, type BoardSeq, type CandidateId,
+  type BackendKind, type BackendModelList, type BoardRecord, type BoardSeq, type CandidateId,
   type CommandName, type CommandParams, type CommandResult, type Effort, type EngineCapabilities,
   type EngineSessionId, type EventName, type KernelClient, type ModelRef, type NormEvent,
   type PermissionProfile, type ProjectId, type QuotaBlockedGatePayload, type QuotaSnapshot,
-  type ReviewBlocker, type ReviewEscalationPayload, type RpcEvents, type RpcFrame, type Seat,
+  type ReviewBlocker, type ReviewEscalationPayload, type ReviewVerdict, type RpcEvents, type RpcFrame, type Seat,
   type SeatCharter, type SeatId, type SessionHandle, type SessionOpenOptions, type StaffingRow,
   type StopReason, type TalentCandidate, type TaskId, type TurnId, type UserTurnInput,
 } from '@swarmide/shared';
 import type { AdapterControl, KernelAdapter } from '../../../../../packages/kernel/src/adapters/types';
 import { Store } from '../../../../../packages/kernel/src/db/store';
-import { Orchestrator, type OrchestratorOptions } from '../../../../../packages/kernel/src/orchestrator/orchestrator';
+import { Coordinator, type OrchestratorOptions } from '../../../../../packages/kernel/src/orchestrator/coordinator';
 import { RosterSync } from '../../../../../packages/kernel/src/roster/roster';
 import { RpcDispatcher, type AttachedConnection } from '../../../../../packages/kernel/src/rpc/dispatcher';
 import { Emitter } from '../../../../../packages/kernel/src/util/emitter';
@@ -58,7 +58,7 @@ export const DEFAULT_TALENT: TalentCandidate[] = ([
   ['cand-sonnet', 'Sonnet 5.5', 'claude-code', 'claude-sonnet-5-5', 'medium', '前端组件与日常编码性价比高、工具链稳定、CLI 原生只读可靠', '极复杂跨模块推理弱于 Opus 5.5', 'claude-sonnet-5-5'],
   ['cand-astra', 'GPT-6.2-Astra', 'codex', 'gpt-6.2-astra', 'high', '后端系统工程、代码审查抓真 bug 精准、边界推理扎实', '审查偏细报告较多；长编码偶有提前收工倾向', 'gpt-6.2-astra'],
   ['cand-sol', 'GPT-6.2-Sol', 'codex', 'gpt-6.2-sol', 'medium', '中速高命中率静态分析与单测补齐、seatbelt 沙箱只读硬隔离', '超大上下文长程规划弱于 Astra high', 'gpt-6.2-sol'],
-  ['cand-neon', 'Gemini 4 Neon', 'antigravity', 'gemini-4-neon-high', 'high', '发散创意、交互动效头脑风暴、视觉与文案丰富，1M 窗口', '复杂重构的稳定性不如主力模型', 'gemini-4-neon'],
+  ['cand-neon', 'Gemini 4 Neon', 'antigravity', 'gemini-4-neon-high', 'high', '发散创意、交互动效构思、视觉与文案丰富，1M 窗口', '复杂重构的稳定性不如主力模型', 'gemini-4-neon'],
   ['cand-hydrogen', 'Gemini 4 Hydrogen', 'antigravity', 'gemini-4-hydrogen-medium', 'medium', '快速检索与文档归纳、成本极低、大文件速览快', '复杂代码写入不如主力模型稳定', 'gemini-4-hydrogen'],
 ] as const).map(([id, name, backend, modelId, effort, strengths, weaknesses, rosterAnchor]) => ({
   id: id as CandidateId, name, model: { backend, modelId, effort }, strengths, weaknesses, available: true, rosterAnchor,
@@ -157,7 +157,7 @@ export interface KernelTestHarnessOptions {
 }
 
 export interface KernelTestHarness {
-  readonly store: Store; readonly orch: Orchestrator; readonly rpc: RpcDispatcher;
+  readonly store: Store; readonly orch: Coordinator; readonly rpc: RpcDispatcher;
   readonly client: MessagePortKernelClient; readonly frames: RpcFrame[];
   readonly adapters: Record<BackendKind, FakeKernelAdapter>;
   readonly claude: FakeKernelAdapter; readonly codex: FakeKernelAdapter; readonly agy: FakeKernelAdapter;
@@ -165,7 +165,7 @@ export interface KernelTestHarness {
   startRunningTurn: (taskId: TaskId, seatId: SeatId, prompt?: string) => Promise<{ handle: SessionHandle; turnId: TurnId; adapter: FakeKernelAdapter }>;
   triggerApproval: (taskId: TaskId, seatId: SeatId, opts: { nativeRequestId?: string; title: string; command: string | null; paths?: string[]; rawInput?: unknown; ensureAskable?: boolean }) => Promise<ApprovalId>;
   proposeStaffing: (taskId: TaskId, rationale: string, rows: StaffingRow[]) => Promise<BoardSeq>;
-  triggerQuotaBlocked: (taskId: TaskId, seatId: SeatId, resetsAt: number | null) => BoardEvent;
+  triggerQuotaBlocked: (taskId: TaskId, seatId: SeatId, resetsAt: number | null) => BoardRecord;
   dispose: () => Promise<void>;
 }
 
@@ -188,10 +188,10 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
   const worktrees = new WorktreeManager(store, { worktreeRoot: tempDir ? path.join(tempDir, 'wt') : '/nonexistent/swarmide-test-wt' });
   const roster = new RosterSync(store, { rosterPath: tempDir ? path.join(tempDir, 'roster.md') : '/nonexistent/swarmide-test-roster.md' });
 
-  if (opts.seedTalent !== false) for (const c of DEFAULT_TALENT) store.upsertCandidate(c);
-  if (opts.seedQuotas !== false) for (const a of Object.values(adapters)) for (const q of a.quotas) store.insertQuota(q);
+  if (opts.seedTalent !== false) for (const c of DEFAULT_TALENT) store.talent.upsertCandidate(c);
+  if (opts.seedQuotas !== false) for (const a of Object.values(adapters)) for (const q of a.quotas) store.runtime.insertQuota(q);
 
-  const orch = new Orchestrator(store, adapters, worktrees, roster, null, {
+  const orch = new Coordinator(store, adapters, worktrees, roster, null, {
     maxGlobalConcurrent: 8, maxPerBackendConcurrent: 4, pingpongLimit: 12, ...opts.orchestratorOptions,
   });
   const frames: RpcFrame[] = [];
@@ -206,7 +206,7 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
 
   let disposed = false, seqNonce = 1;
   const mustSeat = (taskId: TaskId, seatId: SeatId) => {
-    const seat = store.getSeat(taskId, seatId);
+    const seat = store.tasks.getSeat(taskId, seatId);
     if (!seat) throw new Error(`Seat ${seatId} not found in task ${taskId}`);
     return seat;
   };
@@ -215,7 +215,7 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
     const seat = mustSeat(taskId, seatId);
     const adapter = adapters[seat.model.backend];
     const beforeLen = adapter.sent.length;
-    const isLead = store.getTask(taskId)?.leadSeatId === seatId;
+    const isLead = store.tasks.getTask(taskId)?.leadSeatId === seatId;
     const res = orch.sendMessage(isLead
       ? { taskId, text: prompt, mentions: [], focusSeatId: null, clientMessageId: `harness-turn-${seqNonce++}` }
       : { taskId, text: `@${seat.handle} ${prompt}`, mentions: [{ seatId, handle: seat.handle, start: 0, end: seat.handle.length + 1 }], focusSeatId: null, clientMessageId: `harness-turn-${seqNonce++}` });
@@ -228,17 +228,20 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
   const triggerApproval: KernelTestHarness['triggerApproval'] = async (taskId, seatId, aOpts) => {
     const seat = mustSeat(taskId, seatId);
     const origPerm = seat.permission;
-    if (aOpts.ensureAskable && seat.permission === 'read_only') store.updateSeat(taskId, seatId, { permission: 'ask' });
+    // 只读岗（access=read）一律按 read_only 拒绝写/执行；为造出可审批请求，临时视为写入岗，事后恢复 access。
+    const askableAccess = aOpts.ensureAskable && seat.access === 'read';
+    if (aOpts.ensureAskable && seat.permission === 'read_only') store.tasks.updateSeat(taskId, seatId, { permission: 'ask' });
     const adapter = adapters[seat.model.backend];
     let entry = [...adapter.sent].reverse().find((s) => {
-      const sess = store.getSession(s.handle.sessionId);
+      const sess = store.runtime.getSession(s.handle.sessionId);
       return sess?.taskId === taskId && sess.seatId === seatId && adapter.isTurnActive(s.handle);
     });
     if (!entry) {
       const started = await startRunningTurn(taskId, seatId, `触发审批：${aOpts.title}`);
       entry = { handle: started.handle, input: { text: '' }, turnId: started.turnId };
     }
-    const beforeIds = new Set(store.pendingApprovals(taskId).map((a) => a.id));
+    if (askableAccess) store.tasks.updateSeat(taskId, seatId, { access: 'write' });
+    const beforeIds = new Set(store.workflow.pendingApprovals(taskId).map((a) => a.id));
     adapter.emitNorm({
       type: 'approval_request', sessionId: entry.handle.sessionId, turnId: entry.turnId, backend: entry.handle.backend,
       at: Date.now(), nativeRequestId: aOpts.nativeRequestId ?? `req-${seqNonce++}`, toolCallId: null,
@@ -247,16 +250,17 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
     });
     let createdId!: ApprovalId;
     await waitFor(() => {
-      const next = store.pendingApprovals(taskId).find((a) => !beforeIds.has(a.id));
+      const next = store.workflow.pendingApprovals(taskId).find((a) => !beforeIds.has(a.id));
       if (!next) throw new Error(`Approval not created for ${aOpts.title}`);
       createdId = next.id;
     });
-    if (aOpts.ensureAskable && origPerm !== seat.permission) store.updateSeat(taskId, seatId, { permission: origPerm });
+    if (aOpts.ensureAskable && origPerm !== seat.permission) store.tasks.updateSeat(taskId, seatId, { permission: origPerm });
+    if (askableAccess) store.tasks.updateSeat(taskId, seatId, { access: 'read' });
     return createdId;
   };
 
   const proposeStaffing: KernelTestHarness['proposeStaffing'] = async (taskId, rationale, rows) => {
-    const task = store.getTask(taskId);
+    const task = store.tasks.getTask(taskId);
     if (!task) throw new Error(`Task ${taskId} not found`);
     return ((await orch.handleMcpTool({ taskId, seatId: task.leadSeatId, role: 'lead' }, 'propose_staffing', { rationale, rows })) as { proposalSeq: BoardSeq }).proposalSeq;
   };
@@ -266,11 +270,11 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
     const when = resetsAt !== null ? `预计 ${formatLocalDateTime(resetsAt, now)} 恢复` : '恢复时间未知';
     const reason = `@${seat.handle} 的 ${seat.model.backend} 额度已用完（${when}）。可以换成其他有额度的模型，或等额度恢复。`;
     const payload: QuotaBlockedGatePayload = { type: 'quota_blocked', status: 'pending', seatId, seatHandle: seat.handle, backend: seat.model.backend, modelId: seat.model.modelId, resetsAt, reason };
-    let ev!: BoardEvent;
+    let ev!: BoardRecord;
     store.tx(() => {
-      store.updateSeat(taskId, seatId, { runtime: 'quota_blocked', statusReason: `${seat.model.backend} 额度已耗尽` });
-      ev = store.appendEvent({ taskId, kind: 'gate', from: { kind: 'kernel' }, body: reason, payload, createdAt: now });
-      store.touchTask(taskId, now);
+      store.tasks.updateSeat(taskId, seatId, { runtime: 'quota_blocked', statusReason: `${seat.model.backend} 额度已耗尽` });
+      ev = store.board.appendEvent({ taskId, kind: 'gate', from: { kind: 'kernel' }, body: reason, payload, createdAt: now });
+      store.tasks.touchTask(taskId, now);
     });
     return ev;
   };
@@ -357,16 +361,16 @@ export async function seedStandardWorkspace(
 ): Promise<StandardWorkspaceSeed> {
   const { store } = harness, now = Date.now();
   const projectDir = (opts.projectDir ?? '/Users/dev/code/cast') as AbsPath;
-  const projectId = store.upsertProject('proj-cast' as ProjectId, projectDir, null, now - 6000_000);
+  const projectId = store.tasks.upsertProject('proj-cast' as ProjectId, projectDir, null, now - 6000_000);
   const taskUiId = 'task-ui-polish' as TaskId;
   const [leadId, ideaId, backendId, designerId, reviewerId] = ['seat-t1-lead', 'seat-t1-idea', 'seat-t1-backend', 'seat-t1-designer', 'seat-t1-reviewer'] as [SeatId, SeatId, SeatId, SeatId, SeatId];
   const leadSessId = 'sess-t1-lead' as EngineSessionId;
 
   store.tx(() => {
-    store.insertTask({ id: taskUiId, title: '打开预览，我要调UI', projectId, projectDir, status: 'active', leadSeatId: leadId, createdAt: now - 5400_000, updatedAt: now - 45_000 });
-    store.updateTask(taskUiId, { integrationBranch: 'cast/w83f096eb-0151-ui', baseSha: '88dc6ec' }, now - 45_000);
+    store.tasks.insertTask({ id: taskUiId, title: '打开预览，我要调UI', projectId, projectDir, status: 'active', leadSeatId: leadId, createdAt: now - 5400_000, updatedAt: now - 45_000 });
+    store.tasks.updateTask(taskUiId, { integrationBranch: 'cast/w83f096eb-0151-ui', baseSha: '88dc6ec' }, now - 45_000);
     const isGit = fs.existsSync(path.join(projectDir, '.git'));
-    store.updateTaskExt(taskUiId, { nonGit: !isGit, repoRoot: isGit ? projectDir : null, targetBranch: isGit ? 'main' : null });
+    store.tasks.updateTaskExt(taskUiId, { nonGit: !isGit, repoRoot: isGit ? projectDir : null, targetBranch: isGit ? 'main' : null });
 
     const seatRows: [SeatId, string, 'lead' | 'member', ModelRef, PermissionProfile, 'read' | 'write', number, Partial<SeatCharter>, string][] = [
       [leadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', 5400_000, { responsibility: '任务拆解、招聘提案、跨模型编排与验收集成' }, 'cand-opus'],
@@ -376,33 +380,33 @@ export async function seedStandardWorkspace(
       [reviewerId, '审查官', 'member', { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium' }, 'read_only', 'read', 2400_000, { responsibility: '独立只读审查后端与前端交付物' }, 'cand-sol'],
     ];
     for (const [id, handle, role, model, perm, access, age, charter, cand] of seatRows) {
-      store.insertSeat(makeSeat(taskUiId, id, handle, role, model, perm, access, now - age, charter, cand as CandidateId));
+      store.tasks.insertSeat(makeSeat(taskUiId, id, handle, role, model, perm, access, now - age, charter, cand as CandidateId));
     }
-    store.setChecks(taskUiId, reviewerId, [backendId, designerId]);
+    store.tasks.setChecks(taskUiId, reviewerId, [backendId, designerId]);
 
-    store.insertSession({
+    store.runtime.insertSession({
       id: leadSessId, taskId: taskUiId, seatId: leadId, backend: 'claude-code', nativeId: 'cc-9a14e2-seed',
       model: { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, cwd: projectDir, state: 'ready',
       successionReason: null, previousSessionId: null, pid: 48210, createdAt: now - 5400_000, closedAt: null,
       context: { usedTokens: 58_200, windowTokens: 750_000, fraction: 58_200 / 750_000, usedProvenance: 'reported', windowProvenance: 'reported', updatedAt: now - 60_000 },
       rate: { tokensPerSecond: 64, basis: 'live', provenance: 'reported', updatedAt: now - 60_000 },
     });
-    store.updateSeat(taskUiId, leadId, { currentSessionId: leadSessId });
+    store.tasks.updateSeat(taskUiId, leadId, { currentSessionId: leadSessId });
 
     for (const [sid, sub, br, head, age] of [
       [null, '_integration', 'cast/w83f096eb-0151-ui', 'c4f92a1', 3600_000],
       [backendId, 'backend-master', 'swarm/w83f096eb/backend-master', 'e71a9d4', 2400_000],
       [designerId, 'frontend-designer', 'swarm/w83f096eb/frontend-designer', 'f03d12b', 2300_000],
     ] as const) {
-      store.insertWorktree({ taskId: taskUiId, seatId: sid, repoRoot: projectDir, path: `${projectDir}/.worktrees/${sub}` as AbsPath, branch: br, baseSha: '88dc6ec', headSha: head, dirty: false, clonedDeps: ['node_modules'], state: 'ready', createdAt: now - age });
+      store.runtime.insertWorktree({ taskId: taskUiId, seatId: sid, repoRoot: projectDir, path: `${projectDir}/.worktrees/${sub}` as AbsPath, branch: br, baseSha: '88dc6ec', headSha: head, dirty: false, clonedDeps: ['node_modules'], state: 'ready', createdAt: now - age });
     }
     for (const sid of [ideaId, backendId, designerId, reviewerId]) {
-      const s = store.getSeat(taskUiId, sid)!;
-      store.upsertWorkspaceMember({ projectDir, handle: s.handle, charter: s.charter, model: s.model, permission: s.permission, access: s.access, candidateId: s.candidateId, checksHandles: sid === reviewerId ? ['后端大师', '前端设计师'] : [], sourceTaskId: taskUiId, sourceSeatId: sid }, s.createdAt);
+      const s = store.tasks.getSeat(taskUiId, sid)!;
+      store.tasks.upsertWorkspaceMember({ projectDir, handle: s.handle, charter: s.charter, model: s.model, permission: s.permission, access: s.access, candidateId: s.candidateId, checksHandles: sid === reviewerId ? ['后端大师', '前端设计师'] : [], sourceTaskId: taskUiId, sourceSeatId: sid }, s.createdAt);
     }
 
-    store.appendEvent({ taskId: taskUiId, kind: 'user_message', from: { kind: 'user' }, body: '帮我一起打磨卡片动效与并发状态同步', createdAt: now - 3600_000 });
-    store.appendEvent({ taskId: taskUiId, kind: 'agent_message', from: { kind: 'seat', seatId: leadId }, fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, body: '收到，已安排 @后端大师 与 @前端设计师 并行推进，@审查官 独立把关。', createdAt: now - 3500_000 });
+    store.board.appendEvent({ taskId: taskUiId, kind: 'user_message', from: { kind: 'user' }, body: '帮我一起打磨卡片动效与并发状态同步', createdAt: now - 3600_000 });
+    store.board.appendEvent({ taskId: taskUiId, kind: 'agent_message', from: { kind: 'seat', seatId: leadId }, fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, body: '收到，已安排 @后端大师 与 @前端设计师 并行推进，@审查官 独立把关。', createdAt: now - 3500_000 });
 
     const asgs: [string, SeatId, string, Assignment['state'], number, string | null, number, number?][] = [
       ['asg-ui-1', backendId, 'motionState 增加乐观并发校验', 'changes_requested', 1, 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', 6],
@@ -412,9 +416,9 @@ export async function seedStandardWorkspace(
       ['asg-backend-motion', backendId, 'motionState 并发版本锁', 'escalated', 2, 'e71a9d4000000000000000000000000000000000', 10, 55],
     ];
     for (const [id, seatId, brief, state, reviewRound, deliverySha, ageMin, createdMin = ageMin + 30] of asgs) {
-      store.insertAssignment({ id: id as AssignmentId, taskId: taskUiId, seatId, brief, state, reviewRound, checkerSeatIds: [reviewerId], deliverySha, createdAt: now - createdMin * 60_000, updatedAt: now - ageMin * 60_000 });
+      store.workflow.insertAssignment({ title: brief, id: id as AssignmentId, taskId: taskUiId, seatId, brief, state, reviewRound, checkerSeatIds: [reviewerId], deliverySha, createdAt: now - createdMin * 60_000, updatedAt: now - ageMin * 60_000 });
     }
-    store.insertVerdict('verd-ui-1', {
+    store.workflow.insertVerdict('verd-ui-1', {
       assignmentId: 'asg-ui-1' as AssignmentId, taskId: taskUiId, checkerSeatId: reviewerId, round: 1,
       reviewedSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', verdict: 'changes_requested', suggestions: [], createdAt: now - 6 * 60_000,
       blockers: [
@@ -428,7 +432,7 @@ export async function seedStandardWorkspace(
   if (!opts.withoutPendingItems) {
     regularApprovalId = await harness.triggerApproval(taskUiId, reviewerId, { nativeRequestId: 'codex-req-771', title: '运行动效帧率基准测试脚本', command: 'npm run bench:motion -- --frames 120', paths: ['scripts/bench-motion.mjs'], ensureAskable: true });
     hardGateApprovalId = await harness.triggerApproval(taskUiId, backendId, { nativeRequestId: 'codex-req-788', title: '清理工作树外临时基准目录（触发硬门禁）', command: 'rm -rf /tmp/cast-bench-cache', paths: ['/tmp/cast-bench-cache'] });
-    store.updateSeat(taskUiId, backendId, { runtime: 'running' });
+    store.tasks.updateSeat(taskUiId, backendId, { runtime: 'running' });
     staffingSeq = await harness.proposeStaffing(taskUiId, '本次 UI 动效调优需要并发覆盖前端微交互、后端状态同步与独立审查，建议先补充 1 位动效测试专员。', [{
       handle: '动效验测',
       charter: { responsibility: '采集 60fps 帧耗时与首屏渲染指标，给出可复现报告', deliverables: ['帧率对比表', '掉帧复现脚本'], ownedPaths: [], forbidden: ['直接修改业务源码'], autoApproveCommands: ['npm run bench:motion'] },
@@ -441,21 +445,21 @@ export async function seedStandardWorkspace(
       blockers: [{ file: 'src/server/motionState.ts', line: 142, repro: '连续 20ms 内两次 PATCH /api/motion-state，第 1 次慢请求晚于第 2 次返回时覆盖最新配置', why: '缺少单调版本号（revision）乐观锁校验，高并发切换配置会产生脏写回退' }],
       suggestions: ['可将默认节流窗口从 120ms 抽到常量 MOTION_SYNC_DEBOUNCE_MS 便于单测覆盖'],
     };
-    escalationSeq = store.appendEvent({ taskId: taskUiId, kind: 'gate', from: { kind: 'kernel' }, body: '审查已达第 2 轮仍有 1 条阻断项，已升级为用户决策卡。', payload: escPayload, createdAt: now - 30_000 }).seq;
-    store.touchTask(taskUiId, now);
+    escalationSeq = store.board.appendEvent({ taskId: taskUiId, kind: 'gate', from: { kind: 'kernel' }, body: '审查已达第 2 轮仍有 1 条阻断项，已升级为用户决策卡。', payload: escPayload, createdAt: now - 30_000 }).seq;
+    store.tasks.touchTask(taskUiId, now);
   } else {
-    store.updateSeat(taskUiId, backendId, { runtime: 'running' });
+    store.tasks.updateSeat(taskUiId, backendId, { runtime: 'running' });
   }
 
   const taskSoloId = 'task-solo-cache' as TaskId, soloLeadId = 'seat-t2-lead' as SeatId;
   store.tx(() => {
-    store.insertTask({ id: taskSoloId, title: '快速排查构建缓存问题', projectId, projectDir, status: 'active', leadSeatId: soloLeadId, createdAt: now - 7200_000, updatedAt: now - 120_000 });
-    store.insertSeat(makeSeat(taskSoloId, soloLeadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', now - 7200_000, { responsibility: '单人对话快速排查' }, 'cand-opus' as CandidateId));
-    store.appendEvent({ taskId: taskSoloId, kind: 'user_message', from: { kind: 'user' }, body: '帮我看看为什么构建缓存没命中', createdAt: now - 7100_000 });
+    store.tasks.insertTask({ id: taskSoloId, title: '快速排查构建缓存问题', projectId, projectDir, status: 'active', leadSeatId: soloLeadId, createdAt: now - 7200_000, updatedAt: now - 120_000 });
+    store.tasks.insertSeat(makeSeat(taskSoloId, soloLeadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', now - 7200_000, { responsibility: '单人对话快速排查' }, 'cand-opus' as CandidateId));
+    store.board.appendEvent({ taskId: taskSoloId, kind: 'user_message', from: { kind: 'user' }, body: '帮我看看为什么构建缓存没命中', createdAt: now - 7100_000 });
   });
 
   const taskReplayId = opts.includeReviewReplay ? seedReviewReplayTask(harness, projectId, projectDir, now) : null;
-  store.touchTask(taskUiId, now + 100);
+  store.tasks.touchTask(taskUiId, now + 100);
   return { taskUiId, taskSoloId, taskReplayId, projectDir, leadId, ideaId, backendId, designerId, reviewerId, soloLeadId, regularApprovalId, hardGateApprovalId, staffingSeq, escalationSeq };
 }
 
@@ -464,45 +468,50 @@ export function seedReviewReplayTask(harness: KernelTestHarness, projectId: Proj
   const [leadId, engId, revId] = ['seat-rr-lead', 'seat-rr-eng', 'seat-rr-reviewer'] as [SeatId, SeatId, SeatId];
 
   store.tx(() => {
-    store.insertTask({ id: tid, title: '修复权限白名单并走审查（回放场景）', projectId, projectDir, status: 'active', leadSeatId: leadId, createdAt: t0, updatedAt: now - 30_000 });
-    store.updateTask(tid, { integrationBranch: 'swarm/rr/_integration', baseSha: '72ab19e' }, now - 30_000);
+    store.tasks.insertTask({ id: tid, title: '修复权限白名单并走审查（回放场景）', projectId, projectDir, status: 'active', leadSeatId: leadId, createdAt: t0, updatedAt: now - 30_000 });
+    store.tasks.updateTask(tid, { integrationBranch: 'swarm/rr/_integration', baseSha: '72ab19e' }, now - 30_000);
     const rrSeats: [SeatId, string, 'lead' | 'member', ModelRef, PermissionProfile, 'read' | 'write'][] = [
       [leadId, '主控', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write'],
       [engId, 'kernel-eng', 'member', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }, 'auto_edit', 'write'],
       [revId, 'reviewer', 'member', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, 'read_only', 'read'],
     ];
     for (const [id, handle, role, model, perm, access] of rrSeats) {
-      store.insertSeat(makeSeat(tid, id, handle, role, model, perm, access, t0, { responsibility: `${handle} 回放场景职位` }));
+      store.tasks.insertSeat(makeSeat(tid, id, handle, role, model, perm, access, t0, { responsibility: `${handle} 回放场景职位` }));
     }
 
     const snaps = Object.fromEntries(rrSeats.map(([id, handle, , m]) => [id, { handle, modelId: m.modelId, backend: m.backend }]));
     const longSpec = Array.from({ length: 12 }, (_, i) => `${i + 1}. 针对第 ${i + 1} 个子问题：先阅读现有实现与调用链，确认真实生效的代码路径，再按最小改动修复并补充单测；不要改动共享契约的既有字段，回报时附上复现步骤与验证命令输出。`).join('\n');
     const rrBlockers = (n: number): ReviewBlocker[] => Array.from({ length: n }, (_, i) => ({ file: 'packages/kernel/src/policy.ts', line: 40 + i * 7, why: `白名单匹配在第 ${i + 1} 种命令形态下被绕过`, repro: `执行 policy 单测第 ${i + 1} 组用例` }));
 
+    // Verdicts go to the board and to review_verdicts, as the kernel's review_verdict tool does.
+    const verdict1: ReviewVerdict = { assignmentId: 'asg_rr1' as AssignmentId, taskId: tid, checkerSeatId: revId, round: 1, reviewedSha: 'a1b2c3d4e5f6', verdict: 'changes_requested', blockers: rrBlockers(4), suggestions: [], createdAt: t0 };
+    const verdict2: ReviewVerdict = { assignmentId: 'asg_rr1' as AssignmentId, taskId: tid, checkerSeatId: revId, round: 2, reviewedSha: 'f6e5d4c3b2a1', verdict: 'approve', blockers: [], suggestions: ['补一条大小写混合的用例'], createdAt: t0 };
     let step = 0;
-    const add = (kind: BoardEvent['kind'], from: BoardEvent['from'], body: string, extra: Partial<Pick<BoardEvent, 'to' | 'payload'>> = {}) => {
+    const add = (kind: BoardRecord['kind'], from: BoardRecord['from'], body: string, extra: Partial<Pick<BoardRecord, 'to' | 'payload'>> = {}) => {
       const evAt = t0 + ++step * 60_000;
-      const ev = store.appendEvent({ taskId: tid, kind, from, body, fromSnapshot: from.kind === 'seat' ? snaps[from.seatId] ?? null : null, payload: extra.payload ?? null, createdAt: evAt });
-      for (const sid of extra.to ?? []) { store.insertDelivery(tid, ev.seq, sid, 'handoff'); store.setDeliveryState(tid, sid, [ev.seq], 'consumed', evAt); }
+      const ev = store.board.appendEvent({ taskId: tid, kind, from, body, fromSnapshot: from.kind === 'seat' ? snaps[from.seatId] ?? null : null, payload: extra.payload ?? null, createdAt: evAt });
+      for (const sid of extra.to ?? []) { store.board.insertDelivery(tid, ev.seq, sid, 'handoff'); store.board.setDeliveryState(tid, sid, [ev.seq], 'consumed', evAt); }
     };
 
     const lead = { kind: 'seat', seatId: leadId } as const, eng = { kind: 'seat', seatId: engId } as const, rev = { kind: 'seat', seatId: revId } as const;
     add('user_message', { kind: 'user' }, '把权限白名单的问题修一下，需要的话分工协作');
     add('agent_message', lead, '');
     add('agent_message', lead, '收到。我会让 @kernel-eng 负责内核侧修复，@reviewer 独立审查；有结论再向你汇报。');
-    add('handoff', lead, `[派活 -> @kernel-eng] 请负责权限白名单修复（packages/kernel）。\n${longSpec}`, { to: [engId] });
+    add('handoff', lead, `[派活 -> @kernel-eng] 请负责权限白名单修复（packages/kernel）。\n${longSpec}`, { to: [engId], payload: { type: 'assign', assignmentId: 'asg_rr1', title: '请负责权限白名单修复（packages/kernel）。', seatId: engId, checkerSeatIds: [revId], worktreeSync: null, verificationAvailable: false } });
     add('agent_message', eng, '');
     add('agent_message', eng, `我先梳理调用链，再动手。\n${longSpec}`);
     add('review_request', eng, '提交第 1 轮审查（assignment=asg_rr1, sha=a1b2c3d4e5f6）：修复白名单匹配并补单测', { to: [revId], payload: { assignmentId: 'asg_rr1', round: 1, deliverySha: 'a1b2c3d4e5f6', diffStat: ' 3 files changed, 88 insertions(+), 12 deletions(-)' } });
     add('agent_message', rev, '我会复测第 1 轮提交，重点看白名单绕过。');
-    add('review_verdict', rev, `第 1 轮审查结论：退回修改（有效阻断 4 条）\n${rrBlockers(4).map((b) => `- [BLOCKER] ${b.file}:${b.line} | ${b.why} | 复现: ${b.repro}`).join('\n')}`, { to: [engId], payload: { assignmentId: 'asg_rr1', taskId: tid, checkerSeatId: revId, round: 1, reviewedSha: 'a1b2c3d4e5f6', verdict: 'changes_requested', blockers: rrBlockers(4), suggestions: [], createdAt: t0 } });
+    add('review_verdict', rev, `第 1 轮审查结论：退回修改（有效阻断 4 条）\n${rrBlockers(4).map((b) => `- [BLOCKER] ${b.file}:${b.line} | ${b.why} | 复现: ${b.repro}`).join('\n')}`, { to: [engId], payload: verdict1 });
     add('agent_message', rev, `第 1 轮结论：退回，4 条阻断，均为白名单匹配绕过。\n${longSpec}`);
     add('review_request', eng, '提交第 2 轮审查（assignment=asg_rr1, sha=f6e5d4c3b2a1）：按阻断逐条修复', { to: [revId], payload: { assignmentId: 'asg_rr1', round: 2, deliverySha: 'f6e5d4c3b2a1', diffStat: ' 2 files changed, 41 insertions(+), 9 deletions(-)' } });
-    add('review_verdict', rev, '第 2 轮审查结论：全部通过（有效阻断 0 条）\n- [建议] 补一条大小写混合的用例', { to: [engId, leadId], payload: { assignmentId: 'asg_rr1', taskId: tid, checkerSeatId: revId, round: 2, reviewedSha: 'f6e5d4c3b2a1', verdict: 'approve', blockers: [], suggestions: ['补一条大小写混合的用例'], createdAt: t0 } });
+    add('review_verdict', rev, '第 2 轮审查结论：全部通过（有效阻断 0 条）\n- [建议] 补一条大小写混合的用例', { to: [engId, leadId], payload: verdict2 });
     add('agent_message', lead, '白名单修复已经过两轮独立审查并全部通过：第 1 轮退回 4 条阻断，第 2 轮零阻断。请确认是否合入。');
 
-    store.insertAssignment({ id: 'asg_rr1' as AssignmentId, taskId: tid, seatId: engId, brief: '请负责权限白名单修复（packages/kernel）。', state: 'accepted', reviewRound: 2, checkerSeatIds: [revId], deliverySha: 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5', createdAt: t0 + 1000, updatedAt: now - 40 * 60_000 });
-    store.insertAssignment({ id: 'asg_rr2' as AssignmentId, taskId: tid, seatId: engId, brief: '补充白名单大小写用例', state: 'working', reviewRound: 0, checkerSeatIds: [revId], deliverySha: null, createdAt: t0 + 2000, updatedAt: now - 2 * 60_000 });
+    store.workflow.insertAssignment({ title: '请负责权限白名单修复（packages/kernel）。', id: 'asg_rr1' as AssignmentId, taskId: tid, seatId: engId, brief: '请负责权限白名单修复（packages/kernel）。', state: 'accepted', reviewRound: 2, checkerSeatIds: [revId], deliverySha: 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5', createdAt: t0 + 1000, updatedAt: now - 40 * 60_000 });
+    store.workflow.insertVerdict('vrd_rr1', verdict1);
+    store.workflow.insertVerdict('vrd_rr2', verdict2);
+    store.workflow.insertAssignment({ title: '补充白名单大小写用例', id: 'asg_rr2' as AssignmentId, taskId: tid, seatId: engId, brief: '补充白名单大小写用例', state: 'working', reviewRound: 0, checkerSeatIds: [revId], deliverySha: null, createdAt: t0 + 2000, updatedAt: now - 2 * 60_000 });
   });
   return tid;
 }

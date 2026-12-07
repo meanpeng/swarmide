@@ -101,7 +101,7 @@ describe('review regressions', () => {
     const seed = await seedStandardWorkspace(h);
     const taskId = (await h.client.call('task/list', {}))[0]!.id;
     const before = (await fetchAllBoardEvents(h.client, taskId)).length;
-    for (let i = 0; i < 450; i++) h.store.appendEvent({ taskId, kind: 'user_message', from: { kind: 'user' }, body: `bulk-${i}`, createdAt: Date.now() + i });
+    for (let i = 0; i < 450; i++) h.store.board.appendEvent({ taskId, kind: 'user_message', from: { kind: 'user' }, body: `bulk-${i}`, createdAt: Date.now() + i });
     const page = await h.client.call('board/page', { taskId, limit: 500 });
     expect(page.length).toBeLessThanOrEqual(200); // 内核页容量上限，导出不得依赖更大页
     const all = await fetchAllBoardEvents(h.client, taskId);

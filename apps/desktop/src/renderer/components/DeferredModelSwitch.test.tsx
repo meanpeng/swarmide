@@ -46,7 +46,7 @@ describe('Deferred model switch on composer/drawer selection', () => {
     const rpcLog: string[] = [];
     const { user } = await bootStandardApp({
       withoutPendingItems: true,
-      onSeed: ({ h, seed }) => h.store.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'running' }),
+      onSeed: ({ h, seed }) => h.store.tasks.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'running' }),
       overrideCall: async (method, _params, fallback) => {
         if (method === 'seat/setModel' || method === 'composer/send') rpcLog.push(method);
         return fallback();

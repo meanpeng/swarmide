@@ -60,11 +60,11 @@ export function summarizeWrapUp(events: readonly BoardEvent[], confirmedRecords:
   return { experiences, records, profiles };
 }
 
-// ---- 闲置历史岗位 ----
+// ---- 闲置历史成员 ----
 
 /**
- * 把在职成员分成「本任务参与」与「闲置历史岗位」。闲置判定以内核快照的 idleRosterSeatIds 为唯一来源
- * （花名册副本、空闲、本任务零参与，由内核按结构化数据计算）；前端只排除快照之后已离职或已开始工作的岗位，
+ * 把在职成员分成「本任务参与」与「闲置历史成员」。闲置判定以内核快照的 idleRosterSeatIds 为唯一来源
+ * （花名册副本、空闲、本任务零参与，由内核按结构化数据计算）；前端只排除快照之后已离职或已开始工作的成员，
  * 真正移除时内核还会再复核一次。
  */
 export function partitionMemberSeats(snapshot: TaskSnapshot): { active: Seat[]; idle: Seat[] } {

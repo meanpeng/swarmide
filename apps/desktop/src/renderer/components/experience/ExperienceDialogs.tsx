@@ -4,10 +4,7 @@ import {
   EXPERIENCE_CATEGORY_LABEL, EXPERIENCE_LIMITS,
   type ExperienceCategory, type ExperienceCleanupResult, type ExperienceEntry, type ExperienceExportResult, type ExperienceScope,
 } from '@swarmide/shared';
-import {
-  Alert, AlertDescription, AlertTitle, Badge, Button, Dialog, DialogContent,
-  DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Switch, Textarea,
-} from '@/components/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Switch, Textarea, SectionLabel } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { errorMessage } from '../shared';
@@ -108,17 +105,17 @@ export function ExperienceFormDialog({
               <div className="flex items-center gap-2">
                 {(['shared', 'seat'] as const).map((s) => (
                   <Button key={s} type="button" size="sm" variant={draft.scope === s ? 'default' : 'outline'} aria-pressed={draft.scope === s} data-testid={`exp-form-scope-${s}`} onClick={() => patch({ scope: s })}>
-                    {s === 'shared' ? '工作区公共' : '岗位专属'}
+                    {s === 'shared' ? '工作区公共' : '成员专属'}
                   </Button>
                 ))}
               </div>
               {draft.scope === 'seat' && (
                 <div className="space-y-1.5 pt-1">
-                  <Input aria-label="归属岗位" data-testid="exp-form-seat-input" value={draft.seatHandle} onChange={(e) => patch({ seatHandle: e.target.value })} placeholder="输入或点选岗位名称（例如：主控、内核开发、界面审查）" />
+                  <Input aria-label="归属成员" data-testid="exp-form-seat-input" value={draft.seatHandle} onChange={(e) => patch({ seatHandle: e.target.value })} placeholder="输入或点选成员名称（例如：主控、内核开发、界面审查）" />
                   {seatHandleOptions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {seatHandleOptions.map((h) => (
-                        <button key={h} type="button" onClick={() => patch({ seatHandle: h })} className={cn('cursor-pointer rounded-full border px-2 py-0.5 text-2xs transition-colors', draft.seatHandle === h ? 'border-primary bg-primary/10 font-medium text-foreground' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground')}>
+                        <button key={h} type="button" onClick={() => patch({ seatHandle: h })} className={cn('cursor-pointer rounded-full border px-2 py-0.5 text-2xs transition-colors', draft.seatHandle === h ? 'border-primary bg-sidebar-selected font-medium text-foreground' : 'border-border bg-surface text-muted-foreground hover:text-foreground')}>
                           @{h}
                         </button>
                       ))}
@@ -128,9 +125,9 @@ export function ExperienceFormDialog({
               )}
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
               <span>归属范围：</span>
-              <span className="font-medium text-foreground">{draft.scope === 'shared' ? '工作区公共' : `岗位专属 · @${draft.seatHandle}`}</span>
+              <span className="font-medium text-foreground">{draft.scope === 'shared' ? '工作区公共' : `成员专属 · @${draft.seatHandle}`}</span>
             </div>
           )}
 
@@ -158,7 +155,7 @@ export function ExperienceFormDialog({
             <Textarea id="exp-form-paths" data-testid="exp-form-paths" rows={2} value={draft.pathsText} onChange={(e) => patch({ pathsText: e.target.value })} placeholder="可选，每行一个相对路径；派活、协调、流程类经验可留空" className="font-mono text-xs" />
           </div>
 
-          <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2">
+          <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2">
             <div>
               <div className="text-xs font-medium text-foreground">置顶此条经验</div>
               <div className="text-2xs text-muted-foreground">置顶条目优先展示，且在一键整理时受保护不会被自动清理</div>
@@ -241,7 +238,7 @@ export function ExperienceCleanupDialog({ open, onOpenChange, scope, seatHandle 
     } finally { setExecuting(false); }
   };
 
-  const scopeTitle = scope === 'seat' && seatHandle ? `@${seatHandle} 岗位经验` : scope === 'shared' ? '工作区公共经验' : '当前工作区全部经验';
+  const scopeTitle = scope === 'seat' && seatHandle ? `@${seatHandle} 成员经验` : scope === 'shared' ? '工作区公共经验' : '当前工作区全部经验';
   const result = applied ?? preview;
   const hasActions = Boolean(preview && (preview.mergedCount > 0 || preview.prunedExpiredCount > 0 || preview.actions.length > 0));
 
@@ -254,7 +251,7 @@ export function ExperienceCleanupDialog({ open, onOpenChange, scope, seatHandle 
         </DialogHeader>
         <div className="space-y-3.5">
           {loadingPreview && (
-            <div data-testid="exp-cleanup-loading" className="flex items-center justify-center gap-2 rounded-xl border border-border bg-muted/30 py-8 text-xs text-muted-foreground">
+            <div data-testid="exp-cleanup-loading" className="flex items-center justify-center gap-2 rounded-xl border border-border bg-surface py-8 text-xs text-muted-foreground">
               <Loader2 className="size-4 animate-spin" /><span>正在分析重复与过期条目…</span>
             </div>
           )}
@@ -285,10 +282,10 @@ export function ExperienceCleanupDialog({ open, onOpenChange, scope, seatHandle 
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-muted-foreground">{applied ? '已执行动作明细' : '预计执行动作明细'} ({result.actions.length})</div>
-                  <div data-testid="exp-cleanup-actions" className="max-h-[240px] space-y-2 overflow-y-auto rounded-xl border border-border bg-muted/20 p-2.5">
+                  <SectionLabel>{applied ? '已执行动作明细' : '预计执行动作明细'} ({result.actions.length})</SectionLabel>
+                  <div data-testid="exp-cleanup-actions" className="max-h-[240px] space-y-2 overflow-y-auto rounded-xl border border-border bg-surface p-2.5">
                     {result.actions.map((act, idx) => (
-                      <div key={`${act.kind}-${act.keepId ?? idx}-${act.removeIds.join(',')}`} className="space-y-1 rounded-lg border border-border/80 bg-card px-3 py-2 text-xs">
+                      <div key={`${act.kind}-${act.keepId ?? idx}-${act.removeIds.join(',')}`} className="space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-xs">
                         <div className="flex items-center gap-1.5">
                           <Badge variant={act.kind === 'merge_duplicate' ? 'info' : 'warning'} className="gap-1">
                             {act.kind === 'merge_duplicate' ? <><GitMerge className="size-3" />合并重复</> : <><Trash2 className="size-3" />清理过期</>}

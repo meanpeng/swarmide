@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, FolderGit2, GitBranch, GitCommitHorizontal, Loader2, Minimize2, Pencil, RotateCcw, Shield, Square, X } from 'lucide-react';
 import { BACKEND_LABEL } from '@swarmide/shared';
-import { Badge, Button, Progress, Separator, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui';
+import { Badge, Button, Progress, Separator, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SectionLabel } from '@/components/ui';
 import { getSeatSession, useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { BackendIcon, SeatAvatar, formatEffortLabel, formatModelShortName, formatPermissionLabel, formatRuntimeLabel } from '../lib/avatars';
@@ -13,11 +13,12 @@ import { SandboxBadge } from './SandboxBadge';
 import { TaskAllowlistSection } from './TaskAllowlistSection';
 import { SeatExperienceSection } from './experience/SeatExperienceSection';
 import { errorMessage } from './shared';
+import { EphemeralTag } from './EphemeralTag';
 
 export function SeatDrawer() {
   const { setDrawerSeatId, setFocusSeatId, stageSeatModel, setSeatModel, retrySeat, renameSeat, interruptSeat, compactSeat, resetSeatSession } = useSwarmActions();
-  const { snapshot, contextResetEvents, modelLists, pendingSeatModels, drawerSeatId } = useShallowSwarm((s) => ({
-    snapshot: s.snapshot, contextResetEvents: s.contextResetEvents, modelLists: s.modelLists,
+  const { snapshot, modelLists, pendingSeatModels, drawerSeatId } = useShallowSwarm((s) => ({
+    snapshot: s.snapshot, modelLists: s.modelLists,
     pendingSeatModels: s.pendingSeatModels, drawerSeatId: s.drawerSeatId,
   }));
 
@@ -49,7 +50,7 @@ export function SeatDrawer() {
   const seat = drawerSeatId && snapshot ? snapshot.seats.find((s) => s.id === drawerSeatId) ?? null : null;
   if (!seat) return <Sheet open={false} onOpenChange={() => undefined} />;
 
-  const session = getSeatSession(snapshot, seat, contextResetEvents);
+  const session = getSeatSession(snapshot, seat);
   const ctx = formatContextUsage(session?.context ?? null);
   const rt = formatRuntimeLabel(seat.runtime);
   const contextPct = session?.context?.fraction != null ? Math.min(100, Math.round(session.context.fraction * 100)) : 0;
@@ -67,7 +68,7 @@ export function SeatDrawer() {
   const submitRename = async () => {
     if (renameBusy) return;
     const trimmed = renameDraft.trim();
-    if (!trimmed) { setRenameError('岗位名不能为空'); return; }
+    if (!trimmed) { setRenameError('成员名不能为空'); return; }
     if (trimmed === seat.handle) { setRenaming(false); setRenameError(null); return; }
     setRenameBusy(true); setRenameError(null);
     try { await renameSeat(seat.id, trimmed); setRenaming(false); }
@@ -78,7 +79,7 @@ export function SeatDrawer() {
   return (
     <Sheet open onOpenChange={(open) => { if (!open) setDrawerSeatId(null); }}>
       <SheetContent
-        side="right" showCloseButton={false} aria-label={`@${seat.handle} 职位配置与诊断`} aria-labelledby={undefined} data-testid="seat-drawer"
+        side="right" showCloseButton={false} aria-label={`@${seat.handle} 成员配置与诊断`} aria-labelledby={undefined} data-testid="seat-drawer"
         onCloseAutoFocus={(e) => { const t = returnFocusElRef.current; returnFocusElRef.current = null; if (t?.isConnected) { e.preventDefault(); t.focus(); } }}
         className="w-[440px] max-w-[92vw] sm:max-w-[440px]"
       >
@@ -92,10 +93,10 @@ export function SeatDrawer() {
                     <input
                       type="text" value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)}
                       onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submitRename(); } else if (e.key === 'Escape') { setRenaming(false); setRenameError(null); } }}
-                      disabled={renameBusy} maxLength={40} autoFocus aria-label="新岗位名称" data-testid="seat-rename-input"
+                      disabled={renameBusy} maxLength={40} autoFocus aria-label="新成员名称" data-testid="seat-rename-input"
                       className="h-7 w-40 rounded-md border border-border bg-background px-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                     />
-                    <Button type="button" variant="ghost" size="icon-sm" disabled={renameBusy} aria-label="保存岗位名称" data-testid="seat-rename-save" onClick={() => void submitRename()} className="size-7 text-foreground">
+                    <Button type="button" variant="ghost" size="icon-sm" disabled={renameBusy} aria-label="保存成员名称" data-testid="seat-rename-save" onClick={() => void submitRename()} className="size-7 text-foreground">
                       {renameBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
                     </Button>
                     <Button type="button" variant="ghost" size="icon-sm" disabled={renameBusy} aria-label="取消重命名" onClick={() => { setRenaming(false); setRenameError(null); }} className="size-7 text-muted-foreground"><X className="size-3.5" /></Button>
@@ -105,8 +106,9 @@ export function SeatDrawer() {
               ) : (
                 <div className="flex items-center gap-1.5">
                   <SheetTitle className="truncate">@{seat.handle}</SheetTitle>
+                  {seat.ephemeral && <EphemeralTag />}
                   {seat.lifecycle !== 'dismissed' && snapshot?.task.status !== 'archived' && (
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label="重命名岗位" title="原位重命名岗位（自动迁移项目经验）" data-testid="seat-rename-btn" onClick={() => { setRenameDraft(seat.handle); setRenameError(null); setRenaming(true); }} className="size-6 shrink-0 text-muted-foreground hover:text-foreground">
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="重命名成员" title="原位重命名成员（自动迁移项目经验）" data-testid="seat-rename-btn" onClick={() => { setRenameDraft(seat.handle); setRenameError(null); setRenaming(true); }} className="size-6 shrink-0 text-muted-foreground hover:text-foreground">
                       <Pencil className="size-3" />
                     </Button>
                   )}
@@ -122,7 +124,7 @@ export function SeatDrawer() {
             </div>
           </div>
           <SheetClose asChild>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭职位配置面板" className="shrink-0 text-muted-foreground hover:text-foreground"><X className="size-4" /></Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭成员配置面板" className="shrink-0 text-muted-foreground hover:text-foreground"><X className="size-4" /></Button>
           </SheetClose>
         </SheetHeader>
 
@@ -132,14 +134,14 @@ export function SeatDrawer() {
           )}
 
           <section className="space-y-1.5" data-testid="seat-drawer-charter">
-            <div className="text-xs font-medium text-muted-foreground">职位职责</div>
-            <div className="rounded-xl border border-border bg-muted/30 px-3 py-2.5 text-ui leading-relaxed text-foreground">
+            <SectionLabel>成员职责</SectionLabel>
+            <div className="rounded-xl border border-border bg-surface px-3 py-2.5 text-ui leading-relaxed text-foreground">
               <MarkdownContent content={seat.role === 'lead' ? seat.charter.responsibility.replace(/^任务主理(?=[:：]|$)/, '任务主控') : seat.charter.responsibility} compact preserveLineBreaks />
             </div>
           </section>
 
           <section className="space-y-2.5" data-testid="seat-drawer-config">
-            <div className="text-xs font-medium text-muted-foreground">模型与权限配置</div>
+            <SectionLabel>模型与权限配置</SectionLabel>
             <div className="space-y-3 rounded-xl border border-border bg-card p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5">
@@ -165,7 +167,7 @@ export function SeatDrawer() {
 
           <section className="space-y-2.5" data-testid="seat-drawer-context">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">上下文用量</span>
+              <SectionLabel as="span">上下文用量</SectionLabel>
               <span className="text-xs font-medium tabular-nums text-foreground">{ctx.headline} <span className="font-normal text-muted-foreground">({ctx.detail})</span></span>
             </div>
             <div className="space-y-3 rounded-xl border border-border bg-card p-3">
@@ -174,7 +176,7 @@ export function SeatDrawer() {
                 <Button type="button" variant="outline" size="sm" disabled={isRunning || contextBusy !== null} data-testid="seat-drawer-compact-btn" onClick={() => void runContextAction('compact')}>
                   {contextBusy === 'compact' ? <Loader2 className="size-3 animate-spin" /> : <Minimize2 className="size-3" />}压缩上下文
                 </Button>
-                <Button type="button" variant="outline" size="sm" disabled={isRunning || contextBusy !== null} data-testid="seat-drawer-reset-btn" onClick={() => void runContextAction('reset')} className="text-muted-foreground hover:border-destructive/30 hover:text-destructive-subtle-foreground">
+                <Button type="button" variant="outline" size="sm" disabled={isRunning || contextBusy !== null} data-testid="seat-drawer-reset-btn" onClick={() => void runContextAction('reset')} className="text-muted-foreground hover:border-destructive-line hover:text-destructive-subtle-foreground">
                   {contextBusy === 'reset' ? <Loader2 className="size-3 animate-spin" /> : <RotateCcw className="size-3" />}重置上下文
                 </Button>
               </div>
@@ -185,7 +187,7 @@ export function SeatDrawer() {
           {seat.worktree && (
             <section className="space-y-2" data-testid="seat-drawer-worktree">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">工作树状态</span>
+                <SectionLabel as="span">工作树状态</SectionLabel>
                 <div className="flex items-center gap-1.5">
                   <Badge variant={seat.worktree.dirty ? 'warning' : 'success'}>{seat.worktree.dirty ? '存在未提交改动' : '工作树干净'}</Badge>
                   {seat.worktree.headSha && seat.worktree.headSha !== seat.worktree.baseSha && <Badge variant="info" className="font-mono">HEAD {seat.worktree.headSha.slice(0, 7)}</Badge>}

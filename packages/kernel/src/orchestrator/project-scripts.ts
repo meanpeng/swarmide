@@ -1,23 +1,24 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitEnv } from '../worktree/git';
+import { gitExec } from '../worktree/git';
 import { parseShellLine, type ShellSegment } from './shell-safety';
 
 export interface ProjectScriptEnv {
   readFile(file: string): string | null;
   isFile(file: string): boolean;
   listDirs(dir: string): string[];
-  unchangedSince(root: string, baseSha: string, rel: string): boolean;
+  unchangedSince(root: string, baseSha: string, rel: string): boolean | Promise<boolean>;
 }
 
 export const systemProjectScriptEnv: ProjectScriptEnv = {
   readFile: (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
   isFile: (file) => { try { return fs.statSync(file).isFile(); } catch { return false; } },
   listDirs: (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; } },
-  unchangedSince(root, baseSha, rel) {
-    const run = (args: string[]) => { try { execFileSync('git', ['-C', root, ...args], { stdio: 'ignore', timeout: 5000, env: gitEnv() }); return true; } catch { return false; } };
-    return run(['cat-file', '-e', `${baseSha}:${rel}`]) && run(['diff', '--quiet', baseSha, '--', rel]);
+  async unchangedSince(root, baseSha, rel) {
+    const exists = await gitExec(root, ['cat-file', '-e', `${baseSha}:${rel}`], 5000);
+    if (exists.code !== 0) return false;
+    const diff = await gitExec(root, ['diff', '--quiet', baseSha, '--', rel], 5000);
+    return diff.code === 0;
   },
 };
 
@@ -47,10 +48,10 @@ function nearestPackage(ctx: ProjectScriptContext, env: ProjectScriptEnv, from =
   return null;
 }
 
-function pristine(pkgDir: string, file: string, ctx: ProjectScriptContext, env: ProjectScriptEnv): boolean {
+async function pristine(pkgDir: string, file: string, ctx: ProjectScriptContext, env: ProjectScriptEnv): Promise<boolean> {
   if (!ctx.baseSha) return false;
   const rel = path.relative(path.resolve(ctx.root), path.resolve(pkgDir, file));
-  return !rel.startsWith('..') && env.unchangedSince(ctx.root, ctx.baseSha, rel);
+  return !rel.startsWith('..') && await env.unchangedSince(ctx.root, ctx.baseSha, rel);
 }
 
 function workspacePackages(root: Pkg, env: ProjectScriptEnv): Pkg[] | null {
@@ -73,7 +74,7 @@ function workspacePackages(root: Pkg, env: ProjectScriptEnv): Pkg[] | null {
   return out;
 }
 
-function toolBody(tokens: string[], pkg: Pkg, ctx: ProjectScriptContext, env: ProjectScriptEnv, depth: number): boolean {
+async function toolBody(tokens: string[], pkg: Pkg, ctx: ProjectScriptContext, env: ProjectScriptEnv, depth: number): Promise<boolean> {
   let i = 0;
   while (i < tokens.length && SAFE_ENV.test(tokens[i]!)) i++;
   const bin = tokens[i], args = tokens.slice(i + 1);
@@ -83,15 +84,15 @@ function toolBody(tokens: string[], pkg: Pkg, ctx: ProjectScriptContext, env: Pr
     if (args.includes('--test')) return isSafeNodeTest(args);
     if (args.some((a) => NODE_BAD_FLAGS.test(a))) return false;
     const file = args.find((a) => !a.startsWith('-'));
-    return !!file && safePathArg(file) && env.isFile(path.resolve(pkg.dir, file)) && pristine(pkg.dir, file, ctx, env);
+    return !!file && safePathArg(file) && env.isFile(path.resolve(pkg.dir, file)) && await pristine(pkg.dir, file, ctx, env);
   }
   if (bin === 'npm' && (args[0] === 'test' || args[0] === 't') && args.length === 1) return scriptOk('test', pkg, ctx, env, depth + 1);
   if (bin === 'npm' && (args[0] === 'run' || args[0] === 'run-script') && args.length === 2) return scriptOk(args[1]!, pkg, ctx, env, depth + 1);
   return false;
 }
 
-function scriptOk(name: string, pkg: Pkg, ctx: ProjectScriptContext, env: ProjectScriptEnv, depth = 0): boolean {
-  if (depth > MAX_DEPTH || !pristine(pkg.dir, 'package.json', ctx, env)) return false;
+async function scriptOk(name: string, pkg: Pkg, ctx: ProjectScriptContext, env: ProjectScriptEnv, depth = 0): Promise<boolean> {
+  if (depth > MAX_DEPTH || !(await pristine(pkg.dir, 'package.json', ctx, env))) return false;
   const scripts = pkg.json.scripts ?? {};
   if (typeof scripts[name] !== 'string') return false;
   for (const n of [`pre${name}`, name, `post${name}`]) {
@@ -99,12 +100,15 @@ function scriptOk(name: string, pkg: Pkg, ctx: ProjectScriptContext, env: Projec
     if (text === undefined) continue;
     if (typeof text !== 'string' || FORBIDDEN_TEXT.test(text)) return false;
     const parsed = parseShellLine(text);
-    if (!parsed.ok || !parsed.segments.every((seg) => toolBody(seg.tokens.map((t) => t.text), pkg, ctx, env, depth))) return false;
+    if (!parsed.ok) return false;
+    for (const seg of parsed.segments) {
+      if (!(await toolBody(seg.tokens.map((t) => t.text), pkg, ctx, env, depth))) return false;
+    }
   }
   return true;
 }
 
-function npmCommand(args: string[], ctx: ProjectScriptContext, env: ProjectScriptEnv): boolean {
+async function npmCommand(args: string[], ctx: ProjectScriptContext, env: ProjectScriptEnv): Promise<boolean> {
   let name: string | null = null, all = false;
   const workspaces: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -131,7 +135,11 @@ function npmCommand(args: string[], ctx: ProjectScriptContext, env: ProjectScrip
   const packages = root.json.workspaces ? workspacePackages(root, env) : null;
   if (!packages) return false;
   const targets = all ? packages : workspaces.map((w) => packages.find((p) => p.json.name === w || path.resolve(root.dir, w) === p.dir));
-  return targets.length > 0 && targets.every((t): t is Pkg => !!t && scriptOk(name!, t, ctx, env));
+  if (targets.length === 0) return false;
+  for (const t of targets) {
+    if (!t || !(await scriptOk(name, t, ctx, env))) return false;
+  }
+  return true;
 }
 
 function tscCommand(args: string[], ctx: ProjectScriptContext, env: ProjectScriptEnv): boolean {
@@ -151,7 +159,7 @@ function tscCommand(args: string[], ctx: ProjectScriptContext, env: ProjectScrip
   return false;
 }
 
-export function isVerifiedProjectScript(seg: ShellSegment, ctx: ProjectScriptContext, env: ProjectScriptEnv = systemProjectScriptEnv): boolean {
+export async function isVerifiedProjectScript(seg: ShellSegment, ctx: ProjectScriptContext, env: ProjectScriptEnv = systemProjectScriptEnv): Promise<boolean> {
   if (seg.tokens.some((t) => t.glob) || !isInside(ctx.root, ctx.cwd)) return false;
   const [bin, ...args] = seg.tokens.map((t) => t.text);
   if (!bin) return false;
@@ -160,4 +168,20 @@ export function isVerifiedProjectScript(seg: ShellSegment, ctx: ProjectScriptCon
   if (bin === 'tsc') return tscCommand(args, ctx, env);
   if (bin === 'node' && args.includes('--test')) return isSafeNodeTest(args);
   return false;
+}
+
+const segmentKey = (seg: ShellSegment): string => `${seg.tokens.map((t) => (t.glob ? `*${t.text}` : t.text)).join('\0')}`;
+
+export async function preverifyProjectScripts(
+  command: string,
+  ctx: ProjectScriptContext,
+  env: ProjectScriptEnv = systemProjectScriptEnv,
+): Promise<(seg: ShellSegment) => boolean> {
+  const parsed = parseShellLine(command, { cwd: ctx.cwd });
+  if (!parsed.ok) return () => false;
+  const verified = new Set<string>();
+  for (const seg of parsed.segments) {
+    if (await isVerifiedProjectScript(seg, ctx, env)) verified.add(segmentKey(seg));
+  }
+  return (seg) => verified.has(segmentKey(seg));
 }

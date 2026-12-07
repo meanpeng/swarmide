@@ -1,10 +1,13 @@
 import type {
-  AbsPath, CandidateId, Effort, ModelRef, PermissionProfile, ProjectId, Seat, SeatCharter, SeatId, SeatLifecycle, SeatRuntime, Task, TaskContract, TaskId, TaskStatus,
+  AbsPath, CandidateId, Effort, MemberId, ModelRef, PermissionProfile, ProjectId, Seat, SeatCharter, SeatId, SeatLifecycle, SeatRuntime, Task, TaskContract, TaskId, TaskMetrics, TaskStatus, TaskSummary,
 } from '@swarmide/shared';
-import { j, pj, type KernelDatabase, type Row } from './database';
+import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 import { toWorktree } from './runtime-repo';
-import { extractEffortSuffix, profileKeyOf } from '../talent/keys';
+import { getTaskSummary, listTaskSummaries } from './task-list-query';
+import { extractEffortSuffix, profileKeyOf } from '../util/model-keys';
+import { KernelError } from '../errors';
 import { newId } from '../util/ids';
+import { normalizeProjectDir } from '../util/paths';
 
 const PRE_ACTIVE: ReadonlySet<string> = new Set(['proposed', 'approved', 'provisioning', 'failed_provisioning']);
 
@@ -14,10 +17,14 @@ export interface TaskExt {
 }
 export interface SeatExt { proposalSeq: number | null; frozenReason: string | null; crashCount: number; }
 export interface WorkspaceMember {
-  projectDir: AbsPath; handle: string; charter: SeatCharter; model: ModelRef;
+  id: MemberId; projectDir: AbsPath; repoKey: string | null; handle: string; charter: SeatCharter; model: ModelRef;
   permission: PermissionProfile; access: Seat['access']; candidateId: CandidateId | null;
-  checksHandles: string[]; sourceTaskId: TaskId; sourceSeatId: SeatId; createdAt: number; updatedAt: number;
+  checksHandles: string[]; createdAt: number; updatedAt: number;
 }
+
+type WorkspaceMemberWrite = Omit<WorkspaceMember, 'id' | 'repoKey' | 'createdAt' | 'updatedAt'>
+  & { id?: MemberId; repoKey?: string | null }
+  & ({ sourceTaskId: TaskId; sourceSeatId: SeatId } | { sourceTaskId?: never; sourceSeatId?: never });
 
 export const emptyCharter = (): SeatCharter => ({ responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] });
 
@@ -56,6 +63,24 @@ export class TaskSeatRepo {
   listTasks(includeArchived: boolean): Task[] {
     return this.db.all(`SELECT * FROM tasks ${includeArchived ? '' : "WHERE status <> 'archived'"} ORDER BY updated_at DESC`).map(toTask);
   }
+  listTaskSummaries(opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
+    return listTaskSummaries(this.db, opts);
+  }
+  getTaskSummary(taskId: TaskId): TaskSummary | null {
+    return getTaskSummary(this.db, taskId);
+  }
+
+  countMcpCall(taskId: TaskId, knowledge: 'read' | 'write' | undefined): void {
+    this.db.run(
+      'UPDATE tasks SET mcp_calls = mcp_calls + 1, mcp_knowledge_reads = mcp_knowledge_reads + ?, mcp_knowledge_writes = mcp_knowledge_writes + ? WHERE id = ?',
+      Number(knowledge === 'read'), Number(knowledge === 'write'), taskId,
+    );
+  }
+
+  mcpCalls(taskId: TaskId): TaskMetrics['mcpCalls'] {
+    const r = this.db.get('SELECT mcp_calls, mcp_knowledge_reads, mcp_knowledge_writes FROM tasks WHERE id = ?', taskId);
+    return { total: Number(r?.mcp_calls ?? 0), knowledgeReads: Number(r?.mcp_knowledge_reads ?? 0), knowledgeWrites: Number(r?.mcp_knowledge_writes ?? 0) };
+  }
 
   updateTask(id: TaskId, patch: Partial<Pick<Task, 'title' | 'status' | 'contract' | 'integrationBranch' | 'baseSha'>>, now: number): void {
     this.db.patch('tasks', {
@@ -92,7 +117,7 @@ export class TaskSeatRepo {
     return this.db.all("SELECT * FROM tasks WHERE project_dir = ? AND status IN ('active','paused') ORDER BY created_at", projectDir).map(toTask);
   }
 
-  private insertModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, reason: 'hire' | 'switch' | 'legacy', startedAt: number, endedAt: number | null = null): void {
+  private insertModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, reason: 'hire' | 'switch', startedAt: number, endedAt: number | null = null): void {
     const eff = model.effort ?? extractEffortSuffix(model.modelId);
     this.db.run(
       'INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -100,33 +125,28 @@ export class TaskSeatRepo {
     );
   }
 
-  insertSeat(s: Seat, ext: { proposalSeq?: number | null } = {}): void {
+  insertSeat(s: Seat, ext: { proposalSeq?: number | null; inheritedFromRoster?: boolean } = {}): void {
+    const eph = s.ephemeral ? 1 : 0;
     this.db.run(
-      `INSERT INTO seats(id, task_id, handle, role, charter_json, backend, model_id, effort, permission, access, lifecycle, runtime,
+      `INSERT INTO seats(id, task_id, handle, role, charter_json, backend, model_id, effort, permission, access, ephemeral, member_id, roster_inherited, lifecycle, runtime,
          candidate_id, current_session_id, last_read_seq, status_reason, proposal_seq, created_at, dismissed_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      s.id, s.taskId, s.handle, s.role, j(s.charter), s.model.backend, s.model.modelId, s.model.effort, s.permission, s.access,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      s.id, s.taskId, s.handle, s.role, j(s.charter), s.model.backend, s.model.modelId, s.model.effort, s.permission, s.access, eph, s.memberId ?? null, ext.inheritedFromRoster ? 1 : 0,
       s.lifecycle, s.runtime, s.candidateId, s.currentSessionId, s.lastReadSeq, s.statusReason, ext.proposalSeq ?? null, s.createdAt, s.dismissedAt,
     );
     this.insertModelSegment(s.taskId, s.id, s.model, 'hire', s.createdAt);
   }
 
+  /** Force-split the seat's open model segment (e.g. when charter responsibility changes role category). */
+  splitModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, at: number): void {
+    const open = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
+    if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', Math.max(at, Number(open.started_at)), open.id);
+    this.insertModelSegment(taskId, seatId, model, 'switch', at);
+  }
+
   /** Close the seat's open model segment and open a new one (explicit switch_model / quota switch). No-op if the model is unchanged. */
   switchModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, at: number): void {
     const eff = model.effort ?? extractEffortSuffix(model.modelId);
-    const total = Number(this.db.get('SELECT COUNT(*) AS n FROM seat_model_segments WHERE task_id = ? AND seat_id = ?', taskId, seatId)?.n ?? 0);
-    if (total === 0) {
-      const prev = this.db.get('SELECT backend, model_id, effort, created_at FROM seats WHERE task_id = ? AND id = ?', taskId, seatId);
-      if (prev) {
-        const prevEff = (prev.effort as Effort | null) ?? extractEffortSuffix(String(prev.model_id));
-        const prevStart = Number(prev.created_at);
-        const same = prev.backend === model.backend && prev.model_id === model.modelId && (prevEff ?? null) === (eff ?? null);
-        this.insertModelSegment(taskId, seatId, { backend: prev.backend, modelId: prev.model_id, effort: prevEff }, 'legacy', prevStart, same ? null : Math.max(at, prevStart));
-        if (same) return;
-      }
-      this.insertModelSegment(taskId, seatId, model, 'switch', at);
-      return;
-    }
     const open = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
     if (open && open.backend === model.backend && open.model_id === model.modelId && (open.effort ?? null) === (eff ?? null)) return;
     if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', Math.max(at, Number(open.started_at)), open.id);
@@ -137,6 +157,28 @@ export class TaskSeatRepo {
   findSeatAnyTask(seatId: SeatId): Seat | null { const r = this.db.get('SELECT * FROM seats WHERE id = ?', seatId); return r ? this.toSeat(r) : null; }
   listSeats(taskId: TaskId): Seat[] { return this.db.all('SELECT * FROM seats WHERE task_id = ? ORDER BY created_at, id', taskId).map((r) => this.toSeat(r)); }
   allActiveSeats(): Seat[] { return this.db.all("SELECT s.* FROM seats s JOIN tasks t ON t.id = s.task_id WHERE s.lifecycle = 'active' AND t.status IN ('active','paused')").map((r) => this.toSeat(r)); }
+  drainCandidateSeats(): Array<{ seat: Seat; firstPendingAt: number | null }> {
+    const rows = this.db.all(
+      `SELECT s.*,
+        (SELECT MIN(be.created_at)
+         FROM deliveries d
+         JOIN board_events be ON be.task_id = d.task_id AND be.seq = d.seq
+         WHERE d.task_id = s.task_id AND d.seat_id = s.id AND d.state = 'pending') AS first_pending_at
+       FROM seats s
+       JOIN tasks t ON t.id = s.task_id
+       WHERE s.lifecycle = 'active'
+         AND t.status IN ('active', 'paused')
+         AND (
+           s.runtime = 'queued'
+           OR EXISTS (SELECT 1 FROM deliveries d WHERE d.task_id = s.task_id AND d.seat_id = s.id AND d.state = 'pending')
+           OR EXISTS (SELECT 1 FROM queued_messages q WHERE q.task_id = s.task_id AND q.seat_id = s.id)
+         )`,
+    );
+    return rows.map((r) => ({
+      seat: this.toSeat(r),
+      firstPendingAt: r.first_pending_at == null ? null : Number(r.first_pending_at),
+    }));
+  }
   seatByHandle(taskId: TaskId, handle: string): Seat | null {
     const r = this.db.get("SELECT * FROM seats WHERE task_id = ? AND handle = ? AND lifecycle <> 'dismissed'", taskId, handle);
     return r ? this.toSeat(r) : null;
@@ -144,12 +186,13 @@ export class TaskSeatRepo {
 
   updateSeat(
     taskId: TaskId, seatId: SeatId,
-    patch: Partial<Pick<Seat, 'handle' | 'lifecycle' | 'runtime' | 'statusReason' | 'currentSessionId' | 'lastReadSeq' | 'model' | 'permission' | 'access' | 'candidateId' | 'dismissedAt' | 'charter'>>,
+    patch: Partial<Pick<Seat, 'handle' | 'lifecycle' | 'runtime' | 'statusReason' | 'currentSessionId' | 'lastReadSeq' | 'model' | 'permission' | 'access' | 'ephemeral' | 'memberId' | 'candidateId' | 'dismissedAt' | 'charter'>>,
   ): void {
     const cols: Record<string, unknown> = {
       handle: patch.handle, lifecycle: patch.lifecycle, runtime: patch.runtime, status_reason: patch.statusReason,
       current_session_id: patch.currentSessionId, last_read_seq: patch.lastReadSeq, permission: patch.permission,
-      access: patch.access, candidate_id: patch.candidateId, dismissed_at: patch.dismissedAt,
+      access: patch.access, ephemeral: patch.ephemeral === undefined ? undefined : patch.ephemeral ? 1 : 0,
+      member_id: patch.memberId, candidate_id: patch.candidateId, dismissed_at: patch.dismissedAt,
       charter_json: patch.charter !== undefined ? j(patch.charter) : undefined,
     };
     if (patch.model !== undefined) {
@@ -164,6 +207,11 @@ export class TaskSeatRepo {
     this.db.patch('seats', cols, 'task_id = ? AND id = ?', taskId, seatId);
   }
 
+  renameSeatDisplay(seatIds: readonly SeatId[], handle: string): void {
+    if (!seatIds.length) return;
+    this.db.run(`UPDATE seats SET handle = ? WHERE id IN (${placeholders(seatIds.length)})`, handle, ...seatIds);
+  }
+
   seatExt(taskId: TaskId, seatId: SeatId): SeatExt {
     const r = this.db.get('SELECT proposal_seq, frozen_reason, crash_count FROM seats WHERE task_id = ? AND id = ?', taskId, seatId) ?? {};
     return { proposalSeq: r.proposal_seq ?? null, frozenReason: r.frozen_reason ?? null, crashCount: Number(r.crash_count ?? 0) };
@@ -173,11 +221,114 @@ export class TaskSeatRepo {
     this.db.patch('seats', { proposal_seq: patch.proposalSeq, frozen_reason: patch.frozenReason, crash_count: patch.crashCount }, 'task_id = ? AND id = ?', taskId, seatId);
   }
 
-  setRosterOrigin(taskId: TaskId, seatId: SeatId, sourceSeatId: SeatId): void {
-    this.db.run('UPDATE seats SET roster_origin_seat_id = ? WHERE task_id = ? AND id = ?', sourceSeatId, taskId, seatId);
+  isInheritedRosterSeat(taskId: TaskId, seatId: SeatId): boolean {
+    return this.db.get('SELECT roster_inherited FROM seats WHERE task_id = ? AND id = ?', taskId, seatId)?.roster_inherited === 1;
   }
-  rosterOrigin(taskId: TaskId, seatId: SeatId): SeatId | null {
-    return (this.db.get('SELECT roster_origin_seat_id FROM seats WHERE task_id = ? AND id = ?', taskId, seatId)?.roster_origin_seat_id as SeatId | undefined) ?? null;
+
+  setSuppressRosterRefill(taskId: TaskId, seatId: SeatId, suppress: boolean): void {
+    this.db.run('UPDATE seats SET suppress_roster_refill = ? WHERE task_id = ? AND id = ?', suppress ? 1 : 0, taskId, seatId);
+  }
+  isRosterRefillSuppressed(taskId: TaskId, memberId: MemberId): boolean {
+    return Boolean(this.db.get(
+      "SELECT 1 FROM seats WHERE task_id = ? AND member_id = ? AND lifecycle = 'dismissed' AND suppress_roster_refill = 1 LIMIT 1",
+      taskId, memberId,
+    ));
+  }
+  taskParticipantIds(taskId: TaskId): Set<SeatId> {
+    const rows = this.db.all(
+      `SELECT seat_id FROM assignments WHERE task_id = ?
+       UNION SELECT checker_seat_id AS seat_id FROM assignment_checkers WHERE task_id = ?
+       UNION SELECT checker_seat_id AS seat_id FROM review_verdicts WHERE task_id = ?
+       UNION SELECT d.seat_id FROM deliveries d JOIN board_events e ON e.task_id = d.task_id AND e.seq = d.seq
+         WHERE d.task_id = ? AND e.kind = 'review_request'
+       UNION SELECT from_seat_id AS seat_id FROM board_events
+         WHERE task_id = ? AND from_kind = 'seat' AND kind = 'agent_message' AND trim(body) <> ''`,
+      taskId, taskId, taskId, taskId, taskId,
+    );
+    return new Set(rows.map((row) => row.seat_id as SeatId));
+  }
+  hasSeatBoardActivity(taskId: TaskId, seatId: SeatId): boolean {
+    return Boolean(this.db.get(
+      `SELECT 1 FROM board_events e WHERE e.task_id = ? AND (
+        e.from_seat_id = ?
+        OR EXISTS (SELECT 1 FROM deliveries d WHERE d.task_id = e.task_id AND d.seq = e.seq AND d.seat_id = ?)
+        OR EXISTS (SELECT 1 FROM board_mentions m WHERE m.task_id = e.task_id AND m.seq = e.seq AND m.seat_id = ?)
+        OR (e.kind NOT IN ('agent_message', 'user_message') AND EXISTS (SELECT 1 FROM json_tree(e.payload_json) j WHERE j.value = ?))
+        OR (e.kind = 'gate' AND EXISTS (
+          SELECT 1 FROM gates g, json_tree(g.state_json) j WHERE g.task_id = e.task_id AND g.seq = e.seq AND j.value = ?
+        ))
+      ) LIMIT 1`,
+      taskId, seatId, seatId, seatId, seatId, seatId,
+    ));
+  }
+
+  /** Cheap seat-level prefilter for inherited roster seats eligible to be idle. */
+  idleRosterCandidateIds(taskId: TaskId): SeatId[] {
+    return this.db.all(
+      `SELECT id FROM seats
+       WHERE task_id = ?
+         AND role = 'member'
+         AND lifecycle = 'active'
+         AND runtime = 'idle'
+         AND current_session_id IS NULL
+         AND roster_inherited = 1
+       ORDER BY created_at, id`,
+      taskId,
+    ).map((r) => r.id as SeatId);
+  }
+
+  /**
+   * Batch-evaluate non-idle seat IDs among `candidates` in constant SQL queries (no per-seat N+1),
+   * matching `SeatOps.idleRosterSeatReason` semantics including `board_mentions` and non-message payloads.
+   */
+  nonIdleRosterSeatIds(taskId: TaskId, candidates: readonly SeatId[]): Set<SeatId> {
+    const busy = new Set<SeatId>();
+    if (!candidates.length) return busy;
+    const candidateSet = new Set<SeatId>(candidates);
+
+    // 1. Non-board tables (single UNION query for the task)
+    const nonBoardRows = this.db.all(
+      `SELECT seat_id FROM engine_sessions WHERE task_id = ?
+       UNION SELECT seat_id FROM worktrees WHERE task_id = ? AND seat_id IS NOT NULL AND state <> 'removed'
+       UNION SELECT checker_seat_id AS seat_id FROM review_verdicts WHERE task_id = ?
+       UNION SELECT seat_id FROM assignments WHERE task_id = ?
+       UNION SELECT checker_seat_id AS seat_id FROM assignment_checkers WHERE task_id = ?
+       UNION SELECT seat_id FROM queued_messages WHERE task_id = ?
+       UNION SELECT seat_id FROM approvals WHERE task_id = ? AND state = 'pending'`,
+      taskId, taskId, taskId, taskId, taskId, taskId, taskId,
+    );
+    for (const r of nonBoardRows) {
+      const sid = r.seat_id as SeatId;
+      if (candidateSet.has(sid)) busy.add(sid);
+    }
+
+    const remaining = candidates.filter((id) => !busy.has(id));
+    if (!remaining.length) return busy;
+
+    // 2. Board activity (sender, deliveries, mentions, and non-message payload references) in a single pass per 400-seat chunk
+    for (let i = 0; i < remaining.length; i += 400) {
+      const chunk = remaining.slice(i, i + 400);
+      const boardRows = this.db.all(
+        `SELECT from_seat_id AS seat_id FROM board_events WHERE task_id = ? AND from_seat_id IS NOT NULL
+         UNION SELECT seat_id FROM deliveries WHERE task_id = ?
+         UNION SELECT seat_id FROM board_mentions WHERE task_id = ?
+         UNION SELECT j.value AS seat_id
+               FROM board_events e, json_tree(e.payload_json) j
+               WHERE e.task_id = ?
+                 AND e.kind NOT IN ('agent_message', 'user_message')
+                 AND e.payload_json IS NOT NULL
+                 AND j.type = 'text'
+                 AND j.value IN (${placeholders(chunk.length)})
+         UNION SELECT j.value AS seat_id FROM gates g, json_tree(g.state_json) j
+                WHERE g.task_id = ? AND j.type = 'text' AND j.value IN (${placeholders(chunk.length)})`,
+        taskId, taskId, taskId, taskId, ...chunk, taskId, ...chunk,
+      );
+      for (const r of boardRows) {
+        const sid = r.seat_id as SeatId;
+        if (candidateSet.has(sid)) busy.add(sid);
+      }
+    }
+    return busy;
   }
 
   setChecks(taskId: TaskId, checker: SeatId, authors: SeatId[]): void {
@@ -197,65 +348,124 @@ export class TaskSeatRepo {
   }
 
   workspaceMembers(projectDir: AbsPath): WorkspaceMember[] {
-    const rows = this.db.all('SELECT * FROM workspace_members WHERE project_dir = ? ORDER BY created_at, rowid', projectDir);
-    const onRoster = new Set(rows.map((r) => r.handle as string));
-    return rows.map((r) => ({
-      projectDir: r.project_dir, handle: r.handle, charter: pj<SeatCharter>(r.charter_json, emptyCharter()),
-      model: { backend: r.backend, modelId: r.model_id, effort: (r.effort ?? null) as Effort | null }, permission: r.permission as PermissionProfile,
-      access: r.access, candidateId: r.candidate_id ?? null,
-      checksHandles: pj<string[]>(r.checks_json, []).filter((h) => h !== r.handle && onRoster.has(h)),
-      sourceTaskId: r.source_task_id, sourceSeatId: r.source_seat_id, createdAt: r.created_at, updatedAt: r.updated_at,
-    }));
+    const rows = this.db.all("SELECT * FROM members WHERE project_dir = ? AND status = 'active' ORDER BY created_at, rowid", normalizeProjectDir(projectDir));
+    const onRoster = new Set(rows.map((row) => String(row.handle)));
+    return rows.map((row) => this.toMember(row, onRoster));
   }
 
-  upsertWorkspaceMember(m: Omit<WorkspaceMember, 'createdAt' | 'updatedAt'>, now: number): void {
-    this.db.run(
-      `INSERT INTO workspace_members(project_dir, handle, charter_json, backend, model_id, effort, permission, access, candidate_id, checks_json, source_task_id, source_seat_id, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(project_dir, handle) DO UPDATE SET charter_json=excluded.charter_json, backend=excluded.backend, model_id=excluded.model_id, effort=excluded.effort,
-         permission=excluded.permission, access=excluded.access, candidate_id=excluded.candidate_id, checks_json=excluded.checks_json,
-         source_task_id=excluded.source_task_id, source_seat_id=excluded.source_seat_id, updated_at=excluded.updated_at`,
-      m.projectDir, m.handle, j({ ...m.charter, deliverables: [] }), m.model.backend, m.model.modelId, m.model.effort, m.permission, m.access,
-      m.candidateId, j(m.checksHandles), m.sourceTaskId, m.sourceSeatId, now, now,
-    );
+  workspaceMember(id: MemberId | null | undefined): WorkspaceMember | null {
+    if (!id) return null;
+    const row = this.db.get("SELECT * FROM members WHERE id = ? AND status = 'active'", id);
+    if (!row) return null;
+    const onRoster = new Set(this.db.all("SELECT handle FROM members WHERE project_dir = ? AND status = 'active'", row.project_dir).map((m) => String(m.handle)));
+    return this.toMember(row, onRoster);
   }
 
-  liveSeatsByWorkspaceHandle(projectDir: AbsPath, handle: string): Seat[] {
+  private toMember(row: Row, onRoster: ReadonlySet<string>): WorkspaceMember {
+    return {
+      id: row.id, projectDir: row.project_dir, repoKey: row.repo_key, handle: row.handle,
+      charter: pj<SeatCharter>(row.charter_json, emptyCharter()),
+      model: { backend: row.backend, modelId: row.model_id, effort: (row.effort ?? null) as Effort | null },
+      permission: row.permission as PermissionProfile, access: row.access, candidateId: row.candidate_id ?? null,
+      checksHandles: pj<string[]>(row.checks_json, []).filter((handle) => handle !== row.handle && onRoster.has(handle)),
+      createdAt: row.created_at, updatedAt: row.updated_at,
+    };
+  }
+
+  upsertWorkspaceMember(member: WorkspaceMemberWrite, now: number): MemberId {
+    return this.db.tx(() => {
+      const projectDir = normalizeProjectDir(member.projectDir);
+      const source = member.sourceTaskId ? this.getSeat(member.sourceTaskId, member.sourceSeatId) : null;
+      if (member.sourceTaskId) {
+        const sourceDir = this.getTask(member.sourceTaskId)?.projectDir;
+        if (!source || source.role !== 'member' || source.ephemeral || source.lifecycle === 'dismissed'
+            || source.handle !== member.handle || !sourceDir || normalizeProjectDir(sourceDir) !== projectDir
+            || (source.memberId && member.id && source.memberId !== member.id)) {
+          throw new KernelError('conflict', '登记工作区成员时，来源席位或所属工作区已变化');
+        }
+      }
+      const id = member.id ?? source?.memberId ?? (newId('mem') as MemberId);
+      const result = this.db.run(
+        `INSERT INTO members(id, project_dir, repo_key, handle, charter_json, backend, model_id, effort, permission, access, candidate_id, checks_json, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET repo_key=excluded.repo_key, charter_json=excluded.charter_json, backend=excluded.backend,
+           model_id=excluded.model_id, effort=excluded.effort, permission=excluded.permission, access=excluded.access,
+           candidate_id=excluded.candidate_id, checks_json=excluded.checks_json, updated_at=MAX(members.updated_at + 1, excluded.updated_at)
+         WHERE members.status = 'active' AND members.project_dir = excluded.project_dir AND members.handle = excluded.handle`,
+        id, projectDir, member.repoKey ?? null, member.handle, j({ ...member.charter, deliverables: [] }),
+        member.model.backend, member.model.modelId, member.model.effort, member.permission, member.access,
+        member.candidateId, j(member.checksHandles), now, now,
+      );
+      if (!result.changes) throw new KernelError('conflict', '工作区成员已更名或退场，请刷新后重试');
+      if (source) this.updateSeat(source.taskId, source.id, { memberId: id });
+      return id;
+    });
+  }
+
+  activeSeatsForMember(memberId: MemberId | null | undefined): Seat[] {
+    if (!memberId) return [];
     return this.db.all(
-      "SELECT s.* FROM seats s JOIN tasks t ON t.id = s.task_id WHERE t.project_dir = ? AND t.status <> 'archived' AND s.role = 'member' AND s.lifecycle <> 'dismissed' AND s.handle = ? ORDER BY t.created_at, s.created_at",
-      projectDir, handle,
-    ).map((r) => this.toSeat(r));
+      `SELECT s.* FROM seats s JOIN tasks t ON t.id = s.task_id
+       WHERE s.member_id = ? AND s.lifecycle NOT IN ('dismissed','proposed') AND t.status IN ('active','paused')
+       ORDER BY t.created_at, s.created_at`,
+      memberId,
+    ).map((row) => this.toSeat(row));
+  }
+
+  seatForMember(taskId: TaskId, memberId: MemberId | null | undefined): Seat | null {
+    if (!memberId) return null;
+    const row = this.db.get("SELECT * FROM seats WHERE task_id = ? AND member_id = ? AND lifecycle <> 'dismissed'", taskId, memberId);
+    return row ? this.toSeat(row) : null;
+  }
+
+  workspaceHandleInUse(projectDir: AbsPath, handle: string, exceptSeatId?: SeatId): boolean {
+    return Boolean(this.db.get(
+      `SELECT 1 FROM seats s JOIN tasks t ON t.id = s.task_id WHERE t.project_dir = ? AND t.status <> 'archived'
+       AND s.role = 'member' AND s.lifecycle <> 'dismissed' AND s.ephemeral = 0 AND s.handle = ? AND s.id IS NOT ? LIMIT 1`,
+      projectDir, handle, exceptSeatId ?? null,
+    ));
   }
 
   private rewriteWorkspaceChecks(projectDir: AbsPath, target: string, now: number, rewrite: (checks: string[], handle: string) => string[]): void {
-    for (const r of this.db.all('SELECT handle, checks_json FROM workspace_members WHERE project_dir = ?', projectDir)) {
-      const checks = pj<string[]>(r.checks_json, []);
+    for (const row of this.db.all("SELECT id, handle, checks_json FROM members WHERE project_dir = ? AND status = 'active'", projectDir)) {
+      const checks = pj<string[]>(row.checks_json, []);
       if (checks.includes(target)) {
-        this.db.run('UPDATE workspace_members SET checks_json = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', j(rewrite(checks, String(r.handle))), now, projectDir, r.handle);
+        this.db.run('UPDATE members SET checks_json = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ?', j(rewrite(checks, String(row.handle))), now, row.id);
       }
     }
   }
 
-  renameWorkspaceMember(projectDir: AbsPath, oldHandle: string, newHandle: string, now: number): boolean {
-    const res = this.db.run('UPDATE workspace_members SET handle = ?, updated_at = ? WHERE project_dir = ? AND handle = ?', newHandle, now, projectDir, oldHandle);
-    this.rewriteWorkspaceChecks(projectDir, oldHandle, now, (checks, handle) => [...new Set(checks.map((h) => (h === oldHandle ? newHandle : h)))].filter((h) => h !== handle));
-    return Number(res.changes ?? 0) > 0;
+  renameWorkspaceMember(member: WorkspaceMember, newHandle: string, now: number): void {
+    this.db.run("UPDATE members SET handle = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND status = 'active'", newHandle, now, member.id);
+    this.rewriteWorkspaceChecks(member.projectDir, member.handle, now, (checks, handle) =>
+      [...new Set(checks.map((h) => h === member.handle ? newHandle : h))].filter((h) => h !== handle));
   }
 
-  removeWorkspaceMember(projectDir: AbsPath, handle: string, now: number): boolean {
-    const had = Boolean(this.db.get('SELECT 1 FROM workspace_members WHERE project_dir = ? AND handle = ?', projectDir, handle));
-    this.db.run('DELETE FROM workspace_members WHERE project_dir = ? AND handle = ?', projectDir, handle);
-    this.rewriteWorkspaceChecks(projectDir, handle, now, (checks) => checks.filter((h) => h !== handle));
-    return had;
+  retireWorkspaceMember(memberId: MemberId, now: number): void {
+    const member = this.workspaceMember(memberId);
+    if (!member) return;
+    this.db.run("UPDATE members SET status = 'retired', updated_at = MAX(updated_at + 1, ?), retired_at = ? WHERE id = ?", now, now, memberId);
+    this.rewriteWorkspaceChecks(member.projectDir, member.handle, now, (checks) => checks.filter((h) => h !== member.handle));
+  }
+
+  mergeWorkspaceMemberChecks(sourceId: MemberId, targetId: MemberId, now: number): void {
+    const source = this.workspaceMember(sourceId);
+    const target = this.workspaceMember(targetId);
+    if (!source || !target) return;
+    const merged = [...new Set([...target.checksHandles, ...source.checksHandles])]
+      .filter((handle) => handle !== target.handle && handle !== source.handle);
+    this.db.run('UPDATE members SET checks_json = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ?', j(merged), now, targetId);
+    this.rewriteWorkspaceChecks(source.projectDir, source.handle, now, (checks, handle) =>
+      [...new Set(checks.map((h) => h === source.handle ? target.handle : h))].filter((h) => h !== handle));
   }
 
   private toSeat(r: Row): Seat {
     const checks = this.db.all('SELECT author_seat_id FROM seat_checks WHERE task_id = ? AND checker_seat_id = ?', r.task_id, r.id).map((x) => x.author_seat_id as SeatId);
     const wt = this.db.get("SELECT * FROM worktrees WHERE task_id = ? AND seat_id = ? AND state <> 'removed'", r.task_id, r.id);
     return {
-      id: r.id, taskId: r.task_id, handle: r.handle, role: r.role, charter: pj<SeatCharter>(r.charter_json, emptyCharter()),
+      id: r.id, taskId: r.task_id, memberId: r.member_id ?? null, handle: r.handle, role: r.role, charter: pj<SeatCharter>(r.charter_json, emptyCharter()),
       model: { backend: r.backend, modelId: r.model_id, effort: (r.effort ?? null) as Effort | null }, permission: r.permission as PermissionProfile,
-      access: r.access, lifecycle: r.lifecycle as SeatLifecycle, runtime: r.runtime as SeatRuntime, checks, candidateId: r.candidate_id ?? null,
+      access: r.access, ephemeral: r.ephemeral === 1, lifecycle: r.lifecycle as SeatLifecycle, runtime: r.runtime as SeatRuntime, checks, candidateId: r.candidate_id ?? null,
       currentSessionId: r.current_session_id ?? null, worktree: wt ? toWorktree(wt) : null, lastReadSeq: r.last_read_seq ?? null,
       statusReason: r.status_reason ?? null, createdAt: r.created_at, dismissedAt: r.dismissed_at ?? null,
     };

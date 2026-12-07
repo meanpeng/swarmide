@@ -1,38 +1,30 @@
 import { collectReviewBlockers } from './review';
 import {
-  deliveryTitleFromBrief,
   type AbsPath, type Assignment, type AssignmentId, type DeliveryDiffFile, type DeliveryDiffResult,
-  type DeliveryStatus, type DeliverySummary, type SeatAssignmentBrief, type SeatId, type TaskId,
+  type DeliveryStatus, type DeliverySummary, type SeatId, type TaskId,
 } from '@swarmide/shared';
 import type { Store } from '../db/store';
+import { contextPaths } from '../util/context-paths';
 import { KernelError } from '../errors';
 import { gitExec } from '../worktree/git';
 import { requireTask, SHA_RE } from './context';
 
 const MAX_FILE_PATCH_BYTES = 200_000;
 const MAX_TOTAL_PATCH_BYTES = 1_500_000;
-const OPEN_STATES = new Set<Assignment['state']>(['briefed', 'working', 'in_review', 'changes_requested', 'escalated']);
 
+type DeliveryIdentity = Pick<Assignment, 'taskId' | 'seatId' | 'createdAt'> & { id?: AssignmentId };
 type Resolved = { ok: true; repoRoot: AbsPath; baseSha: string; headSha: string } | { ok: false; reason: Extract<DeliveryDiffResult, { ok: false }>['reason']; message: string };
 
 export class DeliveryReader {
   constructor(private readonly store: Store) {}
 
-  seatAssignments(taskId: TaskId): SeatAssignmentBrief[] {
-    const latest = new Map<SeatId, Assignment>();
-    for (const a of this.store.assignmentsOf(taskId)) if (OPEN_STATES.has(a.state)) latest.set(a.seatId, a);
-    return [...latest.values()].map((a) => ({
-      seatId: a.seatId, assignmentId: a.id, title: deliveryTitleFromBrief(a.brief), state: a.state, reviewRound: a.reviewRound, updatedAt: a.updatedAt,
-    }));
-  }
-
   async list(taskId: TaskId): Promise<DeliverySummary[]> {
     requireTask(this.store, taskId);
-    const assignments = this.store.assignmentsOf(taskId).filter((a) => a.state !== 'cancelled');
-    const handle = (id: SeatId) => this.store.getSeat(taskId, id)?.handle ?? '已离岗成员';
+    const assignments = this.store.workflow.assignmentsOf(taskId).filter((a) => a.state !== 'cancelled');
+    const handle = (id: SeatId) => this.store.tasks.getSeat(taskId, id)?.handle ?? '已离岗成员';
     const out: DeliverySummary[] = [];
     for (const a of assignments) {
-      const verdicts = this.store.verdicts(taskId, a.id);
+      const verdicts = this.store.workflow.verdicts(taskId, a.id);
       const current = verdicts.filter((v) => v.round === a.reviewRound && v.reviewedSha === a.deliverySha);
       const last = ((a.state === 'changes_requested' || a.state === 'escalated') ? current.filter((v) => v.verdict === 'changes_requested').at(-1) : current.at(-1)) ?? verdicts.at(-1) ?? null;
       const resolved = await this.resolve(taskId, a, assignments);
@@ -46,7 +38,7 @@ export class DeliveryReader {
       out.push({
         assignmentId: a.id, taskId, authorSeatId: a.seatId, authorHandle: handle(a.seatId),
         checkerSeatIds: a.checkerSeatIds, checkerHandles: a.checkerSeatIds.map(handle),
-        title: deliveryTitleFromBrief(a.brief), status, reviewRound: a.reviewRound, deliverySha: a.deliverySha, diffStat,
+        title: a.title, status, reviewRound: a.reviewRound, deliverySha: a.deliverySha, diffStat,
         latestVerdict: last ? { verdict: last.verdict, round: last.round, checkerSeatId: last.checkerSeatId, checkerHandle: handle(last.checkerSeatId), reviewedSha: last.reviewedSha, blockers: last.blockers, suggestions: last.suggestions, createdAt: last.createdAt } : null,
         blockers: collectReviewBlockers(current), createdAt: a.createdAt, updatedAt: a.updatedAt,
       });
@@ -55,22 +47,32 @@ export class DeliveryReader {
   }
 
   async diff(taskId: TaskId, assignmentId: AssignmentId): Promise<DeliveryDiffResult> {
-    const a = this.store.getAssignment(taskId, assignmentId);
+    const a = this.store.workflow.getAssignment(taskId, assignmentId);
     if (!a) throw new KernelError('not_found', `assignment ${assignmentId} not found`);
-    const r = await this.resolve(taskId, a, this.store.assignmentsOf(taskId));
+    const r = await this.resolve(taskId, a, this.store.workflow.assignmentsOf(taskId));
     if (!r.ok) return { ok: false, assignmentId, reason: r.reason, message: r.message };
     const res = await gitExec(r.repoRoot, ['diff', '--no-color', '--no-ext-diff', '--find-renames', r.baseSha, r.headSha], 60_000);
     if (res.code !== 0) return { ok: false, assignmentId, reason: 'git_failed', message: `读取交付差异失败：${(res.stderr || res.stdout).trim().slice(0, 300) || 'git diff 异常退出'}` };
     return { ok: true, assignmentId, baseSha: r.baseSha, headSha: r.headSha, ...splitUnifiedDiff(res.stdout) };
   }
 
-  candidateRange(assignment: Assignment, deliverySha: string): Promise<Resolved> {
-    return this.resolve(assignment.taskId, { ...assignment, deliverySha }, this.store.assignmentsOf(assignment.taskId), true);
+  candidateRange(assignment: DeliveryIdentity, deliverySha: string): Promise<Resolved> {
+    return this.resolve(assignment.taskId, { ...assignment, deliverySha }, this.store.workflow.assignmentsOf(assignment.taskId), true);
   }
 
-  private async resolve(taskId: TaskId, a: Assignment, all: Assignment[], allowEmptyRange = false): Promise<Resolved> {
-    const ext = this.store.taskExt(taskId), task = this.store.getTask(taskId), seatWt = this.store.worktreeAnyState(taskId, a.seatId);
-    const repoRoot = ext.repoRoot ?? seatWt?.repoRoot ?? this.store.worktreeAnyState(taskId, null)?.repoRoot ?? null;
+  async candidateContext(identity: DeliveryIdentity, deliverySha: string, prepared?: { baseSha: string; worktree: string } | null) {
+    const range = prepared
+      ? { ok: true as const, repoRoot: prepared.worktree, baseSha: prepared.baseSha, headSha: deliverySha }
+      : await this.candidateRange(identity, deliverySha);
+    if (!range.ok) return {};
+    const { repoRoot, baseSha, headSha } = range;
+    const names = await gitExec(repoRoot, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', baseSha, headSha, '--'], 3_000, { maxBuffer: 256 * 1024 });
+    return { baseSha, ...(names.code === 0 ? { changedPaths: contextPaths(names.stdout.split('\0')) } : {}) };
+  }
+
+  private async resolve(taskId: TaskId, a: DeliveryIdentity & Pick<Assignment, 'deliverySha'>, all: Assignment[], allowEmptyRange = false): Promise<Resolved> {
+    const ext = this.store.tasks.taskExt(taskId), task = this.store.tasks.getTask(taskId), seatWt = this.store.runtime.worktreeAnyState(taskId, a.seatId);
+    const repoRoot = ext.repoRoot ?? seatWt?.repoRoot ?? this.store.runtime.worktreeAnyState(taskId, null)?.repoRoot ?? null;
     if (ext.nonGit || !repoRoot) return { ok: false, reason: 'not_git', message: '该任务的目录不是 Git 仓库，没有可展示的代码差异' };
     if (!a.deliverySha || !SHA_RE.test(a.deliverySha)) return { ok: false, reason: 'no_commit', message: '这项交付还没有产生提交（成员尚未提审，或目录当时没有可提交的改动）' };
     const headSha = a.deliverySha;
@@ -91,7 +93,7 @@ export class DeliveryReader {
   }
 
   private async inTarget(taskId: TaskId, repoRoot: AbsPath, sha: string): Promise<boolean> {
-    const target = this.store.taskExt(taskId).targetBranch;
+    const target = this.store.tasks.taskExt(taskId).targetBranch;
     return !!target && (await gitExec(repoRoot, ['merge-base', '--is-ancestor', sha, `refs/heads/${target}`])).code === 0;
   }
 }

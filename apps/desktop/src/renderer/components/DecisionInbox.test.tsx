@@ -1,3 +1,4 @@
+import { attentionApprovals } from '../store/taskState';
 /** 待你处理 inbox: thin dock, unified counts, quota-blocked decision card, structured-only escalation decisions. */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -36,7 +37,7 @@ describe('待你处理 inbox', () => {
   it('top bar, sidebar and dock count the same thing: approvals + pending decision gates', async () => {
     const { h, seed } = await bootStandardApp();
     const snap = await h.client.call('task/get', { taskId: seed.taskUiId });
-    const expected = snap.pendingApprovals.length + (snap.pendingDecisionGates?.length ?? 0);
+    const expected = snap.attention.filter((item) => item.countsAsTodo).length;
     expect(expected).toBeGreaterThan(0);
     const dock = await screen.findByTestId('composer-action-dock');
     await waitFor(() => expect(dock).toHaveTextContent(`待你处理${expected}`));
@@ -75,13 +76,13 @@ describe('待你处理 inbox', () => {
   it('thin-bar primary action for a review escalation is the structured reopen decision, once', async () => {
     const { h, seed } = await bootStandardApp();
     const snap = await h.client.call('task/get', { taskId: seed.taskUiId });
-    for (const ap of snap.pendingApprovals) {
+    for (const ap of attentionApprovals(snap.attention)) {
       await h.client.call('approval/respond', { approvalId: ap.id, decision: { decision: 'deny', message: 'test' } });
     }
     // Check via fresh mount after approvals are denied:
     const h2 = createKernelTestHarness();
     const s2 = await seedStandardWorkspace(h2);
-    for (const ap of (await h2.client.call('task/get', { taskId: s2.taskUiId })).pendingApprovals) {
+    for (const ap of attentionApprovals((await h2.client.call('task/get', { taskId: s2.taskUiId })).attention)) {
       await h2.client.call('approval/respond', { approvalId: ap.id, decision: { decision: 'deny', message: 'test' } });
     }
     const { wrapKernelClient } = await import('../test/kernelTestHarness');

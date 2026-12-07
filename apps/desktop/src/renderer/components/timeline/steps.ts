@@ -1,11 +1,5 @@
-import type { AgentMessagePayload, BoardEvent, TurnStep } from '@swarmide/shared';
+import type { TurnStep } from '@swarmide/shared';
 import type { LiveSeatStream } from '../../store/SwarmContext';
-
-/** 分段或收尾消息里记录的回合步骤。 */
-export function parsePersistedSteps(ev: BoardEvent): TurnStep[] | null {
-  const p = ev.payload as AgentMessagePayload | null | undefined;
-  return p && Array.isArray(p.steps) && p.steps.length > 0 ? p.steps : null;
-}
 
 export function streamToSteps(stream: LiveSeatStream): TurnStep[] {
   if (stream.steps.length > 0) return stream.steps;

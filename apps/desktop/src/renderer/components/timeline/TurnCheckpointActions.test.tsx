@@ -7,9 +7,17 @@ import { makeSeat } from '../../test/componentTestHelpers';
 
 const mocks = vi.hoisted(() => {
   const call = vi.fn();
+  const controllers = {
+    history: {
+      getCheckpoint: (params: unknown) => call('checkpoint/get', params),
+      rollbackCheckpoint: (params: unknown) => call('checkpoint/rollback', params),
+      forkCheckpoint: (params: unknown) => call('checkpoint/fork', params),
+    },
+  };
   return {
     call,
     client: { call },
+    controllers,
     snapshot: null as TaskSnapshot | null,
     boardEvents: [] as BoardEvent[],
     selectTask: vi.fn(),
@@ -20,6 +28,7 @@ vi.mock('../../store/SwarmContext', () => ({
   useSwarmSelector: (select: (s: unknown) => unknown) =>
     select({ client: mocks.client, snapshot: mocks.snapshot, boardEvents: mocks.boardEvents }),
   useSwarmActions: () => mocks,
+  useSwarmControllers: () => mocks.controllers,
 }));
 
 const event = { taskId: 'task-a' as TaskId, seq: 42 } as BoardEvent;
@@ -50,7 +59,7 @@ function makeSnapshot(seatHandles: Array<{ id: string; handle: string }>): TaskS
     task: { id: 'task-a' as TaskId, status: 'active' } as TaskSnapshot['task'],
     seats: seatHandles.map(({ id, handle }) => makeSeat({ id: id as SeatId, handle }) as Seat),
     sessions: [],
-    pendingApprovals: [],
+    assignments: [], attention: [], asOfEventSeq: 0, activeTurns: [], queue: [], turnSummaries: [], seatPlans: [], seatSessionHints: {}, idleRosterSeatIds: [],
     worktrees: [],
     headSeq: null,
   };
@@ -126,7 +135,7 @@ describe('TurnCheckpointActions', () => {
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     const cases: Array<[() => void, string]> = [
       [() => mocks.call.mockRejectedValueOnce(new Error('读取检查点失败')), '读取检查点失败'],
-      [() => mocks.call.mockResolvedValueOnce(makeInfo({ scope: undefined, rollbackImpact: undefined })), '旧版单岗位检查点，不支持任务级回退'],
+      [() => mocks.call.mockResolvedValueOnce(makeInfo({ scope: undefined, rollbackImpact: undefined })), '旧版单成员检查点，不支持任务级回退'],
       [() => mocks.call.mockResolvedValueOnce(makeInfo({ before: false, rollbackImpact: undefined })), '缺少可用的任务开始检查点'],
     ];
     for (const [setupMock, msg] of cases) {
@@ -187,5 +196,85 @@ describe('TurnCheckpointActions', () => {
     await userEvent.click(screen.getByRole('button', { name: '从结束后分叉' }));
     expect(mocks.call).toHaveBeenCalledWith('checkpoint/fork', { taskId: 'task-a', turnSeq: 42, phase: 'after' });
     await waitFor(() => expect(mocks.selectTask).toHaveBeenCalledWith('fork-task'));
+  });
+
+  it('pins rollback to the shown state token and re-confirms after the kernel reports worktree drift', async () => {
+    let token = 'tok-1';
+    let rollbackCalls = 0;
+    mocks.call.mockImplementation((method: string) => {
+      if (method === 'checkpoint/get') return Promise.resolve(makeInfo({ stateToken: token }));
+      if (method === 'checkpoint/rollback') {
+        rollbackCalls++;
+        if (rollbackCalls === 1) {
+          token = 'tok-2';
+          return Promise.reject(Object.assign(new Error('worktree drifted'), { code: 'conflict' }));
+        }
+        return Promise.resolve({ receiptSeq: 99 });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
+    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await screen.findByTestId('rollback-impact');
+    await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
+
+    await waitFor(() => expect(screen.getByTestId('rollback-impact-refreshed')).toHaveTextContent('工作树在确认期间已发生变化'));
+    const rollbacks = () => mocks.call.mock.calls.filter(([m]) => m === 'checkpoint/rollback');
+    expect(rollbacks()[0]![1]).toMatchObject({ mode: 'keep_changes', confirmed: true, expectedStateToken: 'tok-1' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(mocks.pushNotice).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
+    await waitFor(() => expect(rollbacks()).toHaveLength(2));
+    expect(rollbacks()[1]![1]).toMatchObject({ expectedStateToken: 'tok-2' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mocks.pushNotice).toHaveBeenCalledWith('info', '已将任务回退到此回合开始前', 'task-a');
+  });
+
+  it('refreshes instead of rolling back when the state token already moved before submit', async () => {
+    let token = 'tok-1';
+    mocks.call.mockImplementation((method: string) =>
+      method === 'checkpoint/get' ? Promise.resolve(makeInfo({ stateToken: token })) : Promise.resolve({ receiptSeq: 99 }),
+    );
+    render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
+    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await screen.findByTestId('rollback-impact');
+    token = 'tok-2';
+    await userEvent.click(screen.getByRole('button', { name: '回退并还原文件' }));
+    await waitFor(() => expect(screen.getByTestId('rollback-impact-refreshed')).toHaveTextContent('工作树在确认期间已发生变化'));
+    expect(mocks.call.mock.calls.some(([m]) => m === 'checkpoint/rollback')).toBe(false);
+  });
+
+  it('a click on the old preview does not authorise a newer impact/token that a background refresh swapped in', async () => {
+    const infoA = makeInfo({ stateToken: 'tok-A' });
+    const infoB = makeInfo({
+      stateToken: 'tok-B',
+      rollbackImpact: { ...infoA.rollbackImpact!, dismissMembers: [...infoA.rollbackImpact!.dismissMembers, { id: 'seat-b' as SeatId, handle: '后招B' }] },
+    });
+    const gets: Array<(info: TurnCheckpointInfo) => void> = [];
+    mocks.call.mockImplementation((method: string) =>
+      method === 'checkpoint/get' ? new Promise<TurnCheckpointInfo>((r) => { gets.push(r); }) : Promise.resolve({ receiptSeq: 99 }),
+    );
+    const view = render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
+    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    gets.shift()!(infoA);
+    await screen.findByTestId('rollback-impact');
+
+    await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
+    await waitFor(() => expect(gets).toHaveLength(1));
+    const precheck = gets.shift()!;
+    // A member update lands meanwhile: the background refresh swaps in impact B first.
+    mocks.snapshot = makeSnapshot([{ id: 'seat-lead', handle: '主控' }, { id: 'seat-eng', handle: '实现' }, { id: 'seat-b', handle: '后招B' }]);
+    view.rerender(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
+    await waitFor(() => expect(gets).toHaveLength(1));
+    gets.shift()!(infoB);
+    await waitFor(() => expect(screen.getByTestId('rollback-impact')).toHaveTextContent('后招B'));
+    precheck(infoB);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeEnabled());
+    expect(mocks.call.mock.calls.some(([m]) => m === 'checkpoint/rollback')).toBe(false);
+    expect(screen.getByTestId('rollback-impact-refreshed')).toBeInTheDocument();
   });
 });

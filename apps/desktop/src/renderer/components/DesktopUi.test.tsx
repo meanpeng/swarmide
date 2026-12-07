@@ -62,7 +62,7 @@ describe('Desktop UI key V1 contracts', () => {
       h.client,
       <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'mention', attrs: { id: seed.backendId, label: '后端大师' } }, { type: 'mention', attrs: { id: seed.reviewerId, label: '审查官' } }, { type: 'text', text: ' 协作' }] }] }} />,
     );
-    await waitFor(() => expect(screen.getByTestId('route-badge')).toHaveTextContent('主控编排（涉及 3 个已雇佣职位）'));
+    await waitFor(() => expect(screen.getByTestId('route-badge')).toHaveTextContent('主控编排（涉及 3 个已雇佣成员）'));
   });
 
   it('enforces right-panel auto-policy, solo empty mention hint, TopBar Tabs keyboard nav, and approval tray task jump', async () => {
@@ -91,8 +91,8 @@ describe('Desktop UI key V1 contracts', () => {
     expect(screen.queryByTestId('context-headline')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('composer-add-btn'));
-    await user.click(screen.getByRole('menuitem', { name: /提及职位/ }));
-    expect(await screen.findByTestId('mention-empty-hint')).toHaveTextContent('本任务尚未雇佣职位');
+    await user.click(screen.getByRole('menuitem', { name: /提及成员/ }));
+    expect(await screen.findByTestId('mention-empty-hint')).toHaveTextContent('本任务尚未雇佣成员');
 
     await user.click(screen.getByRole('tab', { name: '看板' }));
     await user.click(screen.getByTestId('global-approval-badge'));
@@ -136,7 +136,7 @@ describe('Desktop UI key V1 contracts', () => {
     expect(onExec).toHaveBeenCalledTimes(1);
     expect(container.querySelector('code')).toHaveClass('text-2xs');
     const avatar = container.querySelector('span[aria-hidden="true"]') as HTMLElement;
-    expect(avatar).toHaveClass('text-sm');
-    expect(avatar.style.backgroundColor).toContain('var(--avatar-');
+    expect(avatar.style.width).toBe('32px');
+    expect(avatar.querySelector('circle')!.getAttribute('style')).toContain('var(--bot-lead)');
   });
 });

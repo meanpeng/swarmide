@@ -20,6 +20,7 @@ import { formatModelShortName, formatPermissionLabel } from '../lib/avatars';
 import { formatContextUsage } from '../lib/metricsFormat';
 import { AttachmentStrip } from './AttachmentStrip';
 import { ModelPicker } from './ModelPicker';
+import { SeatAvatar } from '../lib/avatars';
 import { SeatMentionNode } from './composer/SeatMentionNode';
 import { useComposerAttachments } from './composer/useComposerAttachments';
 import { useComposerTriggers } from './composer/useComposerTriggers';
@@ -42,7 +43,7 @@ function ContextRing({ percent }: { percent: number }) {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" className="-rotate-90">
       <circle cx="7" cy="7" r={5.5} fill="none" stroke="currentColor" strokeWidth="1.75" className="text-border" />
-      <circle cx="7" cy="7" r={5.5} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeDasharray={`${(clamped / 100) * c} ${c}`} className={clamped >= 85 ? 'text-destructive' : clamped >= 70 ? 'text-warning' : 'text-foreground/60'} />
+      <circle cx="7" cy="7" r={5.5} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeDasharray={`${(clamped / 100) * c} ${c}`} className={clamped >= 85 ? 'text-destructive' : clamped >= 70 ? 'text-warning' : 'text-muted-foreground'} />
     </svg>
   );
 }
@@ -53,10 +54,10 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
     interruptSeat, compactSeat, resetSeatSession, upsertQueuedMessage, setPrimaryNav, setCenterTab, pushNotice,
   } = useSwarmActions();
   const {
-    client, activeTaskId, snapshot, contextResetEvents, switchingTask, mentionCandidates, draftMentionCandidates,
+    client, activeTaskId, snapshot, switchingTask, mentionCandidates, draftMentionCandidates,
     modelLists, capabilities, pendingSeatModels, focusSeatId, rightPanelOpen, draftConfig,
   } = useShallowSwarm((s) => ({
-    client: s.client, activeTaskId: s.activeTaskId, snapshot: s.snapshot, contextResetEvents: s.contextResetEvents,
+    client: s.client, activeTaskId: s.activeTaskId, snapshot: s.snapshot,
     switchingTask: s.switchingTask, mentionCandidates: s.mentionCandidates, draftMentionCandidates: s.draftMentionCandidates,
     modelLists: s.modelLists, capabilities: s.capabilities, pendingSeatModels: s.pendingSeatModels, focusSeatId: s.focusSeatId,
     rightPanelOpen: s.rightPanelOpen, draftConfig: s.draftConfig,
@@ -65,7 +66,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
   const task = snapshot?.task ?? null;
   const activeSeat = getActiveSeat(snapshot, focusSeatId);
   const editingLeadPermission = !activeSeat || activeSeat.role === 'lead';
-  const activeSession = getSeatSession(snapshot, activeSeat, contextResetEvents);
+  const activeSession = getSeatSession(snapshot, activeSeat);
   const stagedModel = activeSeat ? pendingSeatModels[activeSeat.id] : undefined;
   const effectiveModel: ModelRef = stagedModel ?? (activeSeat ? activeSeat.model : draftConfig.model);
   const effectivePermission: PermissionProfile = activeSeat ? activeSeat.permission : draftConfig.permission;
@@ -109,9 +110,9 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
   const editorRef = useRef<Editor | null>(null);
   const focusedHandle = focusSeatId && activeSeat && activeSeat.id === focusSeatId ? activeSeat.handle : null;
   const placeholderText = focusedHandle
-    ? `发给 @${focusedHandle}…（@ 其他职位可改发给他人）`
+    ? `发给 @${focusedHandle}…（@ 其他成员可改发给他人）`
     : triggers.hasMentionCandidates
-      ? '输入消息，@ 职位、# 文件、/ 命令，或直接粘贴截图…'
+      ? '输入消息，@ 成员、# 文件、/ 命令，或直接粘贴截图…'
       : '输入消息发送给主控，# 引用文件、/ 命令，或直接粘贴截图…';
   const placeholderRef = useRef(placeholderText);
   placeholderRef.current = placeholderText;
@@ -168,7 +169,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
   const leadFullAccess = snapshot?.seats.some((s) => s.id === snapshot.task.leadSeatId && s.permission === 'full_access');
   const leadFullAccessDescription = '可写成员的命令自动放行，任务决策交给主控';
   const permTooltip = editingLeadPermission && effectivePermission === 'full_access' ? leadFullAccessDescription
-    : leadFullAccess && activeSeat?.access === 'write' && effectivePermission !== 'read_only' ? '当前随主控完全放行，此处显示岗位配置'
+    : leadFullAccess && activeSeat?.access === 'write' && effectivePermission !== 'read_only' ? '当前随主控完全放行，此处显示成员配置'
       : effectiveModel.backend === 'antigravity' && activePermOpt?.agyNote ? `${activePermOpt.desc}（${activePermOpt.agyNote}）`
         : activePermOpt?.desc ?? formatPermissionLabel(effectivePermission);
 
@@ -247,7 +248,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
           onDragOver={(e) => { e.preventDefault(); if (!att.dragOver) att.setDragOver(true); }}
           onDragLeave={(e) => { if (e.currentTarget === e.target) att.setDragOver(false); }}
           onDrop={(e) => void att.handleDrop(e)}
-          className={cn('relative rounded-2xl border bg-card transition-all', att.dragOver ? 'border-info ring-2 ring-info/25 bg-info/5' : 'border-border shadow-xs focus-within:border-foreground/25 focus-within:shadow-sm')}
+          className={cn('relative rounded-2xl border bg-card transition-all', att.dragOver ? 'border-info ring-2 ring-info-line bg-info-subtle' : 'border-border shadow-xs focus-within:border-faint-foreground focus-within:shadow-sm')}
         >
           {att.dragOver && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-background/85 text-ui font-medium text-info-subtle-foreground">
@@ -269,11 +270,17 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
                   <DropdownMenuItem onSelect={() => void att.handlePickNativeFiles(true)}><ImageIcon className="text-muted-foreground" /><span>添加图片</span></DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => void att.handlePickNativeFiles(false)}><Paperclip className="text-muted-foreground" /><span>添加本地文件</span></DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'mention', draftText)}><AtSign className="text-muted-foreground" /><span>提及职位</span><DropdownMenuShortcut>@</DropdownMenuShortcut></DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'mention', draftText)}><AtSign className="text-muted-foreground" /><span>提及成员</span><DropdownMenuShortcut>@</DropdownMenuShortcut></DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'file', draftText)}><Hash className="text-info-subtle-foreground" /><span>引用项目文件</span><DropdownMenuShortcut>#</DropdownMenuShortcut></DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'slash', draftText)}><Slash className="text-muted-foreground" /><span>斜杠命令</span><DropdownMenuShortcut>/</DropdownMenuShortcut></DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+
+              {activeSeat && (
+                <span data-testid="composer-target" title="不带 @ 的消息发给这位成员" className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground">
+                  <SeatAvatar handle={activeSeat.handle} size={16} runtime={activeSeat.runtime} />@{activeSeat.handle}
+                </span>
+              )}
 
               <DropdownMenu open={permMenuOpen} onOpenChange={setPermMenuOpen}>
                 <Tooltip>
@@ -325,7 +332,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
                 </Tooltip>
               )}
               {isRunning && activeSeat && (
-                <Button type="button" variant="outline" size="icon-sm" onClick={() => void interruptSeat(activeSeat.id)} className="size-7 rounded-full border-destructive/30 bg-destructive/10 text-destructive-subtle-foreground hover:bg-destructive/15" title="停止当前回合" aria-label="停止当前回合">
+                <Button type="button" variant="outline" size="icon-sm" onClick={() => void interruptSeat(activeSeat.id)} className="size-7 rounded-full border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground hover:bg-destructive-subtle" title="停止当前回合" aria-label="停止当前回合">
                   <Square className="size-3 fill-current" />
                 </Button>
               )}
@@ -357,7 +364,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
             <DialogDescription className="text-ui">
               {editingLeadPermission
                 ? '开启后，主控和可写成员会自动执行命令，包含可能修改工作区外文件、删除数据或访问网络的操作。招聘、成员提问和审查升级由主控处理。'
-                : <>开启后当前职位会自动执行常规文件编辑与命令。高危操作（如 <code className="font-mono text-xs">git push</code>）仍需确认。</>}
+                : <>开启后当前成员会自动执行常规文件编辑与命令。高危操作（如 <code className="font-mono text-xs">git push</code>）仍需确认。</>}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

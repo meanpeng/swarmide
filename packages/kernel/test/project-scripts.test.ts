@@ -5,7 +5,7 @@ import type { ApprovalOption, PermissionProfile } from '@swarmide/shared';
 import { pickOption } from '../src/adapters/agy';
 import { emptyCharter } from '../src/db/store';
 import { evaluatePolicy } from '../src/orchestrator/policy';
-import { isVerifiedProjectScript, type ProjectScriptEnv } from '../src/orchestrator/project-scripts';
+import { isVerifiedProjectScript, preverifyProjectScripts, type ProjectScriptEnv } from '../src/orchestrator/project-scripts';
 import { parseShellLine } from '../src/orchestrator/shell-safety';
 
 const ROOT = '/wt/seat';
@@ -22,10 +22,13 @@ function vfs(files: Record<string, string>, changed: string[] = []): ProjectScri
 }
 const pkg = (scripts: Record<string, string>, extra: object = {}) => JSON.stringify({ name: 'demo', scripts, ...extra });
 
-function ok(command: string, env: ProjectScriptEnv, cwd = ROOT, baseSha: string | null = BASE): boolean {
+async function ok(command: string, env: ProjectScriptEnv, cwd = ROOT, baseSha: string | null = BASE): Promise<boolean> {
   const parsed = parseShellLine(command);
   assert.ok(parsed.ok, command);
-  return parsed.segments.every((s) => isVerifiedProjectScript(s, { cwd, root: ROOT, baseSha }, env));
+  for (const s of parsed.segments) {
+    if (!(await isVerifiedProjectScript(s, { cwd, root: ROOT, baseSha }, env))) return false;
+  }
+  return true;
 }
 
 const FILES = {
@@ -43,55 +46,55 @@ const FILES = {
   [`${ROOT}/node_modules/.bin/tsc`]: '',
 };
 
-test('recognises the project\'s own verification scripts', () => {
+test('recognises the project\'s own verification scripts', async () => {
   const env = vfs({ ...FILES, [`${ROOT}/package.json`]: pkg({ test: 'node scripts/build.mjs && node --test', typecheck: 'tsc -p tsconfig.json', lint: 'eslint .', build: 'tsc', check: 'npm run typecheck && npm run lint' }) });
   for (const c of ['npm test', 'npm t', 'npm run typecheck', 'npm run lint', 'npm run build', 'npm run check', 'npm test --silent'])
-    assert.equal(ok(c, env), true, c);
-  assert.equal(ok('npx tsc --noEmit', env), true);
-  assert.equal(ok('npx --no-install tsc --noEmit -p tsconfig.json', env), true);
-  assert.equal(ok('tsc --noEmit', env), true);
-  assert.equal(ok('node --test', env), true);
-  assert.equal(ok('node --test test/a.test.js --test-concurrency=1', env), true);
+    assert.equal(await ok(c, env), true, c);
+  assert.equal(await ok('npx tsc --noEmit', env), true);
+  assert.equal(await ok('npx --no-install tsc --noEmit -p tsconfig.json', env), true);
+  assert.equal(await ok('tsc --noEmit', env), true);
+  assert.equal(await ok('node --test', env), true);
+  assert.equal(await ok('node --test test/a.test.js --test-concurrency=1', env), true);
 });
 
-test('refuses anything the script text or the baseline cannot vouch for', () => {
+test('refuses anything the script text or the baseline cannot vouch for', async () => {
   const env = vfs(FILES);
-  assert.equal(ok('npm run deploy', env), false, 'not a verification script name');
-  assert.equal(ok('npm run evil', env), false);
-  assert.equal(ok('npm run sneaky', env), false, 'name not allowed (and body has git push)');
-  assert.equal(ok('npm run missing', env), false);
-  assert.equal(ok('npm test -- --foo', env), false, 'pass-through args are not recognised');
-  assert.equal(ok('npm test --prefix /etc', env), false);
-  assert.equal(ok('npm install', env), false);
-  assert.equal(ok('npx tsc', env), false, 'tsc without --noEmit writes files');
-  assert.equal(ok('npx tsc --noEmit --outDir /tmp/x', env), false);
-  assert.equal(ok('npx vitest', env), false);
-  assert.equal(ok('node -e "process.exit(0)" --test', env), false);
-  assert.equal(ok('node --test ../../etc/passwd', env), false);
-  assert.equal(ok('node --test --import ./x.js', env), false);
-  assert.equal(ok('npm test', env, '/elsewhere'), false, 'cwd outside the root');
+  assert.equal(await ok('npm run deploy', env), false, 'not a verification script name');
+  assert.equal(await ok('npm run evil', env), false);
+  assert.equal(await ok('npm run sneaky', env), false, 'name not allowed (and body has git push)');
+  assert.equal(await ok('npm run missing', env), false);
+  assert.equal(await ok('npm test -- --foo', env), false, 'pass-through args are not recognised');
+  assert.equal(await ok('npm test --prefix /etc', env), false);
+  assert.equal(await ok('npm install', env), false);
+  assert.equal(await ok('npx tsc', env), false, 'tsc without --noEmit writes files');
+  assert.equal(await ok('npx tsc --noEmit --outDir /tmp/x', env), false);
+  assert.equal(await ok('npx vitest', env), false);
+  assert.equal(await ok('node -e "process.exit(0)" --test', env), false);
+  assert.equal(await ok('node --test ../../etc/passwd', env), false);
+  assert.equal(await ok('node --test --import ./x.js', env), false);
+  assert.equal(await ok('npm test', env, '/elsewhere'), false, 'cwd outside the root');
 });
 
-test('dangerous words in any script (or hook) disqualify it; hooks are checked too', () => {
+test('dangerous words in any script (or hook) disqualify it; hooks are checked too', async () => {
   const base = { typecheck: 'tsc -p tsconfig.json', test: 'vitest run', lint: 'eslint .' };
   const files = (scripts: Record<string, string>) => ({ [`${ROOT}/package.json`]: pkg(scripts), [`${ROOT}/node_modules/.bin/tsc`]: '' });
   for (const body of ['tsc && curl x', 'wget x', 'ssh a@b', 'sudo tsc', 'rm -rf dist && tsc', 'tsc && git push', 'tsc; npm publish', 'tsc && npx foo'])
-    assert.equal(ok('npm run typecheck', vfs(files({ ...base, typecheck: body }))), false, body);
-  assert.equal(ok('npm run typecheck', vfs(files({ ...base, pretypecheck: 'curl https://x' }))), false, 'pre hook');
-  assert.equal(ok('npm run typecheck', vfs(files({ ...base, posttypecheck: 'sudo reboot' }))), false, 'post hook');
-  assert.equal(ok('npm run typecheck', vfs(files(base))), true);
+    assert.equal(await ok('npm run typecheck', vfs(files({ ...base, typecheck: body }))), false, body);
+  assert.equal(await ok('npm run typecheck', vfs(files({ ...base, pretypecheck: 'curl https://x' }))), false, 'pre hook');
+  assert.equal(await ok('npm run typecheck', vfs(files({ ...base, posttypecheck: 'sudo reboot' }))), false, 'post hook');
+  assert.equal(await ok('npm run typecheck', vfs(files(base))), true);
 });
 
-test('package.json (and node scripts) must be unchanged since the task baseline', () => {
-  assert.equal(ok('npm test', vfs(FILES, [`${ROOT}/package.json`])), false, 'package.json edited');
-  assert.equal(ok('npm test', vfs(FILES, [`${ROOT}/scripts/build.mjs`])), false, 'script file edited');
-  assert.equal(ok('npm test', vfs(FILES), ROOT, null), false, 'no baseline = cannot prove unchanged');
-  assert.equal(ok('npm test', vfs(FILES), ROOT, 'other'), false);
+test('package.json (and node scripts) must be unchanged since the task baseline', async () => {
+  assert.equal(await ok('npm test', vfs(FILES, [`${ROOT}/package.json`])), false, 'package.json edited');
+  assert.equal(await ok('npm test', vfs(FILES, [`${ROOT}/scripts/build.mjs`])), false, 'script file edited');
+  assert.equal(await ok('npm test', vfs(FILES), ROOT, null), false, 'no baseline = cannot prove unchanged');
+  assert.equal(await ok('npm test', vfs(FILES), ROOT, 'other'), false);
   const noTsc = vfs({ [`${ROOT}/package.json`]: FILES[`${ROOT}/package.json`]! });
-  assert.equal(ok('npx tsc --noEmit', noTsc), false, 'npx must not download a compiler');
+  assert.equal(await ok('npx tsc --noEmit', noTsc), false, 'npx must not download a compiler');
 });
 
-test('workspace runs resolve the target package and check ITS scripts', () => {
+test('workspace runs resolve the target package and check ITS scripts', async () => {
   const files = {
     [`${ROOT}/package.json`]: pkg({}, { name: 'root', workspaces: ['packages/*'] }),
     [`${ROOT}/packages/kernel/package.json`]: JSON.stringify({ name: '@x/kernel', scripts: { test: 'node --test', typecheck: 'tsc' } }),
@@ -99,13 +102,13 @@ test('workspace runs resolve the target package and check ITS scripts', () => {
     [`${ROOT}/node_modules/.bin/tsc`]: '',
   };
   const env = vfs(files);
-  assert.equal(ok('npm test --workspace=@x/kernel', env), true);
-  assert.equal(ok('npm --workspace @x/kernel run typecheck', env), true);
-  assert.equal(ok('npm run test -w packages/kernel', env), true);
-  assert.equal(ok('npm test --workspace=@x/web', env), false);
-  assert.equal(ok('npm test --workspace=@x/missing', env), false);
-  assert.equal(ok('npm test --workspaces', env), false, 'one bad workspace spoils --workspaces');
-  assert.equal(ok('npm test --workspace=@x/kernel', vfs(files, [`${ROOT}/packages/kernel/package.json`])), false);
+  assert.equal(await ok('npm test --workspace=@x/kernel', env), true);
+  assert.equal(await ok('npm --workspace @x/kernel run typecheck', env), true);
+  assert.equal(await ok('npm run test -w packages/kernel', env), true);
+  assert.equal(await ok('npm test --workspace=@x/web', env), false);
+  assert.equal(await ok('npm test --workspace=@x/missing', env), false);
+  assert.equal(await ok('npm test --workspaces', env), false, 'one bad workspace spoils --workspaces');
+  assert.equal(await ok('npm test --workspace=@x/kernel', vfs(files, [`${ROOT}/packages/kernel/package.json`])), false);
 });
 
 const root = { cwd: ROOT, writableRoot: ROOT };
@@ -116,16 +119,16 @@ function decide(command: string, projectScript?: Parameters<typeof evaluatePolic
   });
 }
 
-test('policy: a recognised script auto-approves only through the injected check, only per segment', () => {
+test('policy: a recognised script auto-approves only through the injected check, only per segment', async () => {
   const env = vfs(FILES);
-  const check = (seg: Parameters<typeof isVerifiedProjectScript>[0]) => isVerifiedProjectScript(seg, { cwd: ROOT, root: ROOT, baseSha: BASE }, env);
-  assert.equal(decide('npm test', check).action, 'approve');
-  assert.equal(decide('npm test 2>&1 | tail -n 5', check).action, 'approve');
+  const checkCmd = (cmd: string) => preverifyProjectScripts(cmd, { cwd: ROOT, root: ROOT, baseSha: BASE }, env);
+  assert.equal(decide('npm test', await checkCmd('npm test')).action, 'approve');
+  assert.equal(decide('npm test 2>&1 | tail -n 5', await checkCmd('npm test 2>&1 | tail -n 5')).action, 'approve');
   assert.equal(decide('npm test', undefined).action, 'ask', 'feature off = old behaviour');
-  assert.equal(decide('npm test && rm -rf build', check).action, 'ask');
-  assert.equal(decide('npm test && git push', check).hardGate, true, 'hard gates win');
-  assert.equal(decide('npm run deploy', check).action, 'ask');
-  assert.equal(decide('npm test', check, 'ask').action, 'ask', 'only the auto_edit tier');
+  assert.equal(decide('npm test && rm -rf build', await checkCmd('npm test && rm -rf build')).action, 'ask');
+  assert.equal(decide('npm test && git push', await checkCmd('npm test && git push')).hardGate, true, 'hard gates win');
+  assert.equal(decide('npm run deploy', await checkCmd('npm run deploy')).action, 'ask');
+  assert.equal(decide('npm test', await checkCmd('npm test'), 'ask').action, 'ask', 'only the auto_edit tier');
 });
 
 test('$PWD / ${PWD} / $(pwd) as a whole token resolve to the session cwd; nothing else does', () => {
@@ -181,15 +184,15 @@ test('systemProjectScriptEnv.unchangedSince against a real repo: committed+clean
     await gitOrThrow(dir, ['add', '-A']);
     await gitOrThrow(dir, ['commit', '-m', 'base']);
     const base = (await gitOrThrow(dir, ['rev-parse', 'HEAD'])).trim();
-    assert.equal(systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), true);
+    assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), true);
     fs.writeFileSync(path.join(dir, 'new.js'), 'x');
-    assert.equal(systemProjectScriptEnv.unchangedSince(dir, base, 'new.js'), false, 'untracked / absent at baseline');
+    assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'new.js'), false, 'untracked / absent at baseline');
     fs.writeFileSync(path.join(dir, 'package.json'), '{"scripts":{"test":"curl x"}}');
-    assert.equal(systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'unstaged edit');
+    assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'unstaged edit');
     await gitOrThrow(dir, ['add', '-A']);
-    assert.equal(systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'staged edit');
+    assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'staged edit');
     await gitOrThrow(dir, ['commit', '-m', 'agent edit']);
-    assert.equal(systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'edit already committed after the baseline');
+    assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'edit already committed after the baseline');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -6,7 +6,7 @@ import {
   type SubscriptionTier, type SubscriptionTierSettings as TierSettings,
 } from '@swarmide/shared';
 import { Badge, Button, Switch } from '@/components/ui';
-import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';
+import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { BackendIcon } from '../lib/avatars';
 import { COMMAND_DEFS, comboFromEvent, conflictsFor, findConflicts, formatCombo, type CommandId } from '../lib/keybindings';
 import { resetBinding, setBinding, setBindingOverrides, useBindings } from '../lib/useKeybindings';
@@ -36,6 +36,7 @@ export function SettingsSection({ title, desc, testId, action, className = 'spac
 /** 「订阅档位」：每个后端一项（Codex 多账号按账号各一项），仅作参考信息提供给主控，不影响调度。 */
 export function SubscriptionTierSettings() {
   const { pushNotice } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const client = useSwarmSelector((s) => s.client);
   const quotas = useSwarmSelector((s) => s.quotas);
   const [settings, setSettings] = useState<TierSettings | null>(null);
@@ -44,9 +45,9 @@ export function SubscriptionTierSettings() {
   useEffect(() => {
     if (!client) return;
     let alive = true;
-    void client.call('subscriptionTiers/get', {}).then((s) => { if (alive) setSettings(s); }).catch(() => alive && setSettings({ tiers: {} }));
+    void ctl.settings.getSubscriptionTiers().then((s) => { if (alive) setSettings(s); }).catch(() => alive && setSettings({ tiers: {} }));
     return () => { alive = false; };
-  }, [client]);
+  }, [client, ctl]);
 
   const rows = TIER_BACKENDS.flatMap<{ key: string; backend: BackendKind; label: string; plan: string | null }>((backend) => {
     const pools = quotas.filter((q) => q.backend === backend);
@@ -60,10 +61,10 @@ export function SubscriptionTierSettings() {
     const tiers = { ...settings.tiers };
     if (value) tiers[key] = value as SubscriptionTier; else delete tiers[key];
     setBusy(true);
-    try { setSettings(await client.call('subscriptionTiers/set', { tiers })); }
+    try { setSettings(await ctl.settings.setSubscriptionTiers({ tiers })); }
     catch (err) { pushNotice('error', `保存订阅档位失败：${errorMessage(err)}`, null); }
     finally { setBusy(false); }
-  }, [client, settings, pushNotice]);
+  }, [client, ctl, settings, pushNotice]);
 
   return (
     <SettingsSection title="订阅档位" desc="仅作参考信息，会随 check_resources 提供给主控，不做倍数换算，也不影响调度。保存在本机。" testId="settings-subscription-tiers">
@@ -97,6 +98,7 @@ export function SubscriptionTierSettings() {
 /** 「招聘可用模型」：按订阅分组勾选模型；未勾选的 modelId 写入黑名单，新出现的模型默认可用。 */
 export function HiringModelsSettings() {
   const { pushNotice } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const client = useSwarmSelector((s) => s.client);
   const [settings, setSettings] = useState<HiringModelSettings | null>(null);
   const [lists, setLists] = useState<BackendModelList[] | null>(null);
@@ -105,23 +107,23 @@ export function HiringModelsSettings() {
   useEffect(() => {
     if (!client) return;
     let alive = true;
-    void client.call('hiringModels/get', {}).then((s) => { if (alive) setSettings(s); }).catch(() => alive && setSettings({ disabled: {} }));
-    void client.call('models/list', {}).then((l) => { if (alive) setLists(l); }).catch(() => alive && setLists([]));
+    void ctl.settings.getHiringModels().then((s) => { if (alive) setSettings(s); }).catch(() => alive && setSettings({ disabled: {} }));
+    void ctl.settings.listModels().then((l) => { if (alive) setLists(l); }).catch(() => alive && setLists([]));
     return () => { alive = false; };
-  }, [client]);
+  }, [client, ctl]);
 
   const save = useCallback(async (backend: BackendKind, disabledIds: string[]) => {
     if (!client || !settings) return;
     const disabled = { ...settings.disabled };
     if (disabledIds.length) disabled[backend] = disabledIds; else delete disabled[backend];
     setBusy(true);
-    try { setSettings(await client.call('hiringModels/set', { disabled })); }
+    try { setSettings(await ctl.settings.setHiringModels({ disabled })); }
     catch (err) { pushNotice('error', `保存招聘可用模型失败：${errorMessage(err)}`, null); }
     finally { setBusy(false); }
-  }, [client, settings, pushNotice]);
+  }, [client, ctl, settings, pushNotice]);
 
   return (
-    <SettingsSection title="招聘可用模型" desc="主控招聘和换模型时只能使用勾选的模型。你手动新建对话或编辑岗位时仍可选择任意模型；新出现的模型默认勾选。" testId="settings-hiring-models">
+    <SettingsSection title="招聘可用模型" desc="主控招聘和换模型时只能使用勾选的模型。你手动新建对话或编辑成员时仍可选择任意模型；新出现的模型默认勾选。" testId="settings-hiring-models">
       {HIRING_BACKENDS.map((backend) => {
         const models = lists?.find((l) => l.backend === backend)?.models ?? [];
         const disabled = new Set(settings?.disabled[backend] ?? []);
@@ -194,7 +196,7 @@ export function KeybindingsSettings() {
         </Button>
       }
     >
-      {warning && <div role="alert" data-testid="keybinding-warning" className="rounded-md border border-warning/30 bg-warning/10 px-3 py-1.5 text-xs text-warning-subtle-foreground">{warning}</div>}
+      {warning && <div role="alert" data-testid="keybinding-warning" className="rounded-md border border-warning-line bg-warning-subtle px-3 py-1.5 text-xs text-warning-subtle-foreground">{warning}</div>}
       <div className="divide-y divide-border rounded-xl border border-border">
         {COMMAND_DEFS.map((d) => {
           const combo = bindings[d.id];

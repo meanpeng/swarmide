@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BACKEND_LABEL, type PermissionSettings, type PermissionSettingsPatch } from '@swarmide/shared';
 import { Badge, Button, Card, Input, Switch } from '@/components/ui';
-import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';
+import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { errorMessage } from './shared';
 import { SettingsSection } from './SettingsPanels';
 
@@ -14,6 +14,7 @@ const THRESHOLD_OPTIONS = [
 
 export function PermissionNoiseSettings() {
   const { pushNotice } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const client = useSwarmSelector((s) => s.client);
   const [settings, setSettings] = useState<PermissionSettings | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,22 +25,22 @@ export function PermissionNoiseSettings() {
   useEffect(() => {
     if (!client) return;
     let cancelled = false;
-    void client.call('permissionSettings/get', {}).then((s) => { if (!cancelled) setSettings(s); }).catch(() => undefined);
+    void ctl.settings.getPermissionSettings().then((s) => { if (!cancelled) setSettings(s); }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [client]);
+  }, [client, ctl]);
 
   const update = useCallback(async (patch: PermissionSettingsPatch) => {
     if (!client) return null;
     setBusy(true);
     try {
-      const next = await client.call('permissionSettings/set', patch);
+      const next = await ctl.settings.setPermissionSettings(patch);
       setSettings(next);
       return next;
     } catch (err) {
       pushNotice('error', `保存权限降噪设置失败：${errorMessage(err)}`, null);
       return null;
     } finally { setBusy(false); }
-  }, [client, pushNotice]);
+  }, [client, ctl, pushNotice]);
 
   const saveApiKey = async () => {
     const trimmed = apiKeyDraft.trim();
@@ -63,7 +64,7 @@ export function PermissionNoiseSettings() {
     setTestingAi(true); setTestResult(null);
     try {
       const candidate = apiKeyDraft.trim();
-      const res = await client.call('permissionSettings/testAi', candidate ? { apiKey: candidate } : {});
+      const res = await ctl.settings.testPermissionAi(candidate ? { apiKey: candidate } : {});
       setTestResult(res.ok ? { ok: true, text: `连接正常（${res.model ?? 'jev-latest'} · ${res.latencyMs}ms）` } : { ok: false, text: `连接失败：${res.error ?? '未知错误'}` });
     } catch (err) {
       setTestResult({ ok: false, text: `连接失败：${errorMessage(err)}` });
@@ -96,7 +97,7 @@ export function PermissionNoiseSettings() {
           <div className="space-y-0.5">
             <div className="text-ui font-medium text-foreground">无沙箱时：自动放行未被改动的项目验证脚本</div>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              适用于沙箱兜底关闭或本机沙箱不可用的自动编辑岗位：<code className="font-mono">npm test</code>、<code className="font-mono">npm run typecheck/lint/build</code>、<code className="font-mono">npx tsc --noEmit</code>、<code className="font-mono">node --test</code> 等，且 package.json 里的脚本体不含联网、推送、删除、提权，并且自任务开始后没有被改动过。
+              适用于沙箱兜底关闭或本机沙箱不可用的自动编辑成员：<code className="font-mono">npm test</code>、<code className="font-mono">npm run typecheck/lint/build</code>、<code className="font-mono">npx tsc --noEmit</code>、<code className="font-mono">node --test</code> 等，且 package.json 里的脚本体不含联网、推送、删除、提权，并且自任务开始后没有被改动过。
             </p>
           </div>
           <Switch className="mt-0.5" checked={settings.projectScripts} disabled={busy} data-testid="project-scripts-toggle" aria-label="自动放行未被改动的项目验证脚本" onCheckedChange={(checked) => void update({ projectScripts: checked })} />
@@ -124,7 +125,7 @@ export function PermissionNoiseSettings() {
               <Input type="password" value={apiKeyDraft} onChange={(e) => setApiKeyDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && apiKeyDraft.trim()) void saveApiKey(); }} disabled={busy} placeholder={ai.hasApiKey ? `已配置（${ai.apiKeyHint ?? '••••••'}），输入新 Key 可覆盖` : '输入 TypeSafe API Key（apikey_...）或设置环境变量 TYPESAFE_API_KEY'} data-testid="ai-api-key-input" className="min-w-[240px] flex-1 text-xs" />
               <Button type="button" size="sm" disabled={busy || !apiKeyDraft.trim()} onClick={() => void saveApiKey()} data-testid="ai-api-key-save">保存 Key</Button>
               <Button type="button" variant="outline" size="sm" disabled={busy || testingAi || (!apiKeyDraft.trim() && !ai.hasApiKey)} onClick={() => void runTestAi()} data-testid="ai-api-key-test">{testingAi ? '测试中…' : '测试连接'}</Button>
-              {ai.apiKeySource === 'stored' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void clearApiKey()} data-testid="ai-api-key-clear" className="text-muted-foreground hover:border-destructive/30 hover:text-destructive-subtle-foreground">清除</Button>}
+              {ai.apiKeySource === 'stored' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void clearApiKey()} data-testid="ai-api-key-clear" className="text-muted-foreground hover:border-destructive-line hover:text-destructive-subtle-foreground">清除</Button>}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <label className="inline-flex items-center gap-1.5">

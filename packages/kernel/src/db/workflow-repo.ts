@@ -1,8 +1,6 @@
-import type { ApprovalId, ApprovalRequest, Assignment, AssignmentCheckResult, AssignmentId, AssignmentState, EngineSessionId, ReviewVerdict, SeatId, TaskId } from '@swarmide/shared';
+import type { ApprovalId, ApprovalRequest, Assignment, AssignmentId, AssignmentState, EngineSessionId, ReviewVerdict, SeatId, TaskId } from '@swarmide/shared';
 import { j, pj, type KernelDatabase, type Row } from './database';
 import { scopedTurnActor } from '../util/turn-scope';
-
-export interface Brainstorm { id: string; taskId: TaskId; topic: string; state: 'open' | 'revealed' | 'cancelled'; createdAt: number; }
 
 const toApproval = (r: Row): ApprovalRequest => ({
   id: r.id, taskId: r.task_id, seatId: r.seat_id, sessionId: r.session_id, backend: r.backend, nativeRequestId: r.native_request_id, kind: r.kind,
@@ -20,10 +18,8 @@ export class WorkflowRepo {
 
   insertAssignment(a: Assignment): void {
     this.db.run(
-      'INSERT INTO assignments(id, task_id, seat_id, brief, state, review_round, delivery_sha, depends_on_json, auto_integrate, check_result_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      a.id, a.taskId, a.seatId, a.brief, a.state, a.reviewRound, a.deliverySha,
-      a.dependsOn !== undefined ? j(a.dependsOn) : null, a.autoIntegrate !== undefined ? (a.autoIntegrate ? 1 : 0) : null,
-      a.checkResult !== undefined ? j(a.checkResult) : null, a.createdAt, a.updatedAt,
+      'INSERT INTO assignments(id, task_id, seat_id, title, brief, state, review_round, delivery_sha, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      a.id, a.taskId, a.seatId, a.title, a.brief, a.state, a.reviewRound, a.deliverySha, a.createdAt, a.updatedAt,
     );
     for (const c of a.checkerSeatIds) this.db.run('INSERT INTO assignment_checkers(task_id, assignment_id, checker_seat_id) VALUES (?,?,?)', a.taskId, a.id, c);
   }
@@ -35,17 +31,21 @@ export class WorkflowRepo {
   setAssignmentRoundLimit(taskId: TaskId, id: AssignmentId, limit: number): void { this.db.run('UPDATE assignments SET round_limit = ? WHERE task_id = ? AND id = ?', limit, taskId, id); }
   getAssignment(taskId: TaskId, id: AssignmentId): Assignment | null { const r = this.db.get('SELECT * FROM assignments WHERE task_id = ? AND id = ?', taskId, id); return r ? this.toAssignment(r) : null; }
   assignmentsOf(taskId: TaskId, seatId?: SeatId): Assignment[] {
-    return (seatId
+    const assignments = seatId
       ? this.db.all('SELECT * FROM assignments WHERE task_id = ? AND seat_id = ? ORDER BY created_at, rowid', taskId, seatId)
-      : this.db.all('SELECT * FROM assignments WHERE task_id = ? ORDER BY created_at, rowid', taskId)).map((r) => this.toAssignment(r));
+      : this.db.all('SELECT * FROM assignments WHERE task_id = ? ORDER BY created_at, rowid', taskId);
+    const checkers = new Map<AssignmentId, SeatId[]>();
+    for (const row of this.db.all('SELECT assignment_id, checker_seat_id FROM assignment_checkers WHERE task_id = ?', taskId)) {
+      const list = checkers.get(row.assignment_id) ?? [];
+      list.push(row.checker_seat_id);
+      checkers.set(row.assignment_id, list);
+    }
+    return assignments.map((row) => this.toAssignment(row, checkers.get(row.id) ?? []));
   }
 
-  updateAssignment(taskId: TaskId, id: AssignmentId, patch: Partial<Pick<Assignment, 'state' | 'reviewRound' | 'deliverySha' | 'dependsOn' | 'autoIntegrate' | 'checkResult'>>, now: number): void {
+  updateAssignment(taskId: TaskId, id: AssignmentId, patch: Partial<Pick<Assignment, 'state' | 'reviewRound' | 'deliverySha'>>, now: number): void {
     this.db.patch('assignments', {
       updated_at: now, state: patch.state, review_round: patch.reviewRound, delivery_sha: patch.deliverySha,
-      depends_on_json: patch.dependsOn !== undefined ? j(patch.dependsOn) : undefined,
-      auto_integrate: patch.autoIntegrate !== undefined ? (patch.autoIntegrate ? 1 : 0) : undefined,
-      check_result_json: patch.checkResult !== undefined ? j(patch.checkResult) : undefined,
     }, 'task_id = ? AND id = ?', taskId, id);
   }
 
@@ -54,14 +54,10 @@ export class WorkflowRepo {
     for (const c of checkers) this.db.run('INSERT INTO assignment_checkers(task_id, assignment_id, checker_seat_id) VALUES (?,?,?)', taskId, id, c);
   }
 
-  private toAssignment(r: Row): Assignment {
-    const checkers = this.db.all('SELECT checker_seat_id FROM assignment_checkers WHERE task_id = ? AND assignment_id = ?', r.task_id, r.id).map((x) => x.checker_seat_id as SeatId);
+  private toAssignment(r: Row, checkers = this.db.all('SELECT checker_seat_id FROM assignment_checkers WHERE task_id = ? AND assignment_id = ?', r.task_id, r.id).map((x) => x.checker_seat_id as SeatId)): Assignment {
     return {
-      id: r.id, taskId: r.task_id, seatId: r.seat_id, brief: r.brief, state: r.state as AssignmentState, reviewRound: r.review_round,
+      id: r.id, taskId: r.task_id, seatId: r.seat_id, title: r.title, brief: r.brief, state: r.state as AssignmentState, reviewRound: r.review_round,
       checkerSeatIds: checkers, deliverySha: r.delivery_sha ?? null,
-      ...(r.depends_on_json != null ? { dependsOn: pj<AssignmentId[]>(r.depends_on_json, []) } : {}),
-      ...(r.auto_integrate === 0 || r.auto_integrate === 1 ? { autoIntegrate: r.auto_integrate === 1 } : {}),
-      ...(r.check_result_json != null ? { checkResult: pj<AssignmentCheckResult | null>(r.check_result_json, null) } : {}),
       createdAt: r.created_at, updatedAt: r.updated_at,
     };
   }
@@ -82,31 +78,18 @@ export class WorkflowRepo {
       ? this.db.all('SELECT * FROM review_verdicts WHERE task_id = ? AND assignment_id = ? ORDER BY created_at', taskId, assignmentId)
       : this.db.all('SELECT * FROM review_verdicts WHERE task_id = ? AND assignment_id = ? AND round = ? ORDER BY created_at', taskId, assignmentId, round)).map(toVerdict);
   }
+  verdictsOfTask(taskId: TaskId): ReviewVerdict[] {
+    return this.db.all('SELECT * FROM review_verdicts WHERE task_id = ? ORDER BY created_at', taskId).map(toVerdict);
+  }
   verdictsByChecker(taskId: TaskId, checker: SeatId): ReviewVerdict[] {
     return this.db.all('SELECT * FROM review_verdicts WHERE task_id = ? AND checker_seat_id = ?', taskId, checker).map(toVerdict);
   }
   hasReviewWaiver(a: Assignment): boolean {
     return Boolean(this.db.get(
-      "SELECT 1 FROM board_events WHERE task_id = ? AND kind = 'gate' AND json_extract(payload_json, '$.type') = 'review_escalation' AND json_extract(payload_json, '$.status') = 'resolved' AND json_extract(payload_json, '$.decision') = 'waive' AND json_extract(payload_json, '$.assignmentId') = ? AND json_extract(payload_json, '$.round') = ? AND json_extract(payload_json, '$.reviewedSha') = ? LIMIT 1",
+      "SELECT 1 FROM gates WHERE task_id = ? AND kind = 'review_escalation' AND status = 'resolved' AND json_extract(state_json, '$.decision') = 'waive' AND json_extract(state_json, '$.assignmentId') = ? AND json_extract(state_json, '$.round') = ? AND json_extract(state_json, '$.reviewedSha') = ? LIMIT 1",
       a.taskId, a.id, a.reviewRound, a.deliverySha,
     ));
   }
-
-  insertBrainstorm(b: Brainstorm, participants: SeatId[]): void {
-    this.db.run('INSERT INTO brainstorms(id, task_id, topic, state, created_at) VALUES (?,?,?,?,?)', b.id, b.taskId, b.topic, b.state, b.createdAt);
-    for (const p of participants) this.db.run('INSERT INTO brainstorm_entries(brainstorm_id, task_id, seat_id) VALUES (?,?,?)', b.id, b.taskId, p);
-  }
-  openBrainstorm(taskId: TaskId): Brainstorm | null {
-    const r = this.db.get("SELECT * FROM brainstorms WHERE task_id = ? AND state = 'open' ORDER BY created_at DESC LIMIT 1", taskId);
-    return r ? { id: r.id, taskId: r.task_id, topic: r.topic, state: r.state, createdAt: r.created_at } : null;
-  }
-  brainstormEntries(id: string) { return this.db.all('SELECT seat_id, draft, submitted_at FROM brainstorm_entries WHERE brainstorm_id = ? ORDER BY seat_id', id).map((r) => ({ seatId: r.seat_id as SeatId, draft: (r.draft ?? null) as string | null, submittedAt: (r.submitted_at ?? null) as number | null })); }
-  submitBrainstorm(id: string, seatId: SeatId, draft: string, now: number): boolean {
-    const row = this.db.get('SELECT task_id FROM brainstorms WHERE id = ?', id);
-    const segId = row ? (scopedTurnActor(row.task_id as TaskId, seatId)?.segmentId ?? null) : null;
-    return Number(this.db.run('UPDATE brainstorm_entries SET draft = ?, submitted_at = ?, segment_id = ? WHERE brainstorm_id = ? AND seat_id = ? AND submitted_at IS NULL', draft, now, segId, id, seatId).changes) > 0;
-  }
-  setBrainstormState(id: string, state: 'revealed' | 'cancelled', now: number): void { this.db.run('UPDATE brainstorms SET state = ?, revealed_at = ? WHERE id = ?', state, now, id); }
 
   insertApproval(a: ApprovalRequest): void {
     this.db.run('INSERT INTO approvals(id, task_id, seat_id, session_id, backend, native_request_id, kind, title, command, paths_json, cwd, raw_input_json, hard_gate, state, decided_by, created_at, decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',

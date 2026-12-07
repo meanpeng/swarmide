@@ -3,9 +3,12 @@ import type {
   QuotaSnapshot, QuotaWindow, SessionHandle, SessionOpenOptions, TokenTotals, TurnId, UserTurnInput,
 } from '@swarmide/shared';
 import { contextUsage, num, quotaStatus } from '../metrics/context';
+import { DisposableStore } from '../util/disposable';
 import { newUuid } from '../util/ids';
 import type { LineTransport } from '../util/transport';
 import { childEnv } from './bins';
+import { listClaudeSlashCommands } from './claude-slash';
+import { ClaudePlanReducer } from './claude-plan';
 import { buildClaudeSandboxSettings, parseSandboxStatus, resolveTmpDir, type ClaudeSandboxInput } from './claude-sandbox';
 import { pathsFromInput, type ApprovalRaw } from './approval-raw';
 import { AdapterBase, AdapterError, approvalKindFromTool, readImageBase64, toolKindFromName, type AdapterDeps, type KernelAdapter } from './types';
@@ -81,10 +84,13 @@ interface ClaudeSession {
   controlSeq: number;
   pendingControl: Map<string, (resp: unknown) => void>;
   turnsCompleted: number;
+  plan: ClaudePlanReducer;
 }
 
 export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
   readonly backend = 'claude-code' as const;
+  readonly listSlashCommands = listClaudeSlashCommands;
+  readonly sandboxFallback = { unavailableNotice: 'Claude Code 沙箱在本机不可用：自动编辑成员回退为内核策略审批，更多命令会弹窗确认。' };
   private readonly sessions = new Map<EngineSessionId, ClaudeSession>();
   private lastQuota: QuotaSnapshot | null = null;
   private sandboxAvailable = false;
@@ -113,7 +119,7 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
       handle, opts, proc: null as unknown as LineTransport, nativeId, modelId: opts.modelId, effort: opts.effort,
       turn: null, turnSeq: 0, ready: false, closing: false, currentMessageId: null, lastUsageMessageId: null,
       lastUsed: null, contextWindow: null, reportedModelId: null, pendingApprovals: new Map(), denied: new Set(),
-      tasks: new Map(), controlSeq: 0, pendingControl: new Map(), turnsCompleted: opts.resumeNativeId ? 1 : 0,
+      tasks: new Map(), controlSeq: 0, pendingControl: new Map(), turnsCompleted: opts.resumeNativeId ? 1 : 0, plan: new ClaudePlanReducer(),
     };
     this.spawnFor(s, !!opts.resumeNativeId);
     this.sessions.set(opts.sessionId, s);
@@ -121,6 +127,8 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
   }
 
   private spawnFor(s: ClaudeSession, resume: boolean): void {
+    if (resume) s.plan.clearPending();
+    else s.plan.reset();
     const args = buildClaudeArgs({
       modelId: s.modelId, effort: s.effort, permission: s.opts.permission, systemAppend: s.opts.systemAppend,
       mcpServers: s.opts.mcpServers, trimUserExtensions: s.opts.trimUserExtensions, addDirs: s.opts.addDirs,
@@ -131,8 +139,10 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
     s.proc = proc;
     s.handle.pid = proc.pid;
     this.trackPid(proc.pid, s.nativeId);
-    proc.onMessage((m) => { if (s.proc === proc) this.onFrame(s, m); });
-    proc.onExit((info) => {
+    const subscriptions = new DisposableStore();
+    subscriptions.add(proc.onMessage((m) => { if (s.proc === proc) this.onFrame(s, m); }));
+    subscriptions.add(proc.onExit((info) => {
+      subscriptions.dispose();
       this.untrackPid(proc.pid);
       if (s.proc !== proc) return;
       for (const resolve of s.pendingControl.values()) resolve({ subtype: 'error', error: 'process exited' });
@@ -141,7 +151,7 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
       this.emitCrash(s.handle.sessionId, s.turn, s.closing, info, msg);
       s.turn = null;
       this.sessions.delete(s.handle.sessionId);
-    });
+    }));
   }
 
   private get(handle: SessionHandle): ClaudeSession { return this.requireSession(this.sessions, handle); }
@@ -238,6 +248,12 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
 
   async shutdown(): Promise<void> {
     await Promise.all([...this.sessions.values()].map((s) => this.close(s.handle)));
+  }
+
+  async refreshQuota(supplemental: readonly QuotaSnapshot[]): Promise<QuotaSnapshot[]> {
+    const native = await this.readQuota();
+    const latest = (snapshots: readonly QuotaSnapshot[]) => snapshots.reduce((max, snapshot) => Math.max(max, snapshot.fetchedAt), 0);
+    return supplemental.length && latest(supplemental) >= latest(native) ? [...supplemental] : native;
   }
 
   async readQuota(): Promise<QuotaSnapshot[]> { return this.lastQuota ? [this.lastQuota] : []; }
@@ -347,11 +363,13 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
     for (const block of Array.isArray(msg.content) ? msg.content : []) {
       if (block?.type === 'text' && block.text) this.emitEv(sid, turnId, { type: 'message', messageId, text: String(block.text) });
       else if (block?.type === 'tool_use') {
-        const name = String(block.name ?? 'tool');
+        const name = String(block.name ?? 'tool'), toolCallId = String(block.id);
         this.emitEv(sid, turnId, {
-          type: 'tool_call', toolCallId: String(block.id), name, kind: toolKindFromName(name),
+          type: 'tool_call', toolCallId, name, kind: toolKindFromName(name),
           title: claudeToolTitle(name, block.input), input: block.input ?? null, status: 'pending',
         });
+        const plan = s.plan.onToolUse(toolCallId, name, block.input);
+        if (plan) this.emitEv(sid, turnId, { type: 'plan', entries: plan });
       }
     }
     const u = msg.usage;
@@ -371,6 +389,8 @@ export class ClaudeCodeAdapter extends AdapterBase implements KernelAdapter {
       const output = typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
       const status = s.denied.has(id) ? 'denied' : block.is_error && s.turn?.interrupted ? 'cancelled' : block.is_error ? 'failed' : 'completed';
       this.emitEv(sid, turnId, { type: 'tool_update', toolCallId: id, status, ...(block.is_error ? { error: output } : { output }) });
+      const plan = s.plan.onToolResult(id, block.content, Boolean(block.is_error || s.denied.has(id)));
+      if (plan) this.emitEv(sid, turnId, { type: 'plan', entries: plan, ...(plan.length === 0 ? { clear: true } : {}) });
     }
   }
 

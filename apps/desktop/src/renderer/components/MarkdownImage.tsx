@@ -34,7 +34,7 @@ export function MarkdownImage({ src, alt, localPath }: { src: string | null; alt
       <span
         data-testid="markdown-image-failed"
         title={localPath ?? src ?? undefined}
-        className="mr-2 mb-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 align-top text-xs text-muted-foreground"
+        className="mr-2 mb-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1 align-top text-xs text-muted-foreground"
       >
         <ImageOff className="size-3.5 shrink-0" />
         <span className="truncate">图片无法载入 · {name}</span>
@@ -53,7 +53,7 @@ export function MarkdownImage({ src, alt, localPath }: { src: string | null; alt
       onClick={open}
       title={name}
       aria-label={`查看图片：${name}`}
-      className="mr-2 mb-2 inline-block max-w-[min(100%,23rem)] cursor-zoom-in overflow-hidden rounded-lg border border-border/70 bg-muted/60 align-top outline-none transition-[border-color,box-shadow] hover:border-input hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="mr-2 mb-2 inline-block max-w-[min(100%,23rem)] cursor-zoom-in overflow-hidden rounded-lg border border-border bg-muted align-top outline-none transition-[border-color,box-shadow] hover:border-input hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring/60"
     >
       {resolved.status === 'ready' ? (
         <img

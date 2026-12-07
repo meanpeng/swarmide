@@ -1,10 +1,10 @@
-import type { BackendKind, BoardSeq, EpochMs, SeatId } from './core';
-import type { FieldRecord, ReviewBlocker } from './domain';
-import type { MergePreviewResult, ReviewEscalationDecision, StaffingRow } from './rpc';
+import type { BackendKind, BoardSeq, EpochMs, MemberId, ModelRef, PermissionProfile, SeatAccess, SeatId, TaskId } from './core';
+import type { ReviewBlocker, SeatCharter, SeatLifecycle } from './domain';
+import type { MergePreviewResult, ReviewEscalationDecision, StaffingRow } from './decisions';
 import { ASK_USER_RESOLVED_BY, askUserTitle, normalizeAskUserQuestions, parseAskUserAnswers, type AskUserQuestion, type AskUserQuestionAnswer, type AskUserResolvedBy } from './ask-user';
 import {
   FIELD_RECORD_CONFOUNDERS, PROFILE_CLAIM_KINDS, ROLE_CATEGORIES,
-  type FieldRecordBatchGatePayload, type ProfileUpdateProposalPayload,
+  type FieldRecord, type FieldRecordBatchGatePayload, type ProfileUpdateProposalPayload,
 } from './talent';
 
 export interface DecisionOwner {
@@ -18,25 +18,94 @@ export interface StaffingProposalPayload extends DecisionOwner {
   rows: StaffingRow[];
 }
 
-export interface BrainstormProposalItem {
-  id: string;
+export interface RosterChangeSeatFingerprint {
   seatId: SeatId;
   handle: string;
-  backend: BackendKind;
-  modelId: string;
-  title: string;
-  summary: string;
-  pros: string[];
-  tradeoffs: string[];
-  status: 'drafting' | 'submitted';
+  lifecycle: SeatLifecycle;
+  ephemeral: boolean;
+  access: SeatAccess;
+  permission: PermissionProfile;
+  model: ModelRef;
+  charterHash: string;
+  rosterUpdatedAt: EpochMs | null;
+  /** Retained for readers of the shared contract. New proposals carry memberId. */
+  rosterOriginSeatId: SeatId | null;
+  memberId?: MemberId | null;
+  checks?: SeatId[];
 }
 
-export interface BrainstormPayload {
-  type: 'brainstorm';
-  status: 'collecting' | 'ready' | 'selected';
-  topic: string;
-  selectedProposalId?: string;
-  proposals: BrainstormProposalItem[];
+export interface RosterChangePatchSpec {
+  charter?: Partial<SeatCharter>;
+  permission?: PermissionProfile;
+  checks?: string[];
+  checkSeatIds?: SeatId[];
+  model?: ModelRef;
+  ephemeral?: false;
+}
+
+export interface RosterChangeSeatSnapshot {
+  ephemeral: boolean;
+  permission: PermissionProfile;
+  model: ModelRef;
+  responsibility: string;
+  ownedPaths: string[];
+  forbidden: string[];
+  checks: string[];
+}
+
+export interface RosterChangePlanItem {
+  kind: 'patch' | 'dismiss';
+  seatId: SeatId;
+  handle: string;
+  ephemeral: boolean;
+  scope: 'task' | 'workspace';
+  patch?: RosterChangePatchSpec;
+  dismiss?: {
+    discardUnmergedWork: boolean;
+    mergeIntoSeatId?: SeatId;
+    mergeIntoHandle?: string;
+  };
+  changesSummary: string[];
+  affectedTasks: Array<{ taskId: TaskId; title: string; idleCopy: boolean; seatId?: SeatId }>;
+  experienceCount?: number;
+  before: RosterChangeSeatSnapshot;
+  after?: RosterChangeSeatSnapshot;
+}
+
+export interface RosterChangeGatePayload extends DecisionOwner {
+  type: 'roster_change';
+  status: 'pending' | 'applying' | 'approved' | 'rejected' | 'superseded';
+  rationale: string;
+  seatIds: SeatId[];
+  items: RosterChangePlanItem[];
+  fingerprints: RosterChangeSeatFingerprint[];
+  resolution?: string;
+  decidedAt?: EpochMs;
+  receiptSeq?: BoardSeq;
+  auditSeq?: BoardSeq;
+}
+
+export interface SeatRevisedItem {
+  seatId: SeatId;
+  handle: string;
+  kind: 'patch' | 'dismiss';
+  scope: 'task' | 'workspace';
+  summary: string[];
+  promoted?: boolean;
+  mergeIntoHandle?: string;
+  migratedExperiences?: number;
+  deduplicatedExperiences?: number;
+  before: RosterChangeSeatSnapshot;
+  after?: RosterChangeSeatSnapshot;
+}
+
+export interface SeatRevisedPayload {
+  type: 'seat_revised';
+  gateSeq: BoardSeq | null;
+  rationale: string;
+  items: SeatRevisedItem[];
+  totalMigratedExperiences: number;
+  totalDeduplicatedExperiences: number;
 }
 
 export interface ReviewEscalationPayload extends DecisionOwner {
@@ -126,7 +195,7 @@ export interface QuotaBlockedGatePayload extends DecisionOwner {
 export type QuotaBlockedPayload = QuotaBlockedGatePayload;
 
 export type GatePayload =
-  | QuotaBlockedPayload | StaffingProposalPayload | BrainstormPayload
+  | QuotaBlockedPayload | StaffingProposalPayload | RosterChangeGatePayload
   | ReviewEscalationPayload | MergeGatePayload | FieldRecordGatePayload | AskUserGatePayload
   | FieldRecordBatchGatePayload | ProfileUpdateProposalPayload;
 
@@ -145,10 +214,28 @@ const optEnum = (v: unknown, set: ReadonlySet<string>, nullable = true): boolean
 
 const validRow = (v: unknown): v is StaffingRow =>
   rec(v) && str(v.handle) && rec(v.charter) && str(v.charter.responsibility) && rec(v.model) &&
-  str(v.model.backend) && str(v.model.modelId) && str(v.permission) && (v.access === 'read' || v.access === 'write') && strArr(v.checks);
+  str(v.model.backend) && str(v.model.modelId) && str(v.permission) && (v.access === 'read' || v.access === 'write') && strArr(v.checks) &&
+  (v.ephemeral === undefined || typeof v.ephemeral === 'boolean');
 
-const validBrainstorm = (v: unknown): v is BrainstormProposalItem =>
-  rec(v) && str(v.id) && str(v.handle) && str(v.backend) && str(v.modelId) && str(v.title) && str(v.summary) && strArr(v.pros) && strArr(v.tradeoffs);
+const ROSTER_CHANGE_STATUSES = new Set(['pending', 'applying', 'approved', 'rejected', 'superseded']);
+
+const validRosterSnapshot = (v: unknown): v is RosterChangeSeatSnapshot =>
+  rec(v) && typeof v.ephemeral === 'boolean' && str(v.permission) && rec(v.model) && str(v.model.backend) && str(v.model.modelId) &&
+  str(v.responsibility) && strArr(v.ownedPaths) && strArr(v.forbidden) && strArr(v.checks);
+
+const validRosterPlanItem = (v: unknown): v is RosterChangePlanItem =>
+  rec(v) && (v.kind === 'patch' || v.kind === 'dismiss') && str(v.seatId) && str(v.handle) &&
+  typeof v.ephemeral === 'boolean' && (v.scope === 'task' || v.scope === 'workspace') &&
+  strArr(v.changesSummary) && Array.isArray(v.affectedTasks) &&
+  v.affectedTasks.every((t) => rec(t) && str(t.taskId) && str(t.title) && typeof t.idleCopy === 'boolean' && optStr(t.seatId)) &&
+  validRosterSnapshot(v.before) && (v.after === undefined || validRosterSnapshot(v.after));
+
+const validRosterFingerprint = (v: unknown): v is RosterChangeSeatFingerprint =>
+  rec(v) && str(v.seatId) && str(v.handle) && str(v.lifecycle) && typeof v.ephemeral === 'boolean' &&
+  (v.access === 'read' || v.access === 'write') && str(v.permission) && rec(v.model) && str(v.model.backend) && str(v.model.modelId) &&
+  str(v.charterHash) && numNull(v.rosterUpdatedAt) && strNull(v.rosterOriginSeatId) &&
+  (v.memberId === undefined || strNull(v.memberId)) &&
+  (v.checks === undefined || (Array.isArray(v.checks) && v.checks.every(str)));
 
 const validBlocker = (v: unknown): v is ReviewBlocker =>
   rec(v) && str(v.file) && str(v.repro) && str(v.why) && (v.line === undefined || numNull(v.line));
@@ -164,7 +251,7 @@ const ATTR_QUALS = new Set(['clean', 'mixed_switch', 'legacy']);
 const CONFOUNDERS = new Set<string>(FIELD_RECORD_CONFOUNDERS);
 const METRIC_V2_KEYS = [
   'deliveries', 'mixedDeliveries', 'firstPassDeliveries', 'qualityReworkRounds', 'integrationConflictRounds',
-  'blockersAutoDemoted', 'blockersArbitrated', 'blockersWaived', 'verdictsGiven', 'brainstormDrafts', 'reportsDone', 'activeWorkMinutes',
+  'blockersAutoDemoted', 'blockersArbitrated', 'blockersWaived', 'verdictsGiven', 'reportsDone', 'activeWorkMinutes',
 ] as const;
 
 const validFieldRecord = (r: unknown): r is FieldRecord => {
@@ -207,9 +294,11 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
       return Array.isArray(payload.rows) && payload.rows.every(validRow) && optStr(payload.rationale) &&
         (payload.status === 'pending' || payload.status === 'approved' || payload.status === 'rejected')
         ? (payload as unknown as StaffingProposalPayload) : null;
-    case 'brainstorm':
-      return str(payload.topic) && optStr(payload.selectedProposalId) && Array.isArray(payload.proposals) && payload.proposals.every(validBrainstorm)
-        ? (payload as unknown as BrainstormPayload) : null;
+    case 'roster_change':
+      return inSet(payload.status, ROSTER_CHANGE_STATUSES) && str(payload.rationale) && optStr(payload.resolution) &&
+        strArr(payload.seatIds) && Array.isArray(payload.items) && payload.items.length > 0 && payload.items.every(validRosterPlanItem) &&
+        Array.isArray(payload.fingerprints) && payload.fingerprints.every(validRosterFingerprint)
+        ? (payload as unknown as RosterChangeGatePayload) : null;
     case 'review_escalation':
       return str(payload.assignmentId) && str(payload.authorHandle) && str(payload.checkerHandle) &&
         finNum(payload.round) && str(payload.reviewedSha) &&

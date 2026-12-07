@@ -228,7 +228,7 @@ describe('ExperienceUi: TimelineView lightweight notice & one-click undo', () =>
     const now = Date.now();
     const basePayload = { projectDir: repoDir!, actorSeatId: leadSeat.id as SeatId, actorHandle: leadSeat.handle };
     const appendRecorded = (offset: number, body: string, extra: Record<string, unknown>) =>
-      h.store.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body, createdAt: now + offset, payload: { ...basePayload, type: 'experience_recorded', ...extra } });
+      h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body, createdAt: now + offset, payload: { ...basePayload, type: 'experience_recorded', ...extra } });
     const ev1 = appendRecorded(0, '新增经验', { action: 'created', entryId: entry1.id, scope: 'seat', seatHandle: leadSeat.handle, category: 'pitfall', title: entry1.title });
     const ev2 = appendRecorded(1, '已撤销', { action: 'updated', entryId: 'exp_undone', scope: 'shared', seatHandle: null, category: 'convention', title: '已撤销的历史条目', undone: true, undoneAt: now + 2 });
     const ev3 = appendRecorded(3, '冲突条目', { action: 'updated', entryId: 'exp_conflict', scope: 'seat', seatHandle: leadSeat.handle, category: 'playbook', title: '后续已被修改的条目' });
@@ -254,7 +254,7 @@ describe('ExperienceUi: TimelineView lightweight notice & one-click undo', () =>
     expect(details1).toHaveTextContent('关闭抽屉后应把焦点归还给触发按钮。');
     await user.click(within(details1).getByTestId(`exp-notice-open-drawer-${ev1.seq}`));
     expect(await screen.findByTestId('seat-drawer')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '关闭职位配置面板' }));
+    await user.click(screen.getByRole('button', { name: '关闭成员配置面板' }));
     await waitFor(() => expect(screen.queryByTestId('seat-drawer')).not.toBeInTheDocument());
 
     await user.click(screen.getByTestId(`exp-notice-undo-${ev1.seq}`));
@@ -287,7 +287,7 @@ describe('ExperienceUi: TimelineView recalled-experience strip', () => {
       { id: alreadyExpired.id, scope: 'shared', seatHandle: null, category: 'preference', title: alreadyExpired.title, matchedBy: 'path' },
       { id: 'exp_gone', scope: 'shared', seatHandle: null, category: 'pitfall', title: '已删除的经验', matchedBy: 'fts' },
     ];
-    const ev = h.store.appendEvent({
+    const ev = h.store.board.appendEvent({
       taskId, kind: 'system', from: { kind: 'kernel' }, body: `已为 @${leadSeat.handle} 主动召回 ${items.length} 条工作区经验`, createdAt: Date.now(),
       payload: { type: 'experience_recalled', projectDir: repoDir!, seatId: leadSeat.id as SeatId, seatHandle: leadSeat.handle, turnId: null, entries: items },
     });
@@ -326,7 +326,7 @@ describe('ExperienceUi: TimelineView recalled-experience strip', () => {
     expect(await within(sharedItem).findByText('异步返回可能晚于切换，必须丢弃过期响应。')).toBeInTheDocument();
     expect(within(sharedItem).getByText('apps/desktop/src/renderer/store')).toBeInTheDocument();
     const seatItem = det.get(`exp-recall-item-${seatEntry.id}`);
-    expect(seatItem).toHaveTextContent(`岗位 @${leadSeat.handle}`);
+    expect(seatItem).toHaveTextContent(`成员 @${leadSeat.handle}`);
     expect(within(seatItem).getByTestId(`exp-recall-matched-${seatEntry.id}`)).toHaveTextContent('关键词匹配');
 
     expect(await det.find(`exp-recall-unavailable-${foreign.id}`)).toHaveTextContent('内核暂时繁忙');
@@ -413,7 +413,7 @@ describe('ExperienceUi: Round-1 review regressions', () => {
     await waitFor(() => expect(screen.queryByTestId('experience-form-dialog')).not.toBeInTheDocument());
     expect((calls.find((c) => c.method === 'experience/update')!.params as { patch: Record<string, unknown> }).patch).toEqual({ title: '仅修改标题' });
     expect((await h.client.call('experience/get', { id: seeded.id })).paths).toEqual(originalPaths);
-    await user.click(screen.getByRole('button', { name: '关闭职位配置面板' }));
+    await user.click(screen.getByRole('button', { name: '关闭成员配置面板' }));
 
     const tabEl = await openWorkspaceExpTab(user);
     const tab = scopeIds(tabEl);

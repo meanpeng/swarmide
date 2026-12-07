@@ -1,5 +1,5 @@
 /**
- * Delivery read model (contract 0.3.3): `delivery/list`, `delivery/diff`, `TaskSnapshot.seatAssignments`,
+ * Delivery read model (contract 0.3.3): `delivery/list`, `delivery/diff`, `TaskSnapshot.assignments`,
  * `TaskSummary.failedSeatCount`. Real Git repo for diffs; non-Git / no-commit cases return a reason, never an empty diff.
  */
 import assert from 'node:assert/strict';
@@ -82,14 +82,14 @@ test('real repo: list/diff of deliveries, baseline chain, merged status, missing
 
     const taskId = 'tsk_d1' as TaskId;
     store.tx(() => {
-      store.insertTask({ id: taskId, title: 't', projectId: null, projectDir: repo, status: 'active', leadSeatId: 'seat_lead' as SeatId, createdAt: 1, updatedAt: 1 });
-      store.insertSeat(seat(taskId, 'seat_lead', '主控', 'lead'));
-      store.insertSeat(seat(taskId, 'seat_a', '作者', 'member'));
-      store.insertSeat(seat(taskId, 'seat_c', '审查', 'member'));
+      store.tasks.insertTask({ id: taskId, title: 't', projectId: null, projectDir: repo, status: 'active', leadSeatId: 'seat_lead' as SeatId, createdAt: 1, updatedAt: 1 });
+      store.tasks.insertSeat(seat(taskId, 'seat_lead', '主控', 'lead'));
+      store.tasks.insertSeat(seat(taskId, 'seat_a', '作者', 'member'));
+      store.tasks.insertSeat(seat(taskId, 'seat_c', '审查', 'member'));
     });
-    store.updateTaskExt(taskId, { repoRoot: repo, targetBranch: 'main' });
+    store.tasks.updateTaskExt(taskId, { repoRoot: repo, targetBranch: 'main' });
     const mk = (id: string, state: 'working' | 'accepted' | 'in_review', sha: string | null, at: number) =>
-      store.insertAssignment({
+      store.workflow.insertAssignment({ title: `任务 ${id}`,
         id: id as AssignmentId, taskId, seatId: 'seat_a' as SeatId, brief: `[派活 -> @作者] 任务 ${id}\n详情`, state, reviewRound: 1,
         checkerSeatIds: ['seat_c' as SeatId], deliverySha: sha, createdAt: at, updatedAt: at + 5,
       });
@@ -98,7 +98,7 @@ test('real repo: list/diff of deliveries, baseline chain, merged status, missing
     mk('asg3', 'working', null, 30);
     mk('asg4', 'working', 'no-git-commit', 40);
     mk('asg5', 'working', 'f'.repeat(40), 50);
-    store.insertVerdict('v1', {
+    store.workflow.insertVerdict('v1', {
       assignmentId: 'asg2' as AssignmentId, taskId, checkerSeatId: 'seat_c' as SeatId, round: 1, reviewedSha: d2, verdict: 'changes_requested',
       blockers: [{ file: 'b.txt', line: 2, repro: 'npm t', why: '多余的行' }], suggestions: ['可选'], createdAt: 25,
     });
@@ -124,6 +124,8 @@ test('real repo: list/diff of deliveries, baseline chain, merged status, missing
       assert.deepEqual(diff1.files.map((f) => f.path).sort(), ['a.txt', 'b.txt']);
     }
     // asg2 starts from the same seat's previous delivery (d1), not from the base.
+    const reviewContext = await reader.candidateContext(store.workflow.getAssignment(taskId, 'asg2' as AssignmentId)!, d2);
+    assert.deepEqual(reviewContext, { baseSha: d1, changedPaths: { paths: ['b.txt'], total: 1 } });
     const diff2 = await reader.diff(taskId, 'asg2' as AssignmentId);
     assert.ok(diff2.ok);
     if (diff2.ok) {
@@ -144,31 +146,31 @@ test('real repo: list/diff of deliveries, baseline chain, merged status, missing
   }
 });
 
-test('non-git task: delivery/diff says not_git; snapshot carries seatAssignments; summary counts failed seats', async (t) => {
+test('non-git task: delivery/diff says not_git; snapshot carries assignments; summary counts failed seats', async (t) => {
   const env = useEnv(t);
   const { taskId, leadId } = await newTask(env, 'antigravity');
   const prop = env.orch.proposeStaffing(taskId, leadId, 'r', [row('作者'), row('审查')]);
   const { seats } = await env.orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
   const author = seats.find((s) => s.handle === '作者')!;
-  const { assignment } = (await env.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'assign', {
+  const { assignmentId } = (await env.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'assign', { title: '实现登录',
     seatHandle: '作者', brief: '实现登录\n要求：覆盖测试', checkers: ['审查'],
-  })) as { assignment: { id: AssignmentId } };
+  })) as { assignmentId: AssignmentId };
 
   const rpc = new RpcDispatcher(env.orch);
   const snap = await rpc.call('task/get', { taskId });
-  assert.deepEqual(snap.seatAssignments?.map((a) => [a.seatId, a.title, a.state, a.reviewRound]), [[author.id, '实现登录', 'working', 0]]);
+  assert.deepEqual(snap.assignments?.map((a) => [a.authorSeatId, a.title, a.state, a.reviewRound]), [[author.id, '实现登录', 'working', 0]]);
 
   const list = await rpc.call('delivery/list', { taskId });
   assert.equal(list.length, 1);
   assert.equal(list[0]!.status, 'working');
   assert.equal(list[0]!.diffStat, '');
-  const d = await rpc.call('delivery/diff', { taskId, assignmentId: assignment.id });
+  const d = await rpc.call('delivery/diff', { taskId, assignmentId });
   assert.equal(d.ok, false);
   if (!d.ok) assert.equal(d.reason, 'not_git');
 
   assert.equal((await rpc.call('task/list', {}))[0]!.failedSeatCount, 0);
-  env.store.updateSeat(taskId, author.id, { runtime: 'failed' });
+  env.store.tasks.updateSeat(taskId, author.id, { runtime: 'failed' });
   assert.equal((await rpc.call('task/list', {}))[0]!.failedSeatCount, 1);
-  env.store.updateSeat(taskId, author.id, { runtime: 'quota_blocked' });
+  env.store.tasks.updateSeat(taskId, author.id, { runtime: 'quota_blocked' });
   assert.equal((await rpc.call('task/list', {}))[0]!.failedSeatCount, 1);
 });

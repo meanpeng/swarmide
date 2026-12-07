@@ -9,7 +9,7 @@ beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); }
 afterEach(() => { vi.useRealTimers(); });
 
 const gateOf = (env: ReturnType<typeof connectRealKernel>['env'], taskId: TaskId, seq: number) =>
-  env.store.getEvent(taskId, seq as BoardSeq)!.payload as AskUserGatePayload;
+  env.store.board.getEvent(taskId, seq as BoardSeq)!.payload as AskUserGatePayload;
 const askReceiptNotices = () => screen.queryAllByTestId('system-notice').filter((n) => /回答了|自动采纳|关闭提问/.test(n.textContent ?? ''));
 
 it('full access: first interaction pauses the real countdown once; answers merge into one receipt; an untouched ask times out into a receipt', async () => {

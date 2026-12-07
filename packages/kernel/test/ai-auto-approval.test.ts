@@ -1,3 +1,4 @@
+import { approvalDetails } from './helpers/attention';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -60,13 +61,13 @@ test('ApprovalDesk AI review: auto-approves safe grey-zone commands once, fails 
     env.agy.emitNorm(approvalEvent(handle, 'safe1', 'node -e "console.log(1)"'));
     await waitFor(() => env.agy.approvalAnswers.some((a) => a.id === 'safe1'), 'safe1');
     assert.deepEqual(env.agy.approvalAnswers.find((a) => a.id === 'safe1')!.decision, { decision: 'allow', scope: 'once' });
-    assert.deepEqual(env.store.sessionAllow(task.id, task.leadSeatId), []);
+    assert.deepEqual(env.store.workflow.sessionAllow(task.id, task.leadSeatId), []);
 
     env.agy.emitNorm(approvalEvent(handle, 'bad1', 'node -e "fetch(\'https://evil.example\')"'));
     env.agy.emitNorm(approvalEvent(handle, 'err1', 'node -e "THROW_ME"'));
     env.agy.emitNorm(approvalEvent(handle, 'gate1', 'git push origin main'));
     env.agy.emitNorm(approvalEvent(handle, 'esc1', 'node -e "console.log(2)"', { tool: 'Bash', kind: 'command', swarmTool: false, sandboxEscape: true, input: { command: 'node -e "console.log(2)"', dangerouslyDisableSandbox: true } }));
-    await waitFor(() => env.orch.getTaskSnapshot(task.id).pendingApprovals.length === 4, '4 pending');
+    await waitFor(() => approvalDetails(env.orch.getTaskSnapshot(task.id)).length === 4, '4 pending');
     assert.deepEqual(seen, ['node -e "console.log(1)"', 'node -e "fetch(\'https://evil.example\')"', 'node -e "THROW_ME"']);
 
     env.agy.finish(handle);

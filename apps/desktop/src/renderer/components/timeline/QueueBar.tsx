@@ -7,7 +7,7 @@ import { useSwarmActions } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
 import { MarkdownContent } from '../MarkdownContent';
 import { formatMentionRejections } from '../shared';
-import type { QueuedMessageItem } from './types';
+import type { QueuedMessageItem } from '../../store/timelineTypes';
 
 export interface QueueBarProps {
   items: QueuedMessageItem[];
@@ -62,8 +62,8 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
 
   return (
     <div data-testid="composer-queue-bar" className="shrink-0 bg-background px-6 pt-2 pb-0.5">
-      <div className="mx-auto max-w-[780px] overflow-hidden rounded-2xl border border-border bg-muted/30">
-        <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/60 px-3.5 py-1.5">
+      <div className="mx-auto max-w-[780px] overflow-hidden rounded-2xl border border-border bg-surface">
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-muted px-3.5 py-1.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
             <Clock className="size-3.5 text-info-subtle-foreground" />
             <span>待发队列</span>
@@ -86,7 +86,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
               const canSteer = canSteerItem?.(item) ?? false;
               const hasRejections = Boolean(item.rejections?.length);
               return (
-                <li key={item.id} data-testid={`queue-item-${item.id}`} className="group space-y-1 bg-card px-3.5 py-2 text-ui transition-colors hover:bg-muted/30">
+                <li key={item.id} data-testid={`queue-item-${item.id}`} className="group space-y-1 bg-card px-3.5 py-2 text-ui transition-colors hover:bg-surface">
                   <div className="flex items-center justify-between gap-2.5">
                     {isEditing ? (
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -120,13 +120,13 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                           {hasRejections && <Badge variant="destructive" className="shrink-0"><AlertCircle className="size-2.5" />提及失效</Badge>}
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          <Button type="button" variant="outline" size="sm" data-testid={`queue-send-now-btn-${item.id}`} disabled={isBusy} onClick={() => void withBusy(item.id, () => onSendNow(item.id))} className="h-6 border-info/30 bg-info/10 px-2 text-2xs text-info-subtle-foreground hover:bg-info/15 hover:text-info-subtle-foreground" title={canSteer ? '立即插话到当前回合' : '优先发送这条消息'}>
+                          <Button type="button" variant="outline" size="sm" data-testid={`queue-send-now-btn-${item.id}`} disabled={isBusy} onClick={() => void withBusy(item.id, () => onSendNow(item.id))} className="h-6 border-info-line bg-info-subtle px-2 text-2xs text-info-subtle-foreground hover:bg-info-subtle hover:text-info-subtle-foreground" title={canSteer ? '立即插话到当前回合' : '优先发送这条消息'}>
                             <SendHorizontal className="size-3" /><span>{isBusy ? '处理中…' : canSteer ? '立即插话' : '立即发送'}</span>
                           </Button>
                           <Button type="button" variant="ghost" size="icon-sm" data-testid={`queue-edit-btn-${item.id}`} disabled={isBusy} onClick={() => { setEditingId(item.id); setEditDraft(item.text); setEditError(null); }} className="text-muted-foreground hover:text-foreground" title="编辑排队消息" aria-label="编辑排队消息">
                             <Pencil className="size-3.5" />
                           </Button>
-                          <Button type="button" variant="ghost" size="icon-sm" data-testid={`queue-delete-btn-${item.id}`} disabled={isBusy} onClick={() => void withBusy(item.id, () => onDelete(item.id))} className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive-subtle-foreground" title="删除排队消息" aria-label="删除排队消息">
+                          <Button type="button" variant="ghost" size="icon-sm" data-testid={`queue-delete-btn-${item.id}`} disabled={isBusy} onClick={() => void withBusy(item.id, () => onDelete(item.id))} className="text-muted-foreground hover:bg-destructive-subtle hover:text-destructive-subtle-foreground" title="删除排队消息" aria-label="删除排队消息">
                             <Trash2 className="size-3.5" />
                           </Button>
                         </div>

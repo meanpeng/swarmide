@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Folder, ShieldAlert, Terminal } from 'lucide-react';
 import type { ApprovalRequest } from '@swarmide/shared';
-import { Alert, AlertDescription, Badge, Button } from '@/components/ui';
+import { Alert, AlertDescription, Badge, Button, FeedbackLine } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar } from '../../lib/avatars';
 import { errorMessage } from '../shared';
-import { FeedbackLine } from './cardPrimitives';
+
 
 export function ApprovalCard({ approval, compact = false }: { approval: ApprovalRequest; compact?: boolean }) {
   const { getSeatHandle, respondApproval } = useSwarmActions();
@@ -25,7 +25,7 @@ export function ApprovalCard({ approval, compact = false }: { approval: Approval
   };
 
   return (
-    <div data-testid={`approval-card-${approval.id}`} className={`space-y-2 rounded-xl border ${compact ? 'px-3 py-2.5' : 'p-3.5'} ${approval.hardGate || approval.sandboxEscape ? 'border-destructive/30 bg-destructive/5' : 'border-warning/30 bg-warning/5'}`}>
+    <div data-testid={`approval-card-${approval.id}`} className={`space-y-2 rounded-xl border ${compact ? 'px-3 py-2.5' : 'p-3.5'} ${approval.hardGate || approval.sandboxEscape ? 'border-destructive-line bg-destructive-subtle' : 'border-warning-line bg-warning-subtle'}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <SeatAvatar handle={handle} size={20} />

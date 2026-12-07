@@ -1,11 +1,8 @@
 import type {
   AbsPath, ApprovalId, AssignmentId, BackendKind, BoardSeq, CandidateId, Effort, EngineSessionId, EpochMs,
-  FieldRecordId, ModelRef, PermissionProfile, ProjectId, QueuedMessageId, SeatAccess, SeatId, TaskId, TurnId,
+  MemberId, ModelRef, PermissionProfile, ProjectId, QueuedMessageId, SeatAccess, SeatId, TaskId, TurnId,
 } from './core';
 import type { ContextUsage, InputCacheUsage, TokenRate } from './metrics';
-import type {
-  AttributionQuality, FieldRecordConfounder, FieldRecordEvaluator, FieldRecordMetricsV2, FieldRecordStatus, RoleCategory,
-} from './talent';
 
 export type TaskStatus = 'active' | 'paused' | 'completed' | 'archived';
 
@@ -14,6 +11,8 @@ export interface TaskContract {
   constraints: string[];
   outOfScope: string[];
   integrationChecks?: string[];
+  /** Root npm checks that run on each Git delivery before review. */
+  deliveryChecks?: string[];
 }
 
 export interface Task {
@@ -43,6 +42,7 @@ export interface SeatCharter {
 }
 
 export interface Seat {
+  memberId?: MemberId | null;
   id: SeatId;
   taskId: TaskId;
   handle: string;
@@ -51,6 +51,7 @@ export interface Seat {
   model: ModelRef;
   permission: PermissionProfile;
   access: SeatAccess;
+  ephemeral?: boolean;
   lifecycle: SeatLifecycle;
   runtime: SeatRuntime;
   checks: SeatId[];
@@ -96,9 +97,14 @@ export interface EngineSession {
 
 export type BoardEventKind =
   | 'user_message' | 'agent_message' | 'handoff' | 'review_request'
-  | 'review_verdict' | 'approval' | 'gate' | 'system';
+  | 'review_verdict' | 'gate' | 'system';
 
 export type BoardActor = { kind: 'user' } | { kind: 'seat'; seatId: SeatId } | { kind: 'kernel' };
+
+export interface TurnStepIdentity {
+  /** Kernel-assigned stable item ID (`${kernelTurnId}:${seq}`) across live stream and persisted segments. */
+  itemId?: string;
+}
 
 export interface TurnStepTiming {
   startedAt?: EpochMs;
@@ -106,8 +112,8 @@ export interface TurnStepTiming {
 }
 
 export type TurnStep =
-  | ({ kind: 'thought'; text: string } & TurnStepTiming)
-  | ({ kind: 'text'; text: string } & TurnStepTiming)
+  | ({ kind: 'thought'; text: string } & TurnStepIdentity & TurnStepTiming)
+  | ({ kind: 'text'; text: string } & TurnStepIdentity & TurnStepTiming)
   | ({
       kind: 'tool';
       toolCallId: string;
@@ -118,7 +124,7 @@ export type TurnStep =
       input?: unknown;
       output?: string;
       error?: string;
-    } & TurnStepTiming);
+    } & TurnStepIdentity & TurnStepTiming);
 
 export function isRunningToolStatus(status: string): boolean {
   return status === 'pending' || status === 'awaiting_approval' || status === 'in_progress';
@@ -131,13 +137,13 @@ export function finalizeToolSteps(steps: TurnStep[]): TurnStep[] {
 }
 
 export interface ActiveTurnSnapshot {
+  kernelTurnId?: string;
   taskId: TaskId;
   seatId: SeatId;
   backend: BackendKind;
   sessionId: EngineSessionId | null;
   turnId: TurnId | null;
   deliveredSeqs: BoardSeq[];
-  segmentSeqs: BoardSeq[];
   steps: TurnStep[];
   startedAt: EpochMs;
   updatedAt: EpochMs;
@@ -164,8 +170,12 @@ export interface QueuedMessage {
 }
 
 export interface AgentMessagePayload {
-  steps?: TurnStep[];
+  type?: 'turn_message';
+  hasSteps?: boolean;
+  parts?: TurnMessagePart[];
   segment?: boolean;
+  /** Stable `itemId`s included in this persisted message/segment for exact live-stream deduplication. */
+  flushedItemIds?: string[];
   /** Board messages whose delivery started this turn (not ones steered in later). */
   triggerSeqs?: BoardSeq[];
   turnEnd?: {
@@ -175,7 +185,23 @@ export interface AgentMessagePayload {
   checkpoint?: TurnCheckpointMarker;
 }
 
-export interface BoardEvent {
+export interface TurnWorkCounts {
+  read: number; edit: number; shell: number; other: number; failed: number; thought: boolean;
+}
+
+/** Positions in the message body and the step array for this board event. */
+export type TurnMessagePart =
+  | { kind: 'text'; from: number; to: number }
+  | { kind: 'work'; from: number; to: number; counts: TurnWorkCounts; startedAt?: number; endedAt?: number };
+
+export type PersistedTurnStep = TurnStep & { boardSeq: BoardSeq };
+
+/**
+ * A board row as the kernel stores and reads it; `payload` is whatever the write path stored. Clients never
+ * see this type: the RPC wire carries the typed `BoardEvent` union (`board/events.ts`), built by the kernel's
+ * board feed projection.
+ */
+export interface BoardRecord {
   taskId: TaskId;
   seq: BoardSeq;
   kind: BoardEventKind;
@@ -187,6 +213,8 @@ export interface BoardEvent {
   fromSnapshot: { handle: string; modelId: string; backend: BackendKind; effort?: Effort | null; segmentId?: string | null } | null;
   payload: unknown;
   turnId: TurnId | null;
+  /** Kernel turn this row belongs to, when any. */
+  kernelTurnId: string | null;
   createdAt: EpochMs;
 }
 
@@ -210,25 +238,17 @@ export type MentionRejection = {
 
 export type AssignmentState = 'briefed' | 'working' | 'in_review' | 'changes_requested' | 'accepted' | 'escalated' | 'cancelled';
 
-export interface AssignmentCheckResult {
-  ok: boolean;
-  command: string;
-  output: string;
-  ranAt: EpochMs;
-}
-
 export interface Assignment {
   id: AssignmentId;
   taskId: TaskId;
   seatId: SeatId;
+  /** Required at dispatch (≤ 60 chars); never derived from the brief. */
+  title: string;
   brief: string;
   state: AssignmentState;
   reviewRound: number;
   checkerSeatIds: SeatId[];
   deliverySha: string | null;
-  dependsOn?: AssignmentId[];
-  autoIntegrate?: boolean;
-  checkResult?: AssignmentCheckResult | null;
   createdAt: EpochMs;
   updatedAt: EpochMs;
 }
@@ -289,15 +309,57 @@ export interface AutoApprovalSummaryPayload {
   policy: { command: string | null; title: string; reason: string }[];
 }
 
-export type DecisionGateKind = 'staffing_proposal' | 'review_escalation' | 'ask_user' | 'quota_blocked';
-export const DECISION_GATE_KINDS: readonly DecisionGateKind[] = ['staffing_proposal', 'review_escalation', 'ask_user', 'quota_blocked'];
+export type DecisionGateKind = 'staffing_proposal' | 'roster_change' | 'review_escalation' | 'ask_user' | 'quota_blocked';
+export const DECISION_GATE_KINDS: readonly DecisionGateKind[] = ['staffing_proposal', 'roster_change', 'review_escalation', 'ask_user', 'quota_blocked'];
+
+export type TalentGateKind = 'field_record_batch' | 'profile_update_proposal';
+export const TALENT_GATE_KINDS: readonly TalentGateKind[] = ['field_record_batch', 'profile_update_proposal'];
+
+export type GateKind = DecisionGateKind | TalentGateKind | 'field_record' | 'merge_preview';
+export type GateLane = 'decision' | 'talent' | 'lead';
+export type GateOwner = 'user' | 'lead';
+export type GateViewStatus = 'pending' | 'approved' | 'rejected' | 'resolved' | 'superseded' | 'cancelled';
+
+export interface GateView {
+  taskId: TaskId;
+  seq: BoardSeq;
+  kind: GateKind;
+  lane: GateLane;
+  status: GateViewStatus;
+  owner: GateOwner;
+  title: string;
+  payload: unknown;
+  receiptSeq?: BoardSeq | null;
+  from?: BoardActor;
+  fromSnapshot?: BoardRecord['fromSnapshot'];
+  createdAt: EpochMs;
+  updatedAt: EpochMs;
+}
+
+export interface ResumableSessionHint {
+  sessionId: EngineSessionId;
+  nativeId: string | null;
+  backend: BackendKind;
+  model: ModelRef;
+  state: EngineSessionState;
+  createdAt: EpochMs;
+}
+
+export interface SeatSessionHint {
+  /** Authoritative active or resumable session for this seat (`null` if none or invalidated by `context_reset`). */
+  resumableSession: ResumableSessionHint | null;
+  /** Latest `context_reset` board seq for this seat across full task history. */
+  lastContextResetSeq: BoardSeq | null;
+  /** Timestamp of the latest `context_reset` event for this seat, if any. */
+  lastContextResetAt: EpochMs | null;
+}
 
 export interface PendingDecisionGate {
   seq: BoardSeq;
   kind: DecisionGateKind;
   title: string;
   createdAt: EpochMs;
-  event: BoardEvent;
+  event: BoardRecord;
 }
 
 export interface WorktreeInfo {
@@ -324,42 +386,6 @@ export interface TalentCandidate {
   rosterAnchor: string | null;
 }
 
-export interface FieldRecord {
-  id: FieldRecordId;
-  candidateId: CandidateId;
-  taskId: TaskId | null;
-  seatHandle: string;
-  summary: string;
-  metrics: {
-    reviewRounds: number | null;
-    blockersRaised: number | null;
-    /** Raised minus auto-demoted, arbitrated and waived blockers (waived are reported separately). */
-    blockersUpheld: number | null;
-    wallMinutes: number | null;
-    outputTokens: number | null;
-  } & FieldRecordMetricsV2;
-  /** Mirrors `status === 'confirmed'` (kept for older clients). */
-  confirmedByUser: boolean;
-  createdAt: EpochMs;
-  status?: FieldRecordStatus;
-  /** `${backend}::${canonicalModelId}` of the model segment that actually did the work. */
-  profileKey?: string | null;
-  backend?: BackendKind | null;
-  modelId?: string | null;
-  effort?: Effort | null;
-  roleCategory?: RoleCategory | null;
-  seatId?: SeatId | null;
-  segmentId?: string | null;
-  evaluator?: FieldRecordEvaluator | null;
-  attributionQuality?: AttributionQuality;
-  confounders?: FieldRecordConfounder[];
-  /** Generalized task label used in global mirrors (role category + short task hash; never the raw title). */
-  taskLabel?: string | null;
-  batchSeq?: BoardSeq | null;
-  decidedAt?: EpochMs | null;
-  revokedAt?: EpochMs | null;
-}
-
 export interface DraftAttachment {
   id: string;
   kind: 'image' | 'file';
@@ -375,7 +401,6 @@ export interface UserMessagePayload {
   mentions?: DraftMention[];
   attachments?: DraftAttachment[];
   deliveryMode?: 'steer' | 'queued';
-  steerTurnId?: TurnId | null;
   steerFallback?: boolean;
   queuedAt?: EpochMs;
 }

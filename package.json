@@ -16,6 +16,9 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "build": "npm run build --workspace=@swarmide/kernel && npm run build --workspace=@swarmide/desktop",
     "test": "npm run test --workspaces --if-present",
+    "check:size": "node scripts/check-size.mjs",
+    "check:deadfiles": "knip --include files --no-progress",
+    "check:deadcode": "knip --no-progress",
     "verify": "node scripts/verify-workspace.mjs",
     "dev:desktop": "npm run dev --workspace=@swarmide/desktop",
     "start": "npm run start --workspace=@swarmide/desktop",
@@ -27,6 +30,42 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "knip": "^6.52.0",
     "typescript": "^7.0.2"
+  },
+  "knip": {
+    "ignore": [
+      "evals/**",
+      "scripts/spike/**"
+    ],
+    "ignoreBinaries": [
+      "electron",
+      "codex"
+    ],
+    "workspaces": {
+      ".": {
+        "entry": [
+          "scripts/*.mjs",
+          "scripts/migrate/*.mjs"
+        ]
+      },
+      "packages/kernel": {
+        "entry": [
+          "src/entry-electron.ts",
+          "src/entry-stdio.ts",
+          "src/mcp/shim.ts",
+          "scripts/*.mjs",
+          "test/**/*.test.ts"
+        ]
+      },
+      "apps/desktop": {
+        "entry": [
+          "src/main/index.ts",
+          "src/preload/index.ts",
+          "scripts/*.mjs",
+          "src/**/*.test.{ts,tsx}"
+        ]
+      }
+    }
   }
 }

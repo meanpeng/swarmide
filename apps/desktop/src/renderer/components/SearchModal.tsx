@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Hash, Search } from 'lucide-react';
 import type { SearchHit } from '@swarmide/shared';
-import { Badge } from '@/components/ui';
-import { useSwarmActions } from '../store/SwarmContext';
+import { Badge, EmptyState } from '@/components/ui';
+import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { MarkdownContent } from './MarkdownContent';
 import { QuickModal } from './QuickModal';
 
 export function SearchModal() {
   const { setSearchOpen, jumpToSeq } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const { client, searchOpen } = useShallowSwarm((s) => ({ client: s.client, searchOpen: s.searchOpen }));
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -27,12 +28,12 @@ export function SearchModal() {
     let cancelled = false;
     setHits([]); setActiveIndex(0); setSearching(true);
     const timer = setTimeout(() => {
-      void client.call('search/query', { query: trimmed, limit: 30 })
+      void ctl.workspace.search({ query: trimmed, limit: 30 })
         .then((res) => { if (!cancelled) { setHits(res); setActiveIndex(0); } })
         .finally(() => { if (!cancelled) setSearching(false); });
     }, 120);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [client, query, searchOpen]);
+  }, [client, ctl, query, searchOpen]);
 
   useEffect(() => {
     if (hits.length > 0) optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
@@ -55,11 +56,11 @@ export function SearchModal() {
     >
       <div className="max-h-[380px] overflow-y-auto p-2">
         {!query.trim() ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">输入关键词以检索任务与共享看板消息</div>
+          <EmptyState>输入关键词以检索任务与共享看板消息</EmptyState>
         ) : searching ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">检索中…</div>
+          <EmptyState>检索中…</EmptyState>
         ) : hits.length === 0 ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">未找到包含「{query}」的记录</div>
+          <EmptyState>未找到包含「{query}」的记录</EmptyState>
         ) : (
           <div id="search-results-listbox" className="space-y-1" role="listbox" aria-label="搜索结果">
             {hits.map((hit, idx) => (
@@ -68,7 +69,7 @@ export function SearchModal() {
                 ref={(el) => { optionRefs.current[idx] = el; }}
                 id={`search-hit-${idx}`} type="button" role="option" aria-selected={idx === activeIndex}
                 onMouseEnter={() => setActiveIndex(idx)} onClick={() => selectHit(hit)}
-                className={`w-full cursor-pointer space-y-0.5 rounded-xl px-3 py-2.5 text-left transition-colors ${idx === activeIndex ? 'bg-accent' : 'hover:bg-accent/60'}`}
+                className={`w-full cursor-pointer space-y-0.5 rounded-xl px-3 py-2.5 text-left transition-colors ${idx === activeIndex ? 'bg-accent' : 'hover:bg-accent'}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-ui font-medium text-foreground">{hit.title}</span>

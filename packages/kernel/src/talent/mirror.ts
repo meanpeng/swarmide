@@ -69,7 +69,7 @@ const clean = (s: string) => s.replace(/\r?\n/g, ' ').replace(/\|/g, '｜').repl
 
 export function renderManagedBlocks(store: Store, now: number, eol = '\n'): { profiles: string; records: string; hasData: boolean } {
   const keys = knownProfileKeys(store);
-  const candidates = store.candidates();
+  const candidates = store.talent.candidates();
   const p: string[] = ['', '## 模型实测画像（SwarmIDE 内核托管区块，请勿手改；修改请在应用内操作）', ''];
   let hasData = false;
   for (const key of keys) {
@@ -99,7 +99,7 @@ export function renderManagedBlocks(store: Store, now: number, eol = '\n'): { pr
   if (!hasData) p.push('（暂无已确认的实测画像）', '');
 
   const r: string[] = ['', '## 模型实测记录（SwarmIDE 内核托管区块，请勿手改）', ''];
-  const records = store.fieldRecordsFiltered({ status: 'confirmed' }).filter((x) => x.profileKey);
+  const records = store.talent.fieldRecordsFiltered({ status: 'confirmed' }).filter((x) => x.profileKey);
   for (const rec of records) {
     hasData = true;
     const model = `${rec.modelId ?? rec.profileKey}${rec.effort ? `（${rec.effort}）` : ''}`;
@@ -133,7 +133,10 @@ export function writeRosterMirror(store: Store, filePath: string, now: number, o
   if (!opts.force) {
     const present = Boolean(foundP && foundR);
     const partial = Boolean(foundP) !== Boolean(foundR);
-    const tampered = present ? hashBlocks(foundP!.inner, foundR!.inner) !== lastSha : lastSha !== null;
+    // No render baseline in this database (fresh DB or offline migration): adopt the file when its records
+    // block carries nothing that an import could add — otherwise a stale render would look hand-edited.
+    const adoptable = present && lastSha === null && recordsAddNothing(foundR!.inner, rendered.records);
+    const tampered = present ? hashBlocks(foundP!.inner, foundR!.inner) !== lastSha && !adoptable : lastSha !== null;
     const alreadyCurrent = present && hashBlocks(foundP!.inner, foundR!.inner) === hashBlocks(rendered.profiles, rendered.records);
     if ((partial || tampered) && !alreadyCurrent) {
       return recordMirrorConflict(store, filePath, now, partial || !present
@@ -173,7 +176,7 @@ export function writeRosterMirror(store: Store, filePath: string, now: number, o
 }
 
 function clearMirrorFlags(store: Store, filePath: string): void {
-  store.kernelDb.run('DELETE FROM meta WHERE key IN (?, ?)', metaKey(filePath, 'conflict'), metaKey(filePath, 'dirty'));
+  store.talent.clearRosterMirrorFlags(metaKey(filePath, 'conflict'), metaKey(filePath, 'dirty'));
 }
 
 export function markMirrorDirty(store: Store, filePath: string, now: number): void {
@@ -294,6 +297,22 @@ export function diffRecordsFromBaseline(baseline: string | null, diskInner: stri
     if (dParts.summary !== bParts.summary) changed.push({ id: bm[4] as FieldRecordId, baseSummary: bParts.summary, diskSummary: dParts.summary });
   }
   return { ok: true, changed };
+}
+
+/** True when every disk record line maps to a rendered record with the same summary and no foreign lines exist. */
+function recordsAddNothing(diskInner: string, renderedRecords: string): boolean {
+  const known = new Map<string, string>();
+  for (const line of normalize(renderedRecords).split('\n')) {
+    const m = RECORD_LINE_RE.exec(line.trim());
+    if (m) known.set(m[4]!, splitFlag(m[2]!).summary);
+  }
+  for (const line of normalize(diskInner).split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('##') || trimmed === '（暂无）') continue;
+    const m = RECORD_LINE_RE.exec(trimmed);
+    if (!m || known.get(m[4]!) !== splitFlag(m[2]!).summary) return false;
+  }
+  return true;
 }
 
 export const normalizeRecordSummaryForMirror = clean;

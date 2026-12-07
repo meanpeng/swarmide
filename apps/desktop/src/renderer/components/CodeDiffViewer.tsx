@@ -157,11 +157,11 @@ function toSplitPairs(rows: DiffRow[]): SplitPair[] {
 }
 
 const ROW_CLASS: Record<DiffRow['kind'], string> = {
-  meta: 'text-muted-foreground bg-secondary/50',
-  hunk: 'bg-info/10 text-info-subtle-foreground',
+  meta: 'text-muted-foreground bg-surface',
+  hunk: 'bg-info-subtle text-info-subtle-foreground',
   ctx: 'text-foreground',
-  add: 'bg-success/10 text-success-subtle-foreground',
-  del: 'bg-destructive/10 text-destructive-subtle-foreground',
+  add: 'bg-success-subtle text-success-subtle-foreground',
+  del: 'bg-destructive-subtle text-destructive-subtle-foreground',
 };
 const NOTE_RING = 'outline outline-1 -outline-offset-1 outline-warning/60';
 
@@ -170,10 +170,10 @@ function NoteBox({ note, scroll }: { note: DiffLineNote; scroll: boolean }) {
     <div
       ref={(el) => { if (el && scroll) el.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); }}
       data-testid={`diff-line-note-${note.line}`}
-      className="my-1 mx-2 whitespace-normal rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 font-sans text-xs leading-snug text-warning-subtle-foreground"
+      className="my-1 mx-2 whitespace-normal rounded-md border border-warning-line bg-warning-subtle px-2.5 py-1.5 font-sans text-xs leading-snug text-warning-subtle-foreground"
     >
       <div className="font-medium"><span>审查阻断 · 第 {note.line} 行：</span><MarkdownContent content={note.text} inline /></div>
-      {note.detail && <div className="mt-0.5 text-warning-subtle-foreground/80"><span>复现：</span><MarkdownContent content={note.detail} inline /></div>}
+      {note.detail && <div className="mt-0.5 text-warning-subtle-foreground"><span>复现：</span><MarkdownContent content={note.detail} inline /></div>}
     </div>
   );
 }
@@ -191,7 +191,7 @@ function CommentBox({ line, lineText, onSubmit, onCancel }: {
     catch (e) { setErr(errorMessage(e)); setSending(false); }
   };
   return (
-    <div data-testid={`diff-comment-box-${line}`} className="my-1 mx-2 whitespace-normal rounded-md border border-info/30 bg-info/5 p-2 font-sans text-xs">
+    <div data-testid={`diff-comment-box-${line}`} className="my-1 mx-2 whitespace-normal rounded-md border border-info-line bg-info-subtle p-2 font-sans text-xs">
       <div className="mb-1 text-muted-foreground">评论第 {line} 行，将发送给负责该交付的成员</div>
       <textarea
         autoFocus value={text} onChange={(e) => setText(e.target.value)} aria-label={`第 ${line} 行评论`}
@@ -214,7 +214,7 @@ function CommentBox({ line, lineText, onSubmit, onCancel }: {
 
 function CommentTrigger({ line, onOpen }: { line: number; onOpen: (line: number) => void }) {
   return (
-    <button type="button" aria-label={`评论第 ${line} 行`} data-testid={`diff-comment-btn-${line}`} onClick={() => onOpen(line)} className="absolute left-0 top-0 hidden size-4 items-center justify-center rounded bg-primary text-[11px] leading-none text-primary-foreground group-hover/row:flex">+</button>
+    <button type="button" aria-label={`评论第 ${line} 行`} data-testid={`diff-comment-btn-${line}`} onClick={() => onOpen(line)} className="absolute left-0 top-0 hidden size-4 items-center justify-center rounded bg-primary text-2xs leading-none text-primary-foreground group-hover/row:flex">+</button>
   );
 }
 
@@ -227,8 +227,8 @@ function SplitCell({ row, lineNo, lang, ring = '', dataNewLine }: {
   row?: DiffRow; lineNo: number | null | undefined; lang: string | null; ring?: string; dataNewLine?: number;
 }) {
   return (
-    <div data-new-line={dataNewLine} data-diff-kind={row?.kind} className={`flex min-w-0 whitespace-pre-wrap break-all px-2 ${row ? ROW_CLASS[row.kind] : 'bg-secondary/20'} ${ring}`}>
-      <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">{lineNo ?? ''}</span>
+    <div data-new-line={dataNewLine} data-diff-kind={row?.kind} className={`flex min-w-0 whitespace-pre-wrap break-all px-2 ${row ? ROW_CLASS[row.kind] : 'bg-surface'} ${ring}`}>
+      <span className="w-9 shrink-0 select-none pr-2 text-right text-2xs text-muted-foreground">{lineNo ?? ''}</span>
       <span className="w-3 shrink-0 select-none opacity-70">{row?.prefix ?? ''}</span>
       <span className="min-w-0 flex-1">{row && <CodeText text={row.text} lang={lang} />}</span>
     </div>
@@ -320,8 +320,8 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
             <React.Fragment key={idx}>
               <div data-new-line={row.newLine ?? undefined} data-diff-kind={row.kind} className={`group/row relative flex whitespace-pre px-2 ${ROW_CLASS[row.kind]} ${rNotes.length ? NOTE_RING : ''}`}>
                 {onLineComment && row.newLine != null && row.kind !== 'del' && <CommentTrigger line={row.newLine} onOpen={setCommentLine} />}
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">{row.oldLine ?? ''}</span>
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-muted-foreground/70">{row.newLine ?? ''}</span>
+                <span className="w-9 shrink-0 select-none pr-2 text-right text-2xs text-muted-foreground">{row.oldLine ?? ''}</span>
+                <span className="w-9 shrink-0 select-none pr-2 text-right text-2xs text-muted-foreground">{row.newLine ?? ''}</span>
                 <span className="w-3 shrink-0 select-none opacity-70">{row.prefix}</span>
                 <span className="min-w-0 flex-1">{row.kind === 'meta' || row.kind === 'hunk' ? row.text : <CodeText text={row.text} lang={lang} />}</span>
               </div>

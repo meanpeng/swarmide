@@ -1,9 +1,15 @@
-import type { ActiveTurnSnapshot, AgentMessagePayload, BoardEvent, BoardSeq, EngineSessionId, NormEvent, Seat, SeatId, TaskId, TurnStep } from '@swarmide/shared';
-import { finalizeToolSteps } from '@swarmide/shared';
+import type {
+  ActiveTurnSnapshot, AgentMessagePayload, BoardRecord, BoardSeq, EngineSessionId, EpochMs,
+  NormEvent, Seat, SeatId, TaskId, TurnId, TurnItemKind, TurnItemPhase, TurnStep,
+} from '@swarmide/shared';
+import { finalizeToolSteps, isRunningToolStatus } from '@swarmide/shared';
 import { newId } from '../util/ids';
+import type { StoredTurnMessage } from '../util/turn-message';
 import { type ActiveTurnState, fromSnapshotOf, type OrchestratorContext, TERMINAL_TOOL_STATUS } from './context';
+import { sanitizeStepsForStorage } from './step-payload';
 
 const MAX_TOOL_OUTPUT = 8000;
+const MAX_ENDED_TURNS_PER_SESSION = 32;
 type ToolStep = Extract<TurnStep, { kind: 'tool' }>;
 
 const clip = (s: string | undefined) =>
@@ -21,6 +27,8 @@ const triggerOf = (turn: ActiveTurnState): Pick<AgentMessagePayload, 'triggerSeq
 
 export class TurnStream {
   private readonly activeTurns = new Map<SeatId, ActiveTurnState>();
+  /** Recently finished/cancelled native turnIds per session to reject late orphan events on reused sessions. */
+  private readonly endedTurnsBySession = new Map<EngineSessionId, Set<TurnId>>();
   /** Open active-work span per running turn (seat_turn_spans); closed on every exit path below. */
   private readonly spans = new WeakMap<ActiveTurnState, string>();
   constructor(private readonly ctx: OrchestratorContext) {}
@@ -35,13 +43,76 @@ export class TurnStream {
   }
   allActive() { return this.activeTurns.values(); }
   isCurrent(seatId: SeatId, turn: ActiveTurnState) { return this.activeTurns.get(seatId) === turn; }
-  delete(seatId: SeatId) { this.closeSpan(this.activeTurns.get(seatId)); return this.activeTurns.delete(seatId); }
-  clear() { for (const t of this.activeTurns.values()) this.closeSpan(t); this.activeTurns.clear(); }
+
+  markTurnEnded(sessionId: EngineSessionId, turnId: TurnId | null): void {
+    if (!sessionId || !turnId) return;
+    let set = this.endedTurnsBySession.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.endedTurnsBySession.set(sessionId, set);
+    }
+    set.add(turnId);
+    if (set.size > MAX_ENDED_TURNS_PER_SESSION) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  }
+
+  isEndedTurn(sessionId: EngineSessionId, turnId: TurnId): boolean {
+    return this.endedTurnsBySession.get(sessionId)?.has(turnId) ?? false;
+  }
+
+  forgetSession(sessionId: EngineSessionId): void {
+    this.endedTurnsBySession.delete(sessionId);
+  }
+
+  matchesTurnIdentity(turn: ActiveTurnState, ev: Pick<NormEvent, 'sessionId' | 'turnId'>): boolean {
+    if (turn.sessionId !== ev.sessionId || turn.launchState === 'preparing') return false;
+    if (turn.turnId !== null && ev.turnId !== null && turn.turnId !== ev.turnId) return false;
+    return true;
+  }
+
+  matchesTurn(turn: ActiveTurnState, ev: Pick<NormEvent, 'sessionId' | 'turnId'>): boolean {
+    if (turn.itemsClosed) return false;
+    if (!this.matchesTurnIdentity(turn, ev)) return false;
+    if (ev.turnId !== null && this.isEndedTurn(ev.sessionId, ev.turnId)) return false;
+    return true;
+  }
+
+  matchesActiveTurn(seatId: SeatId, ev: Pick<NormEvent, 'sessionId' | 'turnId'>): boolean {
+    const turn = this.activeTurns.get(seatId);
+    return turn !== undefined && this.matchesTurn(turn, ev);
+  }
+
+  isStaleTurnEvent(seatId: SeatId, ev: Pick<NormEvent, 'sessionId' | 'turnId'>): boolean {
+    const turn = this.activeTurns.get(seatId);
+    if (turn) return !this.matchesTurn(turn, ev);
+    return ev.turnId !== null && this.isEndedTurn(ev.sessionId, ev.turnId);
+  }
+
+  bindTurnId(seatId: SeatId, sessionId: EngineSessionId, turnId: TurnId | null): void {
+    if (!turnId) return;
+    const turn = this.activeTurns.get(seatId);
+    if (!turn || turn.sessionId !== sessionId || turn.launchState === 'preparing') return;
+    if (turn.turnId === null && !this.isEndedTurn(sessionId, turnId)) turn.turnId = turnId;
+  }
+
+  delete(seatId: SeatId) {
+    const t = this.activeTurns.get(seatId);
+    if (t) { this.closeOpenItems(t, this.ctx.now()); this.markTurnEnded(t.sessionId, t.turnId); this.closeSpan(t); }
+    return this.activeTurns.delete(seatId);
+  }
+  clear() {
+    const now = this.ctx.now();
+    for (const t of this.activeTurns.values()) { this.closeOpenItems(t, now); this.closeSpan(t); }
+    this.activeTurns.clear();
+    this.endedTurnsBySession.clear();
+  }
 
   private openSpan(turn: ActiveTurnState): void {
     try {
       const id = newId('span');
-      this.ctx.store.openTurnSpan(id, turn.taskId, turn.seatId, turn.segmentId, turn.startedAt);
+      this.ctx.store.talent.openTurnSpan(id, turn.taskId, turn.seatId, turn.segmentId, turn.startedAt);
       this.spans.set(turn, id);
     } catch { /* metrics are best-effort and must never break a turn */ }
   }
@@ -50,34 +121,46 @@ export class TurnStream {
     const id = turn ? this.spans.get(turn) : undefined;
     if (!turn || !id) return;
     this.spans.delete(turn);
-    try { this.ctx.store.closeTurnSpan(id, Math.max(turn.startedAt, this.ctx.now())); } catch { /* best-effort */ }
+    try { this.ctx.store.talent.closeTurnSpan(id, Math.max(turn.startedAt, this.ctx.now())); } catch { /* best-effort */ }
   }
 
   begin(seat: Seat, deliveredSeqs: number[]): ActiveTurnState {
     const now = this.ctx.now();
     let segmentId: string | null = null;
-    try { segmentId = this.ctx.store.openSegment(seat.taskId, seat.id)?.id ?? null; } catch { /* best-effort */ }
+    try { segmentId = this.ctx.store.talent.openSegment(seat.taskId, seat.id)?.id ?? null; } catch { /* best-effort */ }
     const state: ActiveTurnState = {
       kernelTurnId: newId('kt'), taskId: seat.taskId, seatId: seat.id, role: seat.role,
       sessionId: seat.currentSessionId ?? ('' as EngineSessionId), backend: seat.model.backend,
       segmentId, model: { ...seat.model },
-      deliveredSeqs, triggerSeqs: [...deliveredSeqs], textChunks: [], steps: [], turnId: null, segmentSeqs: [],
+      deliveredSeqs, triggerSeqs: [...deliveredSeqs], textChunks: [], steps: [], turnId: null,
+      itemSeq: 0, itemRevs: new Map(), openProseItemId: null, toolItemIds: new Map(), openToolItemIds: new Set(),
+      streamedMessageIds: new Set(), streamedNullMessageText: false, itemsClosed: false,
       deferredSeqs: new Set(), lastError: null, startedAt: now, updatedAt: now, launchState: 'preparing',
     };
-    this.closeSpan(this.activeTurns.get(seat.id));
+    const prev = this.activeTurns.get(seat.id);
+    if (prev) { this.closeOpenItems(prev, now); this.markTurnEnded(prev.sessionId, prev.turnId); this.closeSpan(prev); }
     this.activeTurns.set(seat.id, state);
     this.openSpan(state);
     return state;
   }
 
-  take(seatId: SeatId): ActiveTurnState | undefined {
+  take(seatId: SeatId, opts: { closeSpan?: boolean } = {}): ActiveTurnState | undefined {
     const t = this.activeTurns.get(seatId);
-    if (t) { this.closeSpan(t); this.activeTurns.delete(seatId); }
+    if (t) {
+      this.closeOpenItems(t, this.ctx.now());
+      this.markTurnEnded(t.sessionId, t.turnId);
+      if (opts.closeSpan !== false) this.closeSpan(t);
+      this.activeTurns.delete(seatId);
+    }
     return t;
   }
 
+  closeDetachedSpan(turn: ActiveTurnState): void { this.closeSpan(turn); }
+
   cancelIfCurrent(seatId: SeatId, turn: ActiveTurnState): boolean {
     if (this.activeTurns.get(seatId) !== turn) return false;
+    this.closeOpenItems(turn, this.ctx.now());
+    this.markTurnEnded(turn.sessionId, turn.turnId);
     this.closeSpan(turn);
     this.activeTurns.delete(seatId);
     return true;
@@ -89,8 +172,16 @@ export class TurnStream {
    */
   cancelPendingStartupTurns(taskId: TaskId): ActiveTurnState[] {
     const out: ActiveTurnState[] = [];
+    const now = this.ctx.now();
     for (const [sid, t] of [...this.activeTurns]) {
-      if (t.taskId === taskId && t.launchState !== 'sent') { t.cancelled = true; this.closeSpan(t); this.activeTurns.delete(sid); out.push(t); }
+      if (t.taskId === taskId && t.launchState !== 'sent') {
+        t.cancelled = true;
+        this.closeOpenItems(t, now);
+        this.markTurnEnded(t.sessionId, t.turnId);
+        this.closeSpan(t);
+        this.activeTurns.delete(sid);
+        out.push(t);
+      }
     }
     return out;
   }
@@ -98,9 +189,18 @@ export class TurnStream {
   releaseForSession(seatId: SeatId, sessionId: EngineSessionId): ActiveTurnState | null {
     const a = this.activeTurns.get(seatId);
     if (!a || (a.sessionId !== sessionId && a.sessionId !== ('' as EngineSessionId))) return null;
+    this.closeOpenItems(a, this.ctx.now());
+    this.markTurnEnded(a.sessionId, a.turnId);
     this.closeSpan(a);
     this.activeTurns.delete(seatId);
     return a;
+  }
+
+  closeOpenItemsForSession(seatId: SeatId, sessionId: EngineSessionId, at: EpochMs, turnId: TurnId | null = null): void {
+    const turn = this.activeTurns.get(seatId);
+    if (!turn || turn.sessionId !== sessionId) return;
+    if (turnId !== null && !this.matchesTurn(turn, { sessionId, turnId })) return;
+    this.closeOpenItems(turn, at, turn.turnId ?? turnId);
   }
 
   activeSessionIdsOfTask(taskId: TaskId): EngineSessionId[] {
@@ -111,52 +211,179 @@ export class TurnStream {
     return [...this.activeTurns.values()]
       .filter((t) => t.taskId === taskId)
       .map((t) => ({
+        kernelTurnId: t.kernelTurnId,
         taskId: t.taskId, seatId: t.seatId, backend: t.backend, sessionId: t.sessionId || null, turnId: t.turnId,
         deliveredSeqs: [...t.deliveredSeqs] as ActiveTurnSnapshot['deliveredSeqs'],
-        segmentSeqs: [...t.segmentSeqs], steps: structuredClone(t.steps), startedAt: t.startedAt, updatedAt: t.updatedAt,
+        steps: structuredClone(t.steps), startedAt: t.startedAt, updatedAt: t.updatedAt,
       }))
       .sort((a, b) => a.startedAt - b.startedAt);
   }
 
+  private nextItemId(turn: ActiveTurnState): string {
+    return `${turn.kernelTurnId}:${++turn.itemSeq}`;
+  }
+
+  private emitItem(
+    turn: ActiveTurnState,
+    itemId: string,
+    itemKind: TurnItemKind,
+    phase: TurnItemPhase,
+    at: EpochMs,
+    extra?: { delta?: string; step?: TurnStep },
+    turnId: TurnId | null = turn.turnId,
+  ): void {
+    const seq = (turn.itemRevs.get(itemId) ?? 0) + 1;
+    turn.itemRevs.set(itemId, seq);
+    this.ctx.emit('turn/item', {
+      taskId: turn.taskId,
+      seatId: turn.seatId,
+      kernelTurnId: turn.kernelTurnId,
+      turnId,
+      itemId,
+      itemKind,
+      phase,
+      seq,
+      ...(extra?.delta !== undefined ? { delta: extra.delta } : {}),
+      ...(extra?.step !== undefined ? { step: structuredClone(extra.step) } : {}),
+      at,
+    });
+  }
+
+  private closeOpenProse(turn: ActiveTurnState, at: EpochMs, turnId: TurnId | null = turn.turnId): void {
+    const itemId = turn.openProseItemId;
+    if (!itemId) return;
+    turn.openProseItemId = null;
+    const step = turn.steps.find((s) => s.itemId === itemId);
+    if (!step || (step.kind !== 'thought' && step.kind !== 'text')) return;
+    if (step.endedAt === undefined) step.endedAt = at;
+    this.emitItem(turn, itemId, step.kind, 'completed', at, { step }, turnId);
+  }
+
+  private closeOpenItems(turn: ActiveTurnState, at: EpochMs, turnId: TurnId | null = turn.turnId): void {
+    turn.itemsClosed = true;
+    this.closeOpenProse(turn, at, turnId);
+    if (!turn.openToolItemIds.size) return;
+    for (const itemId of [...turn.openToolItemIds]) {
+      turn.openToolItemIds.delete(itemId);
+      const step = turn.steps.find((s): s is ToolStep => s.kind === 'tool' && s.itemId === itemId);
+      if (!step) continue;
+      if (isRunningToolStatus(step.status)) step.status = 'unconfirmed';
+      if (step.endedAt === undefined) step.endedAt = at;
+      this.emitItem(turn, itemId, 'tool', 'completed', at, { step }, turnId);
+    }
+  }
+
   applyEvent(seatId: SeatId, ev: NormEvent): void {
     const turn = this.activeTurns.get(seatId);
-    if (!turn || turn.sessionId !== ev.sessionId) return;
+    if (!turn || !this.matchesTurn(turn, ev)) return;
     turn.updatedAt = this.ctx.now();
     this.apply(turn, ev);
   }
 
   apply(turn: ActiveTurnState | undefined, ev: NormEvent): void {
-    if (!turn || turn.sessionId !== ev.sessionId) return;
-    const appendText = (kind: 'thought' | 'text', text: string) => {
+    if (!turn || !this.matchesTurn(turn, ev)) return;
+    const evTurnId = turn.turnId ?? ev.turnId;
+    const appendProse = (kind: 'thought' | 'text', text: string) => {
       const last = turn.steps.at(-1);
-      if (last?.kind === kind) { last.text += text; last.endedAt = ev.at; }
-      else turn.steps.push({ kind, text, startedAt: ev.at, endedAt: ev.at });
+      if (last?.kind === kind && last.itemId && last.itemId === turn.openProseItemId) {
+        last.text += text;
+        last.endedAt = ev.at;
+        this.emitItem(turn, last.itemId, kind, 'delta', ev.at, { delta: text }, evTurnId);
+        return;
+      }
+      this.closeOpenProse(turn, ev.at, evTurnId);
+      const itemId = this.nextItemId(turn);
+      const step: TurnStep = { kind, itemId, text, startedAt: ev.at, endedAt: ev.at };
+      turn.steps.push(step);
+      turn.openProseItemId = itemId;
+      this.emitItem(turn, itemId, kind, 'started', ev.at, { step: { kind, itemId, text: '', startedAt: ev.at } }, evTurnId);
+      this.emitItem(turn, itemId, kind, 'delta', ev.at, { delta: text }, evTurnId);
     };
     switch (ev.type) {
-      case 'thought_delta': if (ev.text) appendText('thought', ev.text); break;
-      case 'text_delta': turn.textChunks.push(ev.text); appendText('text', ev.text); break;
-      case 'message': if (!turn.textChunks.length && ev.text) { turn.textChunks.push(ev.text); turn.steps.push({ kind: 'text', text: ev.text, startedAt: ev.at, endedAt: ev.at }); } break;
+      case 'thought_delta': if (ev.text) appendProse('thought', ev.text); break;
+      case 'text_delta':
+        if (ev.text) {
+          if (ev.messageId) turn.streamedMessageIds.add(ev.messageId);
+          else turn.streamedNullMessageText = true;
+          turn.textChunks.push(ev.text);
+          appendProse('text', ev.text);
+        }
+        break;
+      case 'message':
+        if (ev.text) {
+          const alreadyStreamed = ev.messageId
+            ? turn.streamedMessageIds.has(ev.messageId)
+            : turn.streamedNullMessageText;
+          if (!alreadyStreamed) {
+            turn.textChunks.push(ev.text);
+            appendProse('text', ev.text);
+            this.closeOpenProse(turn, ev.at, evTurnId);
+          }
+        }
+        break;
       case 'tool_call': {
-        const ex = turn.steps.find((s): s is ToolStep => s.kind === 'tool' && s.toolCallId === ev.toolCallId);
-        if (ex) {
-          ex.title = ev.title || ex.title; ex.status = ev.status;
+        const existingItemId = turn.toolItemIds.get(ev.toolCallId);
+        if (existingItemId) {
+          const ex = turn.steps.find((s): s is ToolStep => s.kind === 'tool' && s.itemId === existingItemId);
+          // Once a tool item reaches terminal/unconfirmed status & emits `completed`, freeze it so live, snapshot, and persisted steps never diverge.
+          if (!ex || !turn.openToolItemIds.has(existingItemId) || TERMINAL_TOOL_STATUS.has(ex.status) || ex.status === 'unconfirmed') break;
+          ex.title = ev.title || ex.title;
+          ex.status = ev.status;
           if (ev.input !== undefined) ex.input = ev.input;
-          if (TERMINAL_TOOL_STATUS.has(ev.status) && ex.endedAt === undefined) ex.endedAt = ev.at;
+          const isTerminal = TERMINAL_TOOL_STATUS.has(ev.status);
+          if (isTerminal && ex.endedAt === undefined) ex.endedAt = ev.at;
+          if (isTerminal) {
+            if (turn.openToolItemIds.delete(existingItemId)) this.emitItem(turn, existingItemId, 'tool', 'completed', ev.at, { step: ex }, evTurnId);
+          } else {
+            this.emitItem(turn, existingItemId, 'tool', 'delta', ev.at, { step: ex }, evTurnId);
+          }
         } else {
-          turn.steps.push({ kind: 'tool', toolCallId: ev.toolCallId, name: ev.name, toolKind: ev.kind, title: ev.title, status: ev.status, input: ev.input, startedAt: ev.at, ...(TERMINAL_TOOL_STATUS.has(ev.status) ? { endedAt: ev.at } : {}) });
+          this.closeOpenProse(turn, ev.at, evTurnId);
+          const itemId = this.nextItemId(turn);
+          turn.toolItemIds.set(ev.toolCallId, itemId);
+          const isTerminal = TERMINAL_TOOL_STATUS.has(ev.status);
+          const step: ToolStep = {
+            kind: 'tool', itemId, toolCallId: ev.toolCallId, name: ev.name, toolKind: ev.kind, title: ev.title,
+            status: ev.status, input: ev.input, startedAt: ev.at, ...(isTerminal ? { endedAt: ev.at } : {}),
+          };
+          turn.steps.push(step);
+          this.emitItem(turn, itemId, 'tool', 'started', ev.at, { step }, evTurnId);
+          if (isTerminal) this.emitItem(turn, itemId, 'tool', 'completed', ev.at, { step }, evTurnId);
+          else turn.openToolItemIds.add(itemId);
         }
         break;
       }
       case 'tool_update': {
-        const ex = turn.steps.find((s): s is ToolStep => s.kind === 'tool' && s.toolCallId === ev.toolCallId);
-        if (ex) {
+        const existingItemId = turn.toolItemIds.get(ev.toolCallId);
+        if (existingItemId) {
+          const ex = turn.steps.find((s): s is ToolStep => s.kind === 'tool' && s.itemId === existingItemId);
+          // Once a tool item reaches terminal/unconfirmed status & emits `completed`, freeze it so live, snapshot, and persisted steps never diverge.
+          if (!ex || !turn.openToolItemIds.has(existingItemId) || TERMINAL_TOOL_STATUS.has(ex.status) || ex.status === 'unconfirmed') break;
           ex.status = ev.status;
           if (ev.output !== undefined) ex.output = clip(ev.output);
           else if (ev.outputDelta) ex.output = clip(`${ex.output ?? ''}${ev.outputDelta}`);
           if (ev.error !== undefined) ex.error = ev.error;
-          if (TERMINAL_TOOL_STATUS.has(ev.status) && ex.endedAt === undefined) ex.endedAt = ev.at;
+          const isTerminal = TERMINAL_TOOL_STATUS.has(ev.status);
+          if (isTerminal && ex.endedAt === undefined) ex.endedAt = ev.at;
+          if (isTerminal) {
+            if (turn.openToolItemIds.delete(existingItemId)) this.emitItem(turn, existingItemId, 'tool', 'completed', ev.at, { step: ex }, evTurnId);
+          } else {
+            this.emitItem(turn, existingItemId, 'tool', 'delta', ev.at, { ...(ev.outputDelta ? { delta: ev.outputDelta } : {}), step: ex }, evTurnId);
+          }
         } else {
-          turn.steps.push({ kind: 'tool', toolCallId: ev.toolCallId, name: ev.toolCallId, toolKind: 'other', title: ev.toolCallId, status: ev.status, output: clip(ev.output ?? ev.outputDelta), error: ev.error, startedAt: ev.at, ...(TERMINAL_TOOL_STATUS.has(ev.status) ? { endedAt: ev.at } : {}) });
+          this.closeOpenProse(turn, ev.at, evTurnId);
+          const itemId = this.nextItemId(turn);
+          turn.toolItemIds.set(ev.toolCallId, itemId);
+          const isTerminal = TERMINAL_TOOL_STATUS.has(ev.status);
+          const step: ToolStep = {
+            kind: 'tool', itemId, toolCallId: ev.toolCallId, name: ev.toolCallId, toolKind: 'other', title: ev.toolCallId,
+            status: ev.status, output: clip(ev.output ?? ev.outputDelta), error: ev.error, startedAt: ev.at,
+            ...(isTerminal ? { endedAt: ev.at } : {}),
+          };
+          turn.steps.push(step);
+          this.emitItem(turn, itemId, 'tool', 'started', ev.at, { step }, evTurnId);
+          if (isTerminal) this.emitItem(turn, itemId, 'tool', 'completed', ev.at, { step }, evTurnId);
+          else turn.openToolItemIds.add(itemId);
         }
         break;
       }
@@ -166,39 +393,57 @@ export class TurnStream {
 
   flushSegment(taskId: TaskId, seatId: SeatId): void {
     const turn = this.activeTurns.get(seatId);
-    if (!turn || turn.taskId !== taskId || !turn.steps.length || this.ctx.isSeatInOpenBrainstorm(taskId, seatId)) return;
+    if (!turn || turn.taskId !== taskId || turn.itemsClosed || !turn.steps.length) return;
     const isOpen = (s: TurnStep) => s.kind === 'tool' && !TERMINAL_TOOL_STATUS.has(s.status);
-    const steps = cleanSteps(turn.steps.filter((s) => !isOpen(s)));
+    const flushableRaw = turn.steps.filter((s) => !isOpen(s));
+    const steps = cleanSteps(flushableRaw);
     if (!steps.length) return;
-    const seat = this.ctx.store.getSeat(taskId, seatId);
+    const seat = this.ctx.store.tasks.getSeat(taskId, seatId);
     if (!seat) return;
+    const now = this.ctx.now();
+    this.closeOpenProse(turn, now);
+    const flushedItemIds = flushableRaw.map((s) => s.itemId).filter((id): id is string => typeof id === 'string' && id.length > 0);
     turn.steps = turn.steps.filter(isOpen);
     turn.textChunks = [];
-    const ev = this.ctx.store.appendEvent({
+    const ev = this.ctx.store.board.appendEvent({
       taskId, kind: 'agent_message', from: { kind: 'seat', seatId }, fromSnapshot: fromSnapshotOf(seat, turn),
-      body: textOf(steps).join('\n\n'), payload: { steps, segment: true, ...triggerOf(turn) } satisfies AgentMessagePayload,
-      turnId: turn.turnId, createdAt: this.ctx.now(),
+      body: textOf(steps).join('\n\n'),
+      payload: {
+        steps: sanitizeStepsForStorage(steps),
+        segment: true,
+        ...(flushedItemIds.length ? { flushedItemIds } : {}),
+        ...triggerOf(turn),
+      } satisfies StoredTurnMessage,
+      turnId: turn.turnId, kernelTurnId: turn.kernelTurnId, createdAt: now,
     });
-    turn.segmentSeqs.push(ev.seq);
     this.ctx.emit('board/appended', { event: ev });
   }
 
-  appendFinal(turn: ActiveTurnState, seat: Seat, ev: Extract<NormEvent, { type: 'turn_end' }>): BoardEvent | null {
+  appendFinalRecord(turn: ActiveTurnState, seat: Seat, ev: Extract<NormEvent, { type: 'turn_end' }>): BoardRecord | null {
     const checkpoint = turn.checkpoint?.before || turn.checkpoint?.after ? turn.checkpoint : undefined;
-    const drafting = this.ctx.isSeatInOpenBrainstorm(seat.taskId, seat.id);
-    if (drafting && checkpoint?.scope !== 'task') return null;
-    const steps = drafting ? [] : finalizeToolSteps(cleanSteps(turn.steps));
+    const steps = sanitizeStepsForStorage(finalizeToolSteps(cleanSteps(turn.steps)));
+    const flushedItemIds = steps.map((s) => s.itemId).filter((id): id is string => typeof id === 'string' && id.length > 0);
     const texts = textOf(steps);
-    const assembled = drafting ? '' : texts.length ? texts.join('\n\n') : turn.textChunks.join('').trim();
+    const assembled = texts.length ? texts.join('\n\n') : turn.textChunks.join('').trim();
     if (!assembled && !steps.length && !checkpoint) return null;
     const durationMs = typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) ? ev.durationMs : Number.isFinite(turn.startedAt) ? Math.max(0, ev.at - turn.startedAt) : null;
-    const msgEv = this.ctx.store.appendEvent({
+    return this.ctx.store.board.appendEvent({
       taskId: seat.taskId, kind: 'agent_message', from: { kind: 'seat', seatId: seat.id }, fromSnapshot: fromSnapshotOf(seat, turn),
       body: assembled,
-      payload: { ...(steps.length ? { steps } : {}), ...(checkpoint ? { checkpoint } : {}), ...triggerOf(turn), turnEnd: { stopReason: ev.stopReason, durationMs } } satisfies AgentMessagePayload,
-      turnId: ev.turnId, createdAt: ev.at,
+      payload: {
+        ...(steps.length ? { steps } : {}),
+        ...(flushedItemIds.length ? { flushedItemIds } : {}),
+        ...(checkpoint ? { checkpoint } : {}),
+        ...triggerOf(turn),
+        turnEnd: { stopReason: ev.stopReason, durationMs },
+      } satisfies StoredTurnMessage,
+      turnId: ev.turnId, kernelTurnId: turn.kernelTurnId, createdAt: ev.at,
     });
-    this.ctx.emit('board/appended', { event: msgEv });
+  }
+
+  appendFinal(turn: ActiveTurnState, seat: Seat, ev: Extract<NormEvent, { type: 'turn_end' }>): BoardRecord | null {
+    const msgEv = this.appendFinalRecord(turn, seat, ev);
+    if (msgEv) this.ctx.emit('board/appended', { event: msgEv });
     return msgEv;
   }
 }

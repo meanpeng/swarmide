@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, CheckCircle2, Clock, PauseCircle } from 'lucide-react';
 import { formatAskUserAnswer, normalizeAskUserQuestions, type AskUserAnswerPayload, type AskUserGatePayload, type AskUserQuestion, type AskUserQuestionAnswer, type BoardEvent } from '@swarmide/shared';
 import { Badge } from '@/components/ui';
+import { useSwarmSelector } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
 import { ReceiptDot } from './cardPrimitives';
@@ -48,7 +49,7 @@ export function AskUserCard({ payload, askerHandle }: AskUserCardProps) {
     <ActivityDisclosure
       data-testid="ask-user-receipt" data-resolved-by={payload.resolvedBy ?? 'user'} open={open} onOpenChange={setOpen}
       icon={receiptIcon(payload.resolvedBy)}
-      label={<><span className="text-foreground/85">{receiptHead(payload.resolvedBy, payload.decisionOwner === 'lead', displayHandle)}</span>{!cancelled && <><ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}</>}
+      label={<><span className="text-foreground-secondary">{receiptHead(payload.resolvedBy, payload.decisionOwner === 'lead', displayHandle)}</span>{!cancelled && <><ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}</>}
     >
       {cancelled && <div className="text-2xs text-muted-foreground">@{displayHandle} 的提问已被你关闭，任务已暂停；未提交任何回答。</div>}
       {questions.map((q, i) => {
@@ -83,13 +84,13 @@ export function AskUserReceiptNotice({ ev }: { ev: BoardEvent }) {
   const p = ev.payload as (Omit<Partial<AskUserAnswerPayload>, 'type'> & { type?: string }) | null;
   const cancelled = p?.type === 'ask_user_cancelled';
   const resolvedBy = cancelled ? 'cancelled' : p?.resolvedBy;
-  const handleMatch = /@([^\s的）)]+)/.exec(ev.body);
-  const summary = cancelled ? '' : p?.answers?.length ? oneLine(p.answers.map((a) => formatAskUserAnswer(a)).join('；')) : oneLine(p?.answer ?? '');
+  const askerHandle = useSwarmSelector((s) => s.snapshot?.seats.find((seat) => seat.id === p?.askerSeatId)?.handle);
+  const summary = cancelled || !p?.answers?.length ? '' : oneLine(p.answers.map((a) => formatAskUserAnswer(a)).join('；'));
   return (
     <ActivityDisclosure
       data-testid="ask-user-receipt-notice" data-resolved-by={resolvedBy ?? 'user'} open={open} onOpenChange={setOpen}
       icon={receiptIcon(resolvedBy)}
-      label={<><span className="text-foreground/85">{receiptHead(resolvedBy, false, handleMatch?.[1] ?? '提问岗位')}</span>{summary && <><ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}</>}
+      label={<><span className="text-foreground-secondary">{receiptHead(resolvedBy, false, askerHandle ?? '提问成员')}</span>{summary && <><ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}</>}
     >
       <div className="text-foreground"><MarkdownContent content={ev.body} compact preserveLineBreaks /></div>
     </ActivityDisclosure>

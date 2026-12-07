@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionOpenOptions } from '@swarmide/shared';
 import { buildClaudeArgs, ClaudeCodeAdapter } from '../src/adapters/claude';
+import { ClaudePlanReducer } from '../src/adapters/claude-plan';
 import { isApprovalRaw } from '../src/adapters/approval-raw';
 import { collect, ofType, openOpts, replayRig } from './helpers/adapters';
-import { loadFixture } from './helpers/replay';
+import { Clock, loadFixture, ReplayTransport, type Frame } from './helpers/replay';
 
 async function rig(name: string, open: Partial<SessionOpenOptions> = {}, skippable: string[] = []) {
   const r = replayRig(loadFixture('claude', name), 'claude', { skippable });
@@ -215,4 +216,95 @@ test('claude: crash mid-turn -> error(crash) + turn_end(error) + session_closed'
   assert.equal(ofType(evs, 'error')[0]?.kind, 'crash');
   assert.equal(ofType(evs, 'turn_end')[0]?.stopReason, 'error');
   assert.equal(ofType(evs, 'session_closed').length, 1);
+});
+
+test('claude-plan: TodoWrite / TaskCreate / TaskUpdate / deleted / is_error / subagent / rebuild reset', async () => {
+  const reducer = new ClaudePlanReducer();
+  assert.deepEqual(reducer.onToolUse('tu_w', 'TodoWrite', { todos: [{ content: 'Read', status: 'completed' }] }), [{ content: 'Read', status: 'completed' }]);
+  assert.equal(reducer.onToolUse('tu_c1', 'TaskCreate', { subject: 'API设计' }), null);
+  assert.deepEqual(reducer.onToolResult('tu_c1', 'Task #2 created successfully', false), [{ content: 'API设计', status: 'pending' }]);
+  assert.equal(reducer.onToolUse('tu_c2', 'TaskCreate', { subject: 'Broken' }), null);
+  assert.equal(reducer.onToolResult('tu_c2', 'failed', true), null);
+  assert.equal(reducer.onToolUse('tu_u1', 'TaskUpdate', { taskId: '99', status: 'completed' }), null);
+  assert.equal(reducer.onToolResult('tu_u1', 'unknown', false), null);
+  assert.equal(reducer.onToolUse('tu_u2', 'TaskUpdate', { taskId: '2', status: 'in_progress', subject: '接口设计' }), null);
+  assert.deepEqual(reducer.onToolResult('tu_u2', 'ok', false), [{ content: '接口设计', status: 'in_progress' }]);
+  assert.equal(reducer.onToolUse('tu_u3', 'TaskUpdate', { taskId: '2', status: 'deleted' }), null);
+  assert.deepEqual(reducer.onToolResult('tu_u3', 'deleted', false), []);
+
+  const stream = loadFixture('claude', 'claude-stream');
+  const initFrame = stream[1]!;
+  const resFrame = stream.find((f) => f.msg?.type === 'result')!;
+  const sid = initFrame.msg.session_id;
+  const asst = (content: unknown[], parent_tool_use_id: string | null = null): Frame => ({
+    dir: 'in', msg: { type: 'assistant', parent_tool_use_id, session_id: sid, message: { role: 'assistant', content } },
+  });
+  const userRes = (tool_use_id: string, content: unknown, is_error = false, parent_tool_use_id: string | null = null): Frame => ({
+    dir: 'in', msg: { type: 'user', parent_tool_use_id, session_id: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] } },
+  });
+  const frames1: Frame[] = [
+    stream[0]!, initFrame,
+    asst([{ type: 'tool_use', id: 'tu1', name: 'TodoWrite', input: { todos: [{ content: 'Initial step', status: 'in_progress' }] } }]),
+    asst([{ type: 'tool_use', id: 'tu_sub', name: 'TodoWrite', input: { todos: [{ content: 'Subagent noise', status: 'pending' }] } }], 'parent_sub_1'),
+    asst([{ type: 'tool_use', id: 'tu2', name: 'TaskCreate', input: { subject: 'Build UI' } }]),
+    userRes('tu2', 'Task #7 created successfully'),
+    asst([{ type: 'tool_use', id: 'tu_err', name: 'TaskUpdate', input: { taskId: '7', status: 'completed' } }]),
+    userRes('tu_err', 'error updating', true),
+    resFrame,
+  ];
+  const frames2: Frame[] = [
+    { dir: 'out', msg: { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'after model switch' }] } } },
+    initFrame,
+    asst([{ type: 'tool_use', id: 'tu3', name: 'TaskUpdate', input: { taskId: '7', status: 'completed', subject: 'Build UI v2' } }]),
+    userRes('tu3', 'ok', false),
+    asst([{ type: 'tool_use', id: 'tu4', name: 'TaskUpdate', input: { taskId: '7', status: 'deleted' } }]),
+    userRes('tu4', 'ok', false),
+    resFrame,
+  ];
+  const frames3: Frame[] = [
+    stream[0]!, { dir: 'in', msg: { ...initFrame.msg, session_id: '00000000-0000-4000-8000-000000000099' } },
+    asst([{ type: 'tool_use', id: 'tu5', name: 'TaskUpdate', input: { taskId: '7', status: 'completed' } }]),
+    userRes('tu5', 'ok', false),
+    resFrame,
+  ];
+  const clock = new Clock();
+  const transports = [
+    new ReplayTransport(frames1, { protocol: 'claude', clock, pid: 4242 }),
+    new ReplayTransport(frames2, { protocol: 'claude', clock, pid: 4243 }),
+    new ReplayTransport(frames3, { protocol: 'claude', clock, pid: 4244 }),
+  ];
+  let spawnIdx = 0;
+  const { deps } = replayRig([], 'claude', {
+    spawn: () => transports[spawnIdx++]!,
+  });
+  const adapter = new ClaudeCodeAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const h = await adapter.open(openOpts({}));
+    await adapter.send(h, { text: 'Remember the codeword PLUM-42. Reply with just: OK' });
+    await transports[0]!.idle();
+    assert.equal(ofType(events, 'plan').length, 2);
+    assert.deepEqual(ofType(events, 'plan')[0]!.entries, [{ content: 'Initial step', status: 'in_progress' }]);
+    assert.deepEqual(ofType(events, 'plan')[1]!.entries, [{ content: 'Build UI', status: 'pending' }]);
+    assert.ok(ofType(events, 'tool_call').some((t) => t.name === 'TodoWrite'));
+    assert.ok(ofType(events, 'tool_call').some((t) => t.name === 'TaskCreate'));
+
+    // Same native session resumed after setModel preserves TaskCreate id map
+    await adapter.setModel(h, 'claude-opus-4-6', null);
+    await adapter.send(h, { text: 'after model switch' });
+    await transports[1]!.idle();
+    const plansAfterResume = ofType(events, 'plan');
+    assert.equal(plansAfterResume.length, 4, 'resumed session keeps task #7 mapping across setModel');
+    assert.deepEqual(plansAfterResume[2]!.entries, [{ content: 'Build UI v2', status: 'completed' }]);
+    assert.deepEqual(plansAfterResume[3]!.entries, []);
+    assert.equal(plansAfterResume[3]!.clear, true);
+
+    // Brand-new session does NOT inherit previous session task #7
+    const h2 = await adapter.open(openOpts({}));
+    await adapter.send(h2, { text: 'Remember the codeword PLUM-42. Reply with just: OK' });
+    await transports[2]!.idle();
+    assert.equal(ofType(events, 'plan').length, 4, 'new native session starts with clean task map');
+  } finally {
+    await adapter.shutdown();
+  }
 });

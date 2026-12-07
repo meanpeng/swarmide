@@ -1,8 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
-import type { KernelClient, SeatId } from '@swarmide/shared';
-import { TooltipProvider } from '@/components/ui';
+import type { KernelClient, SeatId, SeatPlanView } from '@swarmide/shared';
 import { SwarmStore, type StreamBatchMode } from './SwarmStore';
 import type { LiveSeatStream } from './streamState';
+import type { SwarmControllers } from './controllers';
 import type { ExperienceSlice, SwarmActions, SwarmContextValue, SwarmState } from './swarmTypes';
 
 export * from './taskState';
@@ -10,6 +10,7 @@ export * from './streamState';
 export type * from './swarmTypes';
 export { SwarmStore, type StreamBatchMode } from './SwarmStore';
 export * from './experienceHelper';
+export type { EventSubscriber, RpcMethod, SwarmControllers } from './controllers';
 
 const SwarmStoreContext = createContext<SwarmStore | null>(null);
 const noopSubscribe = () => () => {};
@@ -32,11 +33,7 @@ export function SwarmProvider({
     return () => { store.dispose(); };
   }, [store]);
 
-  return (
-    <TooltipProvider delayDuration={250}>
-      <SwarmStoreContext.Provider value={store}>{children}</SwarmStoreContext.Provider>
-    </TooltipProvider>
-  );
+  return <SwarmStoreContext.Provider value={store}>{children}</SwarmStoreContext.Provider>;
 }
 
 function useSwarmStore(): SwarmStore {
@@ -89,9 +86,14 @@ export function useSwarmSelector<T>(selector: (state: SwarmState) => T, isEqual:
 }
 
 export const useSwarmActions = (): SwarmActions => useSwarmStore().actions;
+/** Stable typed kernel command wrappers grouped by feature (settings / workspace / git / terminal / history). */
+export const useSwarmControllers = (): SwarmControllers => useSwarmStore().controllers;
 export const useSwarmStoreState = (): (() => SwarmState) => useSwarmStore().getState;
 export const useSeatLiveStream = (seatId: SeatId | string | null | undefined): LiveSeatStream | undefined =>
   useSwarmSelector((s) => (seatId ? s.liveStreams[seatId] : undefined));
+export const useSeatPlans = (): Record<string, SeatPlanView> => useSwarmSelector((s) => s.seatPlans);
+export const useSeatPlan = (seatId: SeatId | string | null | undefined): SeatPlanView | null =>
+  useSwarmSelector((s) => (seatId ? s.seatPlans[seatId] ?? null : null));
 export const useActiveLiveStreams = (): Record<string, LiveSeatStream> => useSwarmSelector((s) => s.liveStreams);
 
 const EXP_KEYS: readonly (keyof ExperienceSlice)[] = [

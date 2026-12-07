@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 
 export interface TurnMinimapItem {
   anchorId: string;
+  seq?: number;
   userText: string;
   assistantText: string | null;
 }
@@ -47,11 +48,17 @@ function useVisibleTurns(items: TurnMinimapItem[], scrollRef: RefObject<HTMLElem
   return view;
 }
 
-export function TurnMinimap({ items, scrollRef }: { items: TurnMinimapItem[]; scrollRef: RefObject<HTMLElement | null> }) {
+export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
+  items: TurnMinimapItem[];
+  scrollRef: RefObject<HTMLElement | null>;
+  onJumpItem?: (item: TurnMinimapItem, index: number) => void;
+  currentHint?: number | null;
+}) {
   const railRef = useRef<HTMLDivElement>(null);
   const [railHeight, setRailHeight] = useState(0);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const { visible, current } = useVisibleTurns(items, scrollRef);
+  const { visible, current: domCurrent } = useVisibleTurns(items, scrollRef);
+  const current = currentHint !== undefined && currentHint !== null ? currentHint : domCurrent;
 
   useEffect(() => {
     const node = railRef.current;
@@ -63,7 +70,15 @@ export function TurnMinimap({ items, scrollRef }: { items: TurnMinimapItem[]; sc
   }, [items.length]);
 
   if (items.length < 2) return null;
-  const jump = (i: number) => document.getElementById(items[i]?.anchorId ?? '')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const jump = (i: number) => {
+    const item = items[i];
+    if (!item) return;
+    if (onJumpItem) {
+      onJumpItem(item, i);
+      return;
+    }
+    document.getElementById(item.anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   const markCount = markCountFor(items.length, railHeight);
   const marks: number[][] = Array.from({ length: markCount }, () => []);
   items.forEach((_, i) => marks[markIdxFor(i, items.length, markCount)]?.push(i));
@@ -71,7 +86,11 @@ export function TurnMinimap({ items, scrollRef }: { items: TurnMinimapItem[]; sc
   const active = activeIndex === null ? null : items[activeIndex] ?? null;
   const prevIdx = current !== null && current > 0 ? current - 1 : null;
   const nextIdx = current !== null && current < items.length - 1 ? current + 1 : null;
-  const getPtr = (e: MouseEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return ptrIdx(items.length, r.top, r.height, e.clientY); };
+  const getPtr = (e: MouseEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const hit = ptrIdx(items.length, r.top, r.height, e.clientY);
+    return hit ?? activeIndex ?? Math.floor((items.length - 1) / 2);
+  };
 
   const navBtn = (prev: boolean, disabled: boolean, onClick: () => void) => (
     <button
@@ -120,7 +139,7 @@ export function TurnMinimap({ items, scrollRef }: { items: TurnMinimapItem[]; sc
                 aria-hidden="true"
                 className={cn(
                   'pointer-events-none absolute left-0 h-0.5 w-5 origin-left -translate-y-1/2 rounded-full transition-[transform,background-color] duration-150',
-                  dist === 0 ? 'bg-foreground/70' : inView ? 'bg-foreground/45' : 'bg-muted-foreground/25',
+                  dist === 0 ? 'bg-foreground-secondary' : inView ? 'bg-muted-foreground' : 'bg-faint-foreground',
                   dist === null || dist === 0 ? 'scale-x-100' : dist === 1 ? 'scale-x-[0.7]' : dist === 2 ? 'scale-x-[0.45]' : 'scale-x-[0.35]',
                   activeMark === null && !inView && 'scale-x-[0.6]',
                 )}

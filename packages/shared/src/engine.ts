@@ -1,6 +1,4 @@
-import type { AbsPath, BackendKind, EngineSessionId, Effort, PermissionProfile, TurnId } from './core';
-import type { NormEvent } from './norm-event';
-import type { QuotaSnapshot } from './metrics';
+import type { AbsPath, BackendKind, EngineSessionId, Effort, PermissionProfile } from './core';
 
 export interface EngineCapabilities {
   backend: BackendKind; cliVersion: string; protocolVersion: string | null; streaming: boolean;
@@ -23,18 +21,3 @@ export interface SessionOpenOptions {
 export interface UserTurnInput { text: string; images?: AbsPath[]; }
 export type ApprovalDecision = { decision: 'allow'; scope: 'once' | 'session'; updatedInput?: unknown } | { decision: 'deny'; message: string };
 export interface SessionHandle { sessionId: EngineSessionId; backend: BackendKind; nativeId: string; pid: number | null; }
-
-export interface EngineAdapter {
-  readonly backend: BackendKind;
-  probe(): Promise<EngineCapabilities>;
-  open(opts: SessionOpenOptions): Promise<SessionHandle>;
-  send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId>;
-  steer(handle: SessionHandle, input: UserTurnInput): Promise<void>;
-  interrupt(handle: SessionHandle): Promise<void>;
-  respondApproval(handle: SessionHandle, nativeRequestId: string, decision: ApprovalDecision): Promise<void>;
-  compact(handle: SessionHandle): Promise<void>;
-  setModel(handle: SessionHandle, modelId: string, effort: Effort | null): Promise<void>;
-  close(handle: SessionHandle): Promise<void>;
-  readQuota(): Promise<QuotaSnapshot[]>;
-  onEvent(listener: (event: NormEvent) => void): () => void;
-}

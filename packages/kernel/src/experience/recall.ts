@@ -3,6 +3,7 @@ import { EXPERIENCE_CATEGORY_LABEL, type ExperienceEntry } from '@swarmide/share
 export const EXPERIENCE_PRIORITY_NOTE = '参考优先级：工作区经验仅作历史参考，若与当前任务要求或最新代码事实冲突，以当前事实为准。';
 export const DEFAULT_RECALL_LIMIT = 3;
 export const MAX_RECALL_LIMIT = 3;
+const RECALL_EXCERPT_LENGTH = 100;
 
 const URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 const ASCII_RELATIVE_PATH_RE = /(?<![A-Za-z0-9_./:\\~-])(?:\.\/)?([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.*-]*[A-Za-z0-9_*-])+\/?)(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_-])/g;
@@ -109,8 +110,10 @@ export function formatRecalledExperiences(entries: readonly ExperienceEntry[]): 
   if (!entries.length) return null;
   const lines = ['【本回合主动召回的工作区经验】', EXPERIENCE_PRIORITY_NOTE];
   for (const e of entries) {
-    lines.push(`- [${e.id}] [${e.scope === 'shared' ? '公共' : '本岗位'}][${EXPERIENCE_CATEGORY_LABEL[e.category] ?? e.category}] ${e.title}${e.paths.length ? `（${e.paths.join(', ')}）` : ''}`);
-    lines.push(...e.detail.split(/\r?\n/).map((l) => `  ${l}`));
+    const text = [...`${e.title}。${e.detail}`.replace(/\s+/g, ' ')];
+    const excerpt = text.length > RECALL_EXCERPT_LENGTH
+      ? `${text.slice(0, RECALL_EXCERPT_LENGTH - 1).join('')}…` : text.join('');
+    lines.push(`- [${e.id}] [${e.scope === 'shared' ? '公共' : '本成员'}][${EXPERIENCE_CATEGORY_LABEL[e.category]}] ${excerpt}`);
   }
   return lines.join('\n');
 }

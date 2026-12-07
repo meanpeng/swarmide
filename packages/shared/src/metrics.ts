@@ -1,4 +1,4 @@
-import type { BackendKind, EpochMs } from './core';
+import type { BackendKind, EpochMs, ModelRef } from './core';
 
 export type Provenance = 'reported' | 'estimated' | 'unknown';
 
@@ -32,4 +32,24 @@ export interface QuotaWindow {
 export interface QuotaSnapshot {
   backend: BackendKind; group: string | null; plan: string | null;
   windows: QuotaWindow[]; provenance: Provenance; fetchedAt: EpochMs;
+}
+
+export interface ReviewPanelStats {
+  /** One entry per reviewer who returned a verdict. A missing model remains unknown. */
+  reviewers: Array<ModelRef | null>;
+  /** Assigned reviewers who had not returned a verdict when the result was observed. */
+  missingVerdicts: number;
+  passed: number;
+  total: number;
+}
+
+/** Task-level observations. Ratios are expressed as counts so missing data stays visible. */
+export interface TaskMetrics {
+  firstReview: { passed: number; total: number };
+  firstReviewByPanel: ReviewPanelStats[];
+  acceptedDeliveries: number;
+  /** Keep backend token counts separate; tokenization and usage reporting differ. */
+  outputByBackend: Partial<Record<BackendKind, { tokens: number | null; reportedTurns: number; finishedTurns: number }>>;
+  mcpCalls: { total: number; knowledgeReads: number; knowledgeWrites: number };
+  recalledEntries: number;
 }

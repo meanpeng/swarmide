@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Archive, Check, ChevronDown, ChevronRight, Folder, MessageSquare, Pencil, Plus, Search, Settings, Users, X } from 'lucide-react';
 import type { TaskId, TaskSummary } from '@swarmide/shared';
 import { Badge, Button, Input } from '@/components/ui';
@@ -136,7 +136,7 @@ export function Sidebar() {
         onClick={() => { if (!isEditing) void selectTask(task.id); }}
         className={cn(
           'group relative flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-ui transition-colors select-none border border-transparent',
-          isSelected ? 'bg-sidebar-selected text-foreground font-medium' : isEnded ? 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground' : 'text-sidebar-foreground/85 hover:bg-sidebar-accent hover:text-foreground',
+          isSelected ? 'bg-sidebar-selected text-foreground font-medium' : isEnded ? 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground' : 'text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground',
         )}
       >
         {isEditing ? (
@@ -152,7 +152,7 @@ export function Sidebar() {
               }}
               className="h-6 px-1.5 py-0 text-xs"
             />
-            <Button type="button" variant="ghost" size="icon-sm" onClick={() => void commitRename(task.id)} className="size-6 text-success-subtle-foreground hover:bg-success/10" title="保存名称" aria-label="保存名称"><Check className="size-3.5" /></Button>
+            <Button type="button" variant="ghost" size="icon-sm" onClick={() => void commitRename(task.id)} className="size-6 text-success-subtle-foreground hover:bg-success-subtle" title="保存名称" aria-label="保存名称"><Check className="size-3.5" /></Button>
             <Button type="button" variant="ghost" size="icon-sm" onClick={() => setEditingTaskId(null)} className="size-6 text-muted-foreground" title="取消" aria-label="取消重命名"><X className="size-3.5" /></Button>
           </div>
         ) : (
@@ -185,7 +185,7 @@ export function Sidebar() {
         {[
           { icon: Plus, label: '新任务', hint: '⌘N', active: isDraftMode, testId: 'new-task-btn', onClick: () => startDraftTask() },
           { icon: Search, label: '搜索', hint: '⌘K', active: false, onClick: () => setSearchOpen(true) },
-          { icon: Users, label: '职位', active: primaryNav === 'roles', onClick: () => setPrimaryNav('roles') },
+          { icon: Users, label: '成员', active: primaryNav === 'roles', onClick: () => setPrimaryNav('roles') },
         ].map(({ icon: Icon, label, hint, active, testId, onClick }) => (
           <Button key={label} type="button" variant="ghost" data-testid={testId} onClick={onClick} className={cn(hint ? 'justify-between' : 'justify-start gap-2.5', navCls(active))}>
             <span className="flex items-center gap-2.5"><Icon className="size-4 text-muted-foreground stroke-[1.8]" /><span>{label}</span></span>
@@ -201,13 +201,13 @@ export function Sidebar() {
           const slug = group.isPureChat ? 'pure-chat' : group.label;
           return (
             <section key={group.key} data-testid={`workspace-group-${slug}`} className="space-y-0.5">
-              <div data-testid="workspace-group-header" className="group/ws rounded-lg px-2 py-1.5 hover:bg-sidebar-accent/75 transition-colors" title={group.tooltip}>
+              <div data-testid="workspace-group-header" className="group/ws rounded-lg px-2 py-1.5 hover:bg-sidebar-accent transition-colors" title={group.tooltip}>
                 <div className="flex items-center justify-between gap-1">
                   <button type="button" data-testid={`workspace-toggle-${slug}`} aria-expanded={!isCollapsed} onClick={() => toggleGroup(group.key)} className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
                     {isCollapsed ? <ChevronRight className="size-3.5 text-muted-foreground shrink-0" /> : <ChevronDown className="size-3.5 text-muted-foreground shrink-0" />}
                     {group.isPureChat ? <MessageSquare className="size-4 text-muted-foreground shrink-0" /> : <Folder className="size-4 text-muted-foreground shrink-0" />}
                     <span className="text-ui font-semibold text-foreground truncate">{group.label}</span>
-                    {group.sublabel && <span className="text-2xs text-muted-foreground/75 truncate">{group.sublabel}</span>}
+                    {group.sublabel && <span className="text-2xs text-muted-foreground truncate">{group.sublabel}</span>}
                     {group.anyRunning && <span data-testid="workspace-running-dot" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success animate-pulse" title="该工作区有运行中任务" />}
                   </button>
                   <div className="flex items-center gap-1 shrink-0">
@@ -230,7 +230,7 @@ export function Sidebar() {
                   >
                     <span className="flex items-center -space-x-1.5">
                       {group.memberHandles.slice(0, MAX_WORKSPACE_AVATARS).map((h) => (
-                        <SeatAvatar key={h} handle={h} size={16} shape="circle" className="ring-1 ring-sidebar" />
+                        <SeatAvatar key={h} handle={h} size={16} className="ring-1 ring-sidebar" />
                       ))}
                     </span>
                     {group.memberHandles.length > MAX_WORKSPACE_AVATARS && (

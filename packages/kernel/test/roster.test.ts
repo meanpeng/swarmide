@@ -6,6 +6,7 @@ import test from 'node:test';
 import type { BackendModelList, SeatId, TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
 import { appendFieldRecordToFile, mergeLiveModels, parseRosterMarkdown, RosterSync } from '../src/roster/roster';
+import { buildFieldRecord } from '../src/talent/records';
 
 const SAMPLE_ROSTER = `# 人才库
 
@@ -77,10 +78,10 @@ test('roster.md parser + live model merge + lossless field record write-back on 
     const taskId = 'tsk_r1' as TaskId;
     const leadId = 'seat_l1' as SeatId;
     const reviewerId = 'seat_rev1' as SeatId;
-    const astraCand = store.candidates().find((c) => c.name === 'GPT-6.2 Astra')!;
+    const astraCand = store.talent.candidates().find((c) => c.name === 'GPT-6.2 Astra')!;
 
     store.tx(() => {
-      store.insertTask({
+      store.tasks.insertTask({
         id: taskId,
         title: 'SwarmIDE 内核开发',
         projectId: null,
@@ -90,7 +91,7 @@ test('roster.md parser + live model merge + lossless field record write-back on 
         createdAt: Date.UTC(2026, 11, 4, 11, 30, 0),
         updatedAt: Date.UTC(2026, 11, 4, 11, 30, 0),
       });
-      store.insertSeat({
+      store.tasks.insertSeat({
         id: leadId,
         taskId,
         handle: '主控',
@@ -110,7 +111,7 @@ test('roster.md parser + live model merge + lossless field record write-back on 
         createdAt: Date.UTC(2026, 11, 4, 11, 30, 0),
         dismissedAt: null,
       });
-      store.insertSeat({
+      store.tasks.insertSeat({
         id: reviewerId,
         taskId,
         handle: '审查官',
@@ -132,7 +133,16 @@ test('roster.md parser + live model merge + lossless field record write-back on 
       });
     });
 
-    const draft = sync.draftFieldRecord(taskId, reviewerId, '初稿评价');
+    const draftRecord = buildFieldRecord(store, {
+      task: store.tasks.getTask(taskId)!,
+      seat: store.tasks.getSeat(taskId, reviewerId)!,
+      summary: '初稿评价',
+      evaluator: 'lead',
+      status: 'draft',
+      now: Date.UTC(2026, 11, 4, 12, 0, 0),
+    });
+    store.talent.insertFieldRecord(draftRecord);
+    const draft = store.talent.fieldRecord(draftRecord.id)!;
     assert.equal(draft.confirmedByUser, false);
     assert.equal(draft.metrics.wallMinutes, 15);
     // File MUST NOT be touched before confirmation

@@ -32,13 +32,13 @@ describe('unwrapShellCommand', () => {
 });
 
 describe('SystemNotice', () => {
-  const notice = (body: string) => makeBoardEvent({ taskId: TASK, seq: 4, kind: 'system', body, createdAt: 1 });
+  const notice = (body: string, type = 'lead_full_access_handover') => makeBoardEvent({ taskId: TASK, seq: 4, kind: 'system', body, payload: { type }, createdAt: 1 });
 
   it('shows routine state changes as a quiet line and problems as a warning', () => {
     const { rerender } = render(<SystemNotice ev={notice('主控完全放行已开启。')} />);
     expect(screen.getByTestId('system-notice')).not.toHaveAttribute('data-tone');
     expect(screen.getByTestId('system-notice')).toHaveTextContent('系统');
-    rerender(<SystemNotice ev={notice('[停滞] 当前没有岗位在执行')} />);
+    rerender(<SystemNotice ev={notice('当前没有岗位在执行', 'stall')} />);
     expect(screen.getByTestId('system-notice')).toHaveAttribute('data-tone', 'warning');
   });
 });
@@ -87,14 +87,13 @@ describe('lead messages addressed to members', () => {
   });
 });
 
-describe('TurnEndRow', () => {
+describe('TurnEndActions', () => {
   it('keeps the clock, copy and rollback/fork actions hidden until hover', async () => {
-    const { TurnEndRow } = await import('./TurnEndRow');
-    render(<TurnEndRow turnEnd={{ stopReason: 'end_turn', durationMs: 105_000 }} finishedAt={1} copyText="x" actions={<button type="button">回退</button>} />);
-    const row = screen.getByTestId('turn-end-row');
-    expect(row).toHaveTextContent('已完成 · 用时 1 分 45 秒');
-    const hidden = screen.getByRole('button', { name: '回退' }).parentElement!;
+    const { TurnEndActions } = await import('./TurnEndRow');
+    render(<TurnEndActions finishedAt={1} copyText="x" actions={<button type="button">回退</button>} />);
+    const hidden = screen.getByTestId('turn-end-actions');
     expect(hidden.className).toContain('opacity-0');
+    expect(hidden).toContainElement(screen.getByRole('button', { name: '回退' }));
     expect(hidden).toContainElement(screen.getByTestId('turn-end-copy'));
   });
 });

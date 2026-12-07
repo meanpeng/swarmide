@@ -10,7 +10,7 @@ export function SystemNotice({ ev, isHighlighted = false, anchor = true }: { ev:
   const id = anchor ? `board-seq-${ev.seq}` : undefined;
   if (isImportantNotice(ev)) {
     return (
-      <div id={id} data-testid="system-notice" data-tone="warning" className={cn('flex min-w-0 items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 text-ui text-warning-subtle-foreground', isHighlighted && 'seq-highlight')}>
+      <div id={id} data-testid="system-notice" data-tone="warning" className={cn('flex min-w-0 items-start gap-2 rounded-lg bg-warning-subtle px-3 py-2 text-ui text-warning-subtle-foreground', isHighlighted && 'seq-highlight')}>
         <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
         <div className="min-w-0 break-words"><MarkdownContent content={ev.body} inline /></div>
       </div>

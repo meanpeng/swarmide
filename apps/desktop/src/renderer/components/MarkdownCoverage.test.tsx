@@ -1,3 +1,4 @@
+import { attentionFixture } from '../test/componentTestHelpers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -6,12 +7,12 @@ import type {
   AskUserGatePayload,
   BoardEvent,
   BoardSeq,
-  BrainstormPayload,
   CommandParams,
   CommandResult,
   QueuedMessageId,
   QuotaBlockedPayload,
   ReviewEscalationPayload,
+  RosterChangeGatePayload,
   SeatId,
   StaffingProposalPayload,
   TaskId,
@@ -25,7 +26,7 @@ import { CompactCollabEvent } from './timeline/CompactCollabEvent';
 import { ReasoningBlock } from './timeline/ReasoningBlock';
 import { QueueBar } from './timeline/QueueBar';
 import { AskUserWizard } from './cards/AskUserPanel';
-import { BrainstormCard } from './cards/BrainstormCard';
+import { RosterChangeCard } from './cards/RosterChangeCard';
 import { ReviewEscalationCard } from './cards/ReviewEscalationCard';
 import { StaffingCard } from './cards/StaffingCard';
 import { FieldRecordCard } from './cards/FieldRecordCard';
@@ -85,7 +86,7 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
       createdAt: Date.now() + 10,
     });
     const sysEv = makeBoardEvent({
-      taskId, seq: 912, kind: 'system',
+      taskId, seq: 912, kind: 'system', payload: { type: 'request_staff' },
       body: '已通知 @ui-eng 查看 **构建日志** [build.log](file:///Users/x/build.log#L3)',
       createdAt: Date.now() + 20,
     });
@@ -96,7 +97,14 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
       }
       if (m === 'task/get' && (params as CommandParams<'task/get'>).taskId === taskId) {
         const snap = (await fb()) as CommandResult<'task/get'>;
-        return { ...snap, pendingApprovals: [], pendingDecisionGates: [{ seq: askEv.seq, kind: 'ask_user', title: 'ask_user', createdAt: askEv.createdAt, event: askEv }] } as CommandResult<typeof m>;
+        return {
+          ...snap,
+          attention: [attentionFixture({
+            taskId, seq: askEv.seq, kind: 'ask_user', lane: 'decision', status: 'pending', owner: 'user',
+            title: 'ask_user', payload: askEv.payload, from: askEv.from, fromSnapshot: askEv.fromSnapshot,
+            createdAt: askEv.createdAt, updatedAt: askEv.createdAt,
+          })],
+        } as CommandResult<typeof m>;
       }
       return fb();
     });
@@ -163,7 +171,7 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
   it('Decision cards, QueueBar, and ApprovalCard render Markdown vs literal shell commands cleanly', async () => {
     const user = userEvent.setup();
     const h = createKernelTestHarness();
-    const brainstorm: BrainstormPayload = { type: 'brainstorm', status: 'ready', topic: '重构 **渲染管线**', proposals: [{ id: 'p1', seatId: 's1' as SeatId, handle: 'ui-eng', backend: 'antigravity', modelId: 'gemini-4-neon', title: '复用 `MarkdownContent`', summary: '接入 **Streamdown**。', pros: ['保留 `@handle`'], tradeoffs: ['适配 **compact**'], status: 'submitted' }] };
+    const roster: RosterChangeGatePayload = { type: 'roster_change', status: 'pending', rationale: '重构 **渲染管线**', seatIds: ['s1' as SeatId], fingerprints: [], items: [{ kind: 'patch', seatId: 's1' as SeatId, handle: 'ui-eng', ephemeral: true, scope: 'task', patch: { ephemeral: false }, changesSummary: ['接入 **Streamdown**'], affectedTasks: [], before: { ephemeral: true, permission: 'auto_edit', model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: null }, responsibility: 'x', ownedPaths: [], forbidden: [], checks: [] } }] };
     const escalation: ReviewEscalationPayload = { type: 'review_escalation', status: 'pending', assignmentId: 'asg-1', authorHandle: 'ui-eng', checkerHandle: 'reviewer', round: 2, reviewedSha: '1234567', blockers: [{ file: 'TimelineView.tsx', line: 10, why: '未渲染 **Markdown**', repro: '输入 `npm test`' }], suggestions: ['补充 `MarkdownCoverage`'] };
     const staffing: StaffingProposalPayload = { type: 'staffing_proposal', status: 'pending', rationale: '拆分为 **前端渲染** 与 `独立审查`。', rows: [makeStaffingRow('ui-eng', { charter: { responsibility: '负责 `apps/desktop/` 的 **Markdown**', deliverables: [], ownedPaths: ['apps/desktop/'], forbidden: [], autoApproveCommands: [] }, model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }, permission: 'auto_edit', access: 'write' })] };
     const fieldRecord = makeFieldRecord('fr-1', { taskId: T1, seatHandle: 'ui-eng', summary: '完成 **Markdown** 与 `vitest`。', metrics: { reviewRounds: 1, blockersRaised: 0, blockersUpheld: 0, wallMinutes: 10, outputTokens: 1200 } });
@@ -172,7 +180,7 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
 
     const { container } = render(
       <SwarmProvider injectedClient={h.client}>
-        <BrainstormCard payload={brainstorm} />
+        <RosterChangeCard taskId={T1} gateSeq={49 as BoardSeq} payload={roster} />
         <ReviewEscalationCard taskId={T1} gateSeq={50 as BoardSeq} payload={escalation} />
         <StaffingCard taskId={T1} proposalSeq={51 as BoardSeq} payload={staffing} />
         <FieldRecordCard record={fieldRecord} />
@@ -225,6 +233,6 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
     expect(mdRoot).toHaveTextContent('const a = 1;');
 
     const longMd = '重构 `MarkdownContent.tsx` 的 **内联模式**';
-    expect(deriveSeatDoing({ id: 's1' as SeatId, runtime: 'running' } as never, undefined, [], { seatId: 's1' as SeatId, assignmentId: 'a1', title: longMd, state: 'working', reviewRound: 0 } as never)).toBe(longMd);
+    expect(deriveSeatDoing({ id: 's1' as SeatId, runtime: 'running' } as never, undefined, { authorSeatId: 's1' as SeatId, assignmentId: 'a1', title: longMd, state: 'working', reviewRound: 0 } as never)).toBe(longMd);
   });
 });

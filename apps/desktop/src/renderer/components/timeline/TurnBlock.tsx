@@ -1,35 +1,39 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
-import { CornerDownRight, Layers, Loader2 } from 'lucide-react';
-import { isRunningToolStatus, type AgentMessagePayload, type BoardEvent, type TurnStep } from '@swarmide/shared';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CornerDownRight, Lightbulb, Loader2 } from 'lucide-react';
+import { countTurnWork, isTurnWorkStep, type AgentMessagePayload, type BoardEvent, type CommandParams, type CommandResult, type PersistedTurnStep, type TurnMessagePart, type TurnStep } from '@swarmide/shared';
 import { Badge } from '@/components/ui';
 import { formatElapsed } from '../../lib/metricsFormat';
+import { useOptionalSwarmSelector } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
 import { useIntervalNow } from '../shared';
-import { ActivityButton, ActivityDetails } from './ActivityRow';
+import { ActivityButton, ActivityDetails, type ActivityTone } from './ActivityRow';
 import { SystemNotice } from './SystemNotice';
-import { isAutoApprovalSummary, type TurnPart } from './mainline';
-import { parsePersistedSteps } from './steps';
-import { countWorkSteps, describeRunningStep, formatWorkCounts, WorkStepList } from './WorkSteps';
-import { isEventBackedSwarmStep } from './toolMeta';
-import type { ToolStep, ToolTiming, WorkStep } from './types';
+import type { TurnPart } from './mainline';
+import { describeRunningStep, formatWorkCounts, WorkStepList } from './WorkSteps';
+import { isEventBackedSwarmStep, isPlanToolName } from './toolMeta';
+import { hasTurnFileDetails, TurnFilesList, TurnFilesStat } from './TurnChangeSummary';
+import { readTurnEnd, TURN_STOP_LABEL, TurnEndActions } from './TurnEndRow';
+import type { TurnSummary } from '@swarmide/shared/v5';
+import type { ToolStep, ToolTiming, WorkStep } from '../../store/timelineTypes';
 
 type Row =
   | { kind: 'step'; step: WorkStep; key: string }
   | { kind: 'event'; ev: BoardEvent; notice: boolean; key: string };
 
-interface Fold { kind: 'fold'; key: string; rows: Row[]; first: number | null; last: number | null }
+type HistoryPart = Extract<TurnMessagePart, { kind: 'work' }>;
+type HistoryRow = { kind: 'history'; ev: BoardEvent; part: HistoryPart; key: string };
+type FoldRow = Row | HistoryRow;
+export type LoadTurnSteps = (params: CommandParams<'turn/steps'>) => Promise<CommandResult<'turn/steps'>>;
+
+interface Fold { rows: FoldRow[]; first: number | null; last: number | null }
 interface TextSegment { kind: 'text'; key: string; text: string; streaming: boolean }
-type Segment = Fold | TextSegment | { kind: 'visible'; ev: BoardEvent };
+type FlowItem = TextSegment | { kind: 'visible'; ev: BoardEvent };
 
 const stamp = (fold: Fold, t: number | undefined) => {
   if (typeof t !== 'number' || !Number.isFinite(t)) return;
   fold.first = fold.first === null ? t : Math.min(fold.first, t);
   fold.last = fold.last === null ? t : Math.max(fold.last, t);
 };
-
-function stepsOf(ev: BoardEvent): TurnStep[] {
-  return parsePersistedSteps(ev) ?? (ev.body.trim() ? [{ kind: 'text' as const, text: ev.body }] : []);
-}
 
 export interface LiveTurn {
   steps: TurnStep[];
@@ -38,50 +42,54 @@ export interface LiveTurn {
   steered?: boolean;
 }
 
+/** Actions and context for a finished turn's process row. */
+export interface TurnEndContext {
+  projectDir: string | null;
+  onOpenDiff?: () => void;
+  /** Checkpoint actions shown on hover. */
+  actions?: ReactNode;
+}
+
 /**
- * 把回合拆成显示段：写给用户的文字原样显示；相邻文字之间的工具、思考、协作和提示收成一个折叠；
- * 需要用户看到的事件单独显示。
+ * 把回合拆成两部分（V1 单流三形态）：写给用户的文字和需要用户看到的事件按顺序原样显示；
+ * 工具、思考、协作和提示全部收进回合末尾唯一的一行过程行。
  */
-function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): Segment[] {
-  const segments: Segment[] = [];
-  let fold: Fold | null = null;
-  let lastFold: Fold | null = null;
-  const openFold = (key: string): Fold => {
-    if (!fold) { fold = { kind: 'fold', key, rows: [], first: null, last: null }; segments.push(fold); lastFold = fold; }
-    return fold;
-  };
+function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): { flow: FlowItem[]; process: Fold } {
+  const flow: FlowItem[] = [];
+  const process: Fold = { rows: [], first: null, last: null };
   const addText = (text: string, key: string, streaming = false) => {
-    if (!text.trim()) return;
-    fold = null;
-    segments.push({ kind: 'text', key, text, streaming });
-  };
-  const addSteps = (steps: TurnStep[], keyBase: string, streamingTail: boolean) => {
-    steps.forEach((step, i) => {
-      if (step.kind === 'text') { addText(step.text, `${keyBase}-t${i}`, streamingTail && i === steps.length - 1); return; }
-      // 派活、发帖这类工具已经有对应的看板事件，不重复记一步。
-      if (isEventBackedSwarmStep(step)) return;
-      const f = openFold(`${keyBase}-f${i}`);
-      f.rows.push({ kind: 'step', step, key: `${keyBase}-s${i}` });
-      stamp(f, step.startedAt);
-      stamp(f, step.endedAt);
-    });
+    if (text.trim()) flow.push({ kind: 'text', key, text, streaming });
   };
   for (const part of parts) {
-    if (part.kind === 'visible') { fold = null; segments.push({ kind: 'visible', ev: part.ev }); continue; }
+    if (part.kind === 'visible') { flow.push({ kind: 'visible', ev: part.ev }); continue; }
     if (part.kind === 'post') { addText(part.ev.body, `post${part.ev.seq}`); continue; }
-    if (part.kind === 'steps') { addSteps(stepsOf(part.ev), `p${part.ev.seq}`, false); continue; }
-    const row: Row = { kind: 'event', ev: part.ev, notice: part.kind === 'notice', key: `e${part.ev.seq}` };
-    // 自动放行回执汇总的是本回合跑过的命令，放进最近一段过程里，不在回答后面另起一行。
-    if (isAutoApprovalSummary(part.ev)) { ((lastFold as Fold | null) ?? openFold(`f${part.ev.seq}`)).rows.push(row); continue; }
-    const f = openFold(`f${part.ev.seq}`);
-    f.rows.push(row);
-    stamp(f, part.ev.createdAt);
+    if (part.kind === 'steps') {
+      const { ev } = part;
+      const outline = (ev.payload as AgentMessagePayload | null)?.parts;
+      outline?.forEach((piece, index) => {
+        const key = `p${ev.seq}-${index}`;
+        if (piece.kind === 'text') addText(ev.body.slice(piece.from, piece.to), key);
+        else {
+          process.rows.push({ kind: 'history', ev, part: piece, key });
+          stamp(process, piece.startedAt);
+          stamp(process, piece.endedAt);
+        }
+      });
+      if (!outline?.some((piece) => piece.kind === 'text')) addText(ev.body, `p${ev.seq}-text`);
+      continue;
+    }
+    process.rows.push({ kind: 'event', ev: part.ev, notice: part.kind === 'notice', key: `e${part.ev.seq}` });
+    stamp(process, part.ev.createdAt);
   }
-  if (live) {
-    addSteps(live.steps, 'live', true);
-    if (segments.length === 0) openFold('live-empty');
-  }
-  return segments;
+  live?.steps.forEach((step, i) => {
+    if (step.kind === 'text') { addText(step.text, `live-t${i}`, i === live.steps.length - 1); return; }
+    // 派活、发帖这类工具已经有对应的看板事件；计划工具由底部计划抽屉展示。
+    if (isEventBackedSwarmStep(step) || (step.kind === 'tool' && isPlanToolName(step.name))) return;
+    process.rows.push({ kind: 'step', step, key: `live-s${i}` });
+    stamp(process, step.startedAt);
+    stamp(process, step.endedAt);
+  });
+  return { flow, process };
 }
 
 function RowList({ rows, streaming, toolTimings, onInspectTool, renderEvent }: {
@@ -109,63 +117,133 @@ function RowList({ rows, streaming, toolTimings, onInspectTool, renderEvent }: {
 
 const TAIL_ROWS = 3;
 
-function ProcessFold({ fold, running, steered, turnStartedAt, forceOpen, toolTimings, onInspectTool, renderEvent }: {
-  fold: Fold; running: boolean; steered?: boolean; turnStartedAt: number | null; forceOpen: boolean;
-  toolTimings?: Record<string, ToolTiming>; onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void;
+const STOP_TONE: Partial<Record<keyof typeof TURN_STOP_LABEL, ActivityTone>> = {
+  error: 'warning', quota_exhausted: 'warning', refusal: 'warning', max_tokens: 'warning',
+};
+
+/** 回合唯一的过程行：一行灰字汇总时长、工具、协作、召回与改动，展开后看步骤、协作事件和改动文件。 */
+function ProcessRow({
+  fold, final, live, turnStartedAt, forceOpen, onInspectTool, renderEvent, readSteps, end, copyText, summary: givenSummary,
+}: {
+  fold: Fold; final: BoardEvent | null; live: LiveTurn | null | undefined; turnStartedAt: number | null; forceOpen: boolean;
+  onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void;
   renderEvent: (ev: BoardEvent) => ReactNode;
+  readSteps: (ev: BoardEvent) => Promise<PersistedTurnStep[]>;
+  end?: TurnEndContext;
+  copyText: string | null;
+  summary?: TurnSummary;
 }) {
+  const running = Boolean(live);
   const [open, setOpen] = useState(forceOpen);
   useEffect(() => { if (forceOpen) setOpen(true); }, [forceOpen]);
   const now = useIntervalNow(running);
+  const storedSummary = useOptionalSwarmSelector(
+    (state) => (final?.kernelTurnId ? state.snapshot?.turnSummaries.find((turn) => turn.kernelTurnId === final.kernelTurnId) : undefined),
+    undefined,
+  );
+  const summary = givenSummary ?? storedSummary;
+  const history = useMemo(() => fold.rows.filter((row): row is HistoryRow => row.kind === 'history'), [fold.rows]);
+  const [details, setDetails] = useState<{
+    history: readonly HistoryRow[]; rows: ReadonlyMap<string, Row[]> | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!open || !history.length) return;
+    let current = true;
+    void Promise.all(history.map(async ({ key, ev, part }) => {
+      const steps = await readSteps(ev);
+      const rows = steps.filter((step) => step.boardSeq === ev.seq).slice(part.from, part.to).filter(isTurnWorkStep);
+      return [key, rows.map((step, index): Row => ({ kind: 'step', step, key: `${key}:${step.itemId ?? index}` }))] as const;
+    })).then((entries) => {
+      if (current) setDetails({ history, rows: new Map(entries) });
+    }).catch(() => {
+      if (current) setDetails({ history, rows: null });
+    });
+    return () => { current = false; };
+  }, [open, history, readSteps]);
 
   const work = fold.rows.flatMap((r) => (r.kind === 'step' ? [r.step] : []));
-  const collab = fold.rows.filter((r) => r.kind === 'event' && !r.notice && !isAutoApprovalSummary(r.ev)).length;
-  const counts = countWorkSteps(work);
+  const collab = fold.rows.filter((r) => r.kind === 'event' && !r.notice).length;
+  const counts = countTurnWork(work);
+  for (const { part } of history) {
+    counts.read += part.counts.read;
+    counts.edit += part.counts.edit;
+    counts.shell += part.counts.shell;
+    counts.other += part.counts.other;
+    counts.failed += part.counts.failed;
+    counts.thought ||= part.counts.thought;
+  }
+  const turnEnd = final ? readTurnEnd(final.payload) : null;
   const start = turnStartedAt ?? fold.first;
-  const elapsed = start !== null ? (running ? now : fold.last ?? start) - start : null;
-  const dur = elapsed !== null && elapsed >= 1000 ? ` ${formatElapsed(elapsed)}` : '';
+  const elapsed = summary?.durationMs ?? turnEnd?.durationMs ?? (start !== null ? (running ? now : fold.last ?? start) - start : null);
+  const dur = elapsed !== null && elapsed >= 1000 ? formatElapsed(elapsed) : null;
 
   let label: string;
+  let tone: ActivityTone = 'default';
   if (running) {
     const current = describeRunningStep(work);
-    label = [`处理中${dur}`, current ?? (fold.rows.length === 0 ? '思考中…' : null)].filter(Boolean).join(' · ');
+    label = [`处理中${dur ? ` ${dur}` : ''}`, current ?? (fold.rows.length === 0 ? '思考中…' : null)].filter(Boolean).join(' · ');
+    tone = 'running';
   } else {
-    const workParts = formatWorkCounts(counts);
-    const onlyThought = workParts.length === 0 && collab === 0 && counts.thought;
+    const stop = turnEnd && turnEnd.stopReason !== 'end_turn' ? turnEnd.stopReason : null;
+    const thoughtMs = summary?.thoughtMs ?? 0;
+    const recalled = summary?.recalledExperienceIds.length ?? 0;
     label = [
-      `${onlyThought ? '已思考' : '已处理'}${dur}`,
-      workParts.join('、'),
-      collab > 0 ? `协作 ${collab} 条` : '',
-    ].filter(Boolean).join(' · ');
+      stop ? TURN_STOP_LABEL[stop] : null,
+      dur,
+      thoughtMs >= 1000 ? `思考 ${formatElapsed(thoughtMs)}` : null,
+      ...formatWorkCounts(counts),
+      collab > 0 ? `协作 ${collab} 条` : null,
+      recalled > 0 ? `召回 ${recalled} 条经验` : null,
+    ].filter(Boolean).join(' · ') || '已完成';
+    if (stop) tone = STOP_TONE[stop] ?? 'default';
   }
-  const meta = running && steered
+  const files = summary?.files;
+  const meta = running && live?.steered
     ? (
       <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
         <CornerDownRight className="size-2.5" /><span>已接收插话，调整中</span>
       </Badge>
     )
-    : counts.failed > 0 && !running
-      ? <span data-testid="turn-process-failed" className="text-2xs text-muted-foreground">{counts.failed} 条未成功</span>
-      : null;
-  const expandable = fold.rows.length > 0;
-  const shown = open ? fold.rows : running ? fold.rows.slice(-TAIL_ROWS) : [];
+    : (
+      <span className="flex items-center gap-2 text-2xs text-muted-foreground">
+        {counts.failed > 0 && !running && <span data-testid="turn-process-failed">{counts.failed} 条未成功</span>}
+        {files && !running && <TurnFilesStat files={files} />}
+      </span>
+    );
+  const expandable = fold.rows.length > 0 || hasTurnFileDetails(files);
+  const loaded = details?.history === history ? details.rows : undefined;
+  const liveRows = fold.rows.filter((row): row is Row => row.kind !== 'history');
+  const shown = open
+    ? fold.rows.flatMap((row) => row.kind === 'history' ? loaded?.get(row.key) ?? [] : [row])
+    : running ? liveRows.slice(-TAIL_ROWS) : [];
+  const loading = open && history.length > 0 && loaded === undefined;
+  const unavailable = open && loaded === null;
+  const showFiles = open && files && hasTurnFileDetails(files);
 
   return (
-    <div data-testid="turn-process" data-running={running || undefined} className="min-w-0">
-      <ActivityButton
-        data-testid="turn-process-toggle"
-        aria-expanded={expandable ? open : undefined}
-        onClick={() => expandable && setOpen((v) => !v)}
-        icon={running ? <Loader2 className="animate-spin text-muted-foreground" /> : <Layers className="text-muted-foreground" />}
-        label={label}
-        tone={running ? 'running' : 'default'}
-        meta={meta}
-        expandable={expandable}
-        open={open}
-      />
-      {shown.length > 0 && (
+    <div data-testid="turn-process" data-running={running || undefined} data-stop-reason={turnEnd?.stopReason} className="min-w-0">
+      <div className="group/turnend flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1">
+          <ActivityButton
+            data-testid="turn-process-toggle"
+            aria-expanded={expandable ? open : undefined}
+            onClick={() => { if (expandable) { if (unavailable) setDetails(null); setOpen((v) => !v); } }}
+            icon={running ? <Loader2 className="animate-spin text-muted-foreground" /> : <Lightbulb className="text-muted-foreground" />}
+            label={label}
+            tone={tone}
+            meta={meta}
+            expandable={expandable}
+            open={open}
+          />
+        </div>
+        {final && <TurnEndActions finishedAt={final.createdAt} copyText={copyText} actions={end?.actions} />}
+      </div>
+      {(shown.length > 0 || loading || unavailable || showFiles) && (
         <ActivityDetails data-testid={open ? 'turn-process-items' : 'turn-process-tail'} className="space-y-0.5">
-          <RowList rows={shown} streaming={running} toolTimings={toolTimings} onInspectTool={onInspectTool} renderEvent={renderEvent} />
+          {loading && <span role="status">正在读取步骤…</span>}
+          {unavailable && <span role="status">步骤读取失败，请重新展开。</span>}
+          <RowList rows={shown} streaming={running} toolTimings={live?.toolTimings} onInspectTool={onInspectTool} renderEvent={renderEvent} />
+          {showFiles && <div className="pt-1"><TurnFilesList files={files} projectDir={end?.projectDir ?? null} onOpenDiff={end?.onOpenDiff} /></div>}
         </ActivityDetails>
       )}
     </div>
@@ -173,59 +251,84 @@ function ProcessFold({ fold, running, steered, turnStartedAt, forceOpen, toolTim
 }
 
 /**
- * 一个回合：写给用户的文字原样显示，文字之间的过程各收成一行折叠，用户需要处理的事件单独显示。
- * 运行中的回合在最后一段过程下露出最近几步。
+ * 一个回合：文字和需要用户看到的事件按顺序显示，过程收成末尾一行；运行中的回合在过程行下露出最近几步。
  */
 export function TurnBlock({
-  parts, final, live, forceOpenSeqs, renderEvent, renderFoldEvent = renderEvent, onInspectTool, footer, anchors = true, markdownClassName = '',
+  parts, final, live, loadSteps, forceOpenSeqs, renderEvent, renderFoldEvent = renderEvent, onInspectTool, end, summary, anchors = true, markdownClassName = '',
 }: {
   parts: TurnPart[];
   final: BoardEvent | null;
   live?: LiveTurn | null;
+  loadSteps?: LoadTurnSteps;
   forceOpenSeqs?: ReadonlySet<number>;
-  /** 打断过程、单独显示的事件（插话、决策卡、警告）。 */
+  /** 打断过程、单独显示的事件（插话、决定卡、警告）。 */
   renderEvent: (ev: BoardEvent) => ReactNode;
-  /** 收在过程折叠里的事件，用紧凑写法。 */
+  /** 收在过程行里的事件，用紧凑写法。 */
   renderFoldEvent?: (ev: BoardEvent) => ReactNode;
   onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void;
-  /** 收尾区域；answer 是回合最后一段文字，用于复制。 */
-  footer?: (info: { answer: string | null }) => ReactNode;
+  end?: TurnEndContext;
+  /** 回合摘要；不传时按最终消息的 kernelTurnId 从快照读取。 */
+  summary?: TurnSummary;
   /** 为每条主控分段消息留一个定位锚点；外层已有锚点时关掉。 */
   anchors?: boolean;
   markdownClassName?: string;
 }) {
-  const segments = buildTurn(parts, live);
-  const turnEnd = final ? (final.payload as AgentMessagePayload | null)?.turnEnd : undefined;
+  const { flow, process } = useMemo(() => buildTurn(parts, live), [parts, live]);
+  const latestSeqByTurn = useMemo(() => {
+    const seqs = new Map<string, number>();
+    for (const { ev } of parts) if (ev.kernelTurnId) {
+      seqs.set(ev.kernelTurnId, Math.max(seqs.get(ev.kernelTurnId) ?? 0, ev.seq));
+    }
+    return seqs;
+  }, [parts]);
+  const requests = useRef(new Map<string, { through: number; result: Promise<PersistedTurnStep[]> }>());
+  const readSteps = useCallback((event: BoardEvent): Promise<PersistedTurnStep[]> => {
+    if (!loadSteps || !event.kernelTurnId) return Promise.reject(new Error('Turn details unavailable'));
+    const key = `${event.taskId}:${event.kernelTurnId}`;
+    const current = requests.current.get(key);
+    if (current && current.through >= event.seq) return current.result;
+    const result = loadSteps({ taskId: event.taskId, kernelTurnId: event.kernelTurnId }).then((res) => res.steps)
+      .catch((error) => {
+        if (requests.current.get(key)?.result === result) requests.current.delete(key);
+        throw error;
+      });
+    requests.current.set(key, { through: latestSeqByTurn.get(event.kernelTurnId) ?? event.seq, result });
+    return result;
+  }, [latestSeqByTurn, loadSteps]);
+  const turnEnd = final ? readTurnEnd(final.payload) : null;
   const totalMs = typeof turnEnd?.durationMs === 'number' ? turnEnd.durationMs : null;
   const turnStartedAt = final && totalMs !== null ? final.createdAt - totalMs : live?.startedAt ?? null;
-  const lastSegment = segments[segments.length - 1];
-  const texts = segments.filter((s): s is TextSegment => s.kind === 'text');
-  const answer = texts.length ? texts[texts.length - 1]!.text : null;
+  const texts = flow.filter((item): item is TextSegment => item.kind === 'text');
+  const copyText = texts.length ? texts.map((t) => t.text).join('\n\n') : null;
+  const forceOpen = Boolean(forceOpenSeqs) && process.rows.some((r) => r.kind !== 'step' && forceOpenSeqs!.has(r.ev.seq));
+  const showProcess = Boolean(live) || Boolean(final) || process.rows.length > 0;
 
   return (
     <div className="relative space-y-2">
       {/* 定位锚点绝对定位，不占回合内的间距。 */}
       {anchors && parts.filter((p) => p.kind === 'steps' || p.kind === 'post').map((p) => <span key={p.ev.seq} id={`board-seq-${p.ev.seq}`} className="absolute left-0 top-0 size-0" aria-hidden="true" />)}
-      {segments.map((seg, i) =>
-        seg.kind === 'visible' ? (
-          <Fragment key={`v${seg.ev.seq}`}>{renderEvent(seg.ev)}</Fragment>
-        ) : seg.kind === 'text' ? (
-          <div key={seg.key} data-testid="turn-text"><MarkdownContent content={seg.text} streaming={seg.streaming} className={markdownClassName} /></div>
+      {flow.map((item) =>
+        item.kind === 'visible' ? (
+          <Fragment key={`v${item.ev.seq}`}>{renderEvent(item.ev)}</Fragment>
         ) : (
-          <ProcessFold
-            key={seg.key}
-            fold={seg}
-            running={Boolean(live) && (seg === lastSegment || seg.rows.some((r) => r.kind === 'step' && r.step.kind === 'tool' && isRunningToolStatus(r.step.status)))}
-            steered={Boolean(live?.steered) && seg === lastSegment}
-            turnStartedAt={i === 0 ? turnStartedAt : null}
-            forceOpen={Boolean(forceOpenSeqs) && seg.rows.some((r) => r.kind === 'event' && forceOpenSeqs!.has(r.ev.seq))}
-            toolTimings={live?.toolTimings}
-            onInspectTool={onInspectTool}
-            renderEvent={renderFoldEvent}
-          />
+          <div key={item.key} data-testid="turn-text"><MarkdownContent content={item.text} streaming={item.streaming} className={markdownClassName} /></div>
         ),
       )}
-      {footer?.({ answer })}
+      {showProcess && (
+        <ProcessRow
+          fold={process}
+          final={final}
+          live={live}
+          turnStartedAt={turnStartedAt}
+          forceOpen={forceOpen}
+          onInspectTool={onInspectTool}
+          renderEvent={renderFoldEvent}
+          readSteps={readSteps}
+          end={end}
+          copyText={copyText}
+          summary={summary}
+        />
+      )}
     </div>
   );
 }

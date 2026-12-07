@@ -1,8 +1,9 @@
 import type { AssignmentId, EpochMs, SeatId, TaskId } from './core';
-import type { AssignmentState, ReviewBlocker } from './domain';
+import type { ReviewBlocker } from './domain';
 
 export type DeliveryStatus = 'working' | 'in_review' | 'changes_requested' | 'escalated' | 'accepted' | 'merged';
 export interface ReviewCheckResult { command: string; status: 'passed' | 'failed' | 'unavailable' | 'timed_out'; exitCode: number | null; output: string; }
+export type DeliveryPreflightResult = Omit<ReviewCheckResult, 'output'> & { output?: string };
 export interface ReviewCheckResultPayload { type: 'review_check_result'; assignmentId: AssignmentId; round: number; deliverySha: string; checkerSeatId: SeatId; result: ReviewCheckResult; }
 
 export interface DeliveryVerdictSummary {
@@ -17,7 +18,6 @@ export interface DeliverySummary {
   latestVerdict: DeliveryVerdictSummary | null; blockers: ReviewBlocker[]; createdAt: EpochMs; updatedAt: EpochMs;
 }
 
-export interface SeatAssignmentBrief { seatId: SeatId; assignmentId: AssignmentId; title: string; state: AssignmentState; reviewRound: number; updatedAt: EpochMs; }
 export interface DeliveryDiffFile { path: string; status: 'modified' | 'added' | 'deleted' | 'renamed'; additions: number; deletions: number; unifiedDiff: string | null; }
 export type DeliveryDiffUnavailableReason = 'not_git' | 'no_commit' | 'commit_missing' | 'no_base' | 'git_failed';
 export type DeliveryDiffResult =

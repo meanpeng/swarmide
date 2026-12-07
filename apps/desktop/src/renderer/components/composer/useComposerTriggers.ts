@@ -5,7 +5,7 @@ import type {
   DraftAttachment, KernelClient, MentionCandidate, ModelRef, Seat, SeatId,
   SlashCommandItem, Task, TaskId, TaskSnapshot, WorkspaceFileEntry,
 } from '@swarmide/shared';
-import type { CenterTab } from '../../store/SwarmContext';
+import { useSwarmControllers, type CenterTab } from '../../store/SwarmContext';
 import { filterMentionCandidates, matchFileTrigger, matchMentionTrigger, matchSlashTrigger } from '../../lib/composerUtils';
 import { CLOSED_TRIGGER, IMAGE_EXT_RE, type TriggerState } from './SeatMentionNode';
 
@@ -24,6 +24,7 @@ export function useComposerTriggers({
   effectiveProjectDir, effectiveModel, appendAttachments, onClearDraft, startDraftTask, setCenterTab,
   compactSeat, resetSeatSession, pushNotice,
 }: UseComposerTriggersParams) {
+  const ctl = useSwarmControllers();
   const [mentionTrigger, setMentionTrigger] = useState<TriggerState>(CLOSED_TRIGGER);
   const [fileTrigger, setFileTrigger] = useState<TriggerState>(CLOSED_TRIGGER);
   const [slashTrigger, setSlashTrigger] = useState<TriggerState>(CLOSED_TRIGGER);
@@ -73,12 +74,12 @@ export function useComposerTriggers({
     if (!fileTrigger.open || !client || !effectiveProjectDir || (loadedFilesDirRef.current === effectiveProjectDir && workspaceFiles.length > 0)) return;
     let cancelled = false;
     setFilesLoading(true);
-    void client.call('workspace/files', { projectDir: effectiveProjectDir, limit: 1500 })
+    void ctl.workspace.listFiles({ projectDir: effectiveProjectDir, limit: 1500 })
       .then((list) => { if (!cancelled) { loadedFilesDirRef.current = effectiveProjectDir; setWorkspaceFiles(list); } })
       .catch(() => {})
       .finally(() => { if (!cancelled) setFilesLoading(false); });
     return () => { cancelled = true; };
-  }, [fileTrigger.open, client, effectiveProjectDir, workspaceFiles.length]);
+  }, [fileTrigger.open, client, ctl, effectiveProjectDir, workspaceFiles.length]);
 
   useEffect(() => {
     if (loadedFilesDirRef.current !== effectiveProjectDir) { setWorkspaceFiles([]); loadedFilesDirRef.current = null; }
@@ -87,11 +88,11 @@ export function useComposerTriggers({
   useEffect(() => {
     if (!slashTrigger.open || !client) return;
     let cancelled = false;
-    void client.call('slash/list', { projectDir: effectiveProjectDir, backend: effectiveModel.backend })
+    void ctl.workspace.listSlashCommands({ projectDir: effectiveProjectDir, backend: effectiveModel.backend })
       .then((list) => { if (!cancelled) setSlashCommands(list); })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [slashTrigger.open, client, effectiveProjectDir, effectiveModel.backend]);
+  }, [slashTrigger.open, client, ctl, effectiveProjectDir, effectiveModel.backend]);
 
   const setActiveTrigger = useCallback((kind: 'mention' | 'file' | 'slash' | null, state: TriggerState = CLOSED_TRIGGER) => {
     setMentionTrigger(kind === 'mention' ? state : CLOSED_TRIGGER);

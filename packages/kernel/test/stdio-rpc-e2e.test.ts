@@ -128,9 +128,10 @@ test('headless stdio NDJSON RPC E2E smoke test: contract check, task lifecycle, 
     assert.equal(hits.ok, true);
     assert.ok((hits.result as { taskId: string }[]).some((h) => h.taskId === taskId));
 
+    // v3 single-direction mirror: read-only talent/list never implicitly parses roster.md into SQLite
     const talent = await client.call('talent/list', {});
     assert.equal(talent.ok, true);
-    assert.equal((talent.result as { name: string }[])[0]!.name, 'GPT-6.2 Astra');
+    assert.deepEqual(talent.result, []);
 
     const archived = await client.call('task/archive', { taskId });
     assert.equal(archived.ok, true);

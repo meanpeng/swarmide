@@ -1,7 +1,23 @@
 import type { EngineSessionId, NormEvent, SessionOpenOptions } from '@swarmide/shared';
-import type { AdapterDeps } from '../../src/adapters/types';
+import { sessionPermissionFingerprint, turnMetricsFor, type AdapterDeps, type KernelAdapter } from '../../src/adapters/types';
 import { PidRegistry, type ProcessInspector, type ProcRow } from '../../src/util/proc';
 import { Clock, ReplayTransport, type Frame, type ReplayOptions } from './replay';
+
+type FakeCapabilities = Pick<KernelAdapter,
+  'refreshQuota' | 'supplementalQuotaSource' | 'listSlashCommands' | 'sandboxFallback' |
+  'supportsNativeSandbox' | 'sessionConfigFingerprint' | 'turnMetrics'
+>;
+
+export function withFakeCapabilities<T extends KernelAdapter>(adapter: T, capabilities: FakeCapabilities = {}): T {
+  return Object.assign(adapter, {
+    refreshQuota: () => adapter.readQuota(),
+    listSlashCommands: () => [],
+    supportsNativeSandbox: () => adapter.capabilities.sandbox === 'cli',
+    sessionConfigFingerprint: sessionPermissionFingerprint,
+    turnMetrics: turnMetricsFor(adapter),
+    ...capabilities,
+  });
+}
 
 export interface ReplayRig {
   deps: AdapterDeps;

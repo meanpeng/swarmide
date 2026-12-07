@@ -25,6 +25,11 @@
   --secondary-foreground: #27272a;
   --muted: #f4f4f5;
   --muted-foreground: #6e6e73;
+  /* Text tiers: foreground (primary) · foreground-secondary · muted-foreground · faint-foreground (separators, hints). */
+  --foreground-secondary: #3a3a3f;
+  --faint-foreground: #a1a1a6;
+  /* Quiet panel fill, lighter than muted. */
+  --surface: #fafafa;
   --accent: #f0f1f3;
   --accent-foreground: #1d1d1f;
   --destructive: #dc2626;
@@ -39,26 +44,30 @@
   --info: #2563eb;
   --info-foreground: #ffffff;
   --info-subtle-foreground: #1d4ed8;
+  /* Each tone: solid, subtle fill, line (border), subtle-foreground (text on the fill). */
+  --success-subtle: #ecfdf3; --success-line: #b7e4c7;
+  --warning-subtle: #fff7e8; --warning-line: #f5d9a8;
+  --destructive-subtle: #fef2f2; --destructive-line: #f5c2c2;
+  --info-subtle: #eff5ff; --info-line: #c3d6fb;
+  /* Backend marks. */
+  --brand-claude: #d97757; --brand-antigravity: #3b82f6;
   --border: #e5e5e8;
   --input: #dcdce0;
   --ring: #18181b;
   --radius: 0.5rem;
 
   /* 14 semantic avatar palette slots */
-  --avatar-1-bg: #dbeafe; --avatar-1-fg: #1d4ed8; --avatar-1-ring: #bfdbfe; --avatar-1-accent: #60a5fa;
-  --avatar-2-bg: #fef3c7; --avatar-2-fg: #a16207; --avatar-2-ring: #fde68a; --avatar-2-accent: #facc15;
-  --avatar-3-bg: #dcfce7; --avatar-3-fg: #15803d; --avatar-3-ring: #bbf7d0; --avatar-3-accent: #4ade80;
-  --avatar-4-bg: #fce7f3; --avatar-4-fg: #be185d; --avatar-4-ring: #fbcfe8; --avatar-4-accent: #f472b6;
-  --avatar-5-bg: #ede9fe; --avatar-5-fg: #6d28d9; --avatar-5-ring: #ddd6fe; --avatar-5-accent: #a78bfa;
-  --avatar-6-bg: #e0f2fe; --avatar-6-fg: #0369a1; --avatar-6-ring: #bae6fd; --avatar-6-accent: #38bdf8;
-  --avatar-7-bg: #ffedd5; --avatar-7-fg: #c2410c; --avatar-7-ring: #fed7aa; --avatar-7-accent: #fb923c;
-  --avatar-8-bg: #f1f5f9; --avatar-8-fg: #334155; --avatar-8-ring: #cbd5e1; --avatar-8-accent: #94a3b8;
-  --avatar-9-bg: #fee2e2; --avatar-9-fg: #b91c1c; --avatar-9-ring: #fecaca; --avatar-9-accent: #f87171;
-  --avatar-10-bg: #ecfccb; --avatar-10-fg: #4d7c0f; --avatar-10-ring: #d9f99d; --avatar-10-accent: #a3e635;
-  --avatar-11-bg: #ccfbf1; --avatar-11-fg: #0f766e; --avatar-11-ring: #99f6e4; --avatar-11-accent: #2dd4bf;
-  --avatar-12-bg: #e0e7ff; --avatar-12-fg: #4338ca; --avatar-12-ring: #c7d2fe; --avatar-12-accent: #818cf8;
-  --avatar-13-bg: #fae8ff; --avatar-13-fg: #a21caf; --avatar-13-ring: #f5d0fe; --avatar-13-accent: #e879f9;
-  --avatar-14-bg: #ffe4e6; --avatar-14-fg: #be123c; --avatar-14-ring: #fecdd3; --avatar-14-accent: #fb7185;
+  /* Member avatars (Grok-Bot style): body colours per theme; the lead is a black ball with white eyes. */
+  --bot-lead: #17181c; --bot-lead-eye: #ffffff;
+  --bot-1: #2fa98f; --bot-2: #7b5cf0; --bot-3: #f0642a; --bot-4: #8a5a3b;
+  --bot-5: #ee9022; --bot-6: #3478f6; --bot-7: #e0408f; --bot-eye: #ffffff;
+}
+
+/* Dark theme values for the avatars: the lead turns white with dark eyes, colours lift and soften. */
+.dark {
+  --bot-lead: #f2f2f4; --bot-lead-eye: #17181c;
+  --bot-1: #4fcdb2; --bot-2: #a08bff; --bot-3: #ff8a5b; --bot-4: #c08e6b;
+  --bot-5: #ffb547; --bot-6: #62a2ff; --bot-7: #ff71b2; --bot-eye: #ffffff;
 }
 
 @theme inline {
@@ -80,6 +89,17 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-foreground-secondary: var(--foreground-secondary);
+  --color-faint-foreground: var(--faint-foreground);
+  --color-surface: var(--surface);
+  --color-success-subtle: var(--success-subtle);
+  --color-success-line: var(--success-line);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-line: var(--warning-line);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-destructive-line: var(--destructive-line);
+  --color-info-subtle: var(--info-subtle);
+  --color-info-line: var(--info-line);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);

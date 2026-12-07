@@ -1,5 +1,7 @@
-import type { BackendKind, EngineSessionId, EpochMs, TurnId } from './core';
+import type { BackendKind, EngineSessionId, EpochMs, SeatId, TaskId, TurnId } from './core';
+import type { TurnStep } from './domain';
 import type { ContextUsage, QuotaSnapshot, TokenTotals } from './metrics';
+import type { PlanEntry } from './plan';
 
 interface Base { sessionId: EngineSessionId; backend: BackendKind; turnId: TurnId | null; at: EpochMs; }
 
@@ -17,7 +19,7 @@ export type NormEvent =
   | (Base & { type: 'tool_call'; toolCallId: string; name: string; kind: ToolKind; title: string; input: unknown; status: ToolStatus })
   | (Base & { type: 'tool_update'; toolCallId: string; status: ToolStatus; outputDelta?: string; output?: string; error?: string })
   | (Base & { type: 'diff'; toolCallId: string | null; path: string; unifiedDiff: string | null })
-  | (Base & { type: 'plan'; entries: { content: string; status: 'pending' | 'in_progress' | 'completed' }[] })
+  | (Base & { type: 'plan'; entries: PlanEntry[]; clear?: boolean })
   | (Base & { type: 'approval_request'; nativeRequestId: string; toolCallId: string | null; title: string; command: string | null; paths: string[]; rawInput: unknown; options: ApprovalOption[] })
   | (Base & { type: 'usage'; context: ContextUsage; turnTotals: TokenTotals | null; sessionTotals?: TokenTotals; modelId?: string })
   | (Base & { type: 'quota'; snapshot: QuotaSnapshot })
@@ -31,3 +33,28 @@ export type NormEvent =
 
 export type NormEventType = NormEvent['type'];
 export interface ApprovalOption { id: string; kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'; label: string; }
+
+export type TurnItemKind = 'thought' | 'text' | 'tool';
+const PROJECTED_NORM_TYPES = ['thought_delta', 'text_delta', 'message', 'tool_call', 'tool_update', 'plan'] as const;
+const projectedNormTypes: ReadonlySet<NormEventType> = new Set(PROJECTED_NORM_TYPES);
+
+export type EngineEvent = Exclude<NormEvent, { type: typeof PROJECTED_NORM_TYPES[number] }>;
+
+export const isEngineEvent = (event: NormEvent): event is EngineEvent => !projectedNormTypes.has(event.type);
+
+export type TurnItemPhase = 'started' | 'delta' | 'completed';
+
+export interface TurnItemEvent {
+  taskId: TaskId;
+  seatId: SeatId;
+  kernelTurnId: string;
+  turnId: TurnId | null;
+  itemId: string;
+  itemKind: TurnItemKind;
+  phase: TurnItemPhase;
+  /** Monotonic per-item event revision (`started`=1, `delta`=2.., `completed`=N) for replay deduplication. */
+  seq?: number;
+  delta?: string;
+  step?: TurnStep;
+  at: EpochMs;
+}

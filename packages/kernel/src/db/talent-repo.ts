@@ -1,8 +1,8 @@
 import type {
-  AttributionQuality, BackendKind, BoardSeq, CandidateId, Effort, FieldRecord, FieldRecordConfounder, FieldRecordId, FieldRecordStatus,
+  AttributionQuality, BackendKind, BoardSeq, CandidateId, Effort, EpochMs, FieldRecord, FieldRecordConfounder, FieldRecordId, FieldRecordStatus,
   ModelSegment, ProfileClaimKind, ProfileClaimStoredStatus, RoleCategory, SeatId, TalentCandidate, TaskId,
 } from '@swarmide/shared';
-import { j, LEGACY_SOURCE_KEY_EXPR, pj, placeholders, type KernelDatabase, type Row } from './database';
+import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 
 const toCandidate = (r: Row): TalentCandidate => ({
   id: r.id, name: r.name, model: { backend: r.backend, modelId: r.model_id, effort: (r.effort ?? null) as Effort | null },
@@ -21,6 +21,7 @@ const toFieldRecord = (r: Row): FieldRecord => {
     roleCategory: (r.role_category ?? null) as RoleCategory | null, seatId: r.seat_id ?? null, segmentId: r.segment_id ?? null,
     evaluator: r.evaluator ?? null, attributionQuality: (r.attribution_quality ?? 'legacy') as AttributionQuality,
     confounders: pj<FieldRecordConfounder[]>(r.confounders_json, []), taskLabel: r.task_label ?? null,
+    taskGroupKey: r.task_group_key ?? null,
     batchSeq: (r.batch_seq ?? null) as BoardSeq | null, decidedAt: r.decided_at ?? null, revokedAt: r.revoked_at ?? null,
   };
 };
@@ -53,22 +54,6 @@ const toRevision = (r: Row): StoredRevision => ({
   taskId: r.task_id ?? null, proposalSeq: r.proposal_seq ?? null, snapshot: pj<StoredClaim[]>(r.snapshot_json, []), createdAt: r.created_at,
 });
 
-const LEGACY_SOURCE_SELECT = `SELECT f.seat_handle, f.summary, f.created_at, f.model_id, f.effort, f.legacy_source_key,
-  c.model_id AS cand_model_id, c.effort AS cand_effort, t.title AS task_title
-  FROM field_records f LEFT JOIN talent_candidates c ON c.id = f.candidate_id LEFT JOIN tasks t ON t.id = f.task_id`;
-
-const toLegacySource = (r: Row): LegacyRecordSource => {
-  const pinned = pj<Partial<LegacyRecordSource> | null>(r.legacy_source_key, null);
-  return {
-    seatHandle: typeof pinned?.seatHandle === 'string' ? pinned.seatHandle : String(r.seat_handle),
-    summary: typeof pinned?.summary === 'string' ? pinned.summary : String(r.summary),
-    createdAt: typeof pinned?.createdAt === 'number' ? pinned.createdAt : Number(r.created_at),
-    modelId: pinned?.modelId !== undefined ? (pinned.modelId ?? null) : ((r.model_id ?? r.cand_model_id ?? null) as string | null),
-    effort: pinned?.effort !== undefined ? (pinned.effort ?? null) : ((r.effort ?? r.cand_effort ?? null) as Effort | null),
-    taskTitle: pinned?.taskTitle !== undefined ? (pinned.taskTitle ?? null) : ((r.task_title ?? null) as string | null),
-  };
-};
-
 export interface StoredRevision {
   profileKey: string; rev: number; actor: 'user' | 'lead' | 'kernel'; note: string; taskId: TaskId | null;
   proposalSeq: BoardSeq | null; snapshot: StoredClaim[]; createdAt: number;
@@ -79,24 +64,18 @@ export interface VerdictStatRow {
   raw: number; autoDemoted: number; current: number; waived: boolean;
 }
 
-export interface LegacyRecordSource {
-  seatHandle: string;
-  summary: string;
-  createdAt: number;
-  modelId: string | null;
-  effort?: Effort | null;
-  taskTitle?: string | null;
-}
-
-/** Fields of a field record beyond the legacy columns. */
+/** Fields of a field record stored in v3 SQLite. */
 export type FieldRecordInsert = FieldRecord & {
   projectHash?: string | null;
   dedupeKey?: string | null;
-  legacySourceKey?: string | null;
 };
 
 export class TalentRepo {
   constructor(private readonly db: KernelDatabase) {}
+
+  clearRosterMirrorFlags(conflictKey: string, dirtyKey: string): void {
+    this.db.run('DELETE FROM meta WHERE key IN (?, ?)', conflictKey, dirtyKey);
+  }
 
   upsertCandidate(c: TalentCandidate): void {
     this.db.run(
@@ -113,34 +92,17 @@ export class TalentRepo {
   // ---- L1 field records ----
   insertFieldRecord(f: FieldRecordInsert): void {
     const status = f.status ?? (f.confirmedByUser ? 'confirmed' : 'draft');
-    let legacyKey = f.legacySourceKey ?? null;
-    if (legacyKey === null) {
-      const cand = this.db.get('SELECT model_id, effort FROM talent_candidates WHERE id = ?', f.candidateId);
-      const taskRow = f.taskId ? this.db.get('SELECT title FROM tasks WHERE id = ?', f.taskId) : undefined;
-      const pinned: LegacyRecordSource = {
-        seatHandle: f.seatHandle,
-        summary: f.summary,
-        createdAt: f.createdAt,
-        modelId: (f.modelId ?? cand?.model_id ?? null) as string | null,
-        effort: (f.effort ?? cand?.effort ?? null) as Effort | null,
-        taskTitle: (taskRow?.title ?? null) as string | null,
-      };
-      legacyKey = j(pinned);
-    }
+    const taskGroupKey = f.taskGroupKey !== undefined ? f.taskGroupKey : (f.taskId ?? null);
     this.db.run(
       `INSERT INTO field_records(id,candidate_id,task_id,seat_handle,summary,metrics_json,confirmed_by_user,created_at,
          status,profile_key,backend,model_id,effort,role_category,seat_id,segment_id,evaluator,attribution_quality,confounders_json,
-         task_label,project_hash,dedupe_key,batch_seq,decided_at,revoked_at,legacy_source_key)
+         task_label,task_group_key,project_hash,dedupe_key,batch_seq,decided_at,revoked_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       f.id, f.candidateId, f.taskId, f.seatHandle, f.summary, j(f.metrics), status === 'confirmed' ? 1 : 0, f.createdAt,
       status, f.profileKey ?? null, f.backend ?? null, f.modelId ?? null, f.effort ?? null, f.roleCategory ?? null, f.seatId ?? null,
       f.segmentId ?? null, f.evaluator ?? null, f.attributionQuality ?? 'clean', j(f.confounders ?? []), f.taskLabel ?? null,
-      f.projectHash ?? null, f.dedupeKey ?? null, f.batchSeq ?? null, f.decidedAt ?? null, f.revokedAt ?? null, legacyKey,
+      taskGroupKey, f.projectHash ?? null, f.dedupeKey ?? null, f.batchSeq ?? null, f.decidedAt ?? null, f.revokedAt ?? null,
     );
-  }
-  /** Pin legacy_source_key for any unpinned records of a task right before task/rename mutates tasks.title. */
-  pinLegacySourcesForTask(taskId: TaskId): void {
-    this.db.run(`UPDATE field_records SET legacy_source_key = ${LEGACY_SOURCE_KEY_EXPR} WHERE task_id = ? AND legacy_source_key IS NULL`, taskId);
   }
   fieldRecord = (id: FieldRecordId): FieldRecord | null => { const r = this.db.get('SELECT * FROM field_records WHERE id = ?', id); return r ? toFieldRecord(r) : null; };
   fieldRecordByDedupeKey = (key: string): FieldRecord | null => { const r = this.db.get('SELECT * FROM field_records WHERE dedupe_key = ?', key); return r ? toFieldRecord(r) : null; };
@@ -165,9 +127,6 @@ export class TalentRepo {
     }
     return out;
   }
-  fieldRecordLegacySources(): LegacyRecordSource[] {
-    return this.db.all(LEGACY_SOURCE_SELECT).map(toLegacySource);
-  }
   updateFieldRecord(id: FieldRecordId, patch: {
     summary?: string; confirmedByUser?: boolean; status?: FieldRecordStatus; decidedAt?: number | null;
     revokedAt?: number | null; revokeReason?: string | null; batchSeq?: number | null;
@@ -175,13 +134,7 @@ export class TalentRepo {
     attributionQuality?: AttributionQuality; taskLabel?: string | null;
   }): void {
     const cols: Record<string, unknown> = {};
-    if (patch.summary !== undefined) {
-      const cur = this.db.get(`${LEGACY_SOURCE_SELECT} WHERE f.id = ?`, id);
-      if (cur && cur.legacy_source_key == null && cur.summary !== patch.summary) {
-        cols.legacy_source_key = j(toLegacySource(cur));
-      }
-      cols.summary = patch.summary;
-    }
+    if (patch.summary !== undefined) cols.summary = patch.summary;
     const status = patch.status ?? (patch.confirmedByUser === undefined ? undefined : patch.confirmedByUser ? 'confirmed' : 'draft');
     if (status !== undefined) { cols.status = status; cols.confirmed_by_user = status === 'confirmed' ? 1 : 0; }
     cols.decided_at = patch.decidedAt;
@@ -203,6 +156,19 @@ export class TalentRepo {
   }
   segmentsOfSeat = (taskId: TaskId, seatId: SeatId): ModelSegment[] =>
     this.db.all('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? ORDER BY started_at, rowid', taskId, seatId).map(toSegment);
+  executionSegments(filter: { profileKeys: readonly string[] } | { taskId: TaskId }) {
+    if ('profileKeys' in filter && !filter.profileKeys.length) return [];
+    const where = 'taskId' in filter ? 's.task_id = ?' : `s.profile_key IN (${placeholders(filter.profileKeys.length)})`;
+    const args = 'taskId' in filter ? [filter.taskId] : filter.profileKeys;
+    return this.db.all(`SELECT s.*,
+      (SELECT COUNT(*) FROM seat_turn_spans t WHERE t.task_id = s.task_id AND t.seat_id = s.seat_id
+       AND t.segment_id = s.id AND t.ended_at IS NOT NULL) AS finished_turns,
+      EXISTS (SELECT 1 FROM field_records f WHERE f.profile_key = s.profile_key AND f.segment_id = s.id
+        AND f.status = 'confirmed' AND json_array_length(f.confounders_json) > 0) AS confounded
+      FROM seat_model_segments s WHERE ${where} ORDER BY s.started_at, s.rowid`, ...args).map((r) => ({
+        segment: toSegment(r), outputTokens: Number(r.output_tokens), reportedTurns: Number(r.output_turns), finishedTurns: Number(r.finished_turns), confounded: r.confounded === 1,
+      }));
+  }
   segment = (id: string): ModelSegment | null => { const r = this.db.get('SELECT * FROM seat_model_segments WHERE id = ?', id); return r ? toSegment(r) : null; };
   openSegment = (taskId: TaskId, seatId: SeatId): ModelSegment | null => {
     const r = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
@@ -229,6 +195,12 @@ export class TalentRepo {
     this.db.run('INSERT INTO seat_turn_spans(id, task_id, seat_id, segment_id, started_at) VALUES (?,?,?,?,?)', id, taskId, seatId, segmentId, startedAt);
   }
   closeTurnSpan(id: string, endedAt: number): void { this.db.run('UPDATE seat_turn_spans SET ended_at = ? WHERE id = ? AND ended_at IS NULL', endedAt, id); }
+  latestTurnEndedAtBySeat(taskId: TaskId): Map<SeatId, EpochMs> {
+    const rows = this.db.all('SELECT seat_id, MAX(ended_at) AS max_ended_at FROM seat_turn_spans WHERE task_id = ? AND ended_at IS NOT NULL GROUP BY seat_id', taskId);
+    const out = new Map<SeatId, EpochMs>();
+    for (const r of rows) if (typeof r.seat_id === 'string' && r.max_ended_at != null) out.set(r.seat_id as SeatId, Number(r.max_ended_at));
+    return out;
+  }
   /**
    * Closed spans belonging to `segmentId` (or overlapping [from, to) when segment_id is NULL);
    * when `liveSpan` is supplied (the exact span ID currently running in this process's TurnStream),
@@ -282,20 +254,15 @@ export class TalentRepo {
   verdictStats(taskId: TaskId, checkerSeatId: SeatId): VerdictStatRow[] {
     return this.db.all(`SELECT v.assignment_id, v.round, v.reviewed_sha, v.created_at, v.segment_id, v.raw_blockers_count, v.auto_demoted_count,
         json_array_length(v.blockers_json) AS current,
-        EXISTS (SELECT 1 FROM board_events e WHERE e.task_id = v.task_id AND e.kind = 'gate'
-          AND json_extract(e.payload_json, '$.type') = 'review_escalation' AND json_extract(e.payload_json, '$.decision') = 'waive'
-          AND json_extract(e.payload_json, '$.assignmentId') = v.assignment_id AND json_extract(e.payload_json, '$.round') = v.round
-          AND json_extract(e.payload_json, '$.reviewedSha') = v.reviewed_sha) AS waived
+        EXISTS (SELECT 1 FROM gates e WHERE e.task_id = v.task_id AND e.kind = 'review_escalation' AND json_extract(e.state_json, '$.decision') = 'waive'
+          AND json_extract(e.state_json, '$.assignmentId') = v.assignment_id AND json_extract(e.state_json, '$.round') = v.round
+          AND json_extract(e.state_json, '$.reviewedSha') = v.reviewed_sha) AS waived
       FROM review_verdicts v WHERE v.task_id = ? AND v.checker_seat_id = ? ORDER BY v.created_at`, taskId, checkerSeatId)
       .map((r) => ({
         assignmentId: r.assignment_id, round: Number(r.round), reviewedSha: r.reviewed_sha, createdAt: Number(r.created_at),
         segmentId: (r.segment_id ?? null) as string | null,
         raw: Number(r.raw_blockers_count ?? r.current ?? 0), autoDemoted: Number(r.auto_demoted_count ?? 0), current: Number(r.current ?? 0), waived: Number(r.waived) === 1,
       }));
-  }
-  brainstormSubmissions(taskId: TaskId, seatId: SeatId): { submittedAt: number; segmentId: string | null }[] {
-    return this.db.all('SELECT submitted_at, segment_id FROM brainstorm_entries WHERE task_id = ? AND seat_id = ? AND submitted_at IS NOT NULL', taskId, seatId)
-      .map((r) => ({ submittedAt: Number(r.submitted_at), segmentId: (r.segment_id ?? null) as string | null }));
   }
   outputTokensInWindow(taskId: TaskId, seatId: SeatId, from: number, to: number): number | null {
     const r = this.db.get('SELECT SUM(output_tokens) AS o, SUM(output_reported_turns) AS t FROM engine_sessions WHERE task_id = ? AND seat_id = ? AND created_at >= ? AND created_at < ?', taskId, seatId, from, to);

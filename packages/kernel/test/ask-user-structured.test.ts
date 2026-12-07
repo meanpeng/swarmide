@@ -1,3 +1,4 @@
+import { gatesInLane } from './helpers/attention';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import {
@@ -22,7 +23,7 @@ async function fullAccessTask(t: TestContext, { mockCountdown = false } = {}) {
     env.orch.handleMcpTool({ taskId: task.id, seatId: seatId as never, role: seatId === task.leadSeatId ? 'lead' : 'member' }, tool, args);
   return { env, taskId: task.id, lead: task.leadSeatId, call, clock };
 }
-const gateOf = (env: Env, taskId: TaskId, seq: BoardSeq) => env.store.getEvent(taskId, seq)!.payload as AskUserGatePayload & Record<string, unknown>;
+const gateOf = (env: Env, taskId: TaskId, seq: BoardSeq) => env.store.board.getEvent(taskId, seq)!.payload as AskUserGatePayload & Record<string, unknown>;
 
 test('parseGatePayload: legacy single-question payloads normalize to one question; structured payloads expose new fields', () => {
   const legacy = parseGatePayload({ type: 'ask_user', status: 'pending', question: '选哪个？', options: ['A', 'B'], multiSelect: true });
@@ -83,8 +84,8 @@ test('full access: member ask_user goes to the lead (no timeout); lead ask_user 
   assert.deepEqual(p.questions, [{ question: '用哪个方案？', options: ['A', 'B'] }]);
   const custom = await call(lead, 'ask_user', { question: 'q', options: ['x'], timeoutSeconds: 5 }) as Asked;
   assert.equal(custom.timeoutSeconds, 30, 'timeoutSeconds is clamped to 30..600');
-  const snap = env.orch.getTaskSnapshot(taskId).pendingDecisionGates ?? [];
-  assert.deepEqual(snap.map((g) => g.seq), [leadAsk.seq, custom.seq]);
+  const snap = gatesInLane(env.orch.getTaskSnapshot(taskId), 'decision') ?? [];
+  assert.deepEqual(snap.map((g) => g.id), [leadAsk.seq, custom.seq]);
 });
 
 test('ask_user validates structured input and still accepts the legacy single-question form', async (t) => {
@@ -118,7 +119,7 @@ test('structured answers: single/multi select, custom text, skip, validation, id
   const res = env.orch.answerAskUser({ taskId, gateSeq: ask.seq, answers });
   assert.equal(res.resolvedBy, 'user');
   assert.equal(res.selectedOption, '核心');
-  const receipt = env.store.getEvent(taskId, res.receiptSeq)!;
+  const receipt = env.store.board.getEvent(taskId, res.receiptSeq)!;
   assert.match(receipt.body, /共 3 题/);
   assert.match(receipt.body, /1\. 范围：核心/);
   assert.match(receipt.body, /2\. 附加项：文档、测试（补充：另加性能）/);
@@ -139,7 +140,7 @@ test('legacy answerAskUser params ({ answer, selectedOption }) keep working on a
   const ask = await call(lead, 'ask_user', { question: '格式？', options: ['JSON', 'YAML'] }) as Asked;
   assert.throws(() => env.orch.answerAskUser({ taskId, gateSeq: ask.seq, answer: 'x', selectedOption: '没有' }), /候选项/);
   const first = env.orch.answerAskUser({ taskId, gateSeq: ask.seq, answer: 'JSON', selectedOption: 'JSON' });
-  assert.match(env.store.getEvent(taskId, first.receiptSeq)!.body, /用户回答了.*JSON/);
+  assert.match(env.store.board.getEvent(taskId, first.receiptSeq)!.body, /用户回答了.*JSON/);
   assert.equal(env.orch.answerAskUser({ taskId, gateSeq: ask.seq, answer: 'JSON', selectedOption: 'JSON' }).receiptSeq, first.receiptSeq);
   assert.deepEqual(gateOf(env, taskId, ask.seq).answers, [{ questionIndex: 0, selectedOptions: ['JSON'] }]);
   const free = await call(lead, 'ask_user', { question: '随便写' }) as Asked;
@@ -167,7 +168,7 @@ test('timeout adopts recommended options per question (index, label, first, skip
     { questionIndex: 0, selectedOptions: ['c'] }, { questionIndex: 1, selectedOptions: ['（推荐）y'] },
     { questionIndex: 2, selectedOptions: ['m'] }, { questionIndex: 3, selectedOptions: [], skipped: true },
   ]);
-  const receipt = env.store.getEvent(taskId, p.receiptSeq!)!;
+  const receipt = env.store.board.getEvent(taskId, p.receiptSeq!)!;
   assert.match(receipt.body, /\[用户 2 分钟未回复，已自动采纳推荐项\]/);
   assert.match(receipt.body, /按最优默认方案自行推进/);
   assert.throws(() => env.orch.answerAskUser({ taskId, gateSeq: ask.seq, answers: [{ questionIndex: 0, selectedOptions: ['a'] }] }), /不可更改/);
@@ -219,8 +220,8 @@ test('startup rebuilds unexpired countdowns and executes expired ones; shutdown 
   const expired = await call(lead, 'ask_user', { question: '已过期', options: ['A', 'B'] }) as Asked;
   const future = await call(lead, 'ask_user', { question: '未过期', options: ['A', 'B'] }) as Asked;
   const now = Date.now();
-  env.store.updateEventPayload(taskId, expired.seq, { ...gateOf(env, taskId, expired.seq), autoResolveAt: now - 1_000 });
-  env.store.updateEventPayload(taskId, future.seq, { ...gateOf(env, taskId, future.seq), autoResolveAt: now + 5_000 });
+  env.store.gates.updatePayload(taskId, expired.seq, { ...gateOf(env, taskId, expired.seq), autoResolveAt: now - 1_000 });
+  env.store.gates.updatePayload(taskId, future.seq, { ...gateOf(env, taskId, future.seq), autoResolveAt: now + 5_000 });
   await env.orch.reconcileOnStartup();
   clock.tick(1);
   assert.equal(gateOf(env, taskId, expired.seq).resolvedBy, 'timeout');
@@ -242,14 +243,14 @@ test('cancelAskUser closes the card, pauses the task, interrupts live sessions a
   const deliveriesBefore = env.claude.sent.length;
   const res = await env.orch.cancelAskUser({ taskId, gateSeq: ask.seq });
   assert.equal(res.taskStatus, 'paused');
-  assert.equal(env.store.getTask(taskId)?.status, 'paused');
-  assert.ok(env.store.taskExt(taskId).pauseReason);
+  assert.equal(env.store.tasks.getTask(taskId)?.status, 'paused');
+  assert.ok(env.store.tasks.taskExt(taskId).pauseReason);
   const p = gateOf(env, taskId, ask.seq);
   assert.equal(p.status, 'resolved');
   assert.equal(p.resolvedBy, 'cancelled');
   assert.equal(p.autoResolveAt, null);
   assert.equal(p.receiptSeq, res.receiptSeq);
-  const receipt = env.store.getEvent(taskId, res.receiptSeq)!;
+  const receipt = env.store.board.getEvent(taskId, res.receiptSeq)!;
   assert.equal(receipt.kind, 'system');
   assert.match(receipt.body, /用户关闭提问并暂停任务/);
   assert.equal(env.claude.interrupts.length, 1, 'active session interrupted');
@@ -263,7 +264,7 @@ test('cancelAskUser closes the card, pauses the task, interrupts live sessions a
   assert.equal(parsed?.type === 'ask_user' && parsed.resolvedBy, 'cancelled');
   // 用户再发消息即可恢复任务
   send(env, taskId, '继续', 'm2');
-  assert.equal(env.store.getTask(taskId)?.status, 'active');
+  assert.equal(env.store.tasks.getTask(taskId)?.status, 'active');
 });
 
 test('cancelAskUser clears a pending countdown and refuses to close an already answered question', async (t) => {
@@ -309,11 +310,11 @@ test('cancelAskUser also cancels turns still starting up, so no model is launche
   const res = await env.orch.cancelAskUser({ taskId, gateSeq: ask.seq });
   assert.equal(res.taskStatus, 'paused');
   assert.deepEqual(env.orch.getTaskSnapshot(taskId).activeTurns, [], 'startup turn was released');
-  assert.equal(env.store.getSeat(taskId, lead)?.runtime, 'idle');
+  assert.equal(env.store.tasks.getSeat(taskId, lead)?.runtime, 'idle');
   release();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(env.claude.sent.length, 0, 'adapter never receives the turn');
-  assert.equal(env.store.getTask(taskId)?.status, 'paused');
+  assert.equal(env.store.tasks.getTask(taskId)?.status, 'paused');
   // 用户再发消息：任务恢复，被取消的投递与新消息一起送达
   env.claude.openHold = undefined;
   send(env, taskId, '继续', 'resume');
@@ -345,7 +346,7 @@ test('cancelAskUser stops a turn that is bound to a session but still waiting fo
   const res = await env.orch.cancelAskUser({ taskId, gateSeq: ask.seq });
   assert.equal(res.taskStatus, 'paused');
   assert.deepEqual(env.orch.getTaskSnapshot(taskId).activeTurns, [], 'unsent turn was released');
-  assert.equal(env.store.getSeat(taskId, lead)?.runtime, 'idle');
+  assert.equal(env.store.tasks.getSeat(taskId, lead)?.runtime, 'idle');
   release();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(env.claude.sent.length, 0, 'adapter never receives the turn');
@@ -372,7 +373,7 @@ test('cancelAskUser interrupts a turn whose send is still unconfirmed and does n
   release();
   await waitFor(() => env.claude.interrupts.length === 1, 'interrupt is issued once send is confirmed');
   assert.deepEqual(env.orch.getTaskSnapshot(taskId).activeTurns, []);
-  assert.equal(env.store.getTask(taskId)?.status, 'paused');
+  assert.equal(env.store.tasks.getTask(taskId)?.status, 'paused');
   // 已发出的投递结果未知，不重投。
   env.claude.onSend = undefined;
   send(env, taskId, '继续', 'resume-b');
@@ -393,7 +394,7 @@ test('user resumes while the cancelled send is still unconfirmed: the seat stays
   await env.orch.cancelAskUser({ taskId, gateSeq: ask.seq });
   env.claude.onSend = undefined;
   send(env, taskId, '继续', 'resume-early');
-  assert.equal(env.store.getTask(taskId)?.status, 'active');
+  assert.equal(env.store.tasks.getTask(taskId)?.status, 'active');
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(env.claude.sent.length, 0, 'no new turn is started on the same session while the old send is unresolved');
   assert.deepEqual(env.orch.getTaskSnapshot(taskId).activeTurns, []);
@@ -403,5 +404,5 @@ test('user resumes while the cancelled send is still unconfirmed: the seat stays
   assert.match(env.claude.sent[1]!.input.text, /继续/);
   assert.doesNotMatch(env.claude.sent[1]!.input.text, /旧回合/);
   assert.equal(env.orch.getTaskSnapshot(taskId).activeTurns?.length, 1, 'the new turn survives the old turn_end');
-  assert.equal(env.store.getSeat(taskId, lead)?.runtime, 'running');
+  assert.equal(env.store.tasks.getSeat(taskId, lead)?.runtime, 'running');
 });

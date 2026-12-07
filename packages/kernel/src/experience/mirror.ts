@@ -50,7 +50,7 @@ function formatDate(ms: number): string {
 function renderEntry(e: ExperienceEntry): string {
   const lines = [
     `### ${e.title}${e.pinned ? ' [置顶]' : ''}`,
-    `- 编号：\`${e.id}\` · 分类：${EXPERIENCE_CATEGORY_LABEL[e.category] ?? e.category} · 状态：${e.status === 'active' ? '生效中' : '已过期'} · 命中：${e.hitCount}`,
+    `- 编号：\`${e.id}\` · 分类：${EXPERIENCE_CATEGORY_LABEL[e.category] ?? e.category} · 状态：${e.status === 'active' ? '生效中' : '已过期'} · 主动查阅：${e.hitCount}`,
   ];
   if (e.paths.length > 0) lines.push(`- 关联路径：${e.paths.map((p) => `\`${p}\``).join('、')}`);
   lines.push(`- 更新：${[e.sourceSeatHandle ? `@${e.sourceSeatHandle}` : '', e.sourceModelId ?? '', formatDate(e.updatedAt)].filter(Boolean).join(' · ')}`, '', e.detail);
@@ -98,7 +98,7 @@ export function syncWorkspaceMirror(dataDir: AbsPath, projectDir: AbsPath, entri
   assertSafeMirrorDir(dataDir, normDir);
   const expected = new Set<string>(), shared = entries.filter((e) => e.scope === 'shared');
   if (shared.length > 0) { expected.add('_shared.md'); atomicWrite(path.join(mirrorDir, '_shared.md'), renderScopeMarkdown('工作区公共经验', normDir, shared, true)); }
-  for (const [handle, file, list] of groupBySeat(entries)) { expected.add(file); atomicWrite(path.join(mirrorDir, file), renderScopeMarkdown(`岗位经验 · ${handle}`, normDir, list, true)); }
+  for (const [handle, file, list] of groupBySeat(entries)) { expected.add(file); atomicWrite(path.join(mirrorDir, file), renderScopeMarkdown(`成员经验 · ${handle}`, normDir, list, true)); }
   for (const name of fs.readdirSync(mirrorDir)) if (name.endsWith('.md') && !expected.has(name)) unlinkIfPlainFile(path.join(mirrorDir, name));
   return mirrorDir;
 }
@@ -153,7 +153,7 @@ export function exportWorkspaceExperience(projectDir: AbsPath, targetSubdir: str
   const indexLines = ['# 工作区项目经验索引', '', `> 导出时间：${formatDate(Date.now())} · 生效条目总数：${active.length}`, ''];
   const shared = active.filter((e) => e.scope === 'shared');
   if (shared.length > 0) { planned.set('_shared.md', renderScopeMarkdown('工作区公共经验', normRoot, shared, false)); indexLines.push(`- [工作区公共经验](./_shared.md)（${shared.length} 条）`); }
-  for (const [handle, file, list] of groupBySeat(active)) { planned.set(file, renderScopeMarkdown(`岗位经验 · ${handle}`, normRoot, list, false)); indexLines.push(`- [岗位经验 · ${handle}](./${file})（${list.length} 条）`); }
+  for (const [handle, file, list] of groupBySeat(active)) { planned.set(file, renderScopeMarkdown(`成员经验 · ${handle}`, normRoot, list, false)); indexLines.push(`- [成员经验 · ${handle}](./${file})（${list.length} 条）`); }
   if (active.length === 0) indexLines.push('_当前工作区暂无生效经验。_');
   for (const file of planned.keys()) {
     const target = path.join(exportDir, file);

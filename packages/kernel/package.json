@@ -13,11 +13,12 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "build": "node scripts/build.mjs",
-    "test": "node scripts/build.mjs && node --test --test-concurrency=4 \"dist/packages/kernel/test/**/*.test.js\"",
+    "test": "node scripts/build.mjs && node scripts/test.mjs",
     "test:readonly": "node scripts/build.mjs --test-readonly"
   },
   "dependencies": {
     "@swarmide/shared": "0.0.0",
-    "node-pty": "^1.1.0"
+    "node-pty": "^1.1.0",
+    "zod": "^4.6.7"
   }
 }

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FileText, Folder, FolderOpen, RefreshCw } from 'lucide-react';
 import type { WorkspaceDirEntry, WorkspaceFileEntry, WorkspaceFilePreview } from '@swarmide/shared';
-import { Button, Input } from '@/components/ui';
-import { useSwarmActions } from '../store/SwarmContext';
+import { Button, Input, EmptyState } from '@/components/ui';
+import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { MarkdownContent } from './MarkdownContent';
 import { BlockLocalImagesContext } from './MarkdownImage';
@@ -38,8 +38,8 @@ function CodePreview({ path, content, line }: { path: string; content: string; l
   return (
     <div ref={ref} className="h-full overflow-auto font-mono text-xs" data-testid="file-preview-code">
       <div className="relative flex min-w-max" style={{ paddingTop: CODE_PAD_Y, paddingBottom: CODE_PAD_Y }}>
-        {target && <div data-testid="file-preview-line-highlight" data-line={target} className="pointer-events-none absolute inset-x-0 bg-warning/15" style={{ top: CODE_PAD_Y + (target - 1) * LINE_HEIGHT, height: LINE_HEIGHT }} />}
-        <pre aria-hidden className="select-none px-3 text-right text-muted-foreground/70" style={style}>{Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}</pre>
+        {target && <div data-testid="file-preview-line-highlight" data-line={target} className="pointer-events-none absolute inset-x-0 bg-warning-subtle" style={{ top: CODE_PAD_Y + (target - 1) * LINE_HEIGHT, height: LINE_HEIGHT }} />}
+        <pre aria-hidden className="select-none px-3 text-right text-muted-foreground" style={style}>{Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}</pre>
         <pre className="pr-4" style={style}>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{content}</code>}</pre>
       </div>
     </div>
@@ -61,6 +61,7 @@ function PreviewBody({ preview, showSource, line }: { preview: WorkspaceFilePrev
 
 export function FilesView() {
   const { pushNotice, clearFileOpenRequest } = useSwarmActions();
+  const ctl = useSwarmControllers();
   const { client, snapshot, fileOpenRequest } = useShallowSwarm((s) => ({ client: s.client, snapshot: s.snapshot, fileOpenRequest: s.fileOpenRequest }));
   const projectDir = snapshot?.task.projectDir ?? null;
 
@@ -91,7 +92,7 @@ export function FilesView() {
     const epoch = epochRef.current;
     setLoadingDirs((s) => new Set(s).add(dir));
     try {
-      const res = await client.call('workspace/listDir', { projectDir, path: dir });
+      const res = await ctl.workspace.listDir({ projectDir, path: dir });
       if (epoch !== epochRef.current) return null;
       setChildren((m) => new Map(m).set(dir, res.entries));
       setTruncatedDirs((s) => { const n = new Set(s); if (res.truncated) n.add(dir); else n.delete(dir); return n; });
@@ -102,7 +103,7 @@ export function FilesView() {
     } finally {
       if (epoch === epochRef.current) setLoadingDirs((s) => { const n = new Set(s); n.delete(dir); return n; });
     }
-  }, [client, projectDir]);
+  }, [client, ctl, projectDir]);
 
   useEffect(() => {
     const epoch = ++epochRef.current, cgen = collapseGenRef.current;
@@ -192,7 +193,7 @@ export function FilesView() {
       const r = await openExternally(active.abs, active.line);
       pushNotice('info', r.ok ? `${why}，已用外部应用打开` : `${why}，且外部打开失败：${r.error ?? '未知原因'}`, null);
     };
-    client.call('workspace/readFile', { projectDir, path: selected }).then(
+    ctl.workspace.readFile({ projectDir, path: selected }).then(
       (r) => {
         if (cancelled) return;
         setPreview(r);
@@ -201,14 +202,14 @@ export function FilesView() {
       (e) => { if (!cancelled) { setPreview(null); setError(errorMessage(e)); void fallback('无法在面板预览'); } },
     );
     return () => { cancelled = true; };
-  }, [client, projectDir, selected, link, pushNotice]);
+  }, [client, ctl, projectDir, selected, link, pushNotice]);
 
   useEffect(() => {
     if (!query.trim() || allFiles || !client || !projectDir) return;
     let cancelled = false;
-    client.call('workspace/files', { projectDir, limit: 4000 }).then((r) => { if (!cancelled) setAllFiles(r); }, () => { if (!cancelled) setAllFiles([]); });
+    ctl.workspace.listFiles({ projectDir, limit: 4000 }).then((r) => { if (!cancelled) setAllFiles(r); }, () => { if (!cancelled) setAllFiles([]); });
     return () => { cancelled = true; };
-  }, [query, allFiles, client, projectDir]);
+  }, [query, allFiles, client, ctl, projectDir]);
 
   const rows = useMemo(() => flattenTree(children, expanded), [children, expanded]);
   const matches = useMemo(() => (query.trim() && allFiles ? filterFiles(allFiles, query) : []), [allFiles, query]);
@@ -226,7 +227,7 @@ export function FilesView() {
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
 
-  if (!projectDir) return <div className="flex flex-1 items-center justify-center text-ui text-muted-foreground">该任务没有关联项目目录，无法浏览文件</div>;
+  if (!projectDir) return <EmptyState variant="page">该任务没有关联项目目录，无法浏览文件</EmptyState>;
   const searching = query.trim().length > 0;
   const selectFile = (path: string) => { setLink(null); setSelected(path); setTargetLine(undefined); };
 
@@ -243,7 +244,7 @@ export function FilesView() {
           {searching ? (
             <>
               {matches.map((f) => (
-                <button key={f.path} type="button" title={f.path} onClick={() => { selectFile(f.path); void revealPath(f.path); }} onContextMenu={(e) => showFileContextMenu(e, { path: absOf(f.path) })} className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'}`}>{f.path}</button>
+                <button key={f.path} type="button" title={f.path} onClick={() => { selectFile(f.path); void revealPath(f.path); }} onContextMenu={(e) => showFileContextMenu(e, { path: absOf(f.path) })} className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent'}`}>{f.path}</button>
               ))}
               {allFiles && !matches.length && <div className="py-8 text-center text-xs text-muted-foreground">没有匹配的文件</div>}
             </>
@@ -258,7 +259,7 @@ export function FilesView() {
                     data-testid={`tree-node-${r.path}`} title={r.path} style={{ paddingLeft: 6 + r.depth * 14 }}
                     onClick={() => (isDir ? void toggleDir(r.path) : selectFile(r.path))}
                     onContextMenu={(e) => showFileContextMenu(e, { path: absOf(r.path), isDir })}
-                    className={`flex cursor-pointer items-center gap-1 rounded py-1 pr-2 text-xs ${selected === r.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'}`}
+                    className={`flex cursor-pointer items-center gap-1 rounded py-1 pr-2 text-xs ${selected === r.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent'}`}
                   >
                     {isDir ? (r.expanded ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />) : <span className="size-3.5 shrink-0" />}
                     {isDir ? (r.expanded ? <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" /> : <Folder className="size-3.5 shrink-0 text-muted-foreground" />) : <FileText className="size-3.5 shrink-0 text-muted-foreground" />}
@@ -276,7 +277,7 @@ export function FilesView() {
       <div role="separator" aria-orientation="vertical" aria-label="调整文件树宽度" data-testid="files-resize-handle" onPointerDown={startResize} className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-border" />
       <div className="flex min-w-0 flex-1 flex-col">
         {selected && (
-          <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/20 px-3.5 py-2">
+          <div className="flex items-center justify-between gap-2 border-b border-border bg-surface px-3.5 py-2">
             <div className="flex min-w-0 items-center gap-2" onContextMenu={(e) => showFileContextMenu(e, { path: absOf(selected) })}><FileText className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate font-mono text-xs font-medium">{selected}{targetLine ? `:${targetLine}` : ''}</span></div>
             {preview && isMarkdown(preview.path) && preview.kind === 'text' && (
               <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-2xs" onClick={() => setShowSource((v) => !v)}>{showSource ? '渲染预览' : '查看源码'}</Button>

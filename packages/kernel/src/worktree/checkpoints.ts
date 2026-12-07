@@ -12,6 +12,9 @@ const LOCAL_CREDENTIALS = [
   '.codex/auth.json', '.claude/.credentials.json', 'id_rsa', 'id_ed25519',
 ].map((pattern) => `**/${pattern}`);
 const credentialPaths = LOCAL_CREDENTIALS.map((pattern) => `:(glob)${pattern}`);
+
+/** Same credential patterns checkpoints refuse to capture; reused when observing untracked files. */
+export const isLocalCredentialPath = (rel: string): boolean => LOCAL_CREDENTIALS.some((pattern) => path.matchesGlob(rel, pattern));
 const excludedPaths = LOCAL_CREDENTIALS.map((pattern) => `:(glob,exclude)${pattern}`);
 
 export interface GitCheckpoint {

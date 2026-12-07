@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import type { ApprovalRequest } from '@swarmide/shared';
-import { Button } from '@/components/ui';
+import { Button, SectionLabel } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { errorMessage } from '../shared';
 import { ApprovalCard } from './ApprovalCard';
@@ -40,7 +40,7 @@ export function ApprovalGroups({ approvals, compact = false }: { approvals: Appr
   return (
     <div className="space-y-3" data-testid="approval-groups">
       {strict.length > 0 && (
-        <section data-testid="approval-group-strict" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/5 p-2">
+        <section data-testid="approval-group-strict" className="space-y-2 rounded-xl border border-destructive-line bg-destructive-subtle p-2">
           <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-destructive-subtle-foreground">
             <ShieldAlert className="size-3.5 shrink-0" />
             <span>必须逐条确认（{strict.length}）：硬门禁 / 沙箱外执行 / 网络外发，不参与批量</span>
@@ -54,7 +54,7 @@ export function ApprovalGroups({ approvals, compact = false }: { approvals: Appr
           <section key={key} data-testid={`approval-group-${key}`} className="space-y-2">
             {list.length >= 2 && (
               <div className="flex items-center justify-between gap-2 px-1">
-                <span className="text-xs font-medium text-muted-foreground">@{handle} · {list.length} 条待确认</span>
+                <SectionLabel as="span">@{handle} · {list.length} 条待确认</SectionLabel>
                 <Button type="button" variant="outline" size="sm" disabled={busyKey === key} onClick={() => void allowAll(key, list)} title="只放行这几条，不记住；硬门禁、沙箱外执行与网络请求不在其中">
                   {busyKey === key ? '处理中…' : `@${handle} 全部允许一次（${list.length}）`}
                 </Button>

@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AbsPath } from '@swarmide/shared';
+import { gitExec } from '../worktree/git';
 import { findGitRepoRoot } from './mirror';
 import { normalizeProjectDir } from './similarity';
 
@@ -45,14 +45,15 @@ export function clearRepoKeyCache(projectDir?: AbsPath): void {
   else repoKeyCache.clear();
 }
 
-export function resolveRepoKey(projectDir: AbsPath): string | null {
+export async function resolveRepoKey(projectDir: AbsPath): Promise<string | null> {
   const normDir = normalizeProjectDir(projectDir), gitRoot = findGitRepoRoot(normDir);
   if (!gitRoot) return null;
   const now = Date.now(), configMtimeMs = readGitConfigMtime(gitRoot), cached = repoKeyCache.get(normDir);
   if (cached && now - cached.at < CACHE_TTL_MS && cached.configMtimeMs === configMtimeMs) return cached.value;
   let value: string | null = null;
   try {
-    value = normalizeGitRemoteUrl(execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: normDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).trim());
+    const res = await gitExec(normDir, ['remote', 'get-url', 'origin'], 2000);
+    if (res.code === 0) value = normalizeGitRemoteUrl(res.stdout.trim());
   } catch { /* no origin or git failed */ }
   if (repoKeyCache.size >= 256 && !repoKeyCache.has(normDir)) {
     const oldest = repoKeyCache.keys().next().value;

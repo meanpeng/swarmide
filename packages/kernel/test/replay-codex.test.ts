@@ -318,3 +318,56 @@ test('codex-steer: a receipt after turn/completed still confirms delivery', asyn
     assert.equal(ofType(events, 'steer_accepted').length, 0);
   } finally { await adapter.shutdown(); }
 });
+
+test('codex-plan: turn/plan/updated normalizes stepFirst + inProgress into unified plan event', async () => {
+  const frames = loadFixture('codex', 'codex-basics');
+  const startIdx = frames.findIndex((f) => f.dir === 'out' && f.msg?.method === 'turn/start');
+  const turnStart = frames[startIdx]!;
+  const turnAck = frames.find((f) => f.dir === 'in' && f.msg?.id === turnStart.msg.id)!;
+  const turnStarted = frames.find((f) => f.dir === 'in' && f.msg?.method === 'turn/started')!;
+  const turnCompleted = frames.find((f) => f.dir === 'in' && f.msg?.method === 'turn/completed')!;
+  const threadId = turnStart.msg.params.threadId;
+  const turnId = turnStarted.msg.params.turn.id;
+  const { deps, transport } = replayRig([
+    ...frames.slice(0, startIdx),
+    turnStart,
+    turnAck,
+    turnStarted,
+    {
+      dir: 'in',
+      msg: {
+        method: 'turn/plan/updated',
+        params: {
+          threadId,
+          turnId,
+          explanation: null,
+          plan: [
+            { step: '排查契约', status: 'completed' },
+            { step: '实现状态机', status: 'inProgress' },
+            { step: '补充单测', status: 'pending' },
+          ],
+        },
+      },
+    },
+    turnCompleted,
+  ], 'jsonrpc', {
+    skippable: ['req:model/list', 'req:account/rateLimits/read', 'req:config/read'],
+    synthetic: (m) => (m.method === 'config/read' ? { config: { mcp_servers: USER_MCP } } : {}),
+  });
+  const adapter = new CodexAdapter(deps);
+  const events = collect(adapter);
+  try {
+    const handle = await adapter.open(openOpts({ modelId: 'gpt-6.2-astra', effort: 'low' }));
+    await adapter.send(handle, { text: 'Reply with exactly: pong' });
+    await transport.idle();
+    const plans = ofType(events, 'plan');
+    assert.equal(plans.length, 1);
+    assert.deepEqual(plans[0]!.entries, [
+      { content: '排查契约', status: 'completed' },
+      { content: '实现状态机', status: 'in_progress' },
+      { content: '补充单测', status: 'pending' },
+    ]);
+  } finally {
+    await adapter.shutdown();
+  }
+});

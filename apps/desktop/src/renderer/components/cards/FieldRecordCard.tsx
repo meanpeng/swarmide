@@ -20,7 +20,7 @@ export function FieldRecordCard({ record, inDock = false }: { record: FieldRecor
       <ActivityDisclosure
         data-testid="field-record-receipt" open={receiptOpen} onOpenChange={setReceiptOpen}
         icon={<CheckCircle2 className="text-muted-foreground" />}
-        label={<><span className="text-foreground/85">已写入人才库</span><ReceiptDot />@{record.seatHandle}<ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}
+        label={<><span className="text-foreground-secondary">已写入人才库</span><ReceiptDot />@{record.seatHandle}<ReceiptDot /><MarkdownContent content={summary} inline interactiveLinks={false} /></>}
       >
         <div className="text-foreground"><MarkdownContent content={summary} compact preserveLineBreaks /></div>
       </ActivityDisclosure>

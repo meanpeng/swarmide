@@ -1,36 +1,25 @@
-import { isRunningToolStatus } from '@swarmide/shared';
+import { isRunningToolStatus, swarmToolKey } from '@swarmide/shared';
 import { truncateText } from '../shared';
-import type { ToolStep, ToolTiming } from './types';
+import type { ToolStep, ToolTiming } from '../../store/timelineTypes';
 
 export type ToolCategory = 'read' | 'search' | 'shell' | 'edit' | 'swarm_mcp' | 'other';
 
 export const SWARM_TOOL_LABELS: Record<string, string> = {
   propose_staffing: '提出招聘计划', assign: '派活', board_read: '查看看板', board_post: '发消息',
   handoff: '转交', submit_for_review: '提交审查', review_verdict: '审查结论', report_done: '汇报完成',
-  start_brainstorm: '发起头脑风暴', submit_brainstorm: '提交头脑风暴方案', set_task_contract: '更新任务约定',
+  revise_roster: '修订成员', set_task_contract: '更新任务约定',
   draft_field_record: '起草实测记录', ask_user: '向你提问', request_staff: '申请增援', dispute: '提出异议',
   accept_and_merge: '验收合入', dismiss: '解雇', switch_model: '切换模型', seat_context: '查看成员状态',
   check_resources: '探测额度与资源', sync_worktree: '同步工作树', arbitrate_review: '仲裁审查',
   experience_get: '查阅经验', experience_search: '搜索经验', experience_record: '记录经验', experience_promote: '推广经验',
   pending_decisions: '查看待决事项', resolve_decision: '处理决策', prepare_delivery_check: '准备交付检查',
-  run_review_check: '复跑审查检查', rename_seat: '岗位改名', retry_seat: '重试岗位', resume_collaboration: '恢复协作',
+  run_review_check: '复跑审查检查', rename_seat: '成员改名', retry_seat: '重试成员', resume_collaboration: '恢复协作',
   submit_field_records: '提交实测记录', revoke_field_records: '撤销实测记录', propose_profile_update: '更新模型画像', talent_profile_get: '查阅模型简历',
 };
 
 const BACKEND_TOOL_LABELS: Record<string, string> = { update_steps: '更新计划', manage_task: '管理后台任务', ToolSearch: '加载工具' };
 
-const EVENT_BACKED_SWARM_TOOLS = new Set([
-  'assign', 'handoff', 'submit_for_review', 'review_verdict', 'board_post',
-  'propose_staffing', 'ask_user', 'dispute', 'request_staff', 'start_brainstorm', 'draft_field_record',
-  'prepare_delivery_check', 'run_review_check', 'experience_record', 'arbitrate_review',
-  'submit_field_records', 'propose_profile_update',
-]);
-
-export function isEventBackedSwarmStep(step: { kind: string; name?: string; status?: string }): boolean {
-  if (step.kind !== 'tool' || !step.name || step.status !== 'completed') return false;
-  const key = matchSwarmToolKey(step.name);
-  return key !== null && EVENT_BACKED_SWARM_TOOLS.has(key);
-}
+export { isPlanToolName, isEventBackedSwarmStep } from '@swarmide/shared';
 
 export const isFailedToolStatus = (s: string): boolean => s === 'failed' || s === 'denied' || s === 'cancelled';
 
@@ -79,8 +68,7 @@ export function basenameOf(pathStr: string): string {
 }
 
 export function matchSwarmToolKey(name: string): string | null {
-  const m = /(?:^|__)swarm__([a-z_]+)$/i.exec(name) ?? /^(?:mcp_swarm_|swarm\.)?([a-z_]+)$/i.exec(name);
-  const key = m?.[1]?.toLowerCase();
+  const key = swarmToolKey(name);
   return key && SWARM_TOOL_LABELS[key] ? key : null;
 }
 
@@ -319,7 +307,7 @@ export function extractSwarmMcpSummary(tool: ToolStep): SwarmMcpSummary {
   let detail: string | undefined;
   if (actionKey === 'propose_staffing') {
     const rows = Array.isArray(inp.rows) ? inp.rows : [];
-    detail = rows.length > 0 ? `${rows.length} 个职位` : undefined;
+    detail = rows.length > 0 ? `${rows.length} 名成员` : undefined;
   } else if (actionKey === 'assign' || actionKey === 'handoff' || actionKey === 'dismiss' || actionKey === 'switch_model') {
     const t = getStr(inp, ['to', 'handle', 'seat', 'seatHandle', 'recipient']);
     if (t) detail = `→ ${at(t)}`;

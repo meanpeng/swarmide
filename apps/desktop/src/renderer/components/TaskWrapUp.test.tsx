@@ -1,7 +1,8 @@
+import { boardFeedEvent } from '../../../../../packages/kernel/src/util/turn-message';
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent, FieldRecord, FieldRecordId, ModelRef, Seat, SeatId, TaskId, TaskSnapshot } from '@swarmide/shared';
+import type { BoardRecord, FieldRecord, FieldRecordId, ModelRef, Seat, SeatId, TaskId, TaskSnapshot } from '@swarmide/shared';
 import { createKernelTestHarness, createTempGitRepo, wrapKernelClient, type KernelTestHarness } from '../test/kernelTestHarness';
 import { RightPanel } from './RightPanel';
 import { App } from '../App';
@@ -20,7 +21,7 @@ const LEAD_MODEL: ModelRef = { backend: 'claude-code', modelId: 'claude-sonnet-4
 const TASK = 'tsk_wrap' as TaskId;
 const T0 = 1_000_000;
 
-const ev = (seq: number, partial: Partial<BoardEvent> & Pick<BoardEvent, 'kind'>) =>
+const ev = (seq: number, partial: Partial<BoardRecord> & Pick<BoardRecord, 'kind'>) =>
   makeBoardEvent({ taskId: TASK, seq, createdAt: T0 + seq, ...partial });
 
 const rec = (id: string, status: FieldRecord['status'], summary = `实测 ${id}`) =>
@@ -99,12 +100,12 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     const leadId = created.task.leadSeatId;
     await h.proposeStaffing(taskId, '需要协作成员', [makeStaffingRow('后端开发'), makeStaffingRow('方案设计')]);
     for (const handle of ['后端开发', '方案设计']) {
-      await h.orch.handleMcpTool({ taskId, seatId: h.store.seatByHandle(taskId, handle)!.id, role: 'member' }, 'report_done', { summary: `${handle}完成` });
+      await h.orch.handleMcpTool({ taskId, seatId: h.store.tasks.seatByHandle(taskId, handle)!.id, role: 'member' }, 'report_done', { summary: `${handle}完成` });
     }
     const sub = await h.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'submit_field_records', {
       records: [{ seatHandle: '后端开发', summary: '实现稳健' }, { seatHandle: '方案设计', summary: '方案清晰' }],
     }) as { records: Array<{ id: FieldRecordId }> };
-    const expEv = h.store.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('收尾经验'), actorSeatId: leadId } });
+    const expEv = h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('收尾经验'), actorSeatId: leadId } });
 
     const user = userEvent.setup();
     render(<App injectedClient={h.client} />);
@@ -129,22 +130,25 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     expect(screen.getByTestId('experience-recorded-row')).toBe(document.getElementById(`board-seq-${expEv.seq}`));
   });
 
-  it('hides the receipt when the task has no wrap-up records', async () => {
+  it('hides the receipt and shows empty member state when the task has no wrap-up records or participating members', async () => {
     const h = createKernelTestHarness();
     await h.orch.createTask({ title: '空任务', projectDir: null, lead: LEAD_MODEL, permission: 'auto_edit' });
     renderWithSwarm(h.client, <RightPanel />);
     await screen.findByText(/上下文/);
     expect(screen.queryByTestId('wrap-up-receipt')).not.toBeInTheDocument();
+    expect(screen.getByText('本任务成员 (0)')).toBeInTheDocument();
+    expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
+    expect(screen.queryByTestId('idle-seats-toggle')).not.toBeInTheDocument();
   });
 
   it('two tasks in one Git workspace: folds synced roster copies, clears only this task and shows kernel skip reasons', async () => {
     const h = createKernelTestHarness();
     const { repo, source, current } = await setupRosterPair(h, ['闲置甲', '被引用', '来源干活']);
-    const sourceWorker = h.store.seatByHandle(source.id, '来源干活')!;
+    const sourceWorker = h.store.tasks.seatByHandle(source.id, '来源干活')!;
     await h.orch.handleMcpTool({ taskId: source.id, seatId: sourceWorker.id, role: 'member' }, 'report_done', { summary: '来源任务里干过活' });
-    const copyIds = Object.fromEntries(['闲置甲', '被引用', '来源干活'].map((handle) => [handle, h.store.seatByHandle(current.id, handle)!.id]));
+    const copyIds = Object.fromEntries(['闲置甲', '被引用', '来源干活'].map((handle) => [handle, h.store.tasks.seatByHandle(current.id, handle)!.id]));
     const copyId = (handle: string) => copyIds[handle]!;
-    const rosterBefore = h.store.workspaceMembers(repo.repoDir);
+    const rosterBefore = h.store.tasks.workspaceMembers(repo.repoDir);
     expect(rosterBefore.map((m) => m.handle).sort()).toEqual(['来源干活', '被引用', '闲置甲'].sort());
 
     const { client, calls } = wrapKernelClient(h.client);
@@ -152,18 +156,20 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
 
     await user.click(await screen.findByTestId(`select-task-${source.id}`));
-    await screen.findByText('本任务职位 (3)');
+    await screen.findByText('本任务成员 (3)');
     expect(screen.queryByTestId('idle-seats-toggle')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId(`select-task-${current.id}`));
+    expect(await screen.findByText('本任务成员 (0)')).toBeInTheDocument();
+    expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
     const toggle = await screen.findByTestId('idle-seats-toggle');
-    expect(toggle).toHaveTextContent('闲置历史岗位 (3)');
+    expect(toggle).toHaveTextContent('闲置历史成员 (3)');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('idle-seats-list')).not.toBeInTheDocument();
     await user.click(toggle);
     expect(within(screen.getByTestId('idle-seats-list')).getByText('闲置甲')).toBeInTheDocument();
 
-    h.store.appendEvent({ taskId: current.id, kind: 'system', from: { kind: 'kernel' }, body: '引用岗位', payload: { owner: copyId('被引用') }, createdAt: Date.now() });
+    h.store.board.appendEvent({ taskId: current.id, kind: 'system', from: { kind: 'kernel' }, body: '引用岗位', payload: { type: 'request_staff', reason: '引用岗位', suggestedRole: null, owner: copyId('被引用') }, createdAt: Date.now() });
 
     await user.click(screen.getByTestId('idle-seats-clear'));
     const dialog = await screen.findByRole('dialog');
@@ -172,18 +178,18 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
 
     const skipped = await screen.findByTestId('idle-seats-skipped');
     expect(skipped).toHaveTextContent('已移除 2 个，1 个未移除');
-    expect(within(skipped).getByTestId(`idle-seat-skipped-${copyId('被引用')}`)).toHaveTextContent('@被引用：岗位已参与任务看板');
+    expect(within(skipped).getByTestId(`idle-seat-skipped-${copyId('被引用')}`)).toHaveTextContent(/@被引用：(岗位|成员)已参与任务看板/);
 
     const clearCalls = calls.filter((c) => c.method === 'seat/clearIdleRoster');
     expect(clearCalls).toHaveLength(1);
     expect(calls.some((c) => c.method === 'seat/dismiss')).toBe(false);
     expect(new Set((clearCalls[0]!.params as { seatIds: string[] }).seatIds)).toEqual(new Set(['闲置甲', '被引用', '来源干活'].map(copyId)));
 
-    expect(h.store.getSeat(current.id, copyId('闲置甲'))?.lifecycle).toBe('dismissed');
-    expect(h.store.getSeat(current.id, copyId('被引用'))?.lifecycle).toBe('active');
-    for (const handle of ['闲置甲', '被引用', '来源干活']) expect(h.store.seatByHandle(source.id, handle)?.lifecycle).toBe('active');
-    expect(h.store.workspaceMembers(repo.repoDir)).toEqual(rosterBefore);
-    expect(h.store.getSeat(current.id, current.leadSeatId)?.lifecycle).toBe('active');
+    expect(h.store.tasks.getSeat(current.id, copyId('闲置甲'))?.lifecycle).toBe('dismissed');
+    expect(h.store.tasks.getSeat(current.id, copyId('被引用'))?.lifecycle).toBe('active');
+    for (const handle of ['闲置甲', '被引用', '来源干活']) expect(h.store.tasks.seatByHandle(source.id, handle)?.lifecycle).toBe('active');
+    expect(h.store.tasks.workspaceMembers(repo.repoDir)).toEqual(rosterBefore);
+    expect(h.store.tasks.getSeat(current.id, current.leadSeatId)?.lifecycle).toBe('active');
   });
 
   it('shows an inline error when the clear RPC itself fails', async () => {
@@ -199,8 +205,8 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     await user.click(await screen.findByTestId('idle-seats-clear'));
     await user.click(await screen.findByTestId('idle-seats-confirm'));
     expect(await screen.findByTestId('idle-seats-error')).toHaveTextContent('清理失败：内核繁忙');
-    expect(h.store.seatByHandle(current.id, '闲置丙')?.lifecycle).toBe('active');
-    expect(screen.getByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史岗位 (1)');
+    expect(h.store.tasks.seatByHandle(current.id, '闲置丙')?.lifecycle).toBe('active');
+    expect(screen.getByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (1)');
   });
 
   it('in the real App: live roster sync into the open task folds the new copy, and later participation moves it back', async () => {
@@ -222,14 +228,16 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
       await h.client.call('staffing/decide', { taskId: other.id, proposalSeq: seq, decision: 'approve' });
     });
     const toggle = await screen.findByTestId('idle-seats-toggle');
-    await waitFor(() => expect(toggle).toHaveTextContent('闲置历史岗位 (1)'));
-    expect(screen.queryByText('本任务职位 (1)')).not.toBeInTheDocument();
+    await waitFor(() => expect(toggle).toHaveTextContent('闲置历史成员 (1)'));
+    expect(screen.getByText('本任务成员 (0)')).toBeInTheDocument();
+    expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
 
     await act(async () => {
       await h.orch.handleMcpTool({ taskId: opened.id, seatId: opened.leadSeatId, role: 'lead' }, 'board_post', { text: '请准备接手', to: ['同步副本'] });
     });
     await waitFor(() => expect(screen.queryByTestId('idle-seats-toggle')).not.toBeInTheDocument());
-    expect(screen.getByText('本任务职位 (1)')).toBeInTheDocument();
+    expect(screen.getByText('本任务成员 (1)')).toBeInTheDocument();
+    expect(screen.queryByTestId('right-panel-empty-members')).not.toBeInTheDocument();
   });
 
   it('in the real App: a receipt jump from a focused member conversation clears the focus and highlights the target', async () => {
@@ -239,15 +247,15 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     const leadId = created.task.leadSeatId;
     const seq = await h.proposeStaffing(taskId, '需要协作', [makeStaffingRow('协作成员')]);
     await h.client.call('staffing/decide', { taskId, proposalSeq: seq, decision: 'approve' });
-    const member = h.store.seatByHandle(taskId, '协作成员')!;
+    const member = h.store.tasks.seatByHandle(taskId, '协作成员')!;
     await h.orch.handleMcpTool({ taskId, seatId: member.id, role: 'member' }, 'report_done', { summary: '完成调研' });
-    const expEv = h.store.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('主控公共经验'), actorSeatId: leadId } });
+    const expEv = h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('主控公共经验'), actorSeatId: leadId } });
 
     const user = userEvent.setup();
     render(<App injectedClient={h.client} />);
     await openRightPanel(user);
 
-    const aside = (await screen.findByText('本任务职位 (1)')).closest('aside')!;
+    const aside = (await screen.findByText('本任务成员 (1)')).closest('aside')!;
     await user.click(within(aside).getByRole('button', { name: /协作成员/, pressed: false }));
     expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@协作成员');
     expect(document.getElementById(`board-seq-${expEv.seq}`)).toBeNull();
@@ -256,5 +264,82 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     await user.click(within(screen.getByTestId('wrap-up-receipt-details')).getByTestId(`wrap-up-jump-exp-${expEv.seq}`));
     await waitFor(() => expect(document.getElementById(`board-seq-${expEv.seq}`)?.className).toContain('seq-highlight'));
     expect(screen.queryByTestId('focus-seat-header')).not.toBeInTheDocument();
+  });
+
+  it('does not trigger task/get refresh when agent_message payload mentions idle roster seat IDs', async () => {
+    const h = createKernelTestHarness();
+    const { current } = await setupRosterPair(h, ['闲置甲', '闲置乙']);
+    const idleA = h.store.tasks.seatByHandle(current.id, '闲置甲')!.id;
+    const idleB = h.store.tasks.seatByHandle(current.id, '闲置乙')!.id;
+
+    const { client, emit, calls } = wrapKernelClient(h.client);
+    const user = userEvent.setup();
+    renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
+
+    await user.click(await screen.findByTestId(`select-task-${current.id}`));
+    expect(await screen.findByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (2)');
+    expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
+
+    const taskGetCountBefore = calls.filter((c) => c.method === 'task/get').length;
+
+    const event = h.store.board.appendEvent({
+      taskId: current.id,
+      kind: 'agent_message',
+      from: { kind: 'seat', seatId: current.leadSeatId },
+      body: '已检查资源状态',
+      payload: { steps: [{ kind: 'tool_call', name: 'check_resources', output: JSON.stringify({ seats: [idleA, idleB] }) }] },
+      createdAt: Date.now(),
+    });
+    emit('board/appended', { event: boardFeedEvent(event) });
+
+    await new Promise((r) => setTimeout(r, 220));
+    expect(calls.filter((c) => c.method === 'task/get').length).toBe(taskGetCountBefore);
+    expect(screen.getByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (2)');
+    expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
+  });
+
+  it('refreshes idle roster when a mid-turn native steer user_message structurally mentions an idle member', async () => {
+    const h = createKernelTestHarness();
+    const { current } = await setupRosterPair(h, ['审查', '设计']);
+    const reviewId = h.store.tasks.seatByHandle(current.id, '审查')!.id;
+
+    const { client, calls } = wrapKernelClient(h.client);
+    const user = userEvent.setup();
+    renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
+
+    await user.click(await screen.findByTestId(`select-task-${current.id}`));
+    expect(await screen.findByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (2)');
+    expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
+    const taskGetBefore = calls.filter((c) => c.method === 'task/get').length;
+
+    await act(async () => {
+      await h.client.call('composer/send', {
+        taskId: current.id,
+        clientMessageId: 'turn-initial',
+        text: '先开始分析当前问题',
+        mentions: [],
+        focusSeatId: null,
+        attachments: [],
+      });
+    });
+    await waitFor(() => expect(h.claude.sent.some((s) => s.input.text.includes('先开始分析当前问题'))).toBe(true));
+
+    await act(async () => {
+      await h.client.call('composer/send', {
+        taskId: current.id,
+        clientMessageId: 'turn-steer-mention',
+        text: '请参考 @审查 的建议',
+        mentions: [{ seatId: reviewId, handle: '审查', start: 4, end: 7 }],
+        focusSeatId: null,
+        attachments: [],
+      });
+    });
+    await waitFor(() => expect(h.claude.steered.some((s) => s.input.text.includes('@审查'))).toBe(true));
+
+    await waitFor(() => expect(screen.getByText('本任务成员 (1)')).toBeInTheDocument());
+    expect(screen.queryByTestId('right-panel-empty-members')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /审查/, pressed: false })).toBeInTheDocument();
+    expect(screen.getByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (1)');
+    expect(calls.filter((c) => c.method === 'task/get').length).toBe(taskGetBefore);
   });
 });

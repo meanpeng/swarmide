@@ -18,7 +18,7 @@ export function groupQuotasByBackend(quotas: QuotaSnapshot[]) {
 const STATUS_STYLE = {
   exhausted: { bar: 'bg-destructive', text: 'text-destructive-subtle-foreground' },
   warning: { bar: 'bg-warning', text: 'text-warning-subtle-foreground' },
-  ok: { bar: 'bg-foreground/45', text: 'text-foreground' },
+  ok: { bar: 'bg-muted-foreground', text: 'text-foreground' },
 } as const;
 
 function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {

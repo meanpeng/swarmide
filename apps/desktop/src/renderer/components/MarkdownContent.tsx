@@ -44,8 +44,8 @@ const CodeBlock = memo(function CodeBlock({ language, code, compact = false }: {
   const highlightedHtml = useMemo(() => (isIncomplete || !readyLang ? null : highlightCode(code, readyLang)), [code, readyLang, isIncomplete]);
 
   return (
-    <div data-testid="markdown-code-block" className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-hidden border border-border bg-secondary/40`}>
-      <div className={`flex items-center justify-between border-b border-border bg-muted/70 ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'} text-2xs text-muted-foreground`}>
+    <div data-testid="markdown-code-block" className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-hidden border border-border bg-surface`}>
+      <div className={`flex items-center justify-between border-b border-border bg-muted ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'} text-2xs text-muted-foreground`}>
         <span className="font-mono uppercase tracking-wide">{language || 'code'}</span>
         <Button type="button" variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); copy(code); }} className="h-5 gap-1 rounded-sm px-1.5 text-2xs text-muted-foreground hover:text-foreground">
           {copied ? <><Check className="size-3 text-success-subtle-foreground" /><span className="text-success-subtle-foreground">已复制</span></> : <><Copy className="size-3" /><span>复制</span></>}
@@ -109,7 +109,7 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
       return <MarkdownImage src={src} alt={typeof props.alt === 'string' ? props.alt : ''} localPath={typeof localSrc === 'string' ? localSrc : null} />;
     },
     table: ({ children }) => <div className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-x-auto border border-border`}><table className="w-full border-collapse text-left text-xs">{children}</table></div>,
-    thead: ({ children }) => <thead className="border-b border-border bg-secondary/60 text-muted-foreground">{children}</thead>,
+    thead: ({ children }) => <thead className="border-b border-border bg-muted text-muted-foreground">{children}</thead>,
     tbody: ({ children }) => <tbody>{children}</tbody>,
     tr: ({ children }) => <tr>{children}</tr>,
     th: ({ children }) => <th className={`${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'} whitespace-nowrap font-semibold`}>{decorate(children)}</th>,

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { FieldLabel } from '@/components/ui';
 import { ChevronRight, ClipboardCheck } from 'lucide-react';
 import type { BoardEvent, BoardSeq, TaskId } from '@swarmide/shared';
 import { cn } from '@/lib/utils';
@@ -33,7 +34,7 @@ export function WrapUpReceiptCard({ taskId, boardEvents }: { taskId: TaskId; boa
       >
         <ClipboardCheck aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="shrink-0 font-medium text-muted-foreground">本任务收尾</span>
-        <span className="min-w-0 truncate tabular-nums text-foreground/85">{summary}</span>
+        <span className="min-w-0 truncate tabular-nums text-foreground-secondary">{summary}</span>
         <ChevronRight aria-hidden="true" className={cn('ml-auto size-3 shrink-0 text-muted-foreground transition-transform duration-150', open && 'rotate-90')} />
       </button>
       {open && (
@@ -50,14 +51,14 @@ export function WrapUpReceiptCard({ taskId, boardEvents }: { taskId: TaskId; boa
 function WrapUpGroup({ label, groupKey, items, onJump }: { label: string; groupKey: string; items: WrapUpItem[]; onJump: (seq: BoardSeq) => void }) {
   return (
     <div data-testid={`wrap-up-group-${groupKey}`}>
-      <div className="text-2xs font-medium text-muted-foreground">{label}（{items.length}）</div>
+      <FieldLabel>{label}（{items.length}）</FieldLabel>
       {items.length === 0 ? (
-        <div className="pl-2 text-2xs text-muted-foreground/70">无</div>
+        <div className="pl-2 text-2xs text-muted-foreground">无</div>
       ) : (
         <ul className="mt-0.5 space-y-0.5">
           {items.map((item) => (
             <li key={item.key} className="flex min-w-0 items-baseline gap-1.5 pl-2 text-2xs">
-              <span className="min-w-0 flex-1 truncate text-foreground/85" title={item.text}>{item.text}</span>
+              <span className="min-w-0 flex-1 truncate text-foreground-secondary" title={item.text}>{item.text}</span>
               {item.seq !== null && (
                 <button
                   type="button"

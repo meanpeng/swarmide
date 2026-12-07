@@ -30,6 +30,8 @@ const ELECTRON_APP = path.join(REPO, 'node_modules/electron/dist/Electron.app');
 const DESKTOP_DIST = path.join(REPO, 'apps/desktop/dist');
 const KERNEL_DIST = path.join(REPO, 'packages/kernel/dist');
 const ICON_SVG = path.join(REPO, 'apps/desktop/assets/icon.svg');
+/** Runtime npm dependencies bundled into `Resources/kernel/node_modules/` (verified by `dist-imports.test.ts`). */
+const KERNEL_BUNDLED_DEPS = ['node-pty', 'zod'];
 
 function sanitizedEnv(base = process.env) {
   const out = {};
@@ -104,11 +106,49 @@ function bundleNodePty(kernelDir) {
   fs.chmodSync(path.join(dest, 'prebuilds', `darwin-${arch}`, 'spawn-helper'), 0o755);
 }
 
-/** Loads the bundled node-pty inside the packaged Electron runtime (node mode) and runs one real PTY command. */
+/**
+ * Copies zod v4 (zero-dependency runtime schema validator) into Resources/kernel/node_modules/zod
+ * so `import { z } from 'zod'` resolves inside the packaged Electron utilityProcess.
+ */
+function bundleZod(kernelDir) {
+  const src = path.join(REPO, 'node_modules/zod');
+  const pkgPath = path.join(src, 'package.json');
+  if (!fs.existsSync(pkgPath)) throw new Error('Missing node_modules/zod. Run npm install first.');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+    throw new Error(`Unexpected runtime dependencies in zod: ${Object.keys(pkg.dependencies).join(', ')}`);
+  }
+  const dest = path.join(kernelDir, 'node_modules/zod');
+  fs.mkdirSync(dest, { recursive: true });
+  for (const file of ['package.json', 'LICENSE', 'index.js', 'index.cjs']) {
+    const srcFile = path.join(src, file);
+    if (fs.existsSync(srcFile)) fs.copyFileSync(srcFile, path.join(dest, file));
+  }
+  fs.cpSync(path.join(src, 'v4'), path.join(dest, 'v4'), {
+    recursive: true,
+    filter: (p) => !/\.(?:d\.ts|d\.cts|d\.mts|map)$/.test(p),
+  });
+}
+
+function bundleKernelDeps(kernelDir) {
+  for (const dep of KERNEL_BUNDLED_DEPS) {
+    if (dep === 'node-pty') bundleNodePty(kernelDir);
+    else if (dep === 'zod') bundleZod(kernelDir);
+    else throw new Error(`No bundler registered for kernel dependency: ${dep}`);
+  }
+}
+
+/** Loads the bundled kernel deps inside the packaged Electron runtime (node mode) and verifies node-pty + zod. */
 function smokeTestNodePty(stagedApp, stageDir) {
   const kernelPty = path.join(stagedApp, 'Contents/Resources/kernel/node_modules/node-pty');
-  const script = path.join(stageDir, 'node-pty-smoke.cjs');
+  const kernelZod = path.join(stagedApp, 'Contents/Resources/kernel/node_modules/zod/index.js');
+  const script = path.join(stageDir, 'node-pty-smoke.mjs');
   fs.writeFileSync(script, `
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const require = createRequire(import.meta.url);
+const { z } = await import(pathToFileURL(${JSON.stringify(kernelZod)}).href);
+if (z.object({ ok: z.boolean() }).parse({ ok: true }).ok !== true) process.exit(3);
 const pty = require(${JSON.stringify(kernelPty)});
 const p = pty.spawn('/bin/sh', ['-c', 'echo pty-$((1+2))'], { name: 'xterm-256color', cols: 80, rows: 24, cwd: '/tmp', env: process.env });
 let out = '';
@@ -215,7 +255,7 @@ try {
     JSON.stringify({ name: '@swarmide/kernel-bundled', private: true, type: 'module' }, null, 2) + '\n',
     'utf8',
   );
-  bundleNodePty(kernelDir);
+  bundleKernelDeps(kernelDir);
   for (const binRel of ['entry-stdio.js', 'packages/kernel/src/entry-stdio.js', 'packages/kernel/src/mcp/shim.js']) {
     const bp = path.join(kernelDir, binRel);
     if (fs.existsSync(bp)) fs.chmodSync(bp, 0o755);

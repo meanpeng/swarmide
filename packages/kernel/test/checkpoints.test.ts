@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import type { AgentMessagePayload, AssignmentId, BoardEvent, BoardSeq, CreatedTaskSnapshot, TaskId } from '@swarmide/shared';
+import type { AbsPath, AgentMessagePayload, AssignmentId, BoardRecord, BoardSeq, CreatedTaskSnapshot, TaskId } from '@swarmide/shared';
 import { createKernel } from '../src/kernel';
 import { isToolAllowedForRole } from '../src/mcp/tools';
 import { sha256 } from '../src/util/ids';
@@ -15,7 +17,7 @@ import { type FlowAdapter, hireSeats, makeFakeAdapters } from './helpers/flow';
 const git = (dir: string, ...args: string[]) => gitOrThrow(dir, args);
 const put = (dir: string, name: string, value: string) => fs.writeFile(path.join(dir, name), value);
 const get = (dir: string, name: string) => fs.readFile(path.join(dir, name), 'utf8');
-const marker = (event: BoardEvent) => (event.payload as AgentMessagePayload | null)?.checkpoint;
+const marker = (event: BoardRecord) => (event.payload as AgentMessagePayload | null)?.checkpoint;
 
 async function until<T>(probe: () => T | undefined, label: string): Promise<T> {
   const end = Date.now() + 12000;
@@ -80,7 +82,7 @@ async function fixture(t: TestContext, persistent = false) {
   ]);
   const sourceLead = await until(() => adapters['claude-code'].sent[0], 'staffing acknowledgement');
   adapters['claude-code'].finish(sourceLead.handle);
-  await until(() => kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'staffing checkpoint');
+  await until(() => kernel.store.board.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'staffing checkpoint');
   const wt = seat?.worktree;
   assert.ok(wt);
   const send = async (message: string) => {
@@ -89,10 +91,10 @@ async function fixture(t: TestContext, persistent = false) {
     return until(() => adapters.codex.sent[expected], message);
   };
   const finish = (handle: Parameters<typeof adapters.codex.finish>[0], body?: string) => {
-    const observed = kernel.store.headSeq(taskId) ?? 0;
+    const observed = kernel.store.board.headSeq(taskId) ?? 0;
     if (body) adapters.codex.text(handle, body);
     adapters.codex.finish(handle);
-    return until(() => kernel.store.eventsAfter(taskId, observed).find((event) => marker(event)?.scope === 'seat'), 'checkpoint row');
+    return until(() => kernel.store.board.eventsAfter(taskId, observed).find((event) => marker(event)?.scope === 'seat'), 'checkpoint row');
   };
   const checkMain = async () => {
     assert.equal(await git(repo, 'show', ':tracked.txt'), 'main unsaved');
@@ -128,7 +130,10 @@ test('turn start and end store staged and working trees under hidden refs withou
   await put(wt.path, 'note with space.txt', 'working copy after');
   const event = await finish(handle); // Empty turns also get a timeline entry.
   const target = { taskId, turnSeq: event.seq };
-  assert.deepEqual(await kernel.rpc.call('checkpoint/get', target), { ...target, seatId: seat.id, scope: 'seat', before: true, after: true });
+  const got = await kernel.rpc.call('checkpoint/get', target);
+  assert.match(got.stateToken ?? '', /^cp_[0-9a-f]{32}$/);
+  const { stateToken: _st, ...gotRest } = got;
+  assert.deepEqual(gotRest, { ...target, seatId: seat.id, scope: 'seat', before: true, after: true });
   const before = checkpointRef(taskId, seat.id, marker(event)!.key, 'before');
   const after = checkpointRef(taskId, seat.id, marker(event)!.key, 'after');
   assert.equal(await git(repo, 'show', `${before}^2:tracked.txt`), 'staged before');
@@ -203,11 +208,11 @@ test('both rollback modes restart the selected seat from earlier context; restor
   assert.equal(await get(wt.path, 'new local.txt'), 'new local');
   await assert.rejects(get(wt.path, 'new staged.txt'), { code: 'ENOENT' });
   assert.equal(await get(wt.path, 'ignored.txt'), 'keep ignored');
-  const recovery = (kernel.store.getEvent(taskId, receiptSeq)?.payload as { recoveryRef: string }).recoveryRef;
+  const recovery = (kernel.store.board.getEvent(taskId, receiptSeq)?.payload as { recoveryRef: string }).recoveryRef;
   assert.equal(await git(repo, 'show', `${recovery}:tracked.txt`), 'later commit');
   assert.equal(await git(repo, 'show', `${recovery}^2:new staged.txt`), 'new staged');
   assert.notEqual((await gitExec(repo, ['show', `${recovery}:new local.txt`])).code, 0);
-  assert.equal(kernel.store.getSeat(taskId, seat.id)?.currentSessionId, null);
+  assert.equal(kernel.store.tasks.getSeat(taskId, seat.id)?.currentSessionId, null);
   await checkMain();
 });
 
@@ -248,14 +253,14 @@ test('forking either checkpoint creates a new isolated task with historical file
   assert.ok(done.committedSha);
   assert.equal(await git(afterWt.path, 'show', 'HEAD:fork-follow-up.txt'), 'lead change');
   adapters['claude-code'].finish(sent.handle);
-  const leadCheckpoint = await until(() => kernel.store.page(after.task.id, undefined, 10).find((e) => marker(e)), 'fork lead checkpoint');
+  const leadCheckpoint = await until(() => kernel.store.board.page(after.task.id, undefined, 10).find((e) => marker(e)), 'fork lead checkpoint');
 
   await put(writerWt!.path, 'accepted.txt', 'accepted member delivery');
   const delivery = await kernel.worktrees.commitSeatWork(after.task.id, inheritedWriter, 'member delivery');
   assert.ok(delivery?.committed);
   const now = Date.now();
   const deliveryId = 'asg_forkDelivery' as AssignmentId;
-  kernel.store.insertAssignment({
+  kernel.store.workflow.insertAssignment({ title: '测试交付',
     id: deliveryId, taskId: after.task.id, seatId: inheritedWriter.id, brief: 'member delivery',
     state: 'accepted', reviewRound: 1, checkerSeatIds: [after.task.leadSeatId], deliverySha: delivery.sha,
     createdAt: now, updatedAt: now,
@@ -265,12 +270,12 @@ test('forking either checkpoint creates a new isolated task with historical file
   await kernel.rpc.call('checkpoint/rollback', { ...rollback, mode: 'keep_changes' });
   const preview = await kernel.rpc.call('merge/preview', { taskId: after.task.id });
   assert.equal(preview.candidateSha, integrated.integrationHead);
-  assert.equal(kernel.store.worktree(after.task.id, inheritedWriter.id)?.state, 'merged');
-  assert.equal(kernel.store.getAssignment(after.task.id, deliveryId)?.state, 'accepted');
+  assert.equal(kernel.store.runtime.worktree(after.task.id, inheritedWriter.id)?.state, 'merged');
+  assert.equal(kernel.store.workflow.getAssignment(after.task.id, deliveryId)?.state, 'accepted');
   assert.equal(await get(afterWt.path, 'accepted.txt'), 'accepted member delivery');
   await kernel.rpc.call('checkpoint/rollback', { ...rollback, mode: 'restore_files' });
   await assert.rejects(get(afterWt.path, 'accepted.txt'), { code: 'ENOENT' });
-  assert.equal(kernel.store.getAssignment(after.task.id, deliveryId)?.state, 'cancelled');
+  assert.equal(kernel.store.workflow.getAssignment(after.task.id, deliveryId)?.state, 'cancelled');
   await checkMain();
 });
 
@@ -282,10 +287,10 @@ test('normal lead checkpoints pin repository HEAD before integration exists and 
   const baseline = (await git(repo, 'rev-parse', 'HEAD')).trim();
   const sent = await sendLead(kernel, lead, taskId, 'lead-source', 'historical lead prompt', 'ordinary lead');
   assert.equal(lead.opened.at(-1)?.opts.cwd, repo);
-  assert.equal(kernel.store.worktree(taskId, null), null);
+  assert.equal(kernel.store.runtime.worktree(taskId, null), null);
   lead.text(sent.handle, 'historical lead answer');
   lead.finish(sent.handle);
-  const event = await until(() => kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'ordinary lead checkpoint');
+  const event = await until(() => kernel.store.board.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'ordinary lead checkpoint');
   const params = { taskId, turnSeq: event.seq };
   const info = await kernel.rpc.call('checkpoint/get', params);
   assert.equal(info.before, true);
@@ -310,7 +315,7 @@ test('normal lead checkpoints pin repository HEAD before integration exists and 
   const continuation = await sendLead(kernel, lead, fork.task.id, 'lead-fork', 'fork continuation', 'fork lead');
   assert.match(continuation.input.text, /historical lead prompt[\s\S]*historical lead answer/);
   lead.finish(continuation.handle);
-  const forkEvent = await until(() => kernel.store.page(fork.task.id, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'fork lead checkpoint');
+  const forkEvent = await until(() => kernel.store.board.page(fork.task.id, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'fork lead checkpoint');
   assert.equal(marker(forkEvent)?.before, true);
   assert.equal(marker(forkEvent)?.after, true);
   await checkMain();
@@ -319,7 +324,7 @@ test('normal lead checkpoints pin repository HEAD before integration exists and 
 test('task rollback rewinds managed worktrees, stops live turns, dismisses later hires and relays retained seats', async (t) => {
   const { kernel, taskId, leadId, wt, seat, repo, adapters, send, finish, checkMain } = await fixture(t);
   const lead = adapters['claude-code'];
-  const integration = kernel.store.worktree(taskId, null)!;
+  const integration = kernel.store.runtime.worktree(taskId, null)!;
   const earlier = await send('retained member prompt');
   await finish(earlier.handle, 'retained member reply');
   await put(integration.path, 'tracked.txt', 'integration checkpoint');
@@ -327,7 +332,7 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
   const selected = await sendLead(kernel, lead, taskId, 'selected-lead', 'lead prompt to rewind', 'selected lead');
   lead.text(selected.handle, 'lead reply to rewind');
   lead.finish(selected.handle);
-  const event = await until(() => kernel.store.page(taskId, undefined, 20).find((e) => e.body === 'lead reply to rewind'), 'selected task checkpoint');
+  const event = await until(() => kernel.store.board.page(taskId, undefined, 20).find((e) => e.body === 'lead reply to rewind'), 'selected task checkpoint');
 
   await put(integration.path, 'tracked.txt', 'integration later');
   await put(wt.path, 'tracked.txt', 'member later');
@@ -352,14 +357,14 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
     { taskId, seatId: seat.id, role: 'member' }, 'ask_user', { question: 'post-checkpoint decision' },
   ) as { gateSeq: BoardSeq };
   const assignmentId = 'asg_later' as AssignmentId;
-  kernel.store.insertAssignment({
+  kernel.store.workflow.insertAssignment({ title: '测试交付',
     id: assignmentId, taskId, seatId: seat.id, state: 'in_review', brief: 'later assignment', reviewRound: 1,
     checkerSeatIds: [leadId], deliverySha: null, createdAt: Date.now(), updatedAt: Date.now(),
   });
   await kernel.rpc.call('composer/send', {
     taskId, clientMessageId: 'queued-later', text: 'obsolete queue', mentions: [], focusSeatId: seat.id, followUpMode: 'queue',
   });
-  assert.equal(kernel.store.listQueued(taskId).length, 1);
+  assert.equal(kernel.store.board.listQueued(taskId).length, 1);
 
   const target = { taskId, turnSeq: event.seq };
   const { rollbackImpact } = await kernel.rpc.call('checkpoint/get', target);
@@ -377,18 +382,18 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
   assert.deepEqual(kernel.orchestrator.getTaskSnapshot(taskId).activeTurns, []);
   assert.equal(await get(integration.path, 'tracked.txt'), 'integration checkpoint');
   assert.equal(await get(wt.path, 'tracked.txt'), 'member checkpoint');
-  assert.equal(kernel.store.getSeat(taskId, newSeat.id)?.lifecycle, 'dismissed');
-  assert.equal(kernel.store.getSeat(taskId, newSeat.id)?.currentSessionId, null);
-  assert.equal(kernel.store.getSession(runningNew.handle.sessionId)?.nativeId, null);
+  assert.equal(kernel.store.tasks.getSeat(taskId, newSeat.id)?.lifecycle, 'dismissed');
+  assert.equal(kernel.store.tasks.getSeat(taskId, newSeat.id)?.currentSessionId, null);
+  assert.equal(kernel.store.runtime.getSession(runningNew.handle.sessionId)?.nativeId, null);
   await assert.rejects(fs.access(newWorktree.path), { code: 'ENOENT' });
-  assert.equal(kernel.store.listQueued(taskId).length, 0);
-  assert.equal(kernel.store.pendingGates(taskId, ['ask_user']).some((e) => e.seq === gate.gateSeq), false);
-  assert.equal(kernel.store.getAssignment(taskId, assignmentId)?.state, 'cancelled');
+  assert.equal(kernel.store.board.listQueued(taskId).length, 0);
+  assert.equal(kernel.store.gates.pendingGates(taskId, ['ask_user']).some((e) => e.seq === gate.gateSeq), false);
+  assert.equal(kernel.store.workflow.getAssignment(taskId, assignmentId)?.state, 'cancelled');
   for (const id of [leadId, seat.id]) {
-    assert.equal(kernel.store.lastCheckpointRollback(taskId, id, receiptSeq + 1)?.seq, receiptSeq);
-    assert.ok(kernel.store.sessionsOfSeat(taskId, id).every((session) => session.nativeId === null));
+    assert.equal(kernel.store.board.lastCheckpointRollback(taskId, id, receiptSeq + 1)?.seq, receiptSeq);
+    assert.ok(kernel.store.runtime.sessionsOfSeat(taskId, id).every((session) => session.nativeId === null));
   }
-  const receipt = kernel.store.getEvent(taskId, receiptSeq)?.payload as { recoveryRefs: Array<{ seatId: typeof seat.id | null; ref: string }> };
+  const receipt = kernel.store.board.getEvent(taskId, receiptSeq)?.payload as { recoveryRefs: Array<{ seatId: typeof seat.id | null; ref: string }> };
   for (const [id, value] of [[null, 'integration later'], [seat.id, 'member later'], [newSeat.id, 'new member later']] as const) {
     const ref = receipt.recoveryRefs.find((item) => item.seatId === id)?.ref;
     assert.equal(await git(repo, 'show', `${ref}:tracked.txt`), value);
@@ -409,7 +414,7 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
 test('task rollback preserves roster copies from another task and dismisses only its own later hires', async (t) => {
   const { kernel, taskId, leadId, repo, adapters, checkMain } = await fixture(t);
   const lead = adapters['claude-code'];
-  const selected = kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task')!;
+  const selected = kernel.store.board.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task')!;
   const other = await kernel.rpc.call('task/create', {
     title: 'Other live task', projectDir: repo,
     lead: { backend: 'antigravity', modelId: 'test', effort: null }, permission: 'auto_edit',
@@ -418,13 +423,13 @@ test('task rollback preserves roster copies from another task and dismisses only
   const [external] = await hireSeats(kernel.orchestrator, otherId, other.task.leadSeatId, [
     { handle: 'external-hire', access: 'read', backend: 'codex', modelId: 'test' },
   ]);
-  const externalCopy = kernel.store.seatByHandle(taskId, external!.handle)!;
-  assert.equal(kernel.store.rosterOrigin(taskId, externalCopy.id), external!.id);
+  const externalCopy = kernel.store.tasks.seatByHandle(taskId, external!.handle)!;
+  assert.equal(externalCopy.memberId, external!.memberId);
   const [local] = await hireSeats(kernel.orchestrator, taskId, leadId, [
     { handle: 'local-hire', access: 'write', backend: 'codex', modelId: 'test' },
   ]);
   assert.ok(local?.worktree);
-  const localCopy = kernel.store.seatByHandle(otherId, local.handle)!;
+  const localCopy = kernel.store.tasks.seatByHandle(otherId, local.handle)!;
   await put(local.worktree.path, 'tracked.txt', 'local hire work to recover');
   const target = { taskId, turnSeq: selected.seq, confirmed: true as const };
   const info = await kernel.rpc.call('checkpoint/get', target);
@@ -434,30 +439,30 @@ test('task rollback preserves roster copies from another task and dismisses only
     throw new Error('worktree cleanup unavailable');
   });
   const partial = await kernel.rpc.call('checkpoint/rollback', { ...target, mode: 'keep_changes' });
-  assert.deepEqual((kernel.store.getEvent(taskId, partial.receiptSeq)?.payload as { dismissalFailures: string[] })
+  assert.deepEqual((kernel.store.board.getEvent(taskId, partial.receiptSeq)?.payload as { dismissalFailures: string[] })
     .dismissalFailures, [local.id]);
-  assert.equal(kernel.store.lastCheckpointRollback(taskId, leadId, partial.receiptSeq + 1)?.seq, partial.receiptSeq);
-  assert.ok(kernel.store.sessionsOfSeat(taskId, leadId).every((session) => session.nativeId === null));
-  assert.equal(kernel.store.getSeat(taskId, local.id)?.lifecycle, 'active');
+  assert.equal(kernel.store.board.lastCheckpointRollback(taskId, leadId, partial.receiptSeq + 1)?.seq, partial.receiptSeq);
+  assert.ok(kernel.store.runtime.sessionsOfSeat(taskId, leadId).every((session) => session.nativeId === null));
+  assert.equal(kernel.store.tasks.getSeat(taskId, local.id)?.lifecycle, 'active');
   removal.mock.restore();
 
   const { receiptSeq } = await kernel.rpc.call('checkpoint/rollback', { ...target, mode: 'keep_changes' });
-  const receipt = kernel.store.getEvent(taskId, receiptSeq)?.payload as { recoveryRefs: Array<{ seatId: string; ref: string }> };
+  const receipt = kernel.store.board.getEvent(taskId, receiptSeq)?.payload as { recoveryRefs: Array<{ seatId: string; ref: string }> };
   const ref = receipt.recoveryRefs.find((item) => item.seatId === local.id)?.ref;
   assert.ok(ref);
   assert.equal(await git(repo, 'show', `${ref}:tracked.txt`), 'local hire work to recover');
-  assert.equal(kernel.store.getSeat(taskId, local.id)?.lifecycle, 'dismissed');
+  assert.equal(kernel.store.tasks.getSeat(taskId, local.id)?.lifecycle, 'dismissed');
   await assert.rejects(fs.access(local.worktree.path), { code: 'ENOENT' });
 
   await kernel.rpc.call('checkpoint/rollback', { ...target, mode: 'restore_files' });
-  assert.equal(kernel.store.getSeat(taskId, externalCopy.id)?.lifecycle, 'active');
-  assert.equal(kernel.store.getSeat(otherId, external!.id)?.lifecycle, 'active');
-  assert.equal(kernel.store.getSeat(otherId, localCopy.id)?.lifecycle, 'active');
-  const workspaceRoster = kernel.store.workspaceMembers(repo);
-  assert.equal(workspaceRoster.find((entry) => entry.handle === external!.handle)?.sourceSeatId, external!.id);
+  assert.equal(kernel.store.tasks.getSeat(taskId, externalCopy.id)?.lifecycle, 'active');
+  assert.equal(kernel.store.tasks.getSeat(otherId, external!.id)?.lifecycle, 'active');
+  assert.equal(kernel.store.tasks.getSeat(otherId, localCopy.id)?.lifecycle, 'active');
+  const workspaceRoster = kernel.store.tasks.workspaceMembers(repo);
+  assert.equal(workspaceRoster.find((entry) => entry.handle === external!.handle)?.id, external!.memberId);
   assert.equal(workspaceRoster.some((entry) => entry.handle === local.handle), false);
-  assert.ok(kernel.store.lastCheckpointRollback(taskId, externalCopy.id, Number.MAX_SAFE_INTEGER));
-  assert.equal(kernel.store.lastCheckpointRollback(otherId, external!.id, Number.MAX_SAFE_INTEGER), null);
+  assert.ok(kernel.store.board.lastCheckpointRollback(taskId, externalCopy.id, Number.MAX_SAFE_INTEGER));
+  assert.equal(kernel.store.board.lastCheckpointRollback(otherId, external!.id, Number.MAX_SAFE_INTEGER), null);
   assert.equal(lead.opened.at(-1)?.opts.cwd, repo);
   await checkMain();
 });
@@ -465,8 +470,8 @@ test('task rollback preserves roster copies from another task and dismisses only
 test('restore_files is blocked after merge/apply while keep_changes and historical forks remain available', async (t) => {
   const { kernel, taskId, leadId, repo, adapters, checkMain } = await fixture(t);
   const lead = adapters['claude-code'];
-  const selected = await until(() => kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'lead checkpoint');
-  const integration = kernel.store.worktree(taskId, null)!;
+  const selected = await until(() => kernel.store.board.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'lead checkpoint');
+  const integration = kernel.store.runtime.worktree(taskId, null)!;
   await put(integration.path, 'merged-file.txt', 'integrated on target');
   await git(integration.path, 'add', 'merged-file.txt');
   await git(integration.path, 'commit', '-m', 'integration candidate');
@@ -479,7 +484,7 @@ test('restore_files is blocked after merge/apply while keep_changes and historic
   await assert.rejects(kernel.rpc.call('checkpoint/rollback', { ...target, mode: 'restore_files', confirmed: true }), /已合入目标分支/);
   await kernel.rpc.call('checkpoint/rollback', { ...target, mode: 'keep_changes', confirmed: true });
   assert.equal(await get(repo, 'merged-file.txt'), 'integrated on target');
-  assert.equal(kernel.store.getSeat(taskId, leadId)?.currentSessionId, null);
+  assert.equal(kernel.store.tasks.getSeat(taskId, leadId)?.currentSessionId, null);
   assert.equal((await kernel.rpc.call('checkpoint/get', target)).rollbackImpact?.mergedIntoTarget, true);
   const fork = await kernel.rpc.call('checkpoint/fork', { ...target, phase: 'before' });
   await assert.rejects(get(fork.worktrees[0]!.path, 'merged-file.txt'), { code: 'ENOENT' });
@@ -504,13 +509,13 @@ test('lead MCP tools target one member and may select their latest checkpoint', 
   }
   const fork = await kernel.orchestrator.handleMcpTool(lead, 'fork_seat', { seatHandle: seat.handle }) as CreatedTaskSnapshot;
   assert.equal(await get(fork.worktrees[0]!.path, 'tracked.txt'), 'member after');
-  const leadEvent = kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task')!;
+  const leadEvent = kernel.store.board.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task')!;
   await assert.rejects(kernel.orchestrator.handleMcpTool(lead, 'rollback_seat', {
     seatHandle: seat.id, turnSeq: leadEvent.seq, mode: 'restore_files',
   }), /该成员/);
   await kernel.orchestrator.handleMcpTool(lead, 'rollback_seat', { seatHandle: seat.id, turnSeq: event.seq, mode: 'restore_files' });
   assert.equal(await get(wt.path, 'tracked.txt'), 'member before');
-  assert.equal(kernel.store.lastCheckpointRollback(taskId, leadId, Number.MAX_SAFE_INTEGER), null);
+  assert.equal(kernel.store.board.lastCheckpointRollback(taskId, leadId, Number.MAX_SAFE_INTEGER), null);
   await checkMain();
 });
 
@@ -525,8 +530,12 @@ test('a task checkpoint in a non-Git project retains dialogue and leaves project
   const turn = await sendLead(kernel, lead, taskId, 'non-git-source', 'non-git prompt', 'non-Git lead');
   lead.text(turn.handle, 'non-git answer');
   lead.finish(turn.handle);
-  const event = await until(() => kernel.store.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'non-Git checkpoint');
+  const event = await until(() => kernel.store.board.page(taskId, undefined, 10).find((e) => marker(e)?.scope === 'task'), 'non-Git checkpoint');
   const target = { taskId, turnSeq: event.seq };
+  const page = await kernel.rpc.call('board/page', { taskId, limit: 10 });
+  const projectedMarker = marker(page.find((candidate) => candidate.seq === event.seq)!);
+  assert.ok(projectedMarker?.before && projectedMarker.after);
+  assert.equal('taskSnapshots' in projectedMarker, false);
   const info = await kernel.rpc.call('checkpoint/get', target);
   assert.equal(info.before, true);
   assert.equal(info.after, true);
@@ -539,34 +548,19 @@ test('a task checkpoint in a non-Git project retains dialogue and leaves project
   const continued = await sendLead(kernel, lead, fork.task.id, 'non-git-fork', 'non-git follow-up', 'non-Git fork lead');
   assert.match(continued.input.text, /non-git prompt[\s\S]*non-git answer/);
   lead.finish(continued.handle);
-
-  const leadSeatId = created.task.leadSeatId;
-  await kernel.orchestrator.handleMcpTool({ taskId, seatId: leadSeatId, role: 'lead' }, 'start_brainstorm', {
-    topic: 'private lead brainstorm', participants: [leadSeatId],
-  });
-  const privateTurn = await until(() => lead.sent.find((e) => e.input.text.includes('private lead brainstorm')), 'blind lead turn');
-  const beforePrivate = kernel.store.headSeq(taskId) ?? 0;
-  lead.text(privateTurn.handle, 'private lead draft');
-  lead.finish(privateTurn.handle);
-  const privateCheckpoint = await until(() => kernel.store.eventsAfter(taskId, beforePrivate)
-    .find((e) => marker(e)?.scope === 'task'), 'blind lead checkpoint');
-  assert.equal(privateCheckpoint.body, '');
-  assert.equal((privateCheckpoint.payload as AgentMessagePayload).steps, undefined);
-  assert.equal(marker(privateCheckpoint)?.before, true);
-  assert.equal(marker(privateCheckpoint)?.after, true);
 });
 
 test('a conflict restoring one task worktree compensates earlier restores without dismissing members', async (t) => {
   const { kernel, taskId, wt, leadId, adapters, checkMain } = await fixture(t);
   const lead = adapters['claude-code'];
-  const integration = kernel.store.worktree(taskId, null)!;
+  const integration = kernel.store.runtime.worktree(taskId, null)!;
   await put(integration.path, 'tracked.txt', 'integration snapshot');
   await put(wt.path, 'formerly-staged.txt', 'historical');
   await git(wt.path, 'add', 'formerly-staged.txt');
   const turn = await sendLead(kernel, lead, taskId, 'cascade-conflict', 'conflict checkpoint', 'conflict checkpoint lead');
   lead.text(turn.handle, 'conflict selected reply');
   lead.finish(turn.handle);
-  const event = await until(() => kernel.store.page(taskId, undefined, 10)
+  const event = await until(() => kernel.store.board.page(taskId, undefined, 10)
     .find((e) => e.body === 'conflict selected reply'), 'conflict checkpoint event');
   await put(integration.path, 'tracked.txt', 'keep on failed rewind');
   await git(wt.path, 'rm', '--cached', '--force', 'formerly-staged.txt');
@@ -578,8 +572,8 @@ test('a conflict restoring one task worktree compensates earlier restores withou
   await assert.rejects(kernel.rpc.call('checkpoint/rollback', target), /本地文件冲突/);
   assert.equal(await get(integration.path, 'tracked.txt'), 'keep on failed rewind');
   assert.equal(await get(wt.path, 'formerly-staged.txt'), 'uncaptured file');
-  assert.equal(kernel.store.getSeat(taskId, newSeat!.id)?.lifecycle, 'active');
-  assert.equal(kernel.store.lastCheckpointRollback(taskId, leadId, Number.MAX_SAFE_INTEGER), null);
+  assert.equal(kernel.store.tasks.getSeat(taskId, newSeat!.id)?.lifecycle, 'active');
+  assert.equal(kernel.store.board.lastCheckpointRollback(taskId, leadId, Number.MAX_SAFE_INTEGER), null);
   await checkMain();
 });
 
@@ -594,19 +588,22 @@ test('shutdown records an interrupted active turn with both checkpoints availabl
     await put(wt.path, 'tracked.txt', 'last write before shutdown');
     await close(active);
   };
-  const earlierSeq = kernel.store.headSeq(taskId) ?? 0;
+  const earlierSeq = kernel.store.board.headSeq(taskId) ?? 0;
   await kernel.close();
 
   const restarted = await open();
   try {
-    const events = restarted.store.eventsAfter(taskId, earlierSeq);
+    const events = restarted.store.board.eventsAfter(taskId, earlierSeq);
     const turns = events.filter((event) => marker(event));
     assert.equal(turns.length, 1);
     const [turn] = turns;
     assert.equal((turn!.payload as AgentMessagePayload).turnEnd?.stopReason, 'interrupted');
     assert.equal(turn!.body, 'partial reply');
     const target = { taskId, turnSeq: turn!.seq };
-    assert.deepEqual(await restarted.rpc.call('checkpoint/get', target), { ...target, seatId: seat.id, scope: 'seat', before: true, after: true });
+    const restartedGot = await restarted.rpc.call('checkpoint/get', target);
+    assert.match(restartedGot.stateToken ?? '', /^cp_[0-9a-f]{32}$/);
+    const { stateToken: _rst, ...restartedRest } = restartedGot;
+    assert.deepEqual(restartedRest, { ...target, seatId: seat.id, scope: 'seat', before: true, after: true });
     const key = marker(turn!)!.key;
     assert.equal(await git(repo, 'show', `${checkpointRef(taskId, seat.id, key, 'before')}:tracked.txt`), 'before interruption');
     const fork = await restarted.rpc.call('checkpoint/fork', { ...target, phase: 'after' });
@@ -790,4 +787,117 @@ test('a failed restore never deletes through a symlink that Git could not replac
   assert.equal(await fs.readlink(path.join(sub, 'link')), '../outside');
   assert.equal(await git(wt.path, 'ls-files', '-s'), staged);
   assert.equal(await git(wt.path, 'rev-parse', 'HEAD'), head);
+});
+
+async function waitFor(pred: () => boolean, label: string, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error(`waitFor timeout: ${label}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+function initTempRepo(dir: string): void {
+  fsSync.mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@swarmide.local'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'SwarmIDE Test'], { cwd: dir });
+  fsSync.writeFileSync(path.join(dir, 'app.ts'), 'export const v = 1;\n', 'utf8');
+  execFileSync('git', ['add', 'app.ts'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+}
+
+test('checkpoint/get stateToken & checkpoint/rollback expectedStateToken drift guard', async () => {
+  const base = fsSync.mkdtempSync(path.join(os.tmpdir(), 'swarmide-cp-token-'));
+  try {
+    const repoDir = path.join(base, 'repo') as AbsPath;
+    initTempRepo(repoDir);
+    const adapters = makeFakeAdapters();
+    adapters.codex.autoFinish = false;
+    const k = await createKernel({
+      dataDir: path.join(base, 'data') as AbsPath,
+      dbPath: ':memory:',
+      worktreeRoot: path.join(base, 'wt') as AbsPath,
+      startMcp: false,
+      adapters,
+    });
+    try {
+      const snap = await k.orchestrator.createTask({
+        title: '检查点令牌测试', projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      });
+      const taskId = snap.task.id;
+      const [dev] = await hireSeats(k.orchestrator, taskId, snap.task.leadSeatId, [
+        { handle: '开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+      ]);
+      await k.orchestrator.handleMcpTool({ taskId, seatId: snap.task.leadSeatId, role: 'lead' }, 'assign', { title: '测试派活',
+        seatHandle: '开发', brief: '修改 app.ts', checkers: [],
+      });
+      await waitFor(() => adapters.codex.sent.length === 1, 'dev turn started');
+      const devWt = k.store.runtime.worktree(taskId, dev!.id)!;
+      fsSync.writeFileSync(path.join(devWt.path, 'app.ts'), 'export const v = 200;\n', 'utf8');
+      adapters.codex.text(adapters.codex.sent[0]!.handle, '已修改');
+      adapters.codex.finish(adapters.codex.sent[0]!.handle, 'end_turn');
+      await waitFor(() => k.store.tasks.getSeat(taskId, dev!.id)?.runtime === 'idle', 'dev turn finished');
+
+      const turnEv = k.store.board.page(taskId, undefined, 20).findLast((e) => e.kind === 'agent_message' && e.from.kind === 'seat' && e.from.seatId === dev!.id)!;
+      const info1 = await k.orchestrator.getTurnCheckpoint({ taskId, turnSeq: turnEv.seq });
+      assert.equal(info1.before, true);
+      assert.ok(info1.stateToken && info1.stateToken.startsWith('cp_'));
+
+      // Drift the worktree after checkpoint/get -> rollback with stale token MUST reject with conflict & not touch file
+      fsSync.writeFileSync(path.join(devWt.path, 'app.ts'), 'export const v = 999;\n', 'utf8');
+      await assert.rejects(
+        () => k.orchestrator.rollbackTurn({
+          taskId, turnSeq: turnEv.seq, mode: 'restore_files', confirmed: true, expectedStateToken: info1.stateToken,
+        }),
+        (err: { code?: string }) => err.code === 'conflict',
+      );
+      assert.equal(fsSync.readFileSync(path.join(devWt.path, 'app.ts'), 'utf8'), 'export const v = 999;\n', 'stale rollback must not modify worktree');
+
+      // Drift 1 (staged index blob change): keep file MM with constant disk content C, change staged blob from A -> B
+      fsSync.writeFileSync(path.join(devWt.path, 'app.ts'), 'export const v = "A";\n', 'utf8');
+      execFileSync('git', ['add', 'app.ts'], { cwd: devWt.path });
+      fsSync.writeFileSync(path.join(devWt.path, 'app.ts'), 'export const v = "C";\n', 'utf8');
+      const mmInfo1 = await k.orchestrator.getTurnCheckpoint({ taskId, turnSeq: turnEv.seq });
+      // Replace staged blob A -> B while restoring disk content back to identical C (same HEAD, same MM, same disk C)
+      fsSync.writeFileSync(path.join(devWt.path, 'app.ts'), 'export const v = "B";\n', 'utf8');
+      execFileSync('git', ['add', 'app.ts'], { cwd: devWt.path });
+      fsSync.writeFileSync(path.join(devWt.path, 'app.ts'), 'export const v = "C";\n', 'utf8');
+      await assert.rejects(
+        () => k.orchestrator.rollbackTurn({
+          taskId, turnSeq: turnEv.seq, mode: 'restore_files', confirmed: true, expectedStateToken: mmInfo1.stateToken,
+        }),
+        (err: { code?: string }) => err.code === 'conflict',
+      );
+      assert.equal(execFileSync('git', ['show', ':app.ts'], { cwd: devWt.path, encoding: 'utf8' }), 'export const v = "B";\n', 'stale rollback must not overwrite staged blob B');
+
+      // Drift 2 (beyond 200 dirty files): mutate ONLY the 205th dirty file with same-length content
+      for (let i = 1; i <= 205; i++) {
+        fsSync.writeFileSync(path.join(devWt.path, `dirty-${String(i).padStart(3, '0')}.txt`), `val-${String(i).padStart(3, '0')}\n`, 'utf8');
+      }
+      const manyInfo1 = await k.orchestrator.getTurnCheckpoint({ taskId, turnSeq: turnEv.seq });
+      fsSync.writeFileSync(path.join(devWt.path, 'dirty-205.txt'), 'val-999\n', 'utf8');
+      await assert.rejects(
+        () => k.orchestrator.rollbackTurn({
+          taskId, turnSeq: turnEv.seq, mode: 'restore_files', confirmed: true, expectedStateToken: manyInfo1.stateToken,
+        }),
+        (err: { code?: string }) => err.code === 'conflict',
+      );
+      assert.equal(fsSync.readFileSync(path.join(devWt.path, 'dirty-205.txt'), 'utf8'), 'val-999\n', '205th dirty file change must block stale rollback');
+
+      // Re-fetch token -> token changed, and rollback with fresh token succeeds
+      const info2 = await k.orchestrator.getTurnCheckpoint({ taskId, turnSeq: turnEv.seq });
+      assert.notEqual(info2.stateToken, manyInfo1.stateToken);
+      const res = await k.orchestrator.rollbackTurn({
+        taskId, turnSeq: turnEv.seq, mode: 'restore_files', confirmed: true, expectedStateToken: info2.stateToken,
+      });
+      assert.ok(res.receiptSeq > turnEv.seq);
+      assert.equal(fsSync.readFileSync(path.join(devWt.path, 'app.ts'), 'utf8'), 'export const v = 1;\n');
+    } finally {
+      await k.close();
+    }
+  } finally {
+    fsSync.rmSync(base, { recursive: true, force: true });
+  }
 });

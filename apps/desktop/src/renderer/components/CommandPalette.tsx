@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { EmptyState } from '@/components/ui';
 import { Command as CommandIcon } from 'lucide-react';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
@@ -94,7 +95,7 @@ export function CommandPalette() {
     >
       <div ref={listRef} id="command-palette-list" role="listbox" className="max-h-[380px] overflow-y-auto p-2">
         {visible.length === 0 ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">没有匹配「{query}」的命令、任务或成员</div>
+          <EmptyState>没有匹配「{query}」的命令、任务或成员</EmptyState>
         ) : visible.map((it, i) => (
           <button
             key={it.key} id={`palette-item-${i}`} data-index={i} role="option" aria-selected={i === active} type="button"

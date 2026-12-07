@@ -3,7 +3,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardSeq, FieldRecord, FieldRecordId, ModelProfileSummary, SeatId, TaskId } from '@swarmide/shared';
+import type { BoardSeq, FieldRecord, ModelProfileSummary, SeatId, TaskId } from '@swarmide/shared';
 import { createKernelTestHarness, withRpcOverrides, type KernelTestHarness } from '../../test/kernelTestHarness';
 import { RolesView } from '../RolesView';
 import { formatRatio, medianActiveMinutes, summarizeSlices } from './talentShared';
@@ -113,14 +113,14 @@ describe('RolesView layered model résumé', () => {
     expect(await detail.find('profile-rollback-feedback')).toHaveTextContent('已回滚到 r1 的画像内容，并生成新版本 r3');
     await waitFor(() => expect(card.get('profile-revision-3')).toHaveTextContent('当前'));
     await waitFor(() => expect(within(cardEl).queryByText('长文输出偏冗长')).not.toBeInTheDocument());
-    expect(h.store.latestRevision(ASTRA)).toBe(3);
+    expect(h.store.talent.latestRevision(ASTRA)).toBe(3);
 
     const history = screen.getByTestId('roles-field-records');
     const item = within(history).getByTestId(`field-record-item-${recId}`);
     expect(item).toHaveTextContent('主控评价');
     fireEvent.click(within(item).getByTestId(`field-record-revoke-${recId}`));
     await waitFor(() => expect(history).toHaveTextContent('历史实测记录 (0)'));
-    expect(h.store.fieldRecord(recId)?.status).toBe('revoked');
+    expect(h.store.talent.fieldRecord(recId)?.status).toBe('revoked');
     await waitFor(() => expect(within(screen.getByTestId(`model-profile-${ASTRA}`)).getByTestId('metric-tasks')).toHaveTextContent('样本不足'));
   });
 
@@ -164,7 +164,7 @@ describe('RolesView user evaluation & mirror conflict', () => {
     const h = createKernelTestHarness({ withTempDir: true });
     const { taskId, leadId, leadHandle } = await setupTalentTask(h, 'auto_edit');
     const leadSeg = postSeatTurnMessage(h, taskId, leadId);
-    postSeatTurnMessage(h, taskId, h.store.seatByHandle(taskId, '后端开发')!.id);
+    postSeatTurnMessage(h, taskId, h.store.tasks.seatByHandle(taskId, '后端开发')!.id);
     renderWithSwarm(h.client, <RolesView />);
 
     fireEvent.click(await screen.findByTestId('talent-open-user-eval'));
@@ -175,7 +175,7 @@ describe('RolesView user evaluation & mirror conflict', () => {
     fireEvent.click(within(form).getByTestId('user-field-record-submit'));
 
     expect(await within(form).findByTestId('user-field-record-result')).toHaveTextContent(`已记录你对 @${leadHandle}`);
-    const userRecords = h.store.fieldRecordsFiltered({ status: 'confirmed', taskId }).filter((r) => r.evaluator === 'user');
+    const userRecords = h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId }).filter((r) => r.evaluator === 'user');
     expect(userRecords).toHaveLength(1);
     expect(userRecords[0]).toMatchObject({ seatId: leadId, roleCategory: 'lead', summary: '拆解清晰，派活节奏稳', segmentId: leadSeg.id, effort: leadSeg.effort });
     await waitFor(() => expect(within(screen.getByTestId('roles-field-records')).getByTestId(`field-record-item-${userRecords[0]!.id}`)).toHaveTextContent('用户评价'));
@@ -184,12 +184,12 @@ describe('RolesView user evaluation & mirror conflict', () => {
     fireEvent.change(within(form).getByTestId('user-field-record-summary'), { target: { value: '拆解清晰，派活节奏稳' } });
     fireEvent.click(within(form).getByTestId('user-field-record-submit'));
     await waitFor(() => expect(within(form).getByTestId('user-field-record-result')).toHaveTextContent('已经记录过'));
-    expect(h.store.fieldRecordsFiltered({ status: 'confirmed', taskId }).filter((r) => r.evaluator === 'user')).toHaveLength(1);
+    expect(h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId }).filter((r) => r.evaluator === 'user')).toHaveLength(1);
 
     await userEvent.setup().click(screen.getByRole('tab', { name: '任务在岗总览' }));
     fireEvent.click(await screen.findByTestId('active-open-user-eval'));
     const activeForm = await screen.findByTestId('user-field-record-form');
-    const devSeatId = h.store.seatByHandle(taskId, '后端开发')!.id;
+    const devSeatId = h.store.tasks.seatByHandle(taskId, '后端开发')!.id;
     fireEvent.change(within(activeForm).getByTestId('user-field-record-seat'), { target: { value: devSeatId } });
     expect(within(activeForm).getByTestId('user-field-record-category')).toHaveValue('impl');
   });
@@ -236,11 +236,11 @@ describe('Round-1 review regressions (RolesView)', () => {
   ] as const)('previews and binds the real segment after %s', async (_label, nextModelId, expectedHint, fillerCount) => {
     const h = createKernelTestHarness({ withTempDir: true });
     const { taskId } = await setupTalentTask(h, 'auto_edit');
-    const devId = h.store.seatByHandle(taskId, '后端开发')!.id;
+    const devId = h.store.tasks.seatByHandle(taskId, '后端开发')!.id;
     const segA = postSeatTurnMessage(h, taskId, devId);
     await h.client.call('seat/setModel', { taskId, seatId: devId, model: { backend: 'codex', modelId: nextModelId, effort: 'medium' } });
     if (fillerCount > 0) fillSystemEvents(h, taskId, fillerCount);
-    else expect(h.store.segmentsOfSeat(taskId, devId).length).toBeGreaterThan(1);
+    else expect(h.store.talent.segmentsOfSeat(taskId, devId).length).toBeGreaterThan(1);
 
     renderWithSwarm(h.client, <RolesView />);
     fireEvent.click(await screen.findByTestId('talent-open-user-eval'));
@@ -258,7 +258,7 @@ describe('Round-1 review regressions (RolesView)', () => {
     if (fillerCount > 0) fireEvent.change(within(form).getByTestId('user-field-record-summary'), { target: { value: '边界推理扎实' } });
     fireEvent.click(within(form).getByTestId('user-field-record-submit'));
     expect(await within(form).findByTestId('user-field-record-result')).toHaveTextContent('在 GPT-6.2-Astra（高） 执行段上');
-    const userRec = h.store.fieldRecordsFiltered({ status: 'confirmed', taskId }).find((r) => r.evaluator === 'user')!;
+    const userRec = h.store.talent.fieldRecordsFiltered({ status: 'confirmed', taskId }).find((r) => r.evaluator === 'user')!;
     expect(userRec).toMatchObject({ segmentId: segA.id, profileKey: ASTRA, modelId: 'gpt-6.2-astra', effort: 'high' });
   });
 
@@ -272,42 +272,34 @@ describe('Round-1 review regressions (RolesView)', () => {
     fireEvent.change(within(form).getByTestId('user-field-record-summary'), { target: { value: '派活节奏稳' } });
     fireEvent.click(within(form).getByTestId('user-field-record-submit'));
     await waitFor(() => expect(within(form).getByTestId('user-field-record-result')).toHaveTextContent('已记录你对'));
-    const rec = h.store.fieldRecordsFiltered({ status: 'confirmed' }).find((r) => r.evaluator === 'user')!;
+    const rec = h.store.talent.fieldRecordsFiltered({ status: 'confirmed' }).find((r) => r.evaluator === 'user')!;
 
     const history = screen.getByTestId('roles-field-records');
     fireEvent.click(await within(history).findByTestId(`field-record-revoke-${rec.id}`));
-    await waitFor(() => expect(h.store.fieldRecord(rec.id)?.status).toBe('revoked'));
+    await waitFor(() => expect(h.store.talent.fieldRecord(rec.id)?.status).toBe('revoked'));
 
     fireEvent.change(within(form).getByTestId('user-field-record-summary'), { target: { value: '派活节奏稳' } });
     fireEvent.click(within(form).getByTestId('user-field-record-submit'));
     await waitFor(() => expect(within(form).getByTestId('user-field-record-result')).toHaveTextContent('此前已撤销'));
     expect(within(form).getByTestId('user-field-record-result')).toHaveAttribute('role', 'alert');
     expect(within(form).getByTestId('user-field-record-summary')).toHaveValue('派活节奏稳');
-    expect(h.store.fieldRecordsFiltered({ status: 'all' }).filter((r) => r.evaluator === 'user')).toHaveLength(1);
+    expect(h.store.talent.fieldRecordsFiltered({ status: 'all' }).filter((r) => r.evaluator === 'user')).toHaveLength(1);
   });
 
-  it('shows hand-written roster.md legacy rows read-only while SQLite legacy rows stay revocable', async () => {
+  it('keeps SQLite legacy field records revocable in the roles history', async () => {
     const h = createKernelTestHarness({ withTempDir: true });
     const { taskId, leadId } = await setupTalentTask(h, 'full_access');
     const sub = await submitFieldRecords(h, taskId, leadId, [{ seatHandle: '后端开发', summary: '数据库里的旧口径记录' }]);
     const dbLegacyId = sub.records[0]!.id;
-    h.store.updateFieldRecord(dbLegacyId, { attributionQuality: 'legacy' });
-    const rosterPath = path.join(h.tempDir!, 'roster.md');
-    fs.appendFileSync(rosterPath, '\n## 实测记录\n\n- 2026-01-02 | 旧任务 | 老岗位 | gpt-6.2-astra（high） | 手写的旧版实测结论\n', 'utf8');
+    h.store.talent.updateFieldRecord(dbLegacyId, { attributionQuality: 'legacy' });
 
     renderWithSwarm(h.client, <RolesView />);
     const history = await screen.findByTestId('roles-field-records');
-    const legacyRow = await within(history).findByText('手写的旧版实测结论');
-    const rosterItem = legacyRow.closest('[data-testid^="field-record-item-"]') as HTMLElement;
-    expect(rosterItem).toHaveAttribute('data-readonly', 'true');
-    expect(rosterItem).toHaveTextContent('roster.md 手写记录');
-    expect(within(rosterItem).queryByRole('button', { name: /撤销/ })).not.toBeInTheDocument();
-    expect(within(rosterItem).getByText('只读')).toBeInTheDocument();
-
+    await within(history).findByText('数据库里的旧口径记录');
     const dbItem = within(history).getByTestId(`field-record-item-${dbLegacyId}`);
     expect(dbItem).toHaveTextContent('历史记录');
     fireEvent.click(within(dbItem).getByTestId(`field-record-revoke-${dbLegacyId}`));
-    await waitFor(() => expect(h.store.fieldRecord(dbLegacyId)?.status).toBe('revoked'));
+    await waitFor(() => expect(h.store.talent.fieldRecord(dbLegacyId)?.status).toBe('revoked'));
   });
 });
 

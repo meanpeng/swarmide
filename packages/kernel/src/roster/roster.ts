@@ -2,15 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
-  AbsPath, BackendKind, BackendModelList, CandidateId, Effort, FieldRecord, FieldRecordId, FieldRecordListParams, RosterMirrorStatus, SeatId, TalentCandidate, TaskId,
+  AbsPath, BackendKind, BackendModelList, Effort, FieldRecord, FieldRecordId, FieldRecordListParams, RosterMirrorStatus, TalentCandidate,
 } from '@swarmide/shared';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
-import { sha256 } from '../util/ids';
 import { checkProfileText } from '../talent/guard';
-import { candidateIdFromAnchor, canonicalModelId, extractEffortSuffix } from '../talent/keys';
+import { candidateIdFromAnchor } from '../talent/keys';
 import { hasMirrorDrift, isMirrorDirty, markMirrorDirty, mirrorStatus, stripManagedBlocks, writeRosterMirror } from '../talent/mirror';
-import { buildFieldRecord } from '../talent/records';
 
 export { candidateIdFromAnchor };
 
@@ -172,99 +170,37 @@ export class RosterSync {
   }
   get filePath(): AbsPath { return this.opts.rosterPath ?? defaultRosterPath(); }
 
+  /** Explicit one-way import of candidate definitions from roster.md into SQLite (never called on read paths). */
   syncFromFile(liveLists: BackendModelList[] = []): TalentCandidate[] {
     const source = fs.existsSync(this.filePath)
       ? parseRosterMarkdown(fs.readFileSync(this.filePath, 'utf8')).candidates
-      : liveLists.length > 0 ? this.store.candidates() : null;
+      : liveLists.length > 0 ? this.store.talent.candidates() : null;
     if (source) {
       const merged = mergeLiveModels(source, liveLists);
-      this.store.tx(() => { for (const c of merged) this.store.upsertCandidate(c); });
+      this.store.tx(() => { for (const c of merged) this.store.talent.upsertCandidate(c); });
     }
-    return this.store.candidates();
+    return this.store.talent.candidates();
+  }
+
+  /** Update candidate availability flags from live CLI model lists without touching roster.md. */
+  refreshLiveAvailability(liveLists: BackendModelList[]): TalentCandidate[] {
+    if (liveLists.length === 0) return this.store.talent.candidates();
+    const existing = this.store.talent.candidates();
+    if (existing.length === 0) return existing;
+    const merged = mergeLiveModels(existing, liveLists);
+    this.store.tx(() => {
+      for (const c of merged) this.store.talent.setCandidateAvailable(c.id, c.available);
+    });
+    return this.store.talent.candidates();
   }
 
   /**
    * Read-side isolation: only confirmed records by default (drafts / ignored / revoked never leak).
-   * Hand-written legacy lines outside the managed blocks are surfaced read-only as confirmed legacy records,
-   * EXCEPT any line that already has a matching SQLite record (in any status, including confirmed or revoked),
-   * so upgraded legacy records are never duplicated and revoked records never resurrect from roster.md.
    */
   listFieldRecords(params: FieldRecordListParams = {}): FieldRecord[] {
     const status = params.status ?? 'confirmed';
-    const out: FieldRecord[] = this.store.fieldRecordsFiltered({ status, taskId: params.taskId, profileKey: params.profileKey });
-    const includeLegacy = !params.taskId && !params.profileKey && (status === 'confirmed' || status === 'all');
-    if (includeLegacy && fs.existsSync(this.filePath)) {
-      const candidates = this.store.candidates();
-      // Parse legacy `modelLabel` (e.g. `gpt-6.2-astra（high）` or `model-a-mini`) into exact canonical model + effort
-      // so `model-a` never matches `model-a-mini` via substring, and match 1-to-1 against immutable DB sources.
-      const parseModelLabel = (raw: string): { canon: string; effort: Effort | null } => {
-        const trimmed = raw.trim();
-        const paren = /[（(]\s*([a-zA-Z]+)\s*[)）]\s*$/.exec(trimmed);
-        const eff = paren && VALID_EFFORTS.has(paren[1]!.toLowerCase()) ? (paren[1]!.toLowerCase() as Effort) : null;
-        const base = paren ? trimmed.slice(0, paren.index).trim() : trimmed;
-        return { canon: canonicalModelId(base), effort: eff ?? extractEffortSuffix(base) };
-      };
-      const fmtDate = (ms: number, utc: boolean) => {
-        const d = new Date(ms), y = utc ? d.getUTCFullYear() : d.getFullYear(), m = (utc ? d.getUTCMonth() : d.getMonth()) + 1, day = utc ? d.getUTCDate() : d.getDate();
-        return `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      };
-      const pool = this.store.fieldRecordLegacySources().map((s) => ({
-        seat: sanitizePipe(s.seatHandle), summary: sanitizePipe(s.summary),
-        dates: s.createdAt > 0 ? new Set([fmtDate(s.createdAt, false), fmtDate(s.createdAt, true)]) : null,
-        canonModel: s.modelId ? canonicalModelId(s.modelId) : null,
-        effort: (s.effort ?? (s.modelId ? extractEffortSuffix(s.modelId) : null)) as Effort | null,
-        taskTitle: s.taskTitle ? sanitizePipe(s.taskTitle) : null, used: false,
-      }));
-      const claimDbLegacy = (line: ParsedFieldRecordLine): boolean => {
-        const seat = sanitizePipe(line.seatHandle), sum = sanitizePipe(line.summary), date = sanitizePipe(line.date), task = sanitizePipe(line.task);
-        const parsed = parseModelLabel(line.model);
-        const match = pool.find((s) => !s.used && s.seat === seat && s.summary === sum
-          && (!s.dates || !date || s.dates.has(date))
-          && (!s.taskTitle || !task || s.taskTitle === task)
-          && (!s.canonModel || !parsed.canon || s.canonModel === parsed.canon)
-          && (!s.effort || !parsed.effort || s.effort === parsed.effort));
-        if (!match) return false;
-        match.used = true;
-        return true;
-      };
-      const seen = new Set<string>();
-      for (const line of parseRosterMarkdown(fs.readFileSync(this.filePath, 'utf8')).fieldRecords) {
-        if (claimDbLegacy(line)) continue;
-        const key = `${line.date}|${line.task}|${line.seatHandle}|${line.model}|${line.summary}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const parsedLabel = parseModelLabel(line.model);
-        const lm = line.model.toLowerCase();
-        const matched = candidates.find((c) => canonicalModelId(c.model.modelId) === parsedLabel.canon || lm === c.name.toLowerCase());
-        const ts = Date.parse(`${line.date}T00:00:00Z`);
-        out.push({
-          id: `fr_roster_${sha256(key).slice(0, 12)}` as FieldRecordId,
-          candidateId: (matched?.id ?? `cand_roster_${line.model}`) as CandidateId,
-          taskId: null, seatHandle: `${line.seatHandle} · ${line.task}`, summary: line.summary,
-          metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null },
-          confirmedByUser: true, createdAt: Number.isFinite(ts) ? ts : 0, status: 'confirmed', attributionQuality: 'legacy',
-        });
-      }
-    }
-    return out.sort((a, b) => b.createdAt - a.createdAt);
-  }
-
-  /** Legacy single-record draft (kept for older callers); attribution follows the seat's model segments. */
-  draftFieldRecord(taskId: TaskId, seatId: SeatId, summary: string): FieldRecord {
-    const task = this.store.getTask(taskId);
-    if (!task) throw new KernelError('not_found', `task ${taskId} not found`);
-    const seat = this.store.getSeat(taskId, seatId);
-    if (!seat) throw new KernelError('not_found', `seat ${seatId} not found in task ${taskId}`);
-    return this.store.tx(() => {
-      const record = buildFieldRecord(this.store, { task, seat, summary, evaluator: 'lead', status: 'draft', now: this.now() });
-      const existing = record.dedupeKey ? this.store.fieldRecordByDedupeKey(record.dedupeKey) : null;
-      if (existing) {
-        if (existing.status === 'draft') this.store.updateFieldRecord(existing.id, { summary: record.summary });
-        return this.store.fieldRecord(existing.id)!;
-      }
-      this.store.insertFieldRecord(record);
-      return this.store.fieldRecord(record.id)!;
-    });
+    return this.store.talent.fieldRecordsFiltered({ status, taskId: params.taskId, profileKey: params.profileKey })
+      .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   /** SQLite first; the roster.md mirror is refreshed only after the transaction committed. */
@@ -275,16 +211,16 @@ export class RosterSync {
   ): FieldRecord {
     const now = this.now();
     const rec = this.store.tx(() => {
-      const existing = this.store.fieldRecord(id);
+      const existing = this.store.talent.fieldRecord(id);
       if (!existing) throw new KernelError('not_found', `field record ${id} not found`);
       if (existing.status === 'revoked' || existing.status === 'ignored') throw new KernelError('conflict', `实测记录已${existing.status === 'revoked' ? '撤销' : '忽略'}，不能再确认`);
-      const task = existing.taskId ? this.store.getTask(existing.taskId) : null;
+      const task = existing.taskId ? this.store.tasks.getTask(existing.taskId) : null;
       // Always validate the final published summary (catches unvalidated legacy drafts even when no edits are passed).
       const rawSummary = edits?.summary !== undefined ? edits.summary : existing.summary;
       const summary = checkProfileText(rawSummary, 160, '实测摘要', { projectDirs: [task?.projectDir] });
-      this.store.updateFieldRecord(id, { summary, status: 'confirmed', decidedAt: existing.status === 'confirmed' ? undefined : now });
+      this.store.talent.updateFieldRecord(id, { summary, status: 'confirmed', decidedAt: existing.status === 'confirmed' ? undefined : now });
       this.markMirrorDirty();
-      const updated = this.store.fieldRecord(id)!;
+      const updated = this.store.talent.fieldRecord(id)!;
       inTx?.(updated, now);
       return updated;
     });

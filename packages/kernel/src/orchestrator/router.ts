@@ -19,15 +19,15 @@ export interface RouteResolution {
 }
 
 function rejectionFor(store: Store, taskId: TaskId, seatId: SeatId, handle: string): MentionRejection | null {
-  const seat = store.getSeat(taskId, seatId);
-  if (!seat) return { seatId, handle, reason: store.findSeatAnyTask(seatId) ? 'not_in_task' : 'unknown_seat' };
+  const seat = store.tasks.getSeat(taskId, seatId);
+  if (!seat) return { seatId, handle, reason: store.tasks.findSeatAnyTask(seatId) ? 'not_in_task' : 'unknown_seat' };
   if (seat.lifecycle === 'dismissed') return { seatId, handle, reason: 'dismissed' };
   if (seat.lifecycle !== 'active') return { seatId, handle, reason: 'not_active' };
   return null;
 }
 
 export function resolveRoute(store: Store, draft: ComposerDraft): RouteResolution {
-  const task = store.getTask(draft.taskId);
+  const task = store.tasks.getTask(draft.taskId);
   if (!task) throw new KernelError('not_found', `task ${draft.taskId} not found`);
   if (typeof draft.text !== 'string') throw new KernelError('bad_request', 'text must be a string');
   const mentions = [...(draft.mentions ?? [])].sort((a, b) => a.start - b.start);
@@ -42,9 +42,9 @@ export function resolveRoute(store: Store, draft: ComposerDraft): RouteResolutio
   }
   let focus: Seat | null = null;
   if (draft.focusSeatId) {
-    const r = rejectionFor(store, draft.taskId, draft.focusSeatId, store.findSeatAnyTask(draft.focusSeatId)?.handle ?? '');
+    const r = rejectionFor(store, draft.taskId, draft.focusSeatId, store.tasks.findSeatAnyTask(draft.focusSeatId)?.handle ?? '');
     if (r) rejections.push(r);
-    else focus = store.getSeat(draft.taskId, draft.focusSeatId);
+    else focus = store.tasks.getSeat(draft.taskId, draft.focusSeatId);
   }
   if (rejections.length > 0) return { route: null, rejections, mentions, leadSeatId: task.leadSeatId };
 

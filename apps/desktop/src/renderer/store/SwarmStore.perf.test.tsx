@@ -1,4 +1,4 @@
-import React from 'react';
+import { textTurnDelta } from '../test/componentTestHelpers';
 import { act, render, waitFor } from '@testing-library/react';
 import type { EngineSessionId, MentionCandidate, SeatId, TaskId, TurnId } from '@swarmide/shared';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,10 +10,6 @@ import {
 
 const turnStart = (turnId = 'turn-perf') => ({
   type: 'turn_started' as const, sessionId: 'ses-perf' as EngineSessionId, backend: 'claude-code' as const, turnId: turnId as TurnId, at: 1000,
-});
-
-const textDelta = (text: string, at: number, turnId = 'turn-perf') => ({
-  type: 'text_delta' as const, sessionId: 'ses-perf' as EngineSessionId, backend: 'claude-code' as const, turnId: turnId as TurnId, messageId: null, text, at,
 });
 
 function mockRaf() {
@@ -48,7 +44,7 @@ describe('SwarmStore fine-grained subscription, coalescing & review regressions'
     wrappedSync.emit('engine/event', { taskId, seatId: leadSeatId, event: turnStart() });
     let syncNotifications = 0;
     const unsubSync = syncStore.subscribe(() => { syncNotifications++; });
-    for (let i = 0; i < 100; i++) wrappedSync.emit('engine/event', { taskId, seatId: leadSeatId, event: textDelta(`s${i} `, 1001 + i) });
+    for (let i = 0; i < 100; i++) wrappedSync.emit('turn/item', textTurnDelta(taskId, leadSeatId, `s${i} `, 1001 + i, 'turn-perf' as TurnId));
     unsubSync();
     syncStore.dispose();
     expect(syncNotifications).toBe(100);
@@ -83,7 +79,7 @@ describe('SwarmStore fine-grained subscription, coalescing & review regressions'
       act(() => { emit('engine/event', { taskId, seatId: leadSeatId, event: turnStart() }); });
       const before = { ...counts };
 
-      act(() => { for (let i = 0; i < 100; i++) emit('engine/event', { taskId, seatId: leadSeatId, event: textDelta(`t${i} `, 1001 + i) }); });
+      act(() => { for (let i = 0; i < 100; i++) emit('turn/item', textTurnDelta(taskId, leadSeatId, `t${i} `, 1001 + i, 'turn-perf' as TurnId)); });
       expect(counts.targetSeat - before.targetSeat).toBe(0);
       expect(raf.count).toBe(1);
 
@@ -119,8 +115,8 @@ describe('SwarmStore fine-grained subscription, coalescing & review regressions'
     try {
       await waitFor(() => expect(activeId).toBe(taskId));
       act(() => {
-        emit('engine/event', { taskId, seatId: seatA, event: textDelta('alpha', 1001) });
-        emit('engine/event', { taskId, seatId: seatB, event: textDelta('beta', 1002) });
+        emit('turn/item', textTurnDelta(taskId, seatA, 'alpha', 1001, 'turn-perf' as TurnId));
+        emit('turn/item', textTurnDelta(taskId, seatB, 'beta', 1002, 'turn-perf' as TurnId));
       });
       expect(observed).toBe('alpha');
       rerender(<SwarmProvider injectedClient={client}><SeatProbe seatId={seatB} /></SwarmProvider>);
@@ -146,7 +142,7 @@ describe('SwarmStore fine-grained subscription, coalescing & review regressions'
     try {
       await waitFor(() => expect(activeId).toBe(taskId));
       act(() => {
-        emit('engine/event', { taskId, seatId: seatA, event: textDelta('hello-raf', 2001) });
+        emit('turn/item', textTurnDelta(taskId, seatA, 'hello-raf', 2001, 'turn-perf' as TurnId));
         emit('engine/event', {
           taskId, seatId: seatA,
           event: { type: 'raw', sessionId: 'ses-perf' as EngineSessionId, backend: 'claude-code', turnId: null, at: 2002, native: { ping: true } },

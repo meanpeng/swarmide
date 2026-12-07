@@ -1,11 +1,12 @@
+import { gatesInLane } from './helpers/attention';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { AssignmentId, BoardEvent, BoardSeq, NormEvent, QuotaBlockedGatePayload } from '@swarmide/shared';
+import type { AssignmentId, BoardRecord, BoardSeq, NormEvent, QuotaBlockedGatePayload } from '@swarmide/shared';
 import { KernelError } from '../src/errors';
-import { Orchestrator } from '../src/orchestrator/orchestrator';
+import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
 import { formatMailboxBatch } from '../src/orchestrator/prompts';
 import { RosterSync } from '../src/roster/roster';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
@@ -13,11 +14,11 @@ import { waitFor } from './helpers/adapters';
 import { board, hireSeats, makeEnv, newTask, send, type Env } from './helpers/flow';
 
 const RESET_AT = new Date(2026, 11, 3, 14, 40).getTime();
-const quotaGates = (env: Env, taskId: Parameters<Env['store']['getTask']>[0]): BoardEvent[] =>
+const quotaGates = (env: Env, taskId: Parameters<Env['store']['tasks']['getTask']>[0]): BoardRecord[] =>
   board(env, taskId).filter((e) => (e.payload as { type?: string } | null)?.type === 'quota_blocked');
 
 async function blockLead(env: Env, resetsAt: number | null = RESET_AT) {
-  env.store.insertQuota({ backend: 'claude-code', group: null, plan: null, provenance: 'reported', fetchedAt: Date.now(), windows: [{ name: 'five_hour', windowMinutes: 300, usedFraction: 1, resetsAt, status: 'exhausted' }] });
+  env.store.runtime.insertQuota({ backend: 'claude-code', group: null, plan: null, provenance: 'reported', fetchedAt: Date.now(), windows: [{ name: 'five_hour', windowMinutes: 300, usedFraction: 1, resetsAt, status: 'exhausted' }] });
   const { taskId, leadId } = await newTask(env, 'claude-code');
   send(env, taskId, '开工', 'q0');
   await waitFor(() => env.claude.sent.length === 1, 'lead turn');
@@ -34,7 +35,7 @@ test('decision inbox: quota_blocked card (local time, wait/switch/startup reconc
     assert.ok(gate);
     assert.match(gate.body, /14:40/);
     assert.doesNotMatch(gate.body, /\d{4}-\d{2}-\d{2}T|seat_|asg_/);
-    assert.deepEqual(env.orch.getTaskSnapshot(taskId).pendingDecisionGates!.map((g) => g.kind), ['quota_blocked']);
+    assert.deepEqual(gatesInLane(env.orch.getTaskSnapshot(taskId), 'decision')!.map((g) => g.detail.type), ['quota_blocked']);
 
     // RPC gate/decideQuotaBlocked wait is idempotent
     const rpc = new RpcDispatcher(env.orch);
@@ -56,7 +57,7 @@ test('decision inbox: quota_blocked card (local time, wait/switch/startup reconc
     const [g2] = quotaGates(env, t2.taskId);
     assert.deepEqual(g2!.to, [t2.leadId]);
     await env.orch.setSeatModel(t2.taskId, member!.id, { backend: 'codex', modelId: 'gpt-x', effort: null });
-    assert.equal((env.store.getEvent(t2.taskId, g2!.seq)!.payload as QuotaBlockedGatePayload).decision, 'switched');
+    assert.equal((env.store.board.getEvent(t2.taskId, g2!.seq)!.payload as QuotaBlockedGatePayload).decision, 'switched');
     assert.throws(() => env.orch.decideQuotaBlocked({ taskId: t2.taskId, gateSeq: g2!.seq, decision: 'wait' }), (e: unknown) => e instanceof KernelError && e.code === 'conflict');
 
     // Startup reconciliation expires dead approvals
@@ -66,7 +67,7 @@ test('decision inbox: quota_blocked card (local time, wait/switch/startup reconc
     env.claude.emitNorm({ type: 'approval_request', sessionId: env.claude.sent[2]!.handle.sessionId, backend: 'claude-code', turnId: null, at: Date.now(), nativeRequestId: 'n1', toolCallId: null, title: 'Run build', command: 'npm run build', paths: [], rawInput: { tool: 'Bash', kind: 'command', swarmTool: false, input: { command: 'npm run build' } }, options: [] } as NormEvent);
     const restarted = new Orchestrator(env.store, { 'claude-code': env.claude, codex: env.codex, antigravity: env.agy }, env.worktrees, new RosterSync(env.store, { rosterPath: path.join(tmp, 'roster.md') }), null, {});
     await restarted.reconcileOnStartup();
-    assert.equal(env.store.pendingApprovals(t3.taskId).length, 0);
+    assert.equal(env.store.workflow.pendingApprovals(t3.taskId).length, 0);
     await restarted.shutdown();
 
     // Plain-language review_request keeps tool IDs only in mailbox text
@@ -75,13 +76,13 @@ test('decision inbox: quota_blocked card (local time, wait/switch/startup reconc
       { handle: '审查', access: 'read', backend: 'codex', modelId: 'm' },
     ]);
     const mcp = (seatId: typeof leadId, role: 'lead' | 'member', tool: string, args: Record<string, unknown>) => env.orch.handleMcpTool({ taskId: t2.taskId, seatId, role }, tool, args);
-    await mcp(t2.leadId, 'lead', 'assign', { seatHandle: '作者', brief: '做点事', checkers: ['审查'], allowExtraReviewRound: true });
+    await mcp(t2.leadId, 'lead', 'assign', { title: '测试派活', seatHandle: '作者', brief: '做点事', checkers: ['审查'], allowExtraReviewRound: true });
     await assert.rejects(
       mcp(author!.id, 'member', 'submit_for_review', { summary: '尝试自审', checker: '作者' }),
       /作者不能指定自己为审查人/,
     );
     const delivery = await mcp(author!.id, 'member', 'submit_for_review', {
-      summary: '仅提交本轮修复。'.repeat(240), checker: '审查',
+      summary: '仅提交本轮修复。'.repeat(320), checker: '审查',
     }) as { assignmentId: AssignmentId; reviewRound: number; deliverySha: string };
     await assert.rejects(
       mcp(author!.id, 'member', 'review_verdict', {

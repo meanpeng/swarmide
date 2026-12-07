@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import type { CommandName, CommandParams, CommandResult, TerminalSession } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, createTempGitRepo, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import { terminalDrawer } from '../lib/terminalDrawer';
+import { SelectTaskButtons, renderWithSwarm } from '../test/componentTestHelpers';
+import { terminalDrawer, unseenTerminalChunk } from '../lib/terminalDrawer';
+import { TerminalDrawer } from './TerminalDrawer';
 
 // jsdom has no layout/canvas, so xterm.js is replaced by a fake that records what the drawer feeds it.
 const fakes = vi.hoisted(() => ({ terms: [] as Array<{ text: string; disposed: boolean; host: HTMLElement | null; focus: number; emitData(d: string): void; emitResize(c: number, r: number): void }> }));
@@ -98,6 +100,123 @@ describe('terminal drawer + git remote bar', () => {
     await waitFor(() => expect(out).toHaveTextContent('old output'));
     expect(fakes.terms[0]!.text).toBe('old output\r\nLIVE-DURING-LOAD');
     terminalDrawer.set(false);
+  });
+
+  it('dedups history/live overlap by kernel offsets: drops covered chunks and trims partial overlaps exactly', async () => {
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((r) => { releaseHistory = r; });
+    const { user, client, emit } = await setupWithRepo(async (m, _p, fb, repoDir) => {
+      if (m === 'terminal/list') return [{ id: 'term_o', taskId: 't' as never, seatId: null, cwd: repoDir as never, shell: '/bin/sh', createdAt: 1, exited: false, exitCode: null, endOffset: 6 } satisfies TerminalSession] as never;
+      if (m === 'terminal/history') { await historyGate; return { data: 'abcdef', startOffset: 0, endOffset: 6 } as never; }
+      if (m === 'terminal/resize') return { ok: true } as never;
+      return fb();
+    });
+    render(<App injectedClient={client} />);
+    await user.click(await screen.findByTestId('terminal-toggle-btn'));
+    await waitFor(() => expect(fakes.terms).toHaveLength(1));
+    // Arrive while the snapshot is loading: fully covered, partially covered, and fresh.
+    emit('terminal/output', { terminalId: 'term_o', data: 'abc', offset: 0, endOffset: 3 });
+    emit('terminal/output', { terminalId: 'term_o', data: 'defGH', offset: 3, endOffset: 8 });
+    emit('terminal/output', { terminalId: 'term_o', data: 'IJ', offset: 8, endOffset: 10 });
+    releaseHistory();
+    await waitFor(() => expect(fakes.terms[0]!.text).toBe('abcdefGHIJ'));
+    // Live stream after the flush: a replayed tail overlapping the cursor keeps only its unseen suffix.
+    emit('terminal/output', { terminalId: 'term_o', data: 'HIJK', offset: 7, endOffset: 11 });
+    emit('terminal/output', { terminalId: 'term_o', data: 'IJ', offset: 8, endOffset: 10 });
+    await waitFor(() => expect(fakes.terms[0]!.text).toBe('abcdefGHIJK'));
+    terminalDrawer.set(false);
+  });
+
+  it('drops a terminal/open reply that lands after switching tasks', async () => {
+    let resolveOpen!: (s: TerminalSession) => void;
+    const opened = new Promise<TerminalSession>((r) => { resolveOpen = r; });
+    const calls: string[] = [];
+    fakes.terms.length = 0;
+    const repo = createTempGitRepo({ 'a.txt': '1\n' });
+    const h = createKernelTestHarness();
+    const seed = await seedStandardWorkspace(h, { projectDir: repo.repoDir, withoutPendingItems: true });
+    const { client } = wrapKernelClient(h.client, (m, _p, fb) => {
+      calls.push(m);
+      if (m === 'terminal/list') return Promise.resolve([]) as never;
+      if (m === 'terminal/open') return opened as never;
+      return fb();
+    });
+    const user = userEvent.setup();
+    terminalDrawer.set(true);
+    renderWithSwarm(client, <><SelectTaskButtons /><TerminalDrawer /></>);
+    await user.click(await screen.findByTestId('terminal-new-btn'));
+    await waitFor(() => expect(calls).toContain('terminal/open'));
+    await user.click(screen.getByTestId(`select-task-${seed.taskSoloId}`));
+    await waitFor(() => expect(calls.filter((c) => c === 'terminal/list')).toHaveLength(2));
+    resolveOpen({ id: 'term_late', taskId: seed.taskUiId, seatId: null, cwd: repo.repoDir as never, shell: '/bin/sh', createdAt: 1, exited: false, exitCode: null, endOffset: 0 });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId('terminal-tab-term_late')).toBeNull();
+    expect(fakes.terms).toHaveLength(0);
+    expect(calls).not.toContain('terminal/history');
+    terminalDrawer.set(false);
+  });
+
+  it('writes the exit notice after output still queued behind the history snapshot', async () => {
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((r) => { releaseHistory = r; });
+    const { user, client, emit } = await setupWithRepo(async (m, _p, fb, repoDir) => {
+      if (m === 'terminal/list') return [] as never;
+      if (m === 'terminal/open') return { id: 'term_q', taskId: 't', seatId: null, cwd: repoDir, shell: '/bin/sh', createdAt: 1, exited: false, exitCode: null, endOffset: 0 } as never;
+      if (m === 'terminal/history') { await historyGate; return { data: 'hello\r\n', startOffset: 0, endOffset: 7 } as never; }
+      if (m === 'terminal/resize') return { ok: true } as never;
+      return fb();
+    });
+    render(<App injectedClient={client} />);
+    await user.click(await screen.findByTestId('terminal-toggle-btn'));
+    await user.click(await screen.findByTestId('terminal-new-btn'));
+    await screen.findByTestId('terminal-tab-term_q');
+    emit('terminal/output', { terminalId: 'term_q', data: 'hello\r\n', offset: 0, endOffset: 7 });
+    emit('terminal/exit', { terminalId: 'term_q', exitCode: 0 });
+    releaseHistory();
+    await waitFor(() => expect(fakes.terms[0]!.text).toContain('进程已退出'));
+    expect(fakes.terms[0]!.text).toBe('hello\r\n\r\n\x1b[2m[进程已退出，退出码 0]\x1b[0m\r\n');
+    terminalDrawer.set(false);
+  });
+
+  it('drops a terminal/open reply landing while the drawer is collapsed and re-attaches it via terminal/list on reopen', async () => {
+    let resolveOpen!: (s: TerminalSession) => void;
+    const opened = new Promise<TerminalSession>((r) => { resolveOpen = r; });
+    const calls: string[] = [];
+    let listed: TerminalSession[] = [];
+    const { user, client } = await setupWithRepo(async (m, _p, fb) => {
+      calls.push(m);
+      if (m === 'terminal/list') return listed as never;
+      if (m === 'terminal/open') return opened as never;
+      if (m === 'terminal/history') return { data: 'prompt$ ', startOffset: 0, endOffset: 8 } as never;
+      if (m === 'terminal/resize') return { ok: true } as never;
+      return fb();
+    });
+    render(<App injectedClient={client} />);
+    await user.click(await screen.findByTestId('terminal-toggle-btn'));
+    await user.click(await screen.findByTestId('terminal-new-btn'));
+    await waitFor(() => expect(calls).toContain('terminal/open'));
+    await user.click(screen.getByRole('button', { name: '收起终端' }));
+    const session = { id: 'term_hidden', taskId: 't' as never, seatId: null, cwd: '/tmp' as never, shell: '/bin/sh', createdAt: 1, exited: false, exitCode: null, endOffset: 8 } satisfies TerminalSession;
+    listed = [session];
+    resolveOpen(session);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId('terminal-tab-term_hidden')).toBeNull();
+    expect(calls).not.toContain('terminal/history');
+    expect(fakes.terms).toHaveLength(0);
+
+    await user.click(screen.getByTestId('terminal-toggle-btn'));
+    await screen.findByTestId('terminal-tab-term_hidden');
+    await waitFor(() => expect(fakes.terms[0]!.text).toBe('prompt$ '));
+    expect(fakes.terms).toHaveLength(1);
+    terminalDrawer.set(false);
+  });
+
+  it('unseenTerminalChunk trims against the cursor and passes legacy chunks through', () => {
+    expect(unseenTerminalChunk(5, { data: 'abc', offset: 0, endOffset: 3 })).toEqual({ data: '', cursor: 5 });
+    expect(unseenTerminalChunk(5, { data: 'defgh', offset: 3, endOffset: 8 })).toEqual({ data: 'fgh', cursor: 8 });
+    expect(unseenTerminalChunk(5, { data: 'xy', offset: 5, endOffset: 7 })).toEqual({ data: 'xy', cursor: 7 });
+    expect(unseenTerminalChunk(null, { data: 'legacy' })).toEqual({ data: 'legacy', cursor: null });
+    expect(unseenTerminalChunk(null, { data: 'z', offset: 2, endOffset: 3 })).toEqual({ data: 'z', cursor: 3 });
   });
 
   it('keeps at most 4 exited tabs after repeated natural exits', async () => {

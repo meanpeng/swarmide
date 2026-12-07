@@ -1,4 +1,4 @@
-import type { AbsPath, BackendKind, BoardSeq, EpochMs, ExperienceId, SeatId, TaskId } from './core';
+import type { AbsPath, BackendKind, BoardSeq, EpochMs, ExperienceId, MemberId, SeatId, TaskId } from './core';
 
 export type ExperienceScope = 'shared' | 'seat';
 export type ExperienceCategory = 'convention' | 'pitfall' | 'playbook' | 'preference';
@@ -16,13 +16,13 @@ export const EXPERIENCE_LIMITS = {
   TITLE_MAX_LEN: 60,
   DETAIL_MAX_LEN: 600,
   MAX_PATHS: 10,
-  SHARED_PROMPT_LIMIT: 25,
-  SEAT_PROMPT_LIMIT: 40,
   MAX_WRITES_PER_TURN: 3,
+  LEAD_MAX_UPDATES_PER_TURN: 10,
   CLEANUP_THRESHOLD_PER_SCOPE: 40,
 } as const;
 
 export interface ExperienceEntry {
+  memberId?: MemberId | null;
   id: ExperienceId;
   projectDir: AbsPath;
   scope: ExperienceScope;
@@ -37,12 +37,13 @@ export interface ExperienceEntry {
   sourceSeatHandle: string | null;
   sourceModelId: string | null;
   sourceBackend: BackendKind | null;
+  /** Successful explicit opens through experience_get. Automatic recalls are recorded as board events. */
   hitCount: number;
   createdAt: EpochMs;
   updatedAt: EpochMs;
 }
 
-export interface ExperienceSnapshot extends Pick<ExperienceEntry, 'scope' | 'seatHandle' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'> {}
+export interface ExperienceSnapshot extends Pick<ExperienceEntry, 'memberId' | 'scope' | 'seatHandle' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'> {}
 
 export interface ExperienceSystemEventPayload extends Pick<ExperienceEntry, 'projectDir' | 'scope' | 'seatHandle' | 'category' | 'title'> {
   type: 'experience_recorded';

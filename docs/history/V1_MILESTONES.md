@@ -14,7 +14,7 @@
 
 ### 实现进展与验收证据
 
-- M1–M2 已接入三家 CLI 和会话、审批、额度界面。早期协议实测见 [S0 报告](./SPIKE_REPORT.md)。近期桌面改动有[会话流程回归测试](../../apps/desktop/src/renderer/components/V13SessionFlowRefinement.test.tsx)和[消息展示测试](../../apps/desktop/src/renderer/components/PlainMessageText.test.tsx)。
+- M1–M2 已接入三家 CLI 和会话、审批、额度界面。早期协议实测见 [S0 报告](./SPIKE_REPORT.md)。近期桌面改动有[会话流程回归测试](../../apps/desktop/src/renderer/components/SessionStreams.test.tsx)和[消息展示测试](../../apps/desktop/src/renderer/components/PlainMessageText.test.tsx)。
 - M3–M4 已实现招聘审批、职位路由、交叉审查和合入门禁。[编排测试](../../packages/kernel/test/orchestrator.test.ts)覆盖协作内核，[工作树集成测试](../../packages/kernel/test/worktree.test.ts)使用真实 Git 仓库覆盖自动提交、冲突回派、目标分支前移后的重新集成和清理。
 - M5 已提供本地验证与安装入口，见 [README 快速启动](../../README.md#快速启动)。强制退出后的恢复与 x64 打包仍以对应的实测记录为验收依据。
 

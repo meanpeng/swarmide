@@ -32,7 +32,7 @@ describe('composerUtils & dual-mode @ routing', () => {
     expect(mentions).toHaveLength(3);
     const route = computeLocalRoute(text, mentions, null);
     expect(route).toEqual({ mode: 'lead', mentions: [sid('seat-t1-idea'), sid('seat-t1-backend'), sid('seat-t1-reviewer')] });
-    expect(describeRoute(route, () => '')).toMatchObject({ kind: 'lead_orchestrate', label: '主控编排（涉及 3 个已雇佣职位）' });
+    expect(describeRoute(route, () => '')).toMatchObject({ kind: 'lead_orchestrate', label: '主控编排（涉及 3 个已雇佣成员）' });
     expect(computeLocalRoute('先帮我叫 @后端大师 看一眼接口', [{ seatId: sid('seat-t1-backend'), handle: '后端大师', start: 5, end: 10 }], null))
       .toEqual({ mode: 'lead', mentions: [sid('seat-t1-backend')] });
   });

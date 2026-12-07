@@ -59,7 +59,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
       </div>
 
       {!activeProjectDir ? (
-        <div data-testid="seat-exp-no-workspace" className="rounded-xl border border-dashed border-border bg-muted/20 px-3.5 py-4 text-xs leading-relaxed text-muted-foreground">
+        <div data-testid="seat-exp-no-workspace" className="rounded-xl border border-dashed border-border bg-surface px-3.5 py-4 text-xs leading-relaxed text-muted-foreground">
           当前为纯对话模式，未绑定项目目录，暂不启用工作区项目经验。绑定项目目录后，@{seat.handle} 的经验会自动沉淀并跨会话继承。
         </div>
       ) : (
@@ -69,7 +69,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
               <AlertTriangle className="size-4" />
               <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
                 <AlertDescription className="text-foreground">
-                  本岗位有效经验已有 <span className="font-semibold tabular-nums">{seatAlert.activeCount}</span> 条（建议不超过 {seatAlert.threshold} 条），建议整理合并重复与清理过期项。
+                  本成员有效经验已有 <span className="font-semibold tabular-nums">{seatAlert.activeCount}</span> 条（建议不超过 {seatAlert.threshold} 条），建议整理合并重复与清理过期项。
                 </AlertDescription>
                 <Button type="button" variant="outline" size="sm" data-testid="seat-exp-cleanup-btn" onClick={() => setCleanupOpen(true)} className="h-6 shrink-0 px-2 text-2xs">
                   <Sparkles className="size-3" />一键整理
@@ -79,7 +79,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
           )}
           {effectiveError && <Alert variant="destructive" data-testid="seat-exp-error"><AlertDescription>{effectiveError}</AlertDescription></Alert>}
           {isInitialLoading ? (
-            <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-muted/20 py-6 text-xs text-muted-foreground">
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-surface py-6 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" /><span>正在加载项目经验…</span>
             </div>
           ) : effectiveError && !q.entries.length ? null : !q.entries.length ? (

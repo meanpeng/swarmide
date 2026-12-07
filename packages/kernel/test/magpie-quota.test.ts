@@ -117,11 +117,11 @@ test('magpie-quota: parses config.toml gateway and multi-account quotas payload'
 test('replaceBackendQuotas clears stale groups and check_resources reports multi-account pool availability', async (t) => {
   const k = await memoryKernel(t);
   // 先插入旧的单账号快照，再替换为多账号快照，确保旧的 grp='' 不会残留
-  k.store.insertQuota({
+  k.store.runtime.insertQuota({
     backend: 'codex', group: null, plan: 'Plus', provenance: 'reported', fetchedAt: 100,
     windows: [{ name: 'primary', windowMinutes: 300, usedFraction: 0.9, resetsAt: null, status: 'warning' }],
   });
-  k.store.replaceBackendQuotas('codex', [
+  k.store.runtime.replaceBackendQuotas('codex', [
     {
       backend: 'codex', group: '账号 1 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
       windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 1, resetsAt: null, status: 'exhausted' }],
@@ -131,7 +131,7 @@ test('replaceBackendQuotas clears stale groups and check_resources reports multi
       windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 0.1, resetsAt: null, status: 'allowed' }],
     },
   ]);
-  const codexSnaps = k.store.latestQuotas().filter((q) => q.backend === 'codex');
+  const codexSnaps = k.store.runtime.latestQuotas().filter((q) => q.backend === 'codex');
   assert.equal(codexSnaps.length, 2);
   assert.deepEqual(codexSnaps.map((s) => s.group), ['账号 1 · Plus', '账号 2 · Plus']);
 

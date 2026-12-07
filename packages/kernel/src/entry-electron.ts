@@ -48,6 +48,8 @@ function fatal(err: unknown): never {
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  kernel?.rpc.stopAccepting();
+  kernel?.mcpServer?.stopAccepting();
   for (const c of activeConnections) c.detach();
   activeConnections.clear();
   for (const port of queuedPorts.splice(0)) port.close?.();

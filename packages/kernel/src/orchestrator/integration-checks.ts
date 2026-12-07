@@ -39,7 +39,7 @@ export class IntegrationChecks {
   }
 
   preview(taskId: TaskId, preview: MergePreviewResult): MergePreviewResult {
-    const scripts = this.ctx.store.getTask(taskId)?.contract?.integrationChecks;
+    const scripts = this.ctx.store.tasks.getTask(taskId)?.contract?.integrationChecks;
     if (!scripts?.length) return preview;
     const verification = this.active.has(taskId) ? { scripts, status: 'running' as const, results: [] } : this.result(taskId, { ...preview, scripts });
     return { ...preview, verification };
@@ -52,7 +52,7 @@ export class IntegrationChecks {
   }
 
   start(taskId: TaskId, expectedTargetHead: string, expectedCandidateSha: string): { status: 'running' } {
-    const task = this.ctx.store.getTask(taskId);
+    const task = this.ctx.store.tasks.getTask(taskId);
     if (isTaskClosed(task)) throw new KernelError('conflict', '任务已结束或不可用');
     const scripts = task!.contract?.integrationChecks;
     if (!scripts?.length) throw new KernelError('bad_request', '该任务未约定集成检查');
@@ -68,7 +68,7 @@ export class IntegrationChecks {
   }
 
   private result(taskId: TaskId, run: VerificationRun): MergeVerification {
-    const event = this.ctx.store.lastSystemEvent(taskId, 'integration_check_result');
+    const event = this.ctx.store.board.lastSystemEvent(taskId, 'integration_check_result');
     const r = event?.from.kind === 'kernel' ? (event.payload as VerificationReceipt) : null;
     if (!r || r.targetHead !== run.targetHead || r.candidateSha !== run.candidateSha || JSON.stringify(r.scripts) !== JSON.stringify(run.scripts))
       return { scripts: run.scripts, status: 'pending', results: [] };
@@ -93,9 +93,9 @@ export class IntegrationChecks {
       if (signal.aborted) return;
       for (const script of run.scripts.slice(results.length)) results.push({ command: `npm run ${script}`, status: 'unavailable', exitCode: null, output: (error as Error).message });
     }
-    if (signal.aborted || this.ctx.isClosed() || isTaskClosed(this.ctx.store.getTask(taskId))) return;
+    if (signal.aborted || this.ctx.isClosed() || isTaskClosed(this.ctx.store.tasks.getTask(taskId))) return;
     const passed = results.length === run.scripts.length && results.every((r) => r.status === 'passed');
-    const event = this.ctx.store.appendEvent({
+    const event = this.ctx.store.board.appendEvent({
       taskId, kind: 'system', from: { kind: 'kernel' }, refs: [], createdAt: this.ctx.now(),
       body: `集成候选 ${run.candidateSha.slice(0, 8)} 的检查${passed ? '全部通过' : '未全部通过'}。`,
       payload: { type: 'integration_check_result', ...run, results } satisfies VerificationReceipt,
@@ -104,7 +104,7 @@ export class IntegrationChecks {
   }
 
   async runInWorktree(taskId: TaskId, args: Record<string, unknown>): Promise<WorktreeIntegrationCheckReport> {
-    const task = this.ctx.store.getTask(taskId);
+    const task = this.ctx.store.tasks.getTask(taskId);
     if (isTaskClosed(task)) throw new KernelError('conflict', '任务已结束或不可用');
     let scripts: string[];
     if (args.scripts !== undefined) {
