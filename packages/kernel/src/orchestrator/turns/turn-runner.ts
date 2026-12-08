@@ -265,6 +265,7 @@ export class TurnRunner {
       checkStall: (tid) => this.deps.checkStall(tid),
       takePendingRecall: (t) => { const r = this.pendingRecalls.get(t); if (r) this.pendingRecalls.delete(t); return r; },
       hasLiveHandle: (sid) => this.sessions.hasHandle(sid),
+      dropSeatSession: (s) => this.sessions.dropSeatSession(s),
       checkForeignCommit: (tid, s, id) => this.checkForeignCommit(tid, s, id),
     }, taskId, seatId, ev, worktreeSummary, rate, allowDuringShutdown, files);
   }

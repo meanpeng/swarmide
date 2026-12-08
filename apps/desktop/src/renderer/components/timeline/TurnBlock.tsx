@@ -56,11 +56,16 @@ export interface TurnEndContext {
 }
 
 const SILENT_MARKER = '[SILENT]';
-const isHiddenSilentLiveText = (text: string, stillStreaming: boolean): boolean => {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  return stillStreaming ? SILENT_MARKER.startsWith(trimmed) : trimmed === SILENT_MARKER;
-};
+const SILENT_LINE_RE = /^\s*\[SILENT\]\s*$/;
+
+function sanitizeSilentLiveText(text: string, stillStreaming: boolean): string {
+  const lines = text.split(/\r?\n/).filter((line) => !SILENT_LINE_RE.test(line));
+  if (stillStreaming && lines.length > 0) {
+    const tail = lines[lines.length - 1]!.trim();
+    if (tail && SILENT_MARKER.startsWith(tail)) lines.pop();
+  }
+  return lines.join('\n').trim();
+}
 
 /**
  * 把回合拆成两部分（V1 单流三形态）：写给用户的文字和需要用户看到的事件按顺序原样显示；
@@ -96,7 +101,8 @@ function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): { flow
   live?.steps.forEach((step, i) => {
     if (step.kind === 'text') {
       const streaming = i === live.steps.length - 1;
-      if (!live.hideSilentMarker || !isHiddenSilentLiveText(step.text, streaming)) addText(step.text, `live-t${i}`, streaming);
+      const text = live.hideSilentMarker ? sanitizeSilentLiveText(step.text, streaming) : step.text;
+      if (text) addText(text, `live-t${i}`, streaming);
       return;
     }
     // 派活、发帖这类工具已经有对应的看板事件；计划工具由底部计划抽屉展示。
@@ -133,6 +139,16 @@ function RowList({ rows, streaming, toolTimings, onInspectTool, renderEvent }: {
 
 const TAIL_ROWS = 3;
 
+/** Identity of the settled work outline. Live ticks rebuild `fold.rows`, but this stays put until a segment's range changes. */
+function historyKeyOf(rows: readonly FoldRow[]): string {
+  let key = '';
+  for (const row of rows) {
+    if (row.kind !== 'history') continue;
+    key += `${row.key}:${row.part.from}:${row.part.to};`;
+  }
+  return key;
+}
+
 const STOP_TONE: Partial<Record<keyof typeof TURN_STOP_LABEL, ActivityTone>> = {
   error: 'warning', quota_exhausted: 'warning', refusal: 'warning', max_tokens: 'warning',
 };
@@ -158,7 +174,14 @@ function ProcessRow({
     undefined,
   );
   const summary = givenSummary ?? storedSummary;
-  const history = useMemo(() => fold.rows.filter((row): row is HistoryRow => row.kind === 'history'), [fold.rows]);
+  const historyKey = historyKeyOf(fold.rows);
+  // `fold.rows` is a new array on every live tick. Keying on the outline keeps the same row objects,
+  // so an expanded turn does not drop its loaded steps and fall back to the three-row tail between ticks.
+  const history = useMemo(
+    () => fold.rows.filter((row): row is HistoryRow => row.kind === 'history'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [historyKey],
+  );
   const [details, setDetails] = useState<{
     history: readonly HistoryRow[]; rows: ReadonlyMap<string, Row[]> | null;
   } | null>(null);

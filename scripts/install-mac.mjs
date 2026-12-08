@@ -197,8 +197,27 @@ const sourceCommit = cleanSourceCommit();
 if (!fs.existsSync(ELECTRON_APP)) {
   throw new Error('Missing Electron.app. Run node node_modules/electron/install.js first.');
 }
-console.log(`[install:mac] verifying commit ${sourceCommit}`);
-run(process.execPath, [path.join(REPO, 'scripts/verify-workspace.mjs')], { cwd: REPO });
+const VERIFY_STAMP_TTL_MS = 15 * 60 * 1000;
+const forceVerify = process.argv.includes('--force-verify');
+function hasRecentVerifyStamp(commit) {
+  if (forceVerify) return false;
+  try {
+    const gitDir = execFileSync('git', ['-C', REPO, 'rev-parse', '--git-dir'], { encoding: 'utf8', env: sanitizedEnv() }).trim();
+    const stampPath = path.resolve(REPO, gitDir, 'swarmide-last-verify.json');
+    const parsed = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+    if (parsed?.commit !== commit || typeof parsed?.verifiedAt !== 'number') return false;
+    if (Date.now() - parsed.verifiedAt > VERIFY_STAMP_TTL_MS) return false;
+    return fs.existsSync(path.join(DESKTOP_DIST, 'main/index.js')) && fs.existsSync(path.join(KERNEL_DIST, 'entry-electron.js'));
+  } catch {
+    return false;
+  }
+}
+if (hasRecentVerifyStamp(sourceCommit)) {
+  console.log(`[install:mac] reusing recent verified build for commit ${sourceCommit}`);
+} else {
+  console.log(`[install:mac] verifying commit ${sourceCommit}`);
+  run(process.execPath, [path.join(REPO, 'scripts/verify-workspace.mjs')], { cwd: REPO });
+}
 if (cleanSourceCommit() !== sourceCommit) {
   throw new Error('HEAD changed during verification. Restart packaging from the intended commit.');
 }

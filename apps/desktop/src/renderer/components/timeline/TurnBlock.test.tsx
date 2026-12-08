@@ -151,6 +151,29 @@ describe('TurnBlock', () => {
     expect(await within(fold).findByText(/git merge feature/)).toBeInTheDocument();
   });
 
+  it('does not drop expanded history back to the live tail when another step streams in', async () => {
+    const seg = leadSegment(2, [shell('a', 'git merge feature')]);
+    const startedAt = Date.now() - 100_000;
+    const live = { steps: [shell('b', 'npm run build', 'in_progress', Date.now())], startedAt };
+    const parts = [{ kind: 'steps' as const, ev: seg }];
+    const { rerender } = render(<TurnBlock loadSteps={loadSteps} parts={parts} final={null} live={live} renderEvent={() => null} />);
+    await userEvent.click(screen.getByTestId('turn-process-toggle'));
+    expect(await screen.findByText(/git merge feature/)).toBeInTheDocument();
+    expect(loadSteps).toHaveBeenCalledOnce();
+
+    rerender(<TurnBlock
+      loadSteps={loadSteps} parts={parts} final={null} renderEvent={() => null}
+      live={{ steps: [...live.steps, shell('c', 'npm test', 'in_progress', Date.now())], startedAt }}
+    />);
+
+    const items = screen.getByTestId('turn-process-items');
+    expect(items).toHaveTextContent('git merge feature');
+    expect(items).toHaveTextContent('npm run build');
+    expect(items).toHaveTextContent('npm test');
+    expect(screen.queryByTestId('turn-process-tail')).not.toBeInTheDocument();
+    expect(loadSteps).toHaveBeenCalledOnce();
+  });
+
   it('streams the latest text as a message while the turn\'s process row keeps running', () => {
     const live = { steps: [shell('b', 'npm run build', 'completed', Date.now()), { kind: 'text' as const, text: '构建通过' }], startedAt: Date.now() - 5_000 };
     render(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={live} renderEvent={() => null} />);
@@ -170,6 +193,10 @@ describe('TurnBlock', () => {
 
     rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[SILENT]' }], hideSilentMarker: true }} renderEvent={() => null} />);
     expect(screen.queryByTestId('turn-text')).not.toBeInTheDocument();
+
+    rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[SILENT]\n\n任务已完成' }], hideSilentMarker: true }} renderEvent={() => null} />);
+    expect(screen.getByTestId('turn-text')).toHaveTextContent('任务已完成');
+    expect(screen.getByTestId('turn-text')).not.toHaveTextContent('[SILENT]');
 
     rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[SILENT] 补充说明' }], hideSilentMarker: true }} renderEvent={() => null} />);
     expect(screen.getByTestId('turn-text')).toHaveTextContent('[SILENT] 补充说明');

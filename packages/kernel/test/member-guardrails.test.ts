@@ -73,6 +73,6 @@ test('proposeStaffing fills defaultEffortFor when effort is omitted, and check_r
   assert.equal(staffed.seats[0]!.model.effort, 'medium');
   assert.equal(staffed.seats[1]!.model.effort, null);
 
-  const memberPrompt = buildSystemPrompt(task as Task, staffed.seats[0]!, null, true);
+  const memberPrompt = buildSystemPrompt(task as Task, k.store.tasks.getSeat(task.id, staffed.seats[0]!.id)!, null, true);
   assert.match(memberPrompt, /禁调内置子代理/);
 });

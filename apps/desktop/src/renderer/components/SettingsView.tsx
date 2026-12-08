@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { BarChart3, CheckCircle2, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldAlert, ShieldCheck, ShieldQuestion, Wrench, Palette, type LucideIcon } from 'lucide-react';
+import { BarChart3, Bell, CheckCircle2, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldAlert, ShieldCheck, ShieldQuestion, Wrench, Palette, type LucideIcon } from 'lucide-react';
 import { BACKEND_LABEL } from '@swarmide/shared';
 import { Badge, Button, Card, Input, PageHeader, PageSection } from '@/components/ui';
 import { useSwarmActions } from '../store/SwarmContext';
@@ -9,8 +9,9 @@ import { QuotaCards } from './QuotaCards';
 import { PermissionNoiseSettings } from './PermissionNoiseSettings';
 import { AppearanceSettings, HiringModelsSettings, KeybindingsSettings, SubscriptionTierSettings } from './SettingsPanels';
 import { ConcurrencySettings } from './ConcurrencySettings';
+import { NotificationSettings } from './NotificationSettings';
 
-type CategoryId = 'appearance' | 'quota' | 'models' | 'concurrency' | 'permissions' | 'keybindings' | 'diagnostics';
+type CategoryId = 'appearance' | 'notifications' | 'quota' | 'models' | 'concurrency' | 'permissions' | 'keybindings' | 'diagnostics';
 
 /** keywords：该分类下各设置项标题，搜索框按它们过滤左侧分类。 */
 const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: string[] }[] = [
@@ -18,6 +19,7 @@ const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: s
   { id: 'models', label: '招聘可用模型', icon: Cpu, keywords: ['招聘可用模型', '模型', 'Claude Code', 'Codex', 'Antigravity'] },
   { id: 'concurrency', label: '成员并发', icon: Gauge, keywords: ['成员并发', '并发', '并发上限', '单引擎并发上限', '全局成员并发上限', '槽位', '调度'] },
   { id: 'permissions', label: '权限与审批', icon: ShieldQuestion, keywords: ['减少审批弹窗', '权限', '审批', '沙箱兜底', 'AI 灰区自动审批', 'API Key'] },
+  { id: 'notifications', label: '系统通知', icon: Bell, keywords: ['系统通知', '通知', '提醒', '提问', '合入确认', '回合结束', '静音', '提示音'] },
   { id: 'appearance', label: '外观', icon: Palette, keywords: ['外观', '主题', '深色', '浅色', '暗色', '跟随系统'] },
   { id: 'keybindings', label: '快捷键', icon: Keyboard, keywords: ['快捷键', '命令面板'] },
   { id: 'diagnostics', label: '开发者诊断', icon: Wrench, keywords: ['开发者诊断', '能力检测', '运行环境', '只读保护', '命令沙箱'] },
@@ -87,6 +89,7 @@ export function SettingsView() {
             {current?.id === 'models' && <HiringModelsSettings />}
             {current?.id === 'concurrency' && <ConcurrencySettings />}
             {current?.id === 'permissions' && <PermissionNoiseSettings />}
+            {current?.id === 'notifications' && <NotificationSettings />}
             {current?.id === 'appearance' && <AppearanceSettings />}
             {current?.id === 'keybindings' && <KeybindingsSettings />}
             {current?.id === 'diagnostics' && (

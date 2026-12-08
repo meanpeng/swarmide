@@ -35,6 +35,7 @@ describe('SettingsView multi-level layout', () => {
     expect(await screen.findByTestId('settings-quota-section')).toBeInTheDocument();
     for (const [navId, targetId] of [
       ['settings-nav-permissions', 'permission-noise-settings'],
+      ['settings-nav-notifications', 'settings-notifications'],
       ['settings-nav-keybindings', 'settings-keybindings'],
       ['settings-nav-diagnostics', 'settings-diagnostics-content'],
     ] as const) {
@@ -42,6 +43,21 @@ describe('SettingsView multi-level layout', () => {
       expect(await screen.findByTestId(targetId)).toBeInTheDocument();
       if (navId === 'settings-nav-permissions') expect(screen.queryByTestId('settings-quota-section')).not.toBeInTheDocument();
     }
+  });
+
+  it('NotificationSettings toggles preferences and sends test notification', async () => {
+    setup();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('settings-nav-notifications'));
+    expect(await screen.findByTestId('settings-notifications')).toBeInTheDocument();
+    const master = screen.getByTestId('notification-master-switch');
+    expect(master).toBeChecked();
+    await user.click(master);
+    expect(master).not.toBeChecked();
+    await user.click(master);
+    expect(master).toBeChecked();
+    await user.click(screen.getByTestId('notification-test-btn'));
+    expect(await screen.findByTestId('notification-test-feedback')).toBeInTheDocument();
   });
 
   it('search filters categories by item title', async () => {

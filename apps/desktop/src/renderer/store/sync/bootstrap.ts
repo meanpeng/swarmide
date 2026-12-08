@@ -22,8 +22,9 @@ export async function refreshModels(ctx: SyncContext, c: KernelClient, backend: 
  * `connectionGen` so a reconnect mid-bootstrap never applies stale data.
  */
 export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: number): Promise<void> {
-  const { ctx, approvals, taskList, activeTask, experience } = parts;
+  const { ctx, approvals, taskList, activeTask, experience, systemNotifications } = parts;
   approvals.resetDecided();
+  systemNotifications.reset();
   ctx.bootstrapGen = 0;
   ctx.setState({ loading: true, connectionError: null });
   try {
@@ -40,13 +41,24 @@ export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: n
     if (ctx.connectionGen !== gen) return;
     const committedList = taskList.commitExternal(listSeq, taskListRes);
     ctx.setState({ tasks: committedList });
+    systemNotifications.seedInitialTasks(committedList);
     void approvals.hydrateBackground(c, committedList);
 
-    if (committedList[0]) {
-      ctx.setState({ activeTaskId: committedList[0].id });
-      await activeTask.loadBundle(c, committedList[0].id);
+    const pendingClick = systemNotifications.consumePendingClick();
+    const clickTarget = pendingClick?.taskId && committedList.some((t) => t.id === pendingClick.taskId)
+      ? pendingClick.taskId as typeof committedList[number]['id']
+      : null;
+    const initialTaskId = clickTarget ?? committedList[0]?.id ?? null;
+
+    if (initialTaskId) {
+      ctx.setState({ activeTaskId: initialTaskId });
+      if (pendingClick) {
+        ctx.setState({ primaryNav: 'task', ...(pendingClick.tab ? { centerTab: pendingClick.tab } : {}) });
+      }
+      await activeTask.loadBundle(c, initialTaskId);
     }
     if (ctx.connectionGen !== gen) return;
+    systemNotifications.markHydrated();
 
     ctx.bootstrapGen++;
     experience.maybeSyncWorkspace();

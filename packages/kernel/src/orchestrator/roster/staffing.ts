@@ -115,13 +115,13 @@ export class StaffingService {
           taskId: params.taskId, kind: 'system', from: { kind: 'kernel' }, body: `${actorLabel}拒绝了招聘计划 #${params.proposalSeq}。`,
           refs: [params.proposalSeq], payload: { type: 'staffing_decision', proposalSeq: params.proposalSeq, decision: 'reject' }, createdAt: now,
         });
-        store.board.insertDelivery(params.taskId, noticeEv.seq, task.leadSeatId, 'lead');
+        if (actor !== 'lead') store.board.insertDelivery(params.taskId, noticeEv.seq, task.leadSeatId, 'lead');
       });
       for (const s of proposalSeats) emitSeat(this.ctx, params.taskId, s.id);
       if (gateEv) this.ctx.emit('board/updated', { event: store.gates.getGateEvent(params.taskId, params.proposalSeq)! });
       this.ctx.emit('board/appended', { event: store.board.getEvent(params.taskId, noticeEv.seq)! });
       this.workspaceSync.fillFromRoster(params.taskId);
-      this.ctx.drainQueue();
+      if (actor !== 'lead') this.ctx.drainQueue();
       return { seats: [] };
     }
 
@@ -136,13 +136,14 @@ export class StaffingService {
       }
     }
     for (const k of claims) this.state.hiringClaims.add(k);
-    try { return await this.approveStaffing(task, params.proposalSeq, gateEv, effectiveRows, proposalSeats, now, actorLabel, repoKey); }
+    try { return await this.approveStaffing(task, params.proposalSeq, gateEv, effectiveRows, proposalSeats, now, actor, repoKey); }
     finally { for (const k of claims) this.state.hiringClaims.delete(k); }
   }
 
   private async approveStaffing(
-    task: Task, proposalSeq: BoardSeq, gateEv: BoardRecord | null, effectiveRows: StaffingRow[], proposalSeats: Seat[], now: number, actorLabel: string, repoKey: string | null,
+    task: Task, proposalSeq: BoardSeq, gateEv: BoardRecord | null, effectiveRows: StaffingRow[], proposalSeats: Seat[], now: number, actor: 'user' | 'lead', repoKey: string | null,
   ): Promise<{ seats: Seat[] }> {
+    const actorLabel = actor === 'lead' ? '主控' : '用户';
     const { store } = this.ctx;
     const approvedSeats: Seat[] = [];
     store.tx(() => {
@@ -199,10 +200,10 @@ export class StaffingService {
     const active = finalSeats.filter((s) => s.lifecycle === 'active').map((s) => `@${s.handle}`);
     const failed = finalSeats.filter((s) => s.lifecycle === 'failed_provisioning').map((s) => `@${s.handle}`);
     const body = `${actorLabel}已批准招聘计划 #${proposalSeq}。${active.length ? `已激活 ${active.join('、')}。` : ''}${failed.length ? `成员初始化失败：${failed.join('、')}。` : ''}`;
-    notifyLeadSystem(this.ctx, task.id, task.leadSeatId, body, {
+    notifyLeadSystem(this.ctx, task.id, actor === 'lead' ? null : task.leadSeatId, body, {
       refs: [proposalSeq],
       payload: { type: 'staffing_decision', proposalSeq, decision: 'approve', seatIds: finalSeats.map((s) => s.id) },
-      drain: true,
+      drain: actor !== 'lead',
     });
     return { seats: finalSeats };
   }

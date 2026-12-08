@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DraftAttachment, RpcFrame } from '@swarmide/shared';
-import type { DesktopRuntimeInfo, SwarmDesktopApi } from '../shared/desktopApi';
+import type { DesktopNotificationClick, DesktopRuntimeInfo, SwarmDesktopApi } from '../shared/desktopApi';
 import { isTrustedPreloadLocation } from '../shared/originTrust';
 
 const trusted = isTrustedPreloadLocation(
@@ -19,6 +19,7 @@ if (trusted) {
   const portWaiters = new Map<number, () => void>();
   const frameListeners = new Set<(frame: RpcFrame) => void>();
   const statusListeners = new Set<(info: DesktopRuntimeInfo) => void>();
+  const notificationClickListeners = new Set<(target: DesktopNotificationClick) => void>();
   const queuedOutboundFrames: RpcFrame[] = [];
 
   ipcRenderer.on('swarmide:kernel-port', (event, meta?: { portToken?: number } | null) => {
@@ -53,6 +54,10 @@ if (trusted) {
     for (const listener of statusListeners) listener(info);
   });
 
+  ipcRenderer.on('swarmide:notification-click', (_event, target: DesktopNotificationClick) => {
+    for (const listener of notificationClickListeners) listener(target);
+  });
+
   const api: SwarmDesktopApi = {
     getRuntimeInfo: () => ipcRenderer.invoke('desktop:getRuntimeInfo'),
     retryKernel: () => ipcRenderer.invoke('desktop:retryKernel'),
@@ -80,6 +85,8 @@ if (trusted) {
     sendKernelFrame: (frame) => (activePort ? activePort.postMessage(frame) : void queuedOutboundFrames.push(frame)),
     onKernelFrame: (listener) => { frameListeners.add(listener); return () => { frameListeners.delete(listener); }; },
     onKernelStatus: (listener) => { statusListeners.add(listener); return () => { statusListeners.delete(listener); }; },
+    onNotificationClick: (listener) => { notificationClickListeners.add(listener); return () => { notificationClickListeners.delete(listener); }; },
+    consumePendingNotificationClick: () => ipcRenderer.invoke('desktop:consumePendingNotificationClick'),
     selectDirectory: (defaultPath) => ipcRenderer.invoke('desktop:selectDirectory', defaultPath),
     openInFinder: (targetPath) => ipcRenderer.invoke('desktop:openInFinder', targetPath),
     openInTerminal: (targetPath) => ipcRenderer.invoke('desktop:openInTerminal', targetPath),

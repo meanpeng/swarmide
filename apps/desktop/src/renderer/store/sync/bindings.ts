@@ -14,7 +14,7 @@ import type { StoreParts } from './parts';
  * Returns the unsubscribe function.
  */
 export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen: number): () => void {
-  const { ctx, approvals, taskList, streams, notices, activeTask, mentions, experience, seatPlans } = parts;
+  const { ctx, approvals, taskList, streams, notices, activeTask, mentions, experience, seatPlans, systemNotifications } = parts;
   let agyCatalogRefreshed = false;
 
   const onBuf = <K extends BufferedEvent['kind']>(kind: K, fn: (payload: RpcEvents[K], eventSeq: number) => void) =>
@@ -63,17 +63,23 @@ export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen:
       ctx.patchActiveSnap(session.taskId, (s) => applySessionToSnapshot(s, session));
     }),
     onBuf('board/updated', ({ event }) => handleBoardEvent(event)),
-    onBuf('board/appended', ({ event }) => { handleBoardEvent(event); streams.applyBoardMessage(event); }),
+    onBuf('board/appended', ({ event }) => { handleBoardEvent(event); streams.applyBoardMessage(event); systemNotifications.onBoardEvent(event); }),
     onBuf('approval/updated', ({ approval }) => {
       approvals.record(approval);
       ctx.setState({ allPendingApprovals: approvals.recomputeAll() }, SKIP);
     }),
-    onBuf('worktree/updated', ({ worktree }) => ctx.patchActiveSnap(worktree.taskId, (s) => ({ ...s, worktrees: upsertWorktree(s.worktrees, worktree) }))),
+    onBuf('worktree/updated', ({ worktree }, eventSeq) => {
+      ctx.patchActiveSnap(worktree.taskId, (s) => ({ ...s, worktrees: upsertWorktree(s.worktrees, worktree) }));
+      systemNotifications.onWorktreeUpdated(worktree, eventSeq);
+    }),
     onBuf('queue/updated', ({ taskId, queue }) => ctx.hydrateQueuedMessages(taskId, queue)),
     onBuf('seatPlan/updated', ({ taskId, seatId, plan }, eventSeq) => seatPlans.apply(c, taskId, seatId, plan, eventSeq)),
     onBuf('assignment/updated', (payload, eventSeq) => activeTask.applyProjection(c, { kind: 'assignment/updated', eventSeq, ...payload })),
     onBuf('attention/updated', (payload, eventSeq) => {
-      if (approvals.setAttention(payload.taskId, payload.items, eventSeq)) ctx.setState(approvals.viewState(), SKIP);
+      if (approvals.setAttention(payload.taskId, payload.items, eventSeq)) {
+        ctx.setState(approvals.viewState(), SKIP);
+        systemNotifications.onAttentionUpdated(payload.taskId, payload.items);
+      }
       activeTask.applyProjection(c, { kind: 'attention/updated', eventSeq, ...payload });
     }),
     onBuf('turn/summary', (payload, eventSeq) => {
@@ -89,7 +95,11 @@ export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen:
       }
       streams.applyEngineEvent(taskId, seatId, event);
     }),
-    c.on('taskSummary/updated', ({ taskId, summary }, eventSeq) => taskList.applySummary(c, taskId, summary, eventSeq)),
+    c.on('taskSummary/updated', ({ taskId, summary }, eventSeq) => {
+      if (taskList.applySummary(c, taskId, summary, eventSeq)) {
+        systemNotifications.onTaskSummaryUpdated(taskId, summary);
+      }
+    }),
     c.on('quota/updated', ({ snapshot: q }) => ctx.setState({ quotas: upsertQuotaSnapshot(ctx.state.quotas, q) }, SKIP)),
     c.on('kernel/notice', ({ level, message, taskId }) => notices.push(level, message, taskId)),
     c.on('experience/updated', (ev) => {

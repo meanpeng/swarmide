@@ -316,13 +316,13 @@ export class RosterChangeService {
           taskId, kind: 'system', from: { kind: 'kernel' }, body: `${actorLabel}拒绝了成员变更提议 #${gateSeq}。`,
           refs: [gateSeq], payload: { type: 'roster_change_decision', gateSeq, decision: 'reject' }, createdAt: now,
         });
-        store.board.insertDelivery(taskId, receipt.seq, task.leadSeatId, 'lead');
+        if (actor !== 'lead') store.board.insertDelivery(taskId, receipt.seq, task.leadSeatId, 'lead');
         store.gates.updatePayload(taskId, gateSeq, { ...gp, status: 'rejected', decidedAt: now, receiptSeq: receipt.seq, resolution: `${actorLabel}拒绝了该变更提议` });
         store.tasks.touchTask(taskId, now);
       });
       this.deps.gates.emitGateUpdated(taskId, gateSeq);
       this.ctx.emit('board/appended', { event: store.board.getEvent(taskId, receipt.seq)! });
-      this.ctx.drainQueue();
+      if (actor !== 'lead') this.ctx.drainQueue();
       return { gateSeq, status: 'rejected', receiptSeq: receipt.seq };
     }
 

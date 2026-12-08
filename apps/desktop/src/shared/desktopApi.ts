@@ -9,6 +9,19 @@ export interface DesktopRuntimeInfo {
   platform: string;
 }
 
+export interface DesktopNotificationClick {
+  taskId?: string;
+  tab?: 'chat' | 'diff';
+}
+
+export interface DesktopNotificationOptions {
+  title: string;
+  body: string;
+  silent?: boolean;
+  /** Optional navigation target when the user clicks the OS notification. */
+  click?: DesktopNotificationClick;
+}
+
 export interface SwarmDesktopApi {
   getRuntimeInfo(): Promise<DesktopRuntimeInfo>;
   retryKernel(): Promise<DesktopRuntimeInfo>;
@@ -16,6 +29,8 @@ export interface SwarmDesktopApi {
   sendKernelFrame(frame: RpcFrame): void;
   onKernelFrame(listener: (frame: RpcFrame) => void): () => void;
   onKernelStatus(listener: (info: DesktopRuntimeInfo) => void): () => void;
+  onNotificationClick?(listener: (target: DesktopNotificationClick) => void): () => void;
+  consumePendingNotificationClick?(): Promise<DesktopNotificationClick | null>;
   selectDirectory(defaultPath?: string): Promise<string | null>;
   openInFinder(targetPath: string): Promise<{ ok: boolean; error?: string }>;
   openInTerminal(targetPath: string): Promise<{ ok: boolean; error?: string }>;
@@ -23,7 +38,7 @@ export interface SwarmDesktopApi {
   /** 在访达/资源管理器中定位（选中）该文件或目录。 */
   revealInFolder?(targetPath: string): Promise<{ ok: boolean; error?: string }>;
   openFileAt?(path: string, line?: number): Promise<{ ok: boolean; error?: string }>;
-  notify(opts: { title: string; body: string }): Promise<void>;
+  notify(opts: DesktopNotificationOptions): Promise<boolean | void>;
   /** V1.2 harness attachment helpers (optional for backwards-compatible test stubs). */
   pickFiles?(opts?: { imagesOnly?: boolean; defaultPath?: string }): Promise<DraftAttachment[]>;
   saveClipboardImage?(opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null>;

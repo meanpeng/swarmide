@@ -1,6 +1,7 @@
 import type { ApprovalRequest, AttentionItem, KernelClient, TaskId, TaskSummary } from '@swarmide/shared';
 import { SKIP, type SyncContext } from '../sync/context';
 import { applyApprovalToPending, attentionApprovals } from '../taskState';
+import type { SystemNotificationSlice } from './systemNotifications';
 
 /**
  * Cross-task pending approvals. The active task's list is authoritative via loadTaskBundle +
@@ -14,7 +15,7 @@ export class ApprovalSlice {
   private readonly attentionSeq = new Map<TaskId, number>();
   private readonly bgSeq = new Map<string, number>();
 
-  constructor(private readonly ctx: SyncContext) {}
+  constructor(private readonly ctx: SyncContext, private readonly systemNotifications?: SystemNotificationSlice) {}
 
   resetDecided(): void {
     this.decidedIds.clear();
@@ -102,7 +103,10 @@ export class ApprovalSlice {
         const current = buffer.filter((item) => item.kind === 'attention/updated' && item.taskId === t.id)
           .sort((a, b) => b.eventSeq - a.eventSeq)[0];
         const latest = current?.kind === 'attention/updated' && current.eventSeq > snap.asOfEventSeq ? current : null;
-        if (!this.setAttention(t.id, latest?.items ?? snap.attention, latest?.eventSeq ?? snap.asOfEventSeq)) return;
+        const resolvedItems = latest?.items ?? snap.attention;
+        if (!this.setAttention(t.id, resolvedItems, latest?.eventSeq ?? snap.asOfEventSeq)) return;
+        this.systemNotifications?.seedAttention(t.id, resolvedItems);
+        this.systemNotifications?.seedWorktrees(t.id, snap.worktrees, snap.asOfEventSeq);
         ctx.setState(this.viewState(), SKIP);
       } catch { /* ignore transient failure */ }
     })));

@@ -1,4 +1,4 @@
-import type { KernelClient } from '@swarmide/shared';
+import type { KernelClient, TaskId } from '@swarmide/shared';
 import { createKernelConnection } from '../kernel/clientFactory';
 import { createKnowledgeActions } from './actions/knowledgeActions';
 import { createTaskActions } from './actions/taskActions';
@@ -12,6 +12,7 @@ import { DraftMentionSlice } from './slices/mentions';
 import { NoticeSlice } from './slices/notices';
 import { SeatPlanSlice } from './slices/seatPlans';
 import { StreamSlice } from './slices/streams';
+import { SystemNotificationSlice } from './slices/systemNotifications';
 import { TaskListSlice } from './slices/taskList';
 import type { SwarmActions, SwarmContextValue, SwarmState } from './swarmTypes';
 import { bindClientSubscriptions } from './sync/bindings';
@@ -33,6 +34,7 @@ export class SwarmStore {
   private ownedDispose: (() => void) | null = null;
   private unsubClientEvents: (() => void) | null = null;
   private unsubDesktopStatus: (() => void) | null = null;
+  private unsubNotificationClick: (() => void) | null = null;
 
   readonly actions: SwarmActions;
   /** Typed per-feature kernel command wrappers for views (see controllers/index.ts). */
@@ -41,7 +43,8 @@ export class SwarmStore {
   constructor(opts: { injectedClient?: KernelClient; batchMode?: StreamBatchMode } = {}) {
     this.injectedClient = opts.injectedClient;
     const ctx = new SyncContext(opts.injectedClient, opts.batchMode);
-    const approvals = new ApprovalSlice(ctx);
+    const systemNotifications = new SystemNotificationSlice(ctx);
+    const approvals = new ApprovalSlice(ctx, systemNotifications);
     const streams = new StreamSlice(ctx);
     const board = new BoardWindowSlice(ctx);
     const mentions = new DraftMentionSlice(ctx);
@@ -49,10 +52,10 @@ export class SwarmStore {
     const seatPlans = new SeatPlanSlice(ctx);
     this.ctx = ctx;
     this.parts = {
-      ctx, approvals, streams, board, mentions, experience, seatPlans,
+      ctx, approvals, streams, board, mentions, experience, seatPlans, systemNotifications,
       taskList: new TaskListSlice(ctx, approvals),
       notices: new NoticeSlice(ctx),
-      activeTask: new ActiveTaskSlice(ctx, approvals, board, streams, seatPlans),
+      activeTask: new ActiveTaskSlice(ctx, approvals, board, streams, seatPlans, systemNotifications),
       connect: () => this.connect(),
       actions: () => this.actions,
     };
@@ -88,6 +91,26 @@ export class SwarmStore {
         }
       });
     }
+    const handleNotificationClick = (target: { taskId?: string; tab?: 'chat' | 'diff' }) => {
+      if (ctx.disposed) return;
+      if (ctx.state.loading || !ctx.state.client) {
+        this.parts.systemNotifications.queueClick(target);
+        return;
+      }
+      this.actions.setPrimaryNav('task');
+      if (target.taskId && ctx.state.activeTaskId !== target.taskId) {
+        void this.actions.selectTask(target.taskId as TaskId);
+      }
+      if (target.tab) this.actions.setCenterTab(target.tab);
+    };
+    if (desktopApi?.onNotificationClick) {
+      this.unsubNotificationClick = desktopApi.onNotificationClick(handleNotificationClick);
+    }
+    if (desktopApi?.consumePendingNotificationClick) {
+      void desktopApi.consumePendingNotificationClick().then((pending) => {
+        if (pending && !ctx.disposed) handleNotificationClick(pending);
+      }).catch(() => {});
+    }
     void this.connect();
   }
 
@@ -98,6 +121,8 @@ export class SwarmStore {
     this.parts.streams.dispose();
     this.unsubDesktopStatus?.();
     this.unsubDesktopStatus = null;
+    this.unsubNotificationClick?.();
+    this.unsubNotificationClick = null;
     this.teardownClient();
     this.parts.notices.dispose();
   }
@@ -106,6 +131,7 @@ export class SwarmStore {
     this.parts.activeTask.teardown();
     this.parts.seatPlans.teardown();
     this.parts.taskList.teardown();
+    this.parts.systemNotifications.reset();
     this.unsubClientEvents?.();
     this.unsubClientEvents = null;
     this.ownedDispose?.();

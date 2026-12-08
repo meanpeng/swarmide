@@ -11,11 +11,37 @@ import { sanitizeStepsForStorage } from './step-payload';
 
 const MAX_TOOL_OUTPUT = 8000;
 const MAX_ENDED_TURNS_PER_SESSION = 32;
-const SILENT_LEAD_MARKER_RE = /^\s*\[SILENT\]\s*$/;
 type ToolStep = Extract<TurnStep, { kind: 'tool' }>;
+const SILENT_LEAD_MARKER_RE = /^\s*\[SILENT\]\s*$/;
 
 export function isSilentLeadFinalText(text: string): boolean {
   return SILENT_LEAD_MARKER_RE.test(text);
+}
+
+/** Strips standalone `[SILENT]` marker lines from lead prose while keeping inline prose (e.g. `已完成 [SILENT]`). */
+export function stripSilentLeadLines(text: string): string {
+  const kept = text.split(/\r?\n/).filter((line) => !SILENT_LEAD_MARKER_RE.test(line));
+  return kept.join('\n').trim();
+}
+
+function stripSilentLeadSteps(steps: TurnStep[]): { steps: TurnStep[]; stripped: boolean; strippedItemIds: string[] } {
+  const out: TurnStep[] = [];
+  const strippedItemIds: string[] = [];
+  let stripped = false;
+  for (const s of steps) {
+    if (s.kind !== 'text') {
+      out.push(s);
+      continue;
+    }
+    const cleaned = stripSilentLeadLines(s.text);
+    if (cleaned !== s.text.trim()) stripped = true;
+    if (!cleaned) {
+      if (s.itemId) strippedItemIds.push(s.itemId);
+      continue;
+    }
+    out.push(cleaned === s.text ? s : { ...s, text: cleaned });
+  }
+  return { steps: out, stripped, strippedItemIds };
 }
 
 const clip = (s: string | undefined) =>
@@ -400,9 +426,13 @@ export class TurnStream {
   private persistTurnMessages(
     turn: ActiveTurnState, seat: Seat, raw: TurnStep[], at: number,
     final?: Pick<StoredTurnMessage, 'checkpoint' | 'turnEnd'>, turnId = turn.turnId,
+    extraFlushedItemIds: string[] = [],
   ): BoardRecord[] {
     const steps = sanitizeStepsForStorage(cleanSteps(raw));
-    const flushedItemIds = raw.map((s) => s.itemId).filter((id): id is string => Boolean(id));
+    const flushedItemIds = [...new Set([
+      ...raw.map((s) => s.itemId).filter((id): id is string => Boolean(id)),
+      ...extraFlushedItemIds,
+    ])];
     const payload: StoredTurnMessage = {
       ...(steps.length ? { steps } : {}),
       ...(flushedItemIds.length ? { flushedItemIds } : {}),
@@ -412,7 +442,7 @@ export class TurnStream {
     if (raw.length > 1 && payloadBudgetViolation('agent_message', payload)) {
       const midpoint = Math.ceil(raw.length / 2);
       return [
-        ...this.persistTurnMessages(turn, seat, raw.slice(0, midpoint), at, undefined, turnId),
+        ...this.persistTurnMessages(turn, seat, raw.slice(0, midpoint), at, undefined, turnId, extraFlushedItemIds),
         ...this.persistTurnMessages(turn, seat, raw.slice(midpoint), at, final, turnId),
       ];
     }
@@ -434,7 +464,15 @@ export class TurnStream {
     if (!seat) return;
     const now = this.ctx.now();
     this.closeOpenProse(turn, now);
-    const events = this.ctx.store.tx(() => this.persistTurnMessages(turn, seat, flushable, now));
+    const leadFiltered = seat.role === 'lead'
+      ? stripSilentLeadSteps(flushable)
+      : { steps: flushable, stripped: false, strippedItemIds: [] };
+    if (!cleanSteps(leadFiltered.steps).length) {
+      turn.steps = turn.steps.filter(isOpen);
+      turn.textChunks = [];
+      return;
+    }
+    const events = this.ctx.store.tx(() => this.persistTurnMessages(turn, seat, leadFiltered.steps, now, undefined, turn.turnId, leadFiltered.strippedItemIds));
     turn.steps = turn.steps.filter(isOpen);
     turn.textChunks = [];
     for (const event of events) this.ctx.emit('board/appended', { event });
@@ -445,15 +483,19 @@ export class TurnStream {
     const steps = finalizeToolSteps(cleanSteps(turn.steps));
     const texts = textOf(steps);
     const finalText = texts.length ? texts.join('\n\n') : turn.textChunks.join('').trim();
-    const silentLead = seat.role === 'lead' && ev.stopReason === 'end_turn' && isSilentLeadFinalText(finalText);
-    const persistedSteps = silentLead ? steps.filter((s) => s.kind !== 'text') : steps;
-    const hasPriorTurnEvents = silentLead && this.ctx.store.board.eventsOfKernelTurn(turn.taskId, turn.kernelTurnId).length > 0;
-    if (silentLead) turn.textChunks = [];
-    if (!turn.textChunks.join('').trim() && !persistedSteps.length && !checkpoint && !hasPriorTurnEvents) return [];
+    const isNormalLeadEnd = seat.role === 'lead' && ev.stopReason === 'end_turn';
+    const leadFiltered = isNormalLeadEnd
+      ? stripSilentLeadSteps(steps)
+      : { steps, stripped: false, strippedItemIds: [] };
+    const silentLead = isNormalLeadEnd && isSilentLeadFinalText(finalText);
+    const strippedSilent = leadFiltered.stripped || silentLead;
+    const hasPriorTurnEvents = strippedSilent && this.ctx.store.board.eventsOfKernelTurn(turn.taskId, turn.kernelTurnId).length > 0;
+    if (strippedSilent) turn.textChunks = [];
+    if (!turn.textChunks.join('').trim() && !leadFiltered.steps.length && !checkpoint && !hasPriorTurnEvents) return [];
     const durationMs = typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) ? ev.durationMs : Number.isFinite(turn.startedAt) ? Math.max(0, ev.at - turn.startedAt) : null;
-    return this.persistTurnMessages(turn, seat, persistedSteps, ev.at, {
+    return this.persistTurnMessages(turn, seat, leadFiltered.steps, ev.at, {
       ...(checkpoint ? { checkpoint } : {}),
       turnEnd: { stopReason: ev.stopReason, durationMs },
-    }, ev.turnId);
+    }, ev.turnId, leadFiltered.strippedItemIds);
   }
 }

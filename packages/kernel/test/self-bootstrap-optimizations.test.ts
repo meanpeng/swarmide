@@ -314,6 +314,76 @@ test('lead [SILENT] orchestration turn in a Git repo preserves checkpoint rollba
   assert.equal(summary.tools.read, 2);
 });
 
+test('lead mid-turn steer / segment flush strips [SILENT] markers so they never leak into board_events', async (t) => {
+  const env = useEnv(t);
+  const { taskId, leadId } = await newTask(env, 'codex');
+  send(env, taskId, '先派活', 'silent-steer-1');
+  await waitFor(() => env.codex.sent.length === 1, 'lead turn started');
+  const t0 = env.codex.sent[0]!;
+  env.codex.text(t0.handle, '[SILENT]');
+  env.codex.emitNorm({
+    type: 'tool_call', backend: 'codex', sessionId: t0.handle.sessionId, turnId: t0.turnId, at: Date.now(),
+    toolCallId: 'tc_steer_1', name: 'read_file', kind: 'read', title: 'read package.json', input: {}, status: 'completed',
+  });
+  env.codex.text(t0.handle, '  [SILENT]\n');
+  // Mid-turn user steer triggers flushSegment on the lead turn
+  send(env, taskId, '顺便看下这个', 'silent-steer-2');
+  await waitFor(() => board(env, taskId).some((e) => e.kind === 'user_message' && e.body === '顺便看下这个'), 'steer recorded');
+  env.codex.text(t0.handle, '[SILENT]\n\n收到，已处理。');
+  env.codex.finish(t0.handle, 'end_turn');
+  await waitFor(() => env.store.tasks.getSeat(taskId, leadId)?.runtime === 'idle', 'lead settled after steer');
+
+  const leadMsgs = board(env, taskId).filter((e) => e.kind === 'agent_message' && e.from.kind === 'seat' && e.from.seatId === leadId);
+  assert.equal(leadMsgs.some((m) => m.body.includes('[SILENT]')), false, 'mid-turn flushSegment must never persist [SILENT]');
+  assert.equal(leadMsgs.at(-1)?.body, '收到，已处理。');
+});
+
+test('full-access propose_staffing returns compact seat receipts without self-waking lead, and ephemeral read-only seat auto-dismisses after report_done', async (t) => {
+  const env = useEnv(t);
+  const { taskId, leadId } = await newTask(env, 'codex');
+  await env.orch.setSeatPermission(taskId, leadId, 'full_access', true);
+  const leadCtx = { taskId, seatId: leadId, role: 'lead' as const };
+
+  // 1) Compact receipt & zero self-wake mailbox delivery for lead full-access propose_staffing
+  const res = await env.orch.handleMcpTool(leadCtx, 'propose_staffing', {
+    rationale: '一次性只读审查',
+    rows: [{
+      handle: '临时审查员',
+      access: 'read',
+      permission: 'read_only',
+      ephemeral: true,
+      model: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      charter: { responsibility: '独立代码审查', ownedPaths: [], forbidden: [], deliverables: ['审查报告'], autoApproveCommands: [] },
+      checks: [],
+    }],
+  }) as { proposalSeq: number; seats: Array<Record<string, unknown>> };
+
+  assert.equal(res.seats.length, 1);
+  const receipt = res.seats[0]!;
+  assert.equal(receipt.handle, '临时审查员');
+  assert.equal(receipt.ephemeral, true);
+  assert.equal(receipt.lifecycle, 'active');
+  assert.equal('charter' in receipt, false, 'compact receipt must not echo charter');
+  assert.equal('worktree' in receipt, false, 'compact receipt must not include null worktree');
+  assert.equal(env.store.board.deliveriesFor(taskId, leadId, ['pending', 'delivered']).length, 0, 'lead self-approved staffing must not wake lead');
+
+  // 2) Assign read-only task to ephemeral seat -> report_done -> turn_end -> seat auto-dismisses cleanly
+  const reviewerId = receipt.id as typeof leadId;
+  await env.orch.handleMcpTool(leadCtx, 'assign', {
+    seatHandle: '临时审查员',
+    title: '审查改动',
+    brief: '只读审查并通过 report_done 汇报',
+  });
+  await waitFor(() => env.claude.sent.length === 1, 'ephemeral reviewer turn started');
+  const revTurn = env.claude.sent[0]!;
+  await env.orch.handleMcpTool({ taskId, seatId: reviewerId, role: 'member' }, 'report_done', { summary: '审查完成，无阻断项' });
+  // Still active until its own turn settles
+  assert.equal(env.store.tasks.getSeat(taskId, reviewerId)?.lifecycle, 'active');
+  env.claude.finish(revTurn.handle, 'end_turn');
+  await waitFor(() => env.store.tasks.getSeat(taskId, reviewerId)?.lifecycle === 'dismissed', 'ephemeral read-only seat auto-dismissed on settle');
+  assert.equal(env.store.tasks.getSeat(taskId, reviewerId)?.runtime, 'idle');
+});
+
 test('sandbox preflight detection distinguishes pure sandbox restrictions from mixed/independent failures and tampered scripts', () => {
   assert.equal(detectSandboxLimitation('Error: getaddrinfo ENOTFOUND localhost')?.sandboxLimited, true);
   assert.equal(detectSandboxLimitation('Error: getaddrinfo EAI_NONAME localhost')?.sandboxLimited, true);

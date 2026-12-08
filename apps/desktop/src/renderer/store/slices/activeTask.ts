@@ -5,6 +5,7 @@ import type { ApprovalSlice } from './approvals';
 import type { SeatPlanSlice } from './seatPlans';
 import type { BoardWindowSlice } from './boardWindow';
 import type { StreamSlice } from './streams';
+import type { SystemNotificationSlice } from './systemNotifications';
 
 /**
  * Active task bundle loading (`task/get` + `board/page` + mention candidates, folded with events
@@ -24,6 +25,7 @@ export class ActiveTaskSlice {
     private readonly board: BoardWindowSlice,
     private readonly streams: StreamSlice,
     private readonly seatPlans: SeatPlanSlice,
+    private readonly systemNotifications?: SystemNotificationSlice,
   ) {}
 
   teardown(): void {
@@ -89,6 +91,8 @@ export class ActiveTaskSlice {
 
       ctx.recordSeatHandles(taskId, mergedSnap.seats);
       this.approvals.setAttention(taskId, mergedSnap.attention, this.projectionSeqByChannel.get('attention/updated') ?? this.snapshotSeq);
+      this.systemNotifications?.seedAttention(taskId, mergedSnap.attention);
+      this.systemNotifications?.seedWorktrees(taskId, mergedSnap.worktrees, asOf ?? 0);
       const retained = ctx.state.boardEvents.filter((e) => e.taskId === taskId);
       const boardEvents = mergeBoardEvents(retained, mergedEvents);
       this.board.updateFloor(taskId, retained, eventsRes);

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AbsPath, DraftAttachment } from '@swarmide/shared';
-import type { DesktopRuntimeInfo } from '../shared/desktopApi';
+import type { DesktopNotificationClick, DesktopNotificationOptions, DesktopRuntimeInfo } from '../shared/desktopApi';
 import { isTrustedDevOrigin } from '../shared/originTrust';
 import { KernelProcessController, type ManagedChildProcess } from './kernelProcessController';
 import { openFileAtLine } from './openFileAt';
@@ -37,6 +37,46 @@ if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
 
 let mainWindow: BrowserWindow | null = null;
 let portSeq = 0;
+const activeNotifications = new Map<Notification, ReturnType<typeof setTimeout>>();
+let pendingNotificationClick: DesktopNotificationClick | null = null;
+const MAX_ACTIVE_NOTIFICATIONS = 50;
+const NOTIFICATION_RETENTION_MS = 10 * 60 * 1000;
+
+function releaseNotification(n: Notification): void {
+  const timer = activeNotifications.get(n);
+  if (timer) clearTimeout(timer);
+  activeNotifications.delete(n);
+}
+
+function retainNotification(n: Notification): void {
+  if (activeNotifications.size >= MAX_ACTIVE_NOTIFICATIONS) {
+    const oldest = activeNotifications.keys().next().value;
+    if (oldest) releaseNotification(oldest);
+  }
+  const timer = setTimeout(() => releaseNotification(n), NOTIFICATION_RETENTION_MS);
+  timer.unref?.();
+  activeNotifications.set(n, timer);
+}
+
+function focusOrCreateWindowForNotification(clickTarget: DesktopNotificationClick | null): void {
+  const existing = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null;
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    if (clickTarget) {
+      if (!existing.webContents.isLoading() && isTrustedRendererUrl(existing.webContents.getURL())) {
+        existing.webContents.send('swarmide:notification-click', clickTarget);
+      } else {
+        pendingNotificationClick = clickTarget;
+      }
+    }
+  } else {
+    if (clickTarget) pendingNotificationClick = clickTarget;
+    mainWindow = createMainWindow();
+  }
+  if (process.platform === 'darwin') app.focus({ steal: true });
+}
 
 interface LiveUtilityHandle extends ManagedChildProcess {
   readonly proc: UtilityProcess;
@@ -225,8 +265,36 @@ function registerIpcHandlers(): void {
     win.setBackgroundColor(windowBackground());
   });
 
-  handleTrusted('desktop:notify', (_win, opts: { title: string; body: string }) => {
-    if (Notification.isSupported()) new Notification({ title: opts.title, body: opts.body }).show();
+  handleTrusted('desktop:notify', (_win, opts: DesktopNotificationOptions): boolean => {
+    if (!Notification.isSupported()) return false;
+    if (!opts || typeof opts.title !== 'string' || typeof opts.body !== 'string') return false;
+    const title = opts.title.trim();
+    const body = opts.body.trim();
+    if (!title && !body) return false;
+
+    const clickTarget: DesktopNotificationClick | null = opts.click && typeof opts.click === 'object'
+      ? {
+          ...(typeof opts.click.taskId === 'string' && opts.click.taskId ? { taskId: opts.click.taskId } : {}),
+          ...(opts.click.tab === 'chat' || opts.click.tab === 'diff' ? { tab: opts.click.tab } : {}),
+        }
+      : null;
+
+    const notification = new Notification({ title, body, silent: Boolean(opts.silent) });
+    retainNotification(notification);
+    notification.once('close', () => releaseNotification(notification));
+    notification.once('failed', () => releaseNotification(notification));
+    notification.once('click', () => {
+      releaseNotification(notification);
+      focusOrCreateWindowForNotification(clickTarget);
+    });
+    notification.show();
+    return true;
+  });
+
+  handleTrusted('desktop:consumePendingNotificationClick', (): DesktopNotificationClick | null => {
+    const next = pendingNotificationClick;
+    pendingNotificationClick = null;
+    return next;
   });
 
   handleTrusted('desktop:pickFiles', async (win, opts?: { imagesOnly?: boolean; defaultPath?: string }): Promise<DraftAttachment[]> => {

@@ -46,11 +46,11 @@ export class TaskListSlice {
   }
 
   /** Applies one incremental `taskSummary/updated` event in place with monotonic `eventSeq` protection. */
-  applySummary(c: KernelClient, taskId: TaskId, summary: TaskSummary | null, eventSeq: number): void {
+  applySummary(c: KernelClient, taskId: TaskId, summary: TaskSummary | null, eventSeq: number): boolean {
     const { ctx } = this;
-    if (ctx.disposed || ctx.state.client !== c) return;
+    if (ctx.disposed || ctx.state.client !== c) return false;
     const prevSeq = this.summarySeqByTask.get(taskId) ?? 0;
-    if (eventSeq <= prevSeq) return;
+    if (eventSeq <= prevSeq) return false;
     this.summarySeqByTask.set(taskId, eventSeq);
 
     for (const overlay of this.inFlightOverlays.values()) overlay.set(taskId, summary);
@@ -63,6 +63,7 @@ export class TaskListSlice {
     } else if (taskId !== ctx.state.activeTaskId && this.approvals.countForTask(taskId) < summary.todoCount) {
       void this.approvals.hydrateBackground(c, [summary]);
     }
+    return true;
   }
 
   /** Coalesced full `task/list` refresh (used for event-gap recovery). */

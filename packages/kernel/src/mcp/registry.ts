@@ -11,7 +11,7 @@ import type { DecisionGates } from '../orchestrator/gates';
 import { isHiringModelDisabled } from '../orchestrator/sessions/hiring-models';
 import type { IntegrationChecks } from '../orchestrator/checks/integration-checks';
 import type { MailboxScheduler } from '../orchestrator/mailbox/mailbox-scheduler';
-import { compactPendingDecisions, compactResolveDecisionResult } from '../orchestrator/mcp-compact';
+import { compactPendingDecisions, compactResolveDecisionResult, compactStaffingSeat } from '../orchestrator/mcp-compact';
 import type { ReviewChecks } from '../orchestrator/checks/review-checks';
 import type { RosterService } from '../orchestrator/roster/roster-service';
 import type { SessionPool } from '../orchestrator/sessions/session-pool';
@@ -152,9 +152,11 @@ const MCP_HANDLERS: Readonly<Record<string, McpHandlerFn>> = {
       taskId, seatId, typeof args.rationale === 'string' ? args.rationale : undefined,
       rows, needsModels ? await services.sessions.listModels() : undefined,
     );
-    return isLeadFullAccess(services.store, taskId)
-      ? { ...await services.rosterService.decideStaffing({ taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' }, 'lead'), proposalSeq: proposal.proposalSeq }
-      : proposal;
+    if (isLeadFullAccess(services.store, taskId)) {
+      const decided = await services.rosterService.decideStaffing({ taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' }, 'lead');
+      return { proposalSeq: proposal.proposalSeq, seats: decided.seats.map(compactStaffingSeat) };
+    }
+    return { proposalSeq: proposal.proposalSeq, proposedSeats: proposal.proposedSeats.map(compactStaffingSeat) };
   },
   retry_seat: ({ services, caller, args }) => {
     const handle = String(args.seatHandle ?? '').trim().replace(/^@/, '');

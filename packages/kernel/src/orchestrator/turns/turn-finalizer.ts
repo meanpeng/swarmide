@@ -29,7 +29,22 @@ export interface TurnFinalizeDeps {
   checkStall(taskId: TaskId): void;
   takePendingRecall(turn: ActiveTurnState): RecallTurnResult | undefined;
   hasLiveHandle(sessionId: EngineSessionId): boolean;
+  dropSeatSession(seat: Seat): Promise<void>;
   checkForeignCommit(taskId: TaskId, seat: Seat, kernelTurnId: string | null): Promise<void>;
+}
+
+const EPHEMERAL_OPEN_STATES = new Set(['briefed', 'working', 'in_review', 'changes_requested']);
+
+function shouldAutoDismissEphemeralReadOnly(store: OrchestratorContext['store'], taskId: TaskId, seat: Seat): boolean {
+  if (seat.role !== 'member' || !seat.ephemeral || seat.access !== 'read' || seat.lifecycle !== 'active') return false;
+  const ownAssignments = store.workflow.assignmentsOf(taskId, seat.id);
+  if (!ownAssignments.some((a) => a.state === 'accepted')) return false;
+  if (ownAssignments.some((a) => EPHEMERAL_OPEN_STATES.has(a.state))) return false;
+  if (store.workflow.assignmentsOf(taskId).some((a) => a.state === 'in_review' && a.checkerSeatIds.includes(seat.id))) return false;
+  if (store.board.deliveriesFor(taskId, seat.id, ['pending', 'delivered']).length > 0) return false;
+  if (store.board.listQueued(taskId).some((q) => q.seatId === seat.id)) return false;
+  if (store.workflow.pendingApprovals(taskId).some((a) => a.seatId === seat.id)) return false;
+  return true;
 }
 
 /** Retains the most recent samples from both sources within the placed payload's byte budget. */
@@ -101,6 +116,7 @@ export function finalizeTurnEndAtomic(
   let emitSessionUpdate = false;
   let scheduleErrorDrain = false;
   let turnSummary: TurnSummary | null = null;
+  let autoDismissedSeat: Seat | null = null;
 
   store.tx(() => {
     if (turn) deps.turns.closeDetachedSpan(turn);
@@ -177,7 +193,17 @@ export function finalizeTurnEndAtomic(
       scheduleErrorDrain = true;
     } else {
       store.tasks.updateSeatExt(taskId, seatId, { crashCount: 0 });
-      store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: null });
+      if (shouldAutoDismissEphemeralReadOnly(store, taskId, seat)) {
+        store.tasks.updateSeat(taskId, seatId, {
+          lifecycle: 'dismissed',
+          runtime: 'idle',
+          dismissedAt: ev.at,
+          statusReason: '临时只读成员已完成汇报并自动退场',
+        });
+        autoDismissedSeat = store.tasks.getSeat(taskId, seatId) ?? seat;
+      } else {
+        store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: null });
+      }
     }
 
     if (turn) {
@@ -193,6 +219,7 @@ export function finalizeTurnEndAtomic(
   for (const event of appendedEvents) ctx.emit('board/appended', { event });
   if (turnSummary) ctx.emit('turn/summary', { taskId, summary: turnSummary });
   emitSeat(ctx, taskId, seatId);
+  if (autoDismissedSeat) void deps.dropSeatSession(autoDismissedSeat);
   for (const n of notices) ctx.emit('kernel/notice', n);
   if (ctx.isClosed()) return;
 

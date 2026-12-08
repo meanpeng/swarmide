@@ -241,6 +241,19 @@ export function compactPendingDecisions(gates: PendingDecisionGate[]): CompactPe
   });
 }
 
+export function compactStaffingSeat(seat: Seat): Record<string, unknown> {
+  return {
+    id: seat.id,
+    handle: seat.handle,
+    access: seat.access,
+    permission: seat.permission,
+    lifecycle: seat.lifecycle,
+    model: seat.model,
+    ...(seat.ephemeral ? { ephemeral: true } : {}),
+    ...(seat.statusReason ? { statusReason: seat.statusReason } : {}),
+  };
+}
+
 export function compactResolveDecisionResult(
   gateType: string,
   gateSeq: BoardSeq,
