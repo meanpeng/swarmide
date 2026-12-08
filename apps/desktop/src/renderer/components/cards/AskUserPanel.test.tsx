@@ -217,12 +217,12 @@ describe('selectPendingUserAsk', () => {
     updatedAt: seq,
   });
 
-  it('reads authoritative pendingGateViews, skips lead/talent lanes and resolved asks, and picks the oldest', () => {
+  it('reads authoritative pendingGateViews, skips lead-owned asks and resolved asks, and picks the oldest', () => {
     const resolved = view(5, { type: 'ask_user', status: 'resolved', question: 'done', options: [] }, { status: 'resolved' });
     const leadOwned = view(6, { type: 'ask_user', status: 'pending', question: 'lead', options: [], decisionOwner: 'lead' }, { lane: 'lead' });
     const fresh = view(8, { type: 'ask_user', status: 'pending', question: 'fresh', options: [] });
     const later = view(9, { type: 'ask_user', status: 'pending', question: 'later', options: [] });
-    expect(selectPendingUserAsk('t1' as TaskId, [resolved, leadOwned, later, fresh].map(attentionFixture))?.event.seq).toBe(8);
+    expect(selectPendingUserAsk('t1' as TaskId, [resolved, leadOwned, later, fresh].map(attentionFixture))?.id).toBe(8);
     expect(selectPendingUserAsk('t1' as TaskId, [resolved, leadOwned].map(attentionFixture))).toBeNull();
     expect(selectPendingUserAsk('t1' as TaskId, [])).toBeNull();
     expect(selectPendingUserAsk(null, [attentionFixture(fresh)])).toBeNull();

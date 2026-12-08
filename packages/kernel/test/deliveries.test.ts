@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { deliveryTitleFromBrief, type AssignmentId, type Seat, type SeatId, type StaffingRow, type TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
-import { DeliveryReader, splitUnifiedDiff } from '../src/orchestrator/deliveries';
+import { DeliveryReader, splitUnifiedDiff } from '../src/orchestrator/assignments/deliveries';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { gitOrThrow } from '../src/worktree/git';
 import { useEnv, newTask } from './helpers/flow';
@@ -17,7 +17,7 @@ import { useEnv, newTask } from './helpers/flow';
 function seat(taskId: TaskId, id: string, handle: string, role: 'lead' | 'member'): Seat {
   return {
     id: id as SeatId, taskId, handle, role, charter: emptyCharter(), model: { backend: 'codex', modelId: 'm', effort: 'high' }, permission: 'ask',
-    access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null,
+    access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], currentSessionId: null, worktree: null, lastReadSeq: null,
     statusReason: null, createdAt: 1, dismissedAt: null,
   };
 }
@@ -25,7 +25,7 @@ function seat(taskId: TaskId, id: string, handle: string, role: 'lead' | 'member
 function row(handle: string): StaffingRow {
   return {
     handle, charter: { ...emptyCharter(), responsibility: handle }, model: { backend: 'codex', modelId: 'm', effort: null },
-    permission: 'read_only', access: 'read', checks: [], candidateId: null,
+    permission: 'read_only', access: 'read', checks: [],
   };
 }
 
@@ -113,8 +113,8 @@ test('real repo: list/diff of deliveries, baseline chain, merged status, missing
     assert.deepEqual(list[1]!.checkerHandles, ['审查']);
     assert.equal(list[1]!.blockers[0]!.file, 'b.txt');
     assert.equal(list[1]!.latestVerdict?.checkerHandle, '审查');
-    assert.match(list[0]!.diffStat, /2 files changed/);
-    assert.match(list[1]!.diffStat, /1 file changed/);
+    assert.equal(list[0]!.diffStats?.files, 2);
+    assert.equal(list[1]!.diffStats?.files, 1);
 
     // asg1: no worktree row, so the baseline falls back to the first parent (= base).
     const diff1 = await reader.diff(taskId, 'asg1' as AssignmentId);
@@ -163,7 +163,7 @@ test('non-git task: delivery/diff says not_git; snapshot carries assignments; su
   const list = await rpc.call('delivery/list', { taskId });
   assert.equal(list.length, 1);
   assert.equal(list[0]!.status, 'working');
-  assert.equal(list[0]!.diffStat, '');
+  assert.equal(list[0]!.diffStats, null);
   const d = await rpc.call('delivery/diff', { taskId, assignmentId });
   assert.equal(d.ok, false);
   if (!d.ok) assert.equal(d.reason, 'not_git');

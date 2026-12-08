@@ -1,12 +1,8 @@
 import { attentionFixture } from '../test/componentTestHelpers';
-import type { AssignmentView } from '@swarmide/shared/v5';
+import type { AssignmentId, AssignmentView, BoardEvent, BoardSeq, GateView, TaskId, TaskSummary } from '@swarmide/shared';
 import { render, screen, waitFor } from '@testing-library/react';
-import type {
-  AssignmentId, BoardEvent, BoardSeq, GateView, TaskId, TaskSummary,
-} from '@swarmide/shared';
 import { describe, expect, it } from 'vitest';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import { makeFieldRecord } from '../test/componentTestHelpers';
 import { ActionDock } from '../components/ActionDock';
 import { AskUserPanel } from '../components/cards/AskUserPanel';
 import { SwarmProvider } from './SwarmContext';
@@ -79,6 +75,7 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
       title: '新创建任务',
       status: 'active',
       projectDir: null,
+      avatarSlots: {},
       memberHandles: [],
       anyRunning: true,
       todoCount: 0,
@@ -212,7 +209,7 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     store.dispose();
   });
 
-  it('drives decision, talent, and lead lanes purely from attention/updated without local gate reclassification in taskState', async () => {
+  it('drives decision and lead lanes purely from attention/updated without local gate reclassification in taskState', async () => {
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const { client, emit } = wrapKernelClient(h.client);
@@ -237,7 +234,7 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     expect(afterBoard.headSeq).toBe(500);
     expect(afterBoard.attention).toEqual([]);
 
-    // 2. Component proof: ActionDock & AskUserPanel react to attention/updated across decision, talent, and lead lanes.
+    // 2. Component proof: ActionDock & AskUserPanel react to attention/updated across decision and lead lanes.
     render(
       <SwarmProvider injectedClient={client}>
         <AskUserPanel />
@@ -252,24 +249,16 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     const leadAsk = makeGateView(seed.taskUiId, 602, 'lead', 'ask_user', {
       type: 'ask_user', status: 'pending', decisionOwner: 'lead', question: '仅主控可见问题', options: ['A'],
     });
-    const talentBatch = makeGateView(seed.taskUiId, 603, 'talent', 'field_record_batch', {
-      type: 'field_record_batch',
-      status: 'pending',
-      records: [makeFieldRecord('fr_1', { taskId: seed.taskUiId, seatId: seed.backendId, seatHandle: '后端大师', summary: '表现稳健', status: 'draft', confirmedByUser: false })],
-    });
-
     // Only lead-lane gate -> hidden from both AskUserPanel and ActionDock.
     emit('attention/updated', { taskId: seed.taskUiId, items: [leadAsk] }, 960);
     expect(screen.queryByTestId('ask-user-panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('composer-action-dock')).not.toBeInTheDocument();
 
-    // All three lanes present -> AskUserPanel shows decision ask, ActionDock shows talent confirmation (count=1), lead lane excluded.
-    emit('attention/updated', { taskId: seed.taskUiId, items: [decisionAsk, leadAsk, talentBatch] }, 961);
+    // The separate question panel handles user-owned questions.
+    emit('attention/updated', { taskId: seed.taskUiId, items: [decisionAsk, leadAsk] }, 961);
     expect(await screen.findByTestId('ask-user-panel')).toHaveTextContent('选择部署策略？');
     expect(screen.getByTestId('ask-user-panel')).not.toHaveTextContent('仅主控可见问题');
-    const dock = await screen.findByTestId('composer-action-dock');
-    expect(dock).toHaveTextContent('待确认1');
-    expect(dock).toHaveTextContent('实测记录待确认');
+    expect(screen.queryByTestId('composer-action-dock')).not.toBeInTheDocument();
 
     // Clearing via attention/updated removes both surfaces immediately.
     emit('attention/updated', { taskId: seed.taskUiId, items: [] }, 962);

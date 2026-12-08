@@ -1,5 +1,8 @@
-import type { BoardEventKind } from '@swarmide/shared';
-import { presentationOf, type Anchor, type Links, type Placement } from '@swarmide/shared/v5';
+import {
+  payloadBudgetFor, payloadBytes, presentationKeyOf, presentationOf, type Anchor, type BoardEventKind,
+  type Links, type Placement,
+} from '@swarmide/shared';
+import { storedTurnMessage, turnMessageProjection } from './turn-message';
 
 /** Board kinds whose payloads carry a placement header (contract v5). Gates are their own anchor. */
 const PLACED_KINDS: ReadonlySet<BoardEventKind> = new Set(['system', 'handoff', 'review_request', 'review_verdict']);
@@ -40,6 +43,23 @@ export function withPlacement(
   };
   const placement: Placement = { anchor, links, severity: decl.severity };
   return { ...(p ?? {}), ...placement };
+}
+
+/** Measures the same payload that board/page and live pushes project. */
+export function payloadBudgetViolation(kind: BoardEventKind, payload: unknown): string | null {
+  if (payload === undefined || payload === null) return null;
+  const stored = storedTurnMessage({ kind, payload });
+  const projected = stored ? turnMessageProjection(stored) : payload;
+  const key = presentationKeyOf(kind, projected);
+  if (!key) return null;
+  const bytes = payloadBytes(projected);
+  const budget = payloadBudgetFor(key);
+  return bytes > budget ? `board ${key} payload is ${bytes} bytes, over its ${budget}-byte budget` : null;
+}
+
+export function assertPayloadBudget(kind: BoardEventKind, payload: unknown): void {
+  const violation = payloadBudgetViolation(kind, payload);
+  if (violation) throw new Error(`${violation}; shorten it or move the detail behind a detail RPC`);
 }
 
 /** UI-only placement fields, stripped from what agents read through MCP. */

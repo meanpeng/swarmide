@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Archive, ArrowUpRight, Edit3, FolderCode, Loader2, Pin, PinOff, RotateCcw, Trash2 } from 'lucide-react';
+import { Archive, ArrowUpRight, Check, Edit3, FolderCode, Loader2, Pin, PinOff, RotateCcw, Trash2 } from 'lucide-react';
 import { BACKEND_LABEL, EXPERIENCE_CATEGORY_LABEL, type ExperienceEntry } from '@swarmide/shared';
 import { Badge, Button, Card } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -39,6 +39,7 @@ export function ExperienceEntryCard({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const isExpired = entry.status === 'expired';
+  const isPending = entry.status === 'pending';
   const busy = busyAction !== null;
 
   const runAction = async (name: string, fn: () => Promise<void>) => {
@@ -69,6 +70,7 @@ export function ExperienceEntryCard({
               {entry.scope === 'shared' ? '工作区公共' : `@${entry.seatHandle ?? '未指定成员'}${isHistoricalSeat ? ' · 历史档案' : ''}`}
             </Badge>
           )}
+          {isPending && <Badge variant="warning">待确认</Badge>}
           {isExpired && <Badge variant="muted" data-testid="exp-badge-expired">已过期</Badge>}
         </div>
 
@@ -76,29 +78,29 @@ export function ExperienceEntryCard({
           {confirmingDelete ? (
             <>
               <Button type="button" variant="destructive" size="sm" disabled={busy} data-testid={`exp-confirm-delete-${entry.id}`} onClick={() => void runAction('delete', () => onDelete(entry))} className="h-6 px-2 text-2xs">
-                {busyAction === 'delete' && <Loader2 className="size-3 animate-spin" />}确认删除
+                {busyAction === 'delete' && <Loader2 className="size-3 animate-spin" />}{isPending ? '确认驳回' : '确认删除'}
               </Button>
               <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmingDelete(false)} className="h-6 px-2 text-2xs">取消</Button>
             </>
           ) : (
             <>
-              <CardActionButton title={entry.pinned ? '取消置顶' : '置顶'} testId={`exp-pin-${entry.id}`} disabled={busy} onClick={() => void runAction('pin', () => onTogglePin(entry))}>
+              {!isPending && <CardActionButton title={entry.pinned ? '取消置顶' : '置顶'} testId={`exp-pin-${entry.id}`} disabled={busy} onClick={() => void runAction('pin', () => onTogglePin(entry))}>
                 {busyAction === 'pin' ? <Loader2 className="size-3 animate-spin" /> : entry.pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
                 <span className="hidden sm:inline">{entry.pinned ? '取消置顶' : '置顶'}</span>
-              </CardActionButton>
+              </CardActionButton>}
               <CardActionButton title="编辑" testId={`exp-edit-${entry.id}`} disabled={busy} onClick={() => onEdit(entry)}>
                 <Edit3 className="size-3" /><span className="hidden sm:inline">编辑</span>
               </CardActionButton>
-              {showPromote && entry.scope === 'seat' && onPromote && (
+              {!isPending && showPromote && entry.scope === 'seat' && onPromote && (
                 <CardActionButton title="提升为工作区公共经验" ariaLabel="提升为公共" testId={`exp-promote-${entry.id}`} disabled={busy} onClick={() => void runAction('promote', () => onPromote(entry))}>
                   {busyAction === 'promote' ? <Loader2 className="size-3 animate-spin" /> : <ArrowUpRight className="size-3" />}<span>提升为公共</span>
                 </CardActionButton>
               )}
-              <CardActionButton title={isExpired ? '恢复生效' : '标记过期'} testId={`exp-status-${entry.id}`} disabled={busy} onClick={() => void runAction('status', () => onToggleStatus(entry))}>
-                {busyAction === 'status' ? <Loader2 className="size-3 animate-spin" /> : isExpired ? <RotateCcw className="size-3" /> : <Archive className="size-3" />}
-                <span>{isExpired ? '恢复' : '标记过期'}</span>
+              <CardActionButton title={isPending ? '批准生效' : isExpired ? '恢复生效' : '标记过期'} testId={`exp-status-${entry.id}`} disabled={busy} onClick={() => void runAction('status', () => onToggleStatus(entry))}>
+                {busyAction === 'status' ? <Loader2 className="size-3 animate-spin" /> : isPending ? <Check className="size-3" /> : isExpired ? <RotateCcw className="size-3" /> : <Archive className="size-3" />}
+                <span>{isPending ? '批准生效' : isExpired ? '恢复' : '标记过期'}</span>
               </CardActionButton>
-              <CardActionButton title="删除" testId={`exp-delete-${entry.id}`} disabled={busy} onClick={() => setConfirmingDelete(true)} className="hover:text-destructive-subtle-foreground">
+              <CardActionButton title={isPending ? '驳回' : '删除'} testId={`exp-delete-${entry.id}`} disabled={busy} onClick={() => setConfirmingDelete(true)} className="hover:text-destructive-subtle-foreground">
                 <Trash2 className="size-3" />
               </CardActionButton>
             </>

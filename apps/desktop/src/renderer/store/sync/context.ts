@@ -54,7 +54,7 @@ function initialState(client: KernelClient | null): SwarmState {
     client, runtimeInfo: null, connectionError: null, loading: true, switchingTask: false,
     primaryNav: 'task', centerTab: 'chat', timelineActivityMode: DEFAULT_TIMELINE_ACTIVITY_MODE,
     timelineActivityModeByTask: loadTimelineActivityModes(), rightPanelOpen: false, searchOpen: false, paletteOpen: false, fileOpenRequest: null,
-    draftConfig, approvalTrayOpen: false, capabilities: [], modelLists: [], quotas: [], talent: [], fieldRecords: [], talentProfiles: null,
+    draftConfig, approvalTrayOpen: false, capabilities: [], modelLists: [], quotas: [],
     tasks: [], activeTaskId: null, snapshot: null, boardEvents: [], seatPlans: EMPTY_SEAT_PLANS,
     mentionCandidates: [], draftMentionCandidates: EMPTY_MENTIONS,
     liveStreams: EMPTY_LIVE_STREAMS, liveStreamsByTask: {},

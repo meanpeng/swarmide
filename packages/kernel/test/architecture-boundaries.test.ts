@@ -600,14 +600,7 @@ test('zero legacy compatibility regression and fresh DB sqlite_master matches sc
     `[no-legacy-backflow] packages/kernel/src/orchestrator/orchestrator.ts legacy alias must stay deleted; import Coordinator from ./coordinator.`,
   );
 
-  const rosterTs = readFileSync(path.join(kernelDir, 'src/roster/roster.ts'), 'utf8');
-  for (const banned of ['roster_note_origins', 'fr_roster_', 'includeRosterNotes', 'pinNoteOrigin']) {
-    assert.equal(
-      rosterTs.includes(banned),
-      false,
-      `[no-legacy-backflow] packages/kernel/src/roster/roster.ts must not reintroduce roster.md dual-read fallback '${banned}'.`,
-    );
-  }
+  assert.equal(fs.existsSync(path.join(kernelDir, 'src/roster/roster.ts')), false, 'The retired roster.md source must stay removed.');
 
   // Verify zero synchronous `execFileSync('git', ...)` calls remain in kernel production sources
   const syncGitViolations: string[] = [];
@@ -628,7 +621,7 @@ test('zero legacy compatibility regression and fresh DB sqlite_master matches sc
   try {
     expected.exec(schemaSql);
     assert.equal(actual.getMeta('schema_version'), SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, '5');
+    assert.equal(SCHEMA_VERSION, '6');
     assert.deepEqual(actual.all(objects).map((row) => ({ ...row })), expected.prepare(objects).all().map((row) => ({ ...row })));
   } finally {
     expected.close();

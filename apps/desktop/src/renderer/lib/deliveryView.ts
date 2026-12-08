@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DeliveryStatus, DeliverySummary, TaskId } from '@swarmide/shared';
+import type { DiffStats, DeliveryStatus, DeliverySummary, TaskId } from '@swarmide/shared';
 import type { BadgeProps } from '@/components/ui';
 import { useSwarmSelector } from '../store/SwarmContext';
 
@@ -76,3 +76,5 @@ export function useDeliveries(): { taskId: TaskId | null; deliveries: DeliverySu
   const current = state.taskId === taskId;
   return { taskId, deliveries: current ? state.list : [], loaded: current && state.loaded, refresh };
 }
+
+export const formatDiffStats = ({ files, additions, deletions }: DiffStats): string => `${files} 文件 +${additions} -${deletions}`;

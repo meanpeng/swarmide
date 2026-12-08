@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { AbsPath, AgentMessagePayload, BoardSeq } from '@swarmide/shared';
+import type { AbsPath, BoardSeq } from '@swarmide/shared';
+import type { StoredTurnMessage } from '../src/util/turn-message';
 import { createKernel } from '../src/kernel';
 import { flush, makeFakeAdapters } from './helpers/flow';
 import { databaseForTest } from './helpers/kernel';
@@ -186,7 +187,7 @@ test('graceful shutdown drains an already-received turn_end waiting on captureAf
       preCloseCheck = {
         consumed: k.store.board.deliveriesFor(taskId, leadId, ['consumed']).length,
         unknown: k.store.board.deliveriesFor(taskId, leadId, ['unknown_outcome']).length,
-        stopReason: (msg?.payload as AgentMessagePayload | null)?.turnEnd?.stopReason,
+        stopReason: (msg?.payload as StoredTurnMessage | null)?.turnEnd?.stopReason,
         turns: sessRow.turns,
         outputTokens: sessRow.output_tokens,
         lastReadSeq: k.store.tasks.getSeat(taskId, leadId)?.lastReadSeq ?? null,

@@ -50,8 +50,8 @@ function PreviewBody({ preview, showSource, line }: { preview: WorkspaceFilePrev
   if (preview.kind === 'image' && preview.dataUrl) {
     return <div className="flex justify-center p-4"><img src={preview.dataUrl} alt={preview.path} data-testid="file-preview-image" className="max-h-full max-w-full object-contain" /></div>;
   }
-  if (preview.kind === 'binary') return <div className="p-6 text-center text-ui text-muted-foreground">二进制文件，不支持预览（{preview.sizeBytes} 字节）</div>;
-  if (preview.kind === 'too_large') return <div className="p-6 text-center text-ui text-muted-foreground">文件过大（{(preview.sizeBytes / 1024 / 1024).toFixed(1)} MB），不支持预览</div>;
+  if (preview.kind === 'binary') return <EmptyState>二进制文件，不支持预览（{preview.sizeBytes} 字节）</EmptyState>;
+  if (preview.kind === 'too_large') return <EmptyState>文件过大（{(preview.sizeBytes / 1024 / 1024).toFixed(1)} MB），不支持预览</EmptyState>;
   const content = preview.content ?? '';
   if (isMarkdown(preview.path) && !showSource) {
     return <BlockLocalImagesContext.Provider value><div className="overflow-auto p-4" data-testid="file-preview-markdown"><MarkdownContent content={content} /></div></BlockLocalImagesContext.Provider>;
@@ -246,7 +246,7 @@ export function FilesView() {
               {matches.map((f) => (
                 <button key={f.path} type="button" title={f.path} onClick={() => { selectFile(f.path); void revealPath(f.path); }} onContextMenu={(e) => showFileContextMenu(e, { path: absOf(f.path) })} className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent'}`}>{f.path}</button>
               ))}
-              {allFiles && !matches.length && <div className="py-8 text-center text-xs text-muted-foreground">没有匹配的文件</div>}
+              {allFiles && !matches.length && <EmptyState variant="list">没有匹配的文件</EmptyState>}
             </>
           ) : (
             <>
@@ -268,7 +268,7 @@ export function FilesView() {
                   </div>
                 );
               })}
-              {!treeError && !rows.length && !loadingDirs.size && <div className="py-8 text-center text-xs text-muted-foreground">目录为空</div>}
+              {!treeError && !rows.length && !loadingDirs.size && <EmptyState variant="list">目录为空</EmptyState>}
               {truncatedDirs.size > 0 && <div className="px-2 py-2 text-2xs text-muted-foreground">部分目录条目过多，仅显示前一部分</div>}
             </>
           )}

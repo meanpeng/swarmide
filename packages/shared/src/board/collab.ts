@@ -3,7 +3,7 @@
  * Assignment handoffs carry an assignment id. Direct member handoffs only identify their recipient.
  */
 import type { AssignmentId, BoardSeq, SeatId } from '../core';
-import type { AssignmentState, ReviewBlocker } from '../domain';
+import type { AssignmentState, ReviewBlocker } from '../assignment';
 import type { DeliveryPreflightResult } from '../delivery';
 import type { KernelTurnId, Placement } from './common';
 

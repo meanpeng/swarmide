@@ -31,6 +31,8 @@ describe('SwarmStore feature controllers', () => {
     await ctl.git.push({ projectDir: dir });
     await ctl.terminal.list({ taskId: tid });
     await ctl.history.boardPage({ taskId: tid, limit: 1 });
+    await ctl.scorecards.models();
+    await ctl.scorecards.task({ taskId: tid });
     expect(f.calls).toEqual([
       { method: 'concurrencySettings/get', params: {} },
       { method: 'models/list', params: {} },
@@ -38,14 +40,16 @@ describe('SwarmStore feature controllers', () => {
       { method: 'git/push', params: { projectDir: dir } },
       { method: 'terminal/list', params: { taskId: tid } },
       { method: 'board/page', params: { taskId: tid, limit: 1 } },
+      { method: 'model/scorecards', params: {} },
+      { method: 'task/metrics', params: { taskId: tid } },
     ]);
   });
 
   it('exposes a wrapper for every command the feature views used to call directly', () => {
     const { controllers: ctl } = new SwarmStore({ batchMode: 'sync' });
     const count = Object.values(ctl).reduce((n, group) => n + Object.keys(group).length, 0);
-    // 12 settings + 7 workspace + 11 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history
-    expect(count).toBe(43);
+    // 12 settings + 7 workspace + 11 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history + 2 scorecards
+    expect(count).toBe(45);
   });
 
   it('resolves the client at call time, never a client captured at creation', async () => {

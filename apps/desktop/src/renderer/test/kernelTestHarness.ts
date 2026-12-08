@@ -11,18 +11,17 @@ import { afterEach } from 'vitest';
 import {
   formatLocalDateTime,
   type AbsPath, type ApprovalDecision, type ApprovalId, type Assignment, type AssignmentId,
-  type BackendKind, type BackendModelList, type BoardRecord, type BoardSeq, type CandidateId,
+  type BackendKind, type BackendModelList, type BoardRecord, type BoardSeq,
   type CommandName, type CommandParams, type CommandResult, type Effort, type EngineCapabilities,
   type EngineSessionId, type EventName, type KernelClient, type ModelRef, type NormEvent,
   type PermissionProfile, type ProjectId, type QuotaBlockedGatePayload, type QuotaSnapshot,
   type ReviewBlocker, type ReviewEscalationPayload, type ReviewVerdict, type RpcEvents, type RpcFrame, type Seat,
   type SeatCharter, type SeatId, type SessionHandle, type SessionOpenOptions, type StaffingRow,
-  type StopReason, type TalentCandidate, type TaskId, type TurnId, type UserTurnInput,
+  type StopReason, type TaskId, type TurnId, type UserTurnInput,
 } from '@swarmide/shared';
 import type { AdapterControl, KernelAdapter } from '../../../../../packages/kernel/src/adapters/types';
 import { Store } from '../../../../../packages/kernel/src/db/store';
 import { Coordinator, type OrchestratorOptions } from '../../../../../packages/kernel/src/orchestrator/coordinator';
-import { RosterSync } from '../../../../../packages/kernel/src/roster/roster';
 import { RpcDispatcher, type AttachedConnection } from '../../../../../packages/kernel/src/rpc/dispatcher';
 import { Emitter } from '../../../../../packages/kernel/src/util/emitter';
 import { WorktreeManager } from '../../../../../packages/kernel/src/worktree/manager';
@@ -53,16 +52,7 @@ const BACKEND_META: Record<BackendKind, {
   },
 };
 
-export const DEFAULT_TALENT: TalentCandidate[] = ([
-  ['cand-opus', 'Opus 5.5', 'claude-code', 'claude-opus-5-5', 'high', '长程任务稳定、高难度重构与架构拆解强、UI 配色与留白审美好', '响应速度较慢；偶发细节遗漏，适合搭配独立审查官', 'claude-opus-5-5'],
-  ['cand-sonnet', 'Sonnet 5.5', 'claude-code', 'claude-sonnet-5-5', 'medium', '前端组件与日常编码性价比高、工具链稳定、CLI 原生只读可靠', '极复杂跨模块推理弱于 Opus 5.5', 'claude-sonnet-5-5'],
-  ['cand-astra', 'GPT-6.2-Astra', 'codex', 'gpt-6.2-astra', 'high', '后端系统工程、代码审查抓真 bug 精准、边界推理扎实', '审查偏细报告较多；长编码偶有提前收工倾向', 'gpt-6.2-astra'],
-  ['cand-sol', 'GPT-6.2-Sol', 'codex', 'gpt-6.2-sol', 'medium', '中速高命中率静态分析与单测补齐、seatbelt 沙箱只读硬隔离', '超大上下文长程规划弱于 Astra high', 'gpt-6.2-sol'],
-  ['cand-neon', 'Gemini 4 Neon', 'antigravity', 'gemini-4-neon-high', 'high', '发散创意、交互动效构思、视觉与文案丰富，1M 窗口', '复杂重构的稳定性不如主力模型', 'gemini-4-neon'],
-  ['cand-hydrogen', 'Gemini 4 Hydrogen', 'antigravity', 'gemini-4-hydrogen-medium', 'medium', '快速检索与文档归纳、成本极低、大文件速览快', '复杂代码写入不如主力模型稳定', 'gemini-4-hydrogen'],
-] as const).map(([id, name, backend, modelId, effort, strengths, weaknesses, rosterAnchor]) => ({
-  id: id as CandidateId, name, model: { backend, modelId, effort }, strengths, weaknesses, available: true, rosterAnchor,
-}));
+
 
 export class FakeKernelAdapter implements KernelAdapter {
   readonly capabilities: EngineCapabilities;
@@ -151,17 +141,16 @@ export class FakeKernelAdapter implements KernelAdapter {
 export interface KernelTestHarnessOptions {
   withTempDir?: boolean;
   capabilities?: Partial<Record<BackendKind, Partial<EngineCapabilities>>>;
-  seedTalent?: boolean;
   seedQuotas?: boolean;
   orchestratorOptions?: OrchestratorOptions;
 }
 
 export interface KernelTestHarness {
+  readonly worktrees: WorktreeManager; readonly tempDir: string | null;
   readonly store: Store; readonly orch: Coordinator; readonly rpc: RpcDispatcher;
   readonly client: MessagePortKernelClient; readonly frames: RpcFrame[];
   readonly adapters: Record<BackendKind, FakeKernelAdapter>;
   readonly claude: FakeKernelAdapter; readonly codex: FakeKernelAdapter; readonly agy: FakeKernelAdapter;
-  readonly worktrees: WorktreeManager; readonly roster: RosterSync; readonly tempDir: string | null;
   startRunningTurn: (taskId: TaskId, seatId: SeatId, prompt?: string) => Promise<{ handle: SessionHandle; turnId: TurnId; adapter: FakeKernelAdapter }>;
   triggerApproval: (taskId: TaskId, seatId: SeatId, opts: { nativeRequestId?: string; title: string; command: string | null; paths?: string[]; rawInput?: unknown; ensureAskable?: boolean }) => Promise<ApprovalId>;
   proposeStaffing: (taskId: TaskId, rationale: string, rows: StaffingRow[]) => Promise<BoardSeq>;
@@ -186,12 +175,10 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
   const agy = new FakeKernelAdapter('antigravity', opts.capabilities?.antigravity);
   const adapters: Record<BackendKind, FakeKernelAdapter> = { 'claude-code': claude, codex, antigravity: agy };
   const worktrees = new WorktreeManager(store, { worktreeRoot: tempDir ? path.join(tempDir, 'wt') : '/nonexistent/swarmide-test-wt' });
-  const roster = new RosterSync(store, { rosterPath: tempDir ? path.join(tempDir, 'roster.md') : '/nonexistent/swarmide-test-roster.md' });
 
-  if (opts.seedTalent !== false) for (const c of DEFAULT_TALENT) store.talent.upsertCandidate(c);
   if (opts.seedQuotas !== false) for (const a of Object.values(adapters)) for (const q of a.quotas) store.runtime.insertQuota(q);
 
-  const orch = new Coordinator(store, adapters, worktrees, roster, null, {
+  const orch = new Coordinator(store, adapters, worktrees, null, {
     maxGlobalConcurrent: 8, maxPerBackendConcurrent: 4, pingpongLimit: 12, ...opts.orchestratorOptions,
   });
   const frames: RpcFrame[] = [];
@@ -288,7 +275,7 @@ export function createKernelTestHarness(opts: KernelTestHarnessOptions = {}): Ke
   };
 
   const harness: KernelTestHarness = {
-    store, orch, rpc, client, frames, adapters, claude, codex, agy, worktrees, roster, tempDir,
+    store, orch, rpc, client, frames, adapters, claude, codex, agy, worktrees, tempDir,
     startRunningTurn, triggerApproval, proposeStaffing, triggerQuotaBlocked, dispose,
   };
   activeHarnesses.add(harness);
@@ -340,11 +327,11 @@ export function withRpcOverrides(
 function makeSeat(
   taskId: TaskId, id: SeatId, handle: string, role: 'lead' | 'member', model: ModelRef,
   permission: PermissionProfile, access: 'read' | 'write', createdAt: number,
-  charter: Partial<SeatCharter> = {}, candidateId: CandidateId | null = null,
+  charter: Partial<SeatCharter> = {},
 ): Seat {
   return {
     id, taskId, handle, role, model, permission, access, lifecycle: 'active', runtime: 'idle',
-    checks: [], candidateId, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt, dismissedAt: null,
+    checks: [], currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt, dismissedAt: null,
     charter: { responsibility: charter.responsibility ?? `${handle} 职责`, deliverables: charter.deliverables ?? [], ownedPaths: charter.ownedPaths ?? [], forbidden: charter.forbidden ?? [], autoApproveCommands: charter.autoApproveCommands ?? [] },
   };
 }
@@ -372,15 +359,15 @@ export async function seedStandardWorkspace(
     const isGit = fs.existsSync(path.join(projectDir, '.git'));
     store.tasks.updateTaskExt(taskUiId, { nonGit: !isGit, repoRoot: isGit ? projectDir : null, targetBranch: isGit ? 'main' : null });
 
-    const seatRows: [SeatId, string, 'lead' | 'member', ModelRef, PermissionProfile, 'read' | 'write', number, Partial<SeatCharter>, string][] = [
-      [leadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', 5400_000, { responsibility: '任务拆解、招聘提案、跨模型编排与验收集成' }, 'cand-opus'],
-      [ideaId, '点子王', 'member', { backend: 'antigravity', modelId: 'gemini-4-neon-high', effort: 'high' }, 'read_only', 'read', 2500_000, { responsibility: '交互动效创意与微交互细节方案对比' }, 'cand-neon'],
-      [backendId, '后端大师', 'member', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, 'auto_edit', 'write', 2450_000, { responsibility: '实现动效状态同步接口与并发防抖缓存', ownedPaths: ['src/server/**'] }, 'cand-astra'],
-      [designerId, '前端设计师', 'member', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }, 'auto_edit', 'write', 2420_000, { responsibility: '打磨卡片阴影、留白比例与微交互弹簧曲线', ownedPaths: ['src/ui/**'] }, 'cand-opus'],
-      [reviewerId, '审查官', 'member', { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium' }, 'read_only', 'read', 2400_000, { responsibility: '独立只读审查后端与前端交付物' }, 'cand-sol'],
+    const seatRows: [SeatId, string, 'lead' | 'member', ModelRef, PermissionProfile, 'read' | 'write', number, Partial<SeatCharter>][] = [
+      [leadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', 5400_000, { responsibility: '任务拆解、招聘提案、跨模型编排与验收集成' }],
+      [ideaId, '点子王', 'member', { backend: 'antigravity', modelId: 'gemini-4-neon-high', effort: 'high' }, 'read_only', 'read', 2500_000, { responsibility: '交互动效创意与微交互细节方案对比' }],
+      [backendId, '后端大师', 'member', { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, 'auto_edit', 'write', 2450_000, { responsibility: '实现动效状态同步接口与并发防抖缓存', ownedPaths: ['src/server/**'] }],
+      [designerId, '前端设计师', 'member', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }, 'auto_edit', 'write', 2420_000, { responsibility: '打磨卡片阴影、留白比例与微交互弹簧曲线', ownedPaths: ['src/ui/**'] }],
+      [reviewerId, '审查官', 'member', { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium' }, 'read_only', 'read', 2400_000, { responsibility: '独立只读审查后端与前端交付物' }],
     ];
-    for (const [id, handle, role, model, perm, access, age, charter, cand] of seatRows) {
-      store.tasks.insertSeat(makeSeat(taskUiId, id, handle, role, model, perm, access, now - age, charter, cand as CandidateId));
+    for (const [id, handle, role, model, perm, access, age, charter] of seatRows) {
+      store.tasks.insertSeat(makeSeat(taskUiId, id, handle, role, model, perm, access, now - age, charter));
     }
     store.tasks.setChecks(taskUiId, reviewerId, [backendId, designerId]);
 
@@ -402,7 +389,7 @@ export async function seedStandardWorkspace(
     }
     for (const sid of [ideaId, backendId, designerId, reviewerId]) {
       const s = store.tasks.getSeat(taskUiId, sid)!;
-      store.tasks.upsertWorkspaceMember({ projectDir, handle: s.handle, charter: s.charter, model: s.model, permission: s.permission, access: s.access, candidateId: s.candidateId, checksHandles: sid === reviewerId ? ['后端大师', '前端设计师'] : [], sourceTaskId: taskUiId, sourceSeatId: sid }, s.createdAt);
+      store.tasks.upsertWorkspaceMember({ projectDir, handle: s.handle, charter: s.charter, model: s.model, permission: s.permission, access: s.access, checksHandles: sid === reviewerId ? ['后端大师', '前端设计师'] : [], sourceTaskId: taskUiId, sourceSeatId: sid }, s.createdAt);
     }
 
     store.board.appendEvent({ taskId: taskUiId, kind: 'user_message', from: { kind: 'user' }, body: '帮我一起打磨卡片动效与并发状态同步', createdAt: now - 3600_000 });
@@ -437,7 +424,7 @@ export async function seedStandardWorkspace(
       handle: '动效验测',
       charter: { responsibility: '采集 60fps 帧耗时与首屏渲染指标，给出可复现报告', deliverables: ['帧率对比表', '掉帧复现脚本'], ownedPaths: [], forbidden: ['直接修改业务源码'], autoApproveCommands: ['npm run bench:motion'] },
       model: { backend: 'antigravity', modelId: 'gemini-4-hydrogen-medium', effort: 'medium' },
-      permission: 'read_only', access: 'read', checks: ['前端设计师'], candidateId: 'cand-hydrogen' as CandidateId,
+      permission: 'read_only', access: 'read', checks: ['前端设计师'],
     }]);
     const escPayload: ReviewEscalationPayload = {
       type: 'review_escalation', status: 'pending', assignmentId: 'asg-backend-motion', authorHandle: '后端大师', checkerHandle: '审查官', round: 2,
@@ -454,7 +441,7 @@ export async function seedStandardWorkspace(
   const taskSoloId = 'task-solo-cache' as TaskId, soloLeadId = 'seat-t2-lead' as SeatId;
   store.tx(() => {
     store.tasks.insertTask({ id: taskSoloId, title: '快速排查构建缓存问题', projectId, projectDir, status: 'active', leadSeatId: soloLeadId, createdAt: now - 7200_000, updatedAt: now - 120_000 });
-    store.tasks.insertSeat(makeSeat(taskSoloId, soloLeadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', now - 7200_000, { responsibility: '单人对话快速排查' }, 'cand-opus' as CandidateId));
+    store.tasks.insertSeat(makeSeat(taskSoloId, soloLeadId, '主理', 'lead', { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, 'auto_edit', 'write', now - 7200_000, { responsibility: '单人对话快速排查' }));
     store.board.appendEvent({ taskId: taskSoloId, kind: 'user_message', from: { kind: 'user' }, body: '帮我看看为什么构建缓存没命中', createdAt: now - 7100_000 });
   });
 

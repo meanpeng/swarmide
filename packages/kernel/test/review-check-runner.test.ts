@@ -7,7 +7,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   detectSandboxLimitation, hasMatchingDependencies, isSafeReviewCheckFilter, reviewCheckCommand, runReviewCheck,
-} from '../src/orchestrator/review-check-runner';
+} from '../src/orchestrator/checks/review-check-runner';
 import { gitOrThrow } from '../src/worktree/git';
 import { kernelPkgDir } from './helpers/replay';
 

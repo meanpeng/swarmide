@@ -29,6 +29,8 @@ export interface SwarmDesktopApi {
   saveClipboardImage?(opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null>;
   readImageDataUrl?(filePath: string): Promise<string | null>;
   getPathForFile?(file: File): string | null;
+  /** Mirrors the appearance setting to Electron's `nativeTheme.themeSource`. */
+  setThemeSource?(source: 'system' | 'light' | 'dark'): Promise<void>;
 }
 
 declare global {

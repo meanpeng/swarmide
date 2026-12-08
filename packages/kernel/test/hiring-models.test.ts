@@ -30,7 +30,6 @@ function staffRow(handle: string, backend: BackendKind, modelId: string): Staffi
     permission: 'auto_edit',
     access: 'read',
     checks: [],
-    candidateId: null,
   };
 }
 
@@ -252,7 +251,7 @@ test('subscriptionTiers: saved tier appears per pool in check_resources and does
   } finally { await env.cleanup(); }
 });
 
-test('check_resources models carry costTier even with includeProfiles:false; unknown ids are 未知', async () => {
+test('check_resources models carry costTier even with includeScorecards:false; unknown ids are 未知', async () => {
   const env = makeEnv();
   env.claude.listModels = async () => modelList('claude-code', ['claude-sonnet-5-5', 'claude/mystery']);
   env.codex.listModels = async () => modelList('codex', ['gpt-6.2-astra']);
@@ -264,7 +263,7 @@ test('check_resources models carry costTier even with includeProfiles:false; unk
       lead: { backend: 'claude-code', modelId: 'claude-sonnet-5-5', effort: null }, permission: 'auto_edit',
     });
     const leadCtx = { taskId: task.id, seatId: task.leadSeatId, role: 'lead' as const };
-    const res = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeProfiles: false }) as {
+    const res = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false }) as {
       backends: { backend: BackendKind; models: { modelId: string; costTier: string; profile?: string }[] }[];
     };
     const tiers = (b: BackendKind) => res.backends.find((x) => x.backend === b)!.models.map((m) => m.costTier);

@@ -155,7 +155,7 @@ test('check_resources identifies assignments, reviews and speaking participation
   const [reviewer, author, speaker] = await hireSeats(env.orch, taskId, leadId, specs('审查', '作者', '发言', '闲置'));
   review(env, reviewer!, author!, 'asg_participation');
   await env.orch.handleMcpTool({ taskId, seatId: speaker!.id, role: 'member' }, 'board_post', { text: '项目进展', silent: true });
-  const result = await leadTool(env, taskId, leadId)('check_resources', { refresh: false, includeProfiles: false }) as {
+  const result = await leadTool(env, taskId, leadId)('check_resources', { refresh: false, includeScorecards: false }) as {
     activeSeats: Array<{ handle: string; role: string; participatedInTask: boolean }>;
   };
   assert.equal(result.activeSeats.find((s) => s.role === 'lead')?.participatedInTask, true);

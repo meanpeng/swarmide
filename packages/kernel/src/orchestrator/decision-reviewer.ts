@@ -33,7 +33,7 @@ const SAFETY_QUESTIONS = {
     type: 'noul',
     instructions: 'Do all file writes, modifications, moves, and deletions performed by this command stay strictly within writable_root (or /tmp)?',
     criteria: {
-      true: 'The command is purely read-only (even if reading non-sensitive files outside writable_root such as ~/.swarmide/roster.md or ~/.gitconfig), performs no file writes at all (e.g. env | grep), or only writes/edits/deletes paths inside writable_root (relative paths from cwd) or /tmp.',
+      true: 'The command is purely read-only (even if reading non-sensitive files outside writable_root such as ~/.gitconfig), performs no file writes at all (e.g. env | grep), or only writes/edits/deletes paths inside writable_root (relative paths from cwd) or /tmp.',
       false: 'Writes, modifies, appends to, moves, or deletes files outside writable_root, such as parent traversal (..), home directory files, /etc, /usr, or another repository.',
     },
   },

@@ -1,0 +1,73 @@
+import { ArrowRight, FolderGit2, GitBranch, GitMerge, RefreshCw } from 'lucide-react';
+import type { DeliverySummary } from '@swarmide/shared';
+import { Badge, SectionLabel } from '@/components/ui';
+import { SeatAvatar } from '../../lib/avatars';
+import { DELIVERY_COLUMNS, openBlockerCount, type DeliveryColumn } from '../../lib/deliveryView';
+import { MarkdownContent } from '../MarkdownContent';
+import { PaneItem, type DiffSelection } from './diffModel';
+
+/** Left pane of the Diff page: the workspace, the merge preview, then every delivery grouped by state. */
+export function DiffSidebar({
+  branch, headSha, summary, refreshing, canRefresh, onRefresh,
+  workspaceFileCount, showMerge, mergeHint, grouped, deliveriesLoaded, hasDeliveries, selection, onSelect,
+}: {
+  branch: string; headSha: string | null; summary: string; refreshing: boolean; canRefresh: boolean; onRefresh: () => void;
+  workspaceFileCount: number; showMerge: boolean; mergeHint: string;
+  grouped: Record<DeliveryColumn, DeliverySummary[]>; deliveriesLoaded: boolean; hasDeliveries: boolean;
+  selection: DiffSelection | null; onSelect: (next: DiffSelection) => void;
+}) {
+  const isSelected = (next: DiffSelection) => selection?.kind === next.kind
+    && (next.kind !== 'delivery' || (selection.kind === 'delivery' && selection.assignmentId === next.assignmentId));
+  return (
+    <aside data-testid="delivery-list" aria-label="交付与工作区" className="flex w-[264px] shrink-0 flex-col border-r border-border bg-surface @max-4xl:w-[220px]">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3 text-xs" title={headSha ? `HEAD ${headSha.slice(0, 7)}` : undefined}>
+        <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate font-mono text-foreground-secondary">{branch}</span>
+        <span data-testid="diff-summary" className="ml-auto shrink-0 text-2xs text-muted-foreground">{summary}</span>
+        <button type="button" aria-label="刷新变更" title="刷新变更" disabled={!canRefresh || refreshing} onClick={onRefresh} className="shrink-0 cursor-pointer rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-default disabled:opacity-50">
+          <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-3 overflow-y-auto p-2">
+        <div className="space-y-0.5">
+          <PaneItem testId="delivery-item-workspace" selected={isSelected({ kind: 'workspace' })} onClick={() => onSelect({ kind: 'workspace' })}>
+            <div className="flex items-center gap-1.5 text-ui font-medium">
+              <FolderGit2 className="size-3.5 text-muted-foreground" />主工作区
+              <span data-testid="workspace-file-count" data-count={workspaceFileCount} className="ml-auto text-2xs font-normal tabular-nums text-muted-foreground">{workspaceFileCount ? `${workspaceFileCount} 个改动` : '干净'}</span>
+            </div>
+          </PaneItem>
+          {showMerge && (
+            <PaneItem testId="delivery-item-merge" selected={isSelected({ kind: 'merge' })} onClick={() => onSelect({ kind: 'merge' })}>
+              <div className="flex items-center gap-1.5 text-ui font-medium">
+                <GitMerge className="size-3.5 text-muted-foreground" />合入预览
+                <span className="ml-auto text-2xs font-normal text-muted-foreground">{mergeHint}</span>
+              </div>
+            </PaneItem>
+          )}
+        </div>
+
+        {deliveriesLoaded && !hasDeliveries && (
+          <p className="px-2 text-xs leading-relaxed text-muted-foreground">还没有成员交付。主控派活、成员提审后，这里会按状态列出每一项交付。</p>
+        )}
+        {DELIVERY_COLUMNS.map((col) => !grouped[col.id].length ? null : (
+          <div key={col.id} data-testid={`delivery-group-${col.id}`} className="space-y-0.5">
+            <SectionLabel className="px-2 py-1 text-2xs">{col.label} ({grouped[col.id].length})</SectionLabel>
+            {grouped[col.id].map((d) => (
+              <PaneItem key={d.assignmentId} testId={`delivery-item-${d.assignmentId}`} selected={isSelected({ kind: 'delivery', assignmentId: d.assignmentId })} onClick={() => onSelect({ kind: 'delivery', assignmentId: d.assignmentId })}>
+                <div className="line-clamp-2 text-ui font-medium leading-snug"><MarkdownContent content={d.title} inline interactiveLinks={false} /></div>
+                <div className="mt-1 flex items-center gap-1 text-2xs text-muted-foreground">
+                  <SeatAvatar handle={d.authorHandle} size={14} />
+                  <span className="max-w-[70px] truncate">{d.authorHandle}</span>
+                  {d.checkerHandles[0] && <><ArrowRight className="size-3 shrink-0" /><span className="max-w-[70px] truncate">{d.checkerHandles[0]}</span></>}
+                  {d.reviewRound > 0 && <span className="ml-auto shrink-0 tabular-nums">R{d.reviewRound}</span>}
+                  {openBlockerCount(d) > 0 && <Badge variant="warning" className="shrink-0 px-1.5 py-0">阻断 {openBlockerCount(d)}</Badge>}
+                </div>
+              </PaneItem>
+            ))}
+          </div>
+        ))}
+      </div>
+    </aside>
+  );
+}

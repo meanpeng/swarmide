@@ -27,6 +27,7 @@ export function createControllers(ctx: SyncContext) {
       listTaskAllowlist: rpc('taskAllowlist/list'),
       revokeTaskAllowlist: rpc('taskAllowlist/revoke'),
     },
+    scorecards: { models: rpc('model/scorecards'), task: rpc('task/metrics') },
     workspace: {
       listDir: rpc('workspace/listDir'),
       readFile: rpc('workspace/readFile'),

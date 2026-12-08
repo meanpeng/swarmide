@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  PRESENTATION, TASK_SNAPSHOT_FIELDS, payloadBudgetFor, presentationKeyOf,
-} from '@swarmide/shared/v5';
+import { PRESENTATION, TASK_SNAPSHOT_FIELDS, payloadBudgetFor, presentationKeyOf } from '@swarmide/shared';
 import { fixtureAssignments, fixtureEvents, fixtureSnapshot, fixtureTurnSummaries } from './contractV5';
 
 describe('contract v5 fixtures', () => {

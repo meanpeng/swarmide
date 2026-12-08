@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { AlertTriangle, BookMarked, Loader2, Plus, Sparkles } from 'lucide-react';
 import type { ExperienceEntry, Seat } from '@swarmide/shared';
-import { Alert, AlertDescription, Button } from '@/components/ui';
+import { Alert, AlertDescription, Button, EmptyState } from '@/components/ui';
 import { useExperienceSlice, useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
 import { ExperienceCleanupDialog, ExperienceFormDialog, type ExperienceFormSubmitValues } from './ExperienceDialogs';
 import { ExperienceEntryCard, ExperienceLoadMore } from './ExperienceEntryCard';
@@ -83,9 +83,9 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
               <Loader2 className="size-3.5 animate-spin" /><span>正在加载项目经验…</span>
             </div>
           ) : effectiveError && !q.entries.length ? null : !q.entries.length ? (
-            <div data-testid="seat-exp-empty" className="rounded-xl border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+            <EmptyState variant="framed" data-testid="seat-exp-empty" className="py-6">
               @{seat.handle} 在当前工作区暂无专属经验
-            </div>
+            </EmptyState>
           ) : (
             <div className="space-y-2">
               {q.entries.map((entry) => (

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { StoredTurnMessage as AgentMessagePayload } from '../src/util/turn-message';
 import { createKernel } from '../src/kernel';
-import { MAX_STEP_INPUT_BYTES, MAX_STEP_OUTPUT_BYTES, capToolInput, capToolText, sanitizeStepsForStorage } from '../src/orchestrator/step-payload';
+import { MAX_STEP_INPUT_BYTES, MAX_STEP_OUTPUT_BYTES, capToolInput, capToolText, sanitizeStepsForStorage } from '../src/orchestrator/turns/step-payload';
 import { makeFakeAdapters } from './helpers/flow';
 import { databaseForTest } from './helpers/kernel';
 

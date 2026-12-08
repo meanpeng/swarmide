@@ -1,0 +1,138 @@
+diff --git packages/kernel/src/adapters/bins.ts packages/kernel/src/adapters/bins.ts
+index a6bb671..7281a03 100644
+--- packages/kernel/src/adapters/bins.ts
++++ packages/kernel/src/adapters/bins.ts
+@@ -71,16 +71,8 @@ export function augmentedPath(env: Record<string, string | undefined> = process.
+   return parts.join(':');
+ }
+ 
+-const INHERITED_GIT_CONFIG_RE = /^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/;
+-
+-export function stripInheritedGitConfigEnv(base: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+-  const out: Record<string, string | undefined> = {};
+-  for (const [k, v] of Object.entries(base)) if (!INHERITED_GIT_CONFIG_RE.test(k)) out[k] = v;
+-  return out;
+-}
+-
+ export function childEnv(base: Record<string, string | undefined> = process.env, extra: Record<string, string> = {}): Record<string, string | undefined> {
+-  const env: Record<string, string | undefined> = { ...stripInheritedGitConfigEnv(base), PATH: augmentedPath(base) };
++  const env: Record<string, string | undefined> = { ...base, PATH: augmentedPath(base) };
+   delete env.ELECTRON_RUN_AS_NODE;
+   return { ...env, ...extra };
+ }
+diff --git packages/kernel/src/worktree/git.ts packages/kernel/src/worktree/git.ts
+index b37dcca..3cd7ad9 100644
+--- packages/kernel/src/worktree/git.ts
++++ packages/kernel/src/worktree/git.ts
+@@ -2,7 +2,7 @@
+  * Minimal async wrapper over the `git` CLI. Keeps stdio clean and never prompts on TTY.
+  */
+ import { execFile } from 'node:child_process';
+-import { augmentedPath, stripInheritedGitConfigEnv } from '../adapters/bins';
++import { augmentedPath } from '../adapters/bins';
+ 
+ export interface GitResult {
+   code: number;
+@@ -11,22 +11,9 @@ export interface GitResult {
+   enoent?: boolean;
+ }
+ 
+-/** Repo-pinning Git env vars that would hijack `git` away from the requested `cwd`. */
+-const GIT_REPO_OVERRIDE_KEYS = [
+-  'GIT_DIR',
+-  'GIT_WORK_TREE',
+-  'GIT_COMMON_DIR',
+-  'GIT_INDEX_FILE',
+-  'GIT_OBJECT_DIRECTORY',
+-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+-] as const;
+-
+-/** Sanitized env for running `git` against an explicit working directory. */
+ export function gitEnv(base: Record<string, string | undefined> = process.env): NodeJS.ProcessEnv {
+-  const env = stripInheritedGitConfigEnv(base);
+-  for (const key of GIT_REPO_OVERRIDE_KEYS) delete env[key];
+   return {
+-    ...env,
++    ...base,
+     // A .app launched from Finder gets a minimal PATH; without git on it every project looks non-git.
+     PATH: augmentedPath(base),
+     GIT_TERMINAL_PROMPT: '0',
+diff --git packages/kernel/test/worktree.test.ts packages/kernel/test/worktree.test.ts
+index ed69282..a56014e 100644
+--- packages/kernel/test/worktree.test.ts
++++ packages/kernel/test/worktree.test.ts
+@@ -5,8 +5,7 @@ import path from 'node:path';
+ import test from 'node:test';
+ import type { Seat, SeatId, TaskId } from '@swarmide/shared';
+ import { emptyCharter, Store } from '../src/db/store';
+-import { childEnv } from '../src/adapters/bins';
+-import { gitEnv, gitOrThrow } from '../src/worktree/git';
++import { gitOrThrow } from '../src/worktree/git';
+ import { WorktreeManager } from '../src/worktree/manager';
+ 
+ async function initTempRepo(dir: string): Promise<string> {
+@@ -237,64 +236,3 @@ test('detectForeignCommit: warns once when an agent commits on its own; kernel c
+   }
+ });
+ 
+-test('sanitizes broken inherited GIT_CONFIG_* and GIT_DIR env so real git repos are never misclassified as non-git', async () => {
+-  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-wt-gitenv-'));
+-  const repoDir = path.join(baseTmp, 'repo');
+-  const wtRoot = path.join(baseTmp, 'wts');
+-  fs.mkdirSync(repoDir, { recursive: true });
+-  fs.mkdirSync(wtRoot, { recursive: true });
+-
+-  const prev = {
+-    GIT_CONFIG_COUNT: process.env.GIT_CONFIG_COUNT,
+-    GIT_CONFIG_KEY_0: process.env.GIT_CONFIG_KEY_0,
+-    GIT_CONFIG_VALUE_0: process.env.GIT_CONFIG_VALUE_0,
+-    GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,
+-    GIT_DIR: process.env.GIT_DIR,
+-  };
+-  const store = new Store(':memory:');
+-  try {
+-    await initTempRepo(repoDir);
+-
+-    // Simulate Codex Desktop / host env where empty GIT_CONFIG_VALUE_0 was dropped across process boundary
+-    process.env.GIT_CONFIG_COUNT = '1';
+-    process.env.GIT_CONFIG_KEY_0 = 'credential.https://example.invalid/.helper';
+-    delete process.env.GIT_CONFIG_VALUE_0;
+-    process.env.GIT_CONFIG_PARAMETERS = "'invalid";
+-    process.env.GIT_DIR = path.join(baseTmp, 'nonexistent-git-dir');
+-
+-    const cleanedChild = childEnv(process.env);
+-    assert.equal(cleanedChild.GIT_CONFIG_COUNT, undefined);
+-    assert.equal(cleanedChild.GIT_CONFIG_KEY_0, undefined);
+-    assert.equal(cleanedChild.GIT_CONFIG_PARAMETERS, undefined);
+-
+-    const cleanedGit = gitEnv(process.env);
+-    assert.equal(cleanedGit.GIT_CONFIG_COUNT, undefined);
+-    assert.equal(cleanedGit.GIT_DIR, undefined);
+-
+-    const wtMgr = new WorktreeManager(store, { worktreeRoot: wtRoot });
+-    const inspected = await wtMgr.inspectProject(repoDir);
+-    assert.equal(inspected.isGit, true);
+-    assert.equal(inspected.repoRoot, fs.realpathSync(repoDir));
+-
+-    const taskId = 'tsk_gitenv' as TaskId;
+-    const leadId = 'seat_l' as SeatId;
+-    const w1 = makeSeat(taskId, 'seat_w1' as SeatId, '写岗1', 'member', 'write');
+-    const w2 = makeSeat(taskId, 'seat_w2' as SeatId, '写岗2', 'member', 'write');
+-    store.tx(() => {
+-      store.insertTask({ id: taskId, title: 'gitenv', projectId: null, projectDir: repoDir, status: 'active', leadSeatId: leadId, createdAt: 1, updatedAt: 1 });
+-      store.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
+-      store.insertSeat(w1);
+-      store.insertSeat(w2);
+-    });
+-    const wt1 = await wtMgr.createSeatWorktree(taskId, w1);
+-    const wt2 = await wtMgr.createSeatWorktree(taskId, w2);
+-    assert.ok(wt1 && wt2, 'both write seats should get isolated worktrees despite broken outer GIT_CONFIG_*');
+-  } finally {
+-    for (const [k, v] of Object.entries(prev)) {
+-      if (v === undefined) delete process.env[k];
+-      else process.env[k] = v;
+-    }
+-    store.close();
+-    fs.rmSync(baseTmp, { recursive: true, force: true });
+-  }
+-});

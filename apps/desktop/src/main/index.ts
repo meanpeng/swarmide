@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, Notification, shell, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -139,13 +139,16 @@ function attachPortToWindow(win: BrowserWindow): { ok: boolean; error?: string; 
   return { ok: true, portToken };
 }
 
+/** Window fill before the page paints; matches `--background` in styles.css for each theme. */
+const windowBackground = (): string => (nativeTheme.shouldUseDarkColors ? '#161618' : '#FFFFFF');
+
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1380,
     height: 860,
     minWidth: 1040,
     minHeight: 680,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: windowBackground(),
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 15, y: 15 },
     show: false,
@@ -214,6 +217,12 @@ function registerIpcHandlers(): void {
         resolve(error ? { ok: false, error: error.message } : { ok: true }),
       );
     });
+  });
+
+  handleTrusted('desktop:setThemeSource', (win, source: unknown) => {
+    if (source !== 'system' && source !== 'light' && source !== 'dark') return;
+    nativeTheme.themeSource = source;
+    win.setBackgroundColor(windowBackground());
   });
 
   handleTrusted('desktop:notify', (_win, opts: { title: string; body: string }) => {

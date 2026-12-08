@@ -36,7 +36,7 @@ export function MemberWorkCard({
   return (
     <div id={`board-seq-${ev.seq}`} data-testid={`member-work-card-${ev.seq}`} data-incoming={incoming || undefined} className={cn('group/member group/msg min-w-0 overflow-hidden', incoming && 'flex flex-col items-end', isHighlighted && 'seq-highlight rounded-lg')}>
       <button type="button" onClick={() => onOpenDrawer(senderSeatId)} title={`查看 @${handle} 的详情`} className={cn('flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent outline-none focus-visible:ring-2 focus-visible:ring-ring/60', incoming ? 'max-w-full' : '-mx-1.5 w-[calc(100%+12px)]')}>
-        <SeatAvatar handle={handle} size={18} runtime={runtime} />
+        <SeatAvatar handle={handle} size={18} runtime={liveLine ? runtime : undefined} />
         <span className={cn('text-ui font-medium text-foreground', incoming ? 'min-w-0 truncate' : 'shrink-0')}>{handle}</span>
         <span className="inline-flex min-w-0 items-center gap-1 truncate text-2xs text-muted-foreground">
           <BackendIcon backend={backend} size={11} />{formatModelShortName(modelId)}

@@ -14,7 +14,7 @@ const seat: Seat = {
   id: task.leadSeatId, taskId: task.id, handle: '岗位', role: 'lead', access: 'write',
   charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
   model: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
-  lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null,
+  lifecycle: 'active', runtime: 'idle', checks: [],
   currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null,
   createdAt: task.createdAt, dismissedAt: null,
 };

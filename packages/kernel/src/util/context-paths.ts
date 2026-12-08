@@ -1,4 +1,4 @@
-import type { ContextPaths } from '@swarmide/shared/v5';
+import type { ContextPaths } from '@swarmide/shared';
 import { isLocalCredentialPath } from '../worktree/checkpoints';
 
 const MAX_PATHS = 8;

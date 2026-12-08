@@ -1,5 +1,4 @@
-import type { TurnSummary } from '@swarmide/shared/v5';
-import type { AgentMessagePayload, BoardEvent, EngineEvent, SeatId, TaskId, TurnItemEvent } from '@swarmide/shared';
+import type { TurnMessagePayload, BoardEvent, EngineEvent, SeatId, TaskId, TurnItemEvent, TurnSummary } from '@swarmide/shared';
 import {
   applyNormEventToTaskStreams, applyBoardTurnMessageToTaskStreams, applyTurnSummaryToTaskStreams, applyTurnItemEventToTaskStreams, replayTaskStreamsFromSnapshot,
 } from '../streamState';
@@ -72,7 +71,7 @@ export class StreamSlice {
 
   applyBoardMessage(event: BoardEvent): void {
     if (event.kind !== 'agent_message' || event.from.kind !== 'seat') return;
-    const payload = event.payload as AgentMessagePayload | null;
+    const payload = event.payload as TurnMessagePayload | null;
     if (payload?.segment || payload?.turnEnd) this.publish(applyBoardTurnMessageToTaskStreams(this.drain(), event));
   }
 

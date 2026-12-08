@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { BACKEND_LABEL, type BackendKind, type BackendModelList, type Effort, type EngineCapabilities, type ModelRef } from '@swarmide/shared';
-import { Button, Input, Popover, PopoverContent, PopoverTrigger } from '@/components/ui';
+import { Button, Input, Popover, PopoverContent, PopoverTrigger, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { BackendIcon, formatEffortLabel, formatModelShortName } from '../lib/avatars';
 
@@ -131,7 +131,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
 
         <div className="max-h-[268px] space-y-0.5 overflow-y-auto p-1.5">
           {!primaryItems.length && !extraItems.length ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">没有匹配的模型</div>
+            <EmptyState variant="list" className="py-6">没有匹配的模型</EmptyState>
           ) : (
             <>
               {primaryItems.map(renderRow)}

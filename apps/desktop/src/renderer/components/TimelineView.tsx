@@ -1,4 +1,4 @@
-import { attentionGateEvent, attentionGates } from '../store/taskState';
+import { attentionGates } from '../store/taskState';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useStickToBottom } from 'use-stick-to-bottom';
 import { ArrowDown } from 'lucide-react';
@@ -22,6 +22,7 @@ import { TimelineEventRow, type TimelineRowContext } from './timeline/TimelineEv
 import { TimelineTurnRow } from './timeline/TimelineTurnRow';
 import { LiveStreamsRegion, type SourceFilter } from './timeline/LiveStreamsRegion';
 import { DraftWelcome } from './timeline/DraftWelcome';
+import { MemberBrief } from './timeline/MemberBrief';
 import { useTimelineVirtualWindow } from './timeline/useTimelineVirtualWindow';
 import {
   buildFlatTimelineRows,
@@ -37,6 +38,7 @@ import {
   isSilentTimelineEvent,
   isEmptyAgentMessage,
   isMainlineTimelineEvent,
+  currentAssignmentOf,
 } from './timeline/mainline';
 
 export { isMainlineTimelineEvent };
@@ -68,7 +70,6 @@ export function TimelineView() {
   const [anchorRequest, setAnchorRequest] = useState<{ key: string; nonce: number } | null>(null);
   const [sourceFilterState, setSourceFilterState] = useState<{ taskId: string | null; value: SourceFilter }>({ taskId: null, value: 'all' });
   const askUserGateCacheRef = useRef<{ key: string; seqs: ReadonlySet<number>; receiptToGate: Map<number, number> }>({ key: '', seqs: new Set(), receiptToGate: new Map() });
-  const stickyTalentGatesRef = useRef<{ taskId: string | null; events: Map<number, BoardEvent> }>({ taskId: null, events: new Map() });
   const toggleRun = useCallback((key: number) => {
     setExpandedRuns((prev) => {
       const next = new Set(prev);
@@ -159,7 +160,9 @@ export function TimelineView() {
   );
 
   const loadTurnSteps = useSwarmControllers().history.turnSteps;
+  const attentionBySeq = useMemo(() => new Map(attentionGates(snapshot?.attention).map((item) => [item.id, item])), [snapshot?.attention]);
   const rowCtx = useMemo<TimelineRowContext>(() => ({
+    attentionBySeq,
     leadSeatId,
     focusSeatId,
     projectDir,
@@ -176,6 +179,7 @@ export function TimelineView() {
     onOpenDiff: openDiffTab,
     loadTurnSteps,
   }), [
+    attentionBySeq,
     leadSeatId,
     focusSeatId,
     projectDir,
@@ -317,6 +321,7 @@ export function TimelineView() {
   const shownTriggers = selectShownTriggers(timelineItems ?? visibleEvents.map((ev) => ({ type: 'event' as const, ev })), turnTriggers, isSilent);
   const claimedTurnIds = new Set((timelineItems ?? []).flatMap((item) => (item.type === 'turn' && !item.final ? [item.kernelTurnId ?? item.turnId] : [])));
   const focusedSeat = focusSeatId ? seatById.get(focusSeatId) ?? null : null;
+  const focusedBrief = focusedSeat ? currentAssignmentOf(snapshot.assignments, focusedSeat.id) : null;
 
   const replySeatId = focusSeatId ?? leadSeatId;
   const minimapItems: TurnMinimapItem[] = [];
@@ -355,20 +360,6 @@ export function TimelineView() {
     if (view.taskId !== snapshot.task.id || view.status !== 'pending' || view.lane !== 'decision' || view.detail.type !== 'quota_blocked') continue;
     pendingQuotaGateSeatIds.add(view.detail.seatId);
   }
-  const loadedSeqs = new Set(boardEvents.map((e) => e.seq));
-  const sticky = stickyTalentGatesRef.current;
-  if (sticky.taskId !== snapshot.task.id) {
-    sticky.taskId = snapshot.task.id;
-    sticky.events = new Map();
-  }
-  for (const view of pendingViews) {
-    if (view.taskId === snapshot.task.id && view.status === 'pending' && view.lane === 'talent' && view.detail.type !== 'field_record' && !loadedSeqs.has(view.id)) {
-      sticky.events.set(view.id, attentionGateEvent(view));
-    }
-  }
-  const orphanPendingTalentGates = !focusSeatId && sourceFilter === 'all'
-    ? [...sticky.events.values()].filter((ev) => !loadedSeqs.has(ev.seq)).sort((a, b) => a.seq - b.seq)
-    : [];
   const leadFullAccess = snapshot.seats.some((seat) => seat.id === leadSeatId && seat.permission === 'full_access');
   const failedSeats = (focusedSeat ? [focusedSeat] : snapshot.seats.filter((s) => s.lifecycle !== 'dismissed')).filter(
     (s) => isRecoverableSeatFailure(s) && !pendingQuotaGateSeatIds.has(s.id) && !(leadFullAccess && s.role === 'member'),
@@ -413,7 +404,7 @@ export function TimelineView() {
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
       {focusedSeat && (
-        <div data-testid="focus-seat-header" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-info/[0.06] px-6 py-2">
+        <div data-testid="focus-seat-header" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-info-subtle px-6 py-2">
           <div className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2 text-ui">
               <SeatAvatar handle={focusedSeat.handle} size={20} runtime={focusedSeat.runtime} />
@@ -423,6 +414,13 @@ export function TimelineView() {
             <Button type="button" variant="outline" size="sm" onClick={() => setFocusSeatId(null)} className="h-7 shrink-0 px-2.5 text-xs">返回全局对话</Button>
           </div>
         </div>
+      )}
+      {focusedBrief && (
+        <MemberBrief
+          assignment={focusedBrief}
+          leadHandle={seatById.get(leadSeatId)?.handle ?? '主控'}
+          onOpen={focusedBrief.handoffSeq !== null ? () => void jumpToSeq(snapshot.task.id, focusedBrief.handoffSeq, 'chat') : undefined}
+        />
       )}
       <div ref={scrollRef} data-testid="timeline-scroll-container" className="flex-1 overflow-y-auto px-6 py-4">
         <div ref={contentRef} data-testid="timeline-content" className="mx-auto w-full max-w-[780px] overflow-x-clip space-y-4">
@@ -526,13 +524,6 @@ export function TimelineView() {
             timelineActivityMode={timelineActivityMode} seatById={seatById} claimedTurnIds={claimedTurnIds}
             sourceFilter={sourceFilter} onInspectTool={setInspectedTool}
           />
-
-          {orphanPendingTalentGates.length > 0 && (
-            <div data-testid="timeline-orphan-talent-gates" className="space-y-2">
-              <div className="text-2xs text-muted-foreground">较早的实测与画像确认卡（不在已加载的历史中）</div>
-              {orphanPendingTalentGates.map((ev) => renderRow(ev))}
-            </div>
-          )}
 
           {failedSeats.length > 0 && (
             <div className="space-y-2.5 pt-1">

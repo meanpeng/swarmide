@@ -33,7 +33,7 @@ const sampleSeat: Seat = {
   id: sampleTask.leadSeatId, taskId: sampleTask.id, handle: '岗位', role: 'lead', access: 'write',
   charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
   model: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
-  lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null,
+  lifecycle: 'active', runtime: 'idle', checks: [],
   currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null,
   createdAt: sampleTask.createdAt, dismissedAt: null,
 };
@@ -78,7 +78,7 @@ test('P0.5 budget guard: lead, write-member, and read-member prompt + tool schem
 
 test('lead prompt carries risk-based, sufficient-tier model selection principles', () => {
   const lead = buildSystemPrompt(sampleTask, { ...sampleSeat, role: 'lead' }, null, true);
-  for (const s of ['按风险、够用即可', '相对成本档', '仅为默认建议', '低风险默认中低档', '缺实测可先试可回退的小单', '高风险才点名高档', 'switch_model（显式传 effort', '勿用同名招聘或 revise_roster']) {
+  for (const s of ['按风险、够用即可', '相对成本档', '仅为默认建议', '低风险默认中低档', '缺执行样本可先试可回退的小单', '高风险才点名高档', 'switch_model（显式传 effort', '勿用同名招聘或 revise_roster']) {
     assert.ok(lead.includes(s), `missing: ${s}`);
   }
   assert.ok(!lead.includes('按岗择优'));
@@ -175,7 +175,7 @@ test('P0.5 R2: real scheduler refreshes cached MCP client sessions before delive
     lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'full_access',
   });
   const leadCtx = { taskId: task.id, seatId: task.leadSeatId, role: 'lead' as const };
-  const [writerA, writerB, reader] = await hireSeats(k.orchestrator, task.id, task.leadSeatId, [
+  const [writerA] = await hireSeats(k.orchestrator, task.id, task.leadSeatId, [
     { handle: '作者甲', access: 'write', backend: 'codex', modelId: 'm' },
     { handle: '临时审写', access: 'write', backend: 'antigravity', modelId: 'm' },
     { handle: '调研只读', access: 'read', backend: 'claude-code', modelId: 'm' },
@@ -242,13 +242,13 @@ test('P0.5 compact MCP receipts, check_resources trimming, and board_read dedup 
         handle: '开发', access: 'write', permission: 'auto_edit',
         model: { backend: 'codex', modelId: 'gpt-5', effort: null },
         charter: { responsibility: '实现核心功能', deliverables: [], ownedPaths: ['a/**', 'b/**', 'c/**', 'd/**', 'e/**'], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
       {
         handle: '审查', access: 'read', permission: 'read_only',
         model: { backend: 'antigravity', modelId: 'gemini-4', effort: null },
         charter: { responsibility: '独立审查', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: ['开发'], candidateId: null,
+        checks: ['开发'],
       },
     ],
   });
@@ -281,7 +281,7 @@ test('P0.5 compact MCP receipts, check_resources trimming, and board_read dedup 
 
   // 3. check_resources trims windowMinutes/fetchedAt/provenance and caps ownedPaths to 3 + ownedPathsCount
   const resources = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', {
-    refresh: false, includeProfiles: false, includeRoster: true,
+    refresh: false, includeScorecards: false, includeRoster: true,
   }) as {
     backends: Array<{ backend: string; pools: Array<Record<string, unknown> & { windows: Array<Record<string, unknown>> }> }>;
     activeSeats: Array<Record<string, unknown>>;

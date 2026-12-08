@@ -1,5 +1,5 @@
 import { boardFeedEvent } from '../../../../../packages/kernel/src/util/turn-message';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AbsPath, BoardEvent, BoardSeq, GitWorkspaceStatus, SeatId, Task, TaskId } from '@swarmide/shared';
 import { describe, expect, it } from 'vitest';
@@ -395,7 +395,7 @@ describe('DiffView git/status request epoch', () => {
     }) as never);
     renderWithSwarm(client, <><SelectTaskButtons /><DiffView /></>);
     await screen.findByTestId('delivery-item-workspace', undefined, { timeout: 4000 });
-    const workspaceCount = () => within(screen.getByTestId('delivery-item-workspace')).getByText(/^\d+$/).textContent;
+    const workspaceCount = () => screen.getByTestId('workspace-file-count').dataset.count;
     await waitFor(() => expect(pending.has(seed.projectDir)).toBe(true));
     const slowA = pending.get(seed.projectDir)!;
 
@@ -433,7 +433,7 @@ describe('DiffView git/status request epoch', () => {
       return fallback();
     }) as never);
     renderWithSwarm(client, <><SelectTaskButtons /><DiffView /></>);
-    const workspaceCount = () => within(screen.getByTestId('delivery-item-workspace')).getByText(/^\d+$/).textContent;
+    const workspaceCount = () => screen.getByTestId('workspace-file-count').dataset.count;
     await waitFor(() => expect(workspaceCount()).toBe('2'), { timeout: 4000 });
     await user.click(screen.getByTestId('delivery-item-workspace'));
     const revertBtn = await screen.findByTestId('git-revert-file-btn');

@@ -70,17 +70,18 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
     [highlightedSeq, seqs],
   );
   const highlighted = highlightedSeq !== null && item.parts.some((p) => (p.kind === 'steps' || p.kind === 'post') && p.ev.seq === highlightedSeq);
+  const header = seatHandle ? (
+    <TurnHeader
+      handle={seatHandle} at={item.parts[0]?.ev.createdAt ?? null} running={Boolean(live)}
+      trigger={trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
+    />
+  ) : undefined;
   return (
     <div data-testid="timeline-turn" className={cn('group/msg relative space-y-1', highlighted && 'seq-highlight rounded-xl')}>
       {!seatHandle && trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
-      {seatHandle && (
-        <TurnHeader
-          handle={seatHandle} at={item.parts[0]?.ev.createdAt ?? null} running={Boolean(live)}
-          trigger={trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
-        />
-      )}
-      <div className={cn(seatHandle && 'pl-[26px]')}>
       <TurnBlock
+        header={header}
+        bodyClassName={seatHandle ? 'pl-[26px]' : undefined}
         parts={item.parts}
         loadSteps={ctx.loadTurnSteps}
         final={item.final}
@@ -91,7 +92,6 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
         onInspectTool={(tool, timing) => ctx.onInspectTool({ tool, timing, seatHandle })}
         end={turnEndContext(item.final, ctx)}
       />
-      </div>
     </div>
   );
 });

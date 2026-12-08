@@ -18,9 +18,11 @@ export const EXPERIENCE_ACTION_LABEL: Record<ExperienceSystemEventPayload['actio
   created: '新增', updated: '修订', expired: '标记过期',
 };
 
+const statusOrder = { pending: 0, active: 1, expired: 2 };
+
 export const sortExperienceEntries = (entries: readonly ExperienceEntry[]): ExperienceEntry[] =>
   [...entries].sort((a, b) =>
-    a.status !== b.status ? (a.status === 'active' ? -1 : 1)
+    a.status !== b.status ? (statusOrder[a.status] - statusOrder[b.status])
       : a.pinned !== b.pinned ? (a.pinned ? -1 : 1)
         : a.updatedAt !== b.updatedAt ? b.updatedAt - a.updatedAt
           : a.id.localeCompare(b.id));

@@ -5,7 +5,7 @@ import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import { gitExec } from '../worktree/git';
 import type { OrchestratorContext } from './ports';
-import { isProjectCheckName } from './project-scripts';
+import { isProjectCheckName } from './checks/project-scripts';
 
 export const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'denied', 'cancelled']);

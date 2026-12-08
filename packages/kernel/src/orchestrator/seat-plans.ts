@@ -1,6 +1,7 @@
-import type {
-  Assignment, BackendKind, EpochMs, PlanEntry, PlanMemberState, PlanStatus, PlanStepMember, PlanStepView, Seat, SeatId, SeatPlanView, TaskId,
+import {
+  presentationKeyOf, type Assignment, type BackendKind, type EventName, type RpcEvents, type EpochMs, type PlanEntry, type PlanMemberState, type PlanStatus, type PlanStepMember, type PlanStepView, type Seat, type SeatId, type SeatPlanView, type TaskId,
 } from '@swarmide/shared';
+import type { KernelEvents } from '../util/kernel-events';
 import type { OrchestratorContext } from './context';
 
 const MAX_PLAN_STEPS = 30;
@@ -90,6 +91,23 @@ export class SeatPlans {
   constructor(private readonly ctx: OrchestratorContext) {}
 
   close(): void { this.closed = true; this.pendingTouch.clear(); }
+
+  onDomainEvent<E extends EventName>(event: E, payload: KernelEvents[E]): void {
+    switch (event) {
+      case 'seat/updated': this.touch((payload as RpcEvents['seat/updated']).seat.taskId); break;
+      case 'task/updated': this.touch((payload as RpcEvents['task/updated']).task.id); break;
+      case 'worktree/updated': this.touch((payload as RpcEvents['worktree/updated']).worktree.taskId); break;
+      case 'board/appended':
+      case 'board/updated': {
+        const row = (payload as KernelEvents['board/appended']).event;
+        const key = presentationKeyOf(row.kind, row.payload);
+        if (row.kind === 'review_request' || row.kind === 'review_verdict' ||
+            key === 'handoff:assign' || key === 'agent_message:report_done' || key === 'gate:review_escalation' ||
+            key === 'system:review_escalation_decision' || key === 'system:integration_conflict') this.touch(row.taskId);
+        break;
+      }
+    }
+  }
 
   forTask(taskId: TaskId): SeatPlanView[] {
     const state = this.ensureLoaded(taskId);
@@ -216,7 +234,7 @@ export class SeatPlans {
       list.push(a);
       asgsBySeat.set(a.seatId, list);
     }
-    return { seats, seatById, asgsBySeat, endedBySeat: this.ctx.store.talent.latestTurnEndedAtBySeat(taskId) };
+    return { seats, seatById, asgsBySeat, endedBySeat: this.ctx.store.execution.latestTurnEndedAtBySeat(taskId) };
   }
 
   private ensureLoaded(taskId: TaskId): TaskPlanState {

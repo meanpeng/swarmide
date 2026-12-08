@@ -4,7 +4,7 @@
  * Replaces `SeatAssignmentBrief` / `seatAssignments`, which were a derived copy of the same state.
  */
 import type { AssignmentId, BoardSeq, EpochMs, SeatId, TaskId } from '../core';
-import type { AssignmentState } from '../domain';
+import type { AssignmentState } from '../assignment';
 
 export interface AssignmentRound {
   round: number;

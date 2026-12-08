@@ -130,6 +130,13 @@ export class ExperienceService {
     const preRepoKey = (await resolveExperienceWorkspace(this.get(id).projectDir)).repoKey;
     const { updated, reason, dirs } = this.deps.store.tx(() => {
       const existing = this.get(id);
+      if (clean.status === 'pending') throw new KernelError('bad_request', '待确认状态由 Agent 提交目录经验时生成');
+      if (existing.status === 'pending') {
+        if (clean.status === 'expired') throw new KernelError('bad_request', '请删除未通过的目录经验');
+        if (!(clean.paths ?? existing.paths).length) throw new KernelError('bad_request', '待确认的目录经验必须保留目录');
+        if (clean.status === 'active' && (!existing.sourceTaskId || !existing.sourceSeatHandle || !existing.sourceModelId || !existing.sourceBackend))
+          throw new KernelError('bad_request', '目录经验缺少来源');
+      }
       const dirs = this.workspace.dirtyDirsForEntry(existing, preRepoKey);
       const next = this.deps.store.experience.update(id, clean, this.deps.now())!;
       const r: RpcEvents['experience/updated']['reason'] = patch.status === 'expired' && existing.status !== 'expired' ? 'expired' : patch.status === 'active' && existing.status !== 'active' ? 'restored' : 'updated';

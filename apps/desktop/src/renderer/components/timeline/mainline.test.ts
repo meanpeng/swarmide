@@ -1,16 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type {
-  AbsPath,
-  AssignmentId,
-  BoardEvent, BoardRecord,
-  BoardSeq,
-  ExperienceId,
-  ExperienceRecalledEventPayload,
-  ExperienceSystemEventPayload,
-  SeatId,
-  TaskId,
+  AbsPath, AssignmentId, AssignmentView, BoardEvent, BoardRecord, BoardSeq, ExperienceId,
+  ExperienceRecalledEventPayload, ExperienceSystemEventPayload, SeatId, TaskId,
 } from '@swarmide/shared';
-import type { AssignmentView } from '@swarmide/shared/v5';
 import {
   assignmentRunStatus,
   eventInvolvesSeat,

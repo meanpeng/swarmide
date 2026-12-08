@@ -1,12 +1,12 @@
 import type {
   AbsPath, ApprovalBatchItem, ApprovalId, ApprovalRequest, AskUserQuestionAnswer, AssignmentId, BackendModelList, BoardEvent, BoardSeq, ClearIdleRosterResult,
-  CommandParams, CommandResult, CreatedTaskSnapshot, DraftAttachment, DraftMention, EngineCapabilities,
+  CommandResult, CreatedTaskSnapshot, DraftAttachment, DraftMention, EngineCapabilities,
   ExperienceCleanupResult, ExperienceEntry, ExperienceExportResult, ExperienceId, ExperienceListResult,
-  ExperienceScopeAlert, ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch, FieldRecord,
-  FieldRecordBatchDecisionResult, FieldRecordId, FieldRecordRevokeResult, KernelClient, MentionCandidate,
-  ModelProfileDetail, ModelRef, PermissionProfile, ProfileProposalDecisionResult, ProfileRollbackResult,
-  QueuedMessageId, QueueSendNowResult, QuotaSnapshot, ReviewEscalationDecision, RosterMirrorResolveResult,
-  SeatId, StaffingRow, TalentCandidate, TalentProfileListResult, TaskId, TaskSnapshot, TaskSummary,
+  ExperienceScopeAlert, ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch,
+  KernelClient, MentionCandidate,
+  ModelRef, PermissionProfile,
+  QueuedMessageId, QueueSendNowResult, QuotaSnapshot, ReviewEscalationDecision,
+  SeatId, StaffingRow, TaskId, TaskSnapshot, TaskSummary,
   RosterChangeDecisionResult,
 } from '@swarmide/shared';
 import type { DesktopRuntimeInfo } from '@shared-desktop/desktopApi';
@@ -51,9 +51,6 @@ export interface SwarmState extends ExperienceSlice {
   capabilities: EngineCapabilities[];
   modelLists: BackendModelList[];
   quotas: QuotaSnapshot[];
-  talent: TalentCandidate[];
-  fieldRecords: FieldRecord[];
-  talentProfiles: TalentProfileListResult | null;
   tasks: TaskSummary[];
   activeTaskId: TaskId | null;
   snapshot: TaskSnapshot | null;
@@ -140,15 +137,6 @@ export interface SwarmActions {
   resetSeatSession: (seatId: SeatId) => Promise<void>;
   pushNotice: (level: 'info' | 'warn' | 'error', message: string, taskId?: TaskId | null) => void;
   refreshQuotas: () => Promise<void>;
-  confirmFieldRecord: (id: FieldRecordId, summary: string) => Promise<void>;
-  refreshTalentProfiles: () => Promise<TalentProfileListResult | null>;
-  getTalentProfile: (profileKey: string) => Promise<ModelProfileDetail>;
-  decideFieldRecordBatch: (params: CommandParams<'fieldRecord/decideBatch'>) => Promise<FieldRecordBatchDecisionResult>;
-  revokeFieldRecords: (params: CommandParams<'fieldRecord/revoke'>) => Promise<FieldRecordRevokeResult>;
-  createUserFieldRecord: (params: CommandParams<'fieldRecord/userCreate'>) => Promise<FieldRecord>;
-  decideProfileProposal: (params: CommandParams<'talent/decideProfileProposal'>) => Promise<ProfileProposalDecisionResult>;
-  rollbackProfileRevision: (profileKey: string, rev: number) => Promise<ProfileRollbackResult>;
-  resolveTalentMirrorConflict: (strategy: 'overwrite' | 'import') => Promise<RosterMirrorResolveResult>;
   refreshExperiences: (params?: ExperienceListQueryParams) => Promise<ExperienceListResult | null>;
   listExperiences: (params?: ExperienceListQueryParams) => Promise<ExperienceListResult>;
   getExperience: (id: ExperienceId) => Promise<ExperienceEntry>;

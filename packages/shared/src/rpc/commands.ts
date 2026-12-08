@@ -1,9 +1,12 @@
 import type {
-  AbsPath, ApprovalId, AssignmentId, BackendKind, BoardSeq, Effort, ExperienceId, FieldRecordId, ModelRef, PermissionProfile, QueuedMessageId, SeatId, TaskId,
+  AbsPath, ApprovalId, AssignmentId, BackendKind, BoardSeq, Effort, ExperienceId, ModelRef, PermissionProfile, QueuedMessageId, SeatId, TaskId,
 } from '../core';
-import type {
-  ApprovalRequest, Assignment, ComposerRoute, DraftAttachment, DraftMention, FollowUpMode, MentionCandidate, MentionRejection, QueuedMessage, Seat, TalentCandidate, Task, TaskStatus, PersistedTurnStep,
-} from '../domain';
+import type { ApprovalRequest } from '../approval';
+import type { Assignment } from '../assignment';
+import type { ComposerRoute, DraftAttachment, DraftMention, FollowUpMode, MentionRejection, QueuedMessage } from '../composer';
+import type { MentionCandidate, Seat } from '../seat';
+import type { Task, TaskStatus } from '../task';
+import type { PersistedTurnStep } from '../turn';
 import type { BoardEvent } from '../board/events';
 import type { CheckpointPhase, MergePreviewResult, ReviewEscalationDecision, StaffingRow } from '../decisions';
 import type { TurnSummary } from '../views/turn';
@@ -14,9 +17,7 @@ import type { DeliveryDiffResult, DeliverySummary } from '../delivery';
 import type {
   ExperienceCleanupParams, ExperienceCleanupResult, ExperienceCreateParams, ExperienceEntry, ExperienceExportParams, ExperienceExportResult, ExperienceListParams, ExperienceListResult, ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch,
 } from '../experience';
-import type {
-  ExpectedFieldRecordDraft, FieldRecord, FieldRecordBatchDecision, FieldRecordBatchDecisionResult, FieldRecordBatchItemDecision, FieldRecordConfounder, FieldRecordListParams, FieldRecordRevokeResult, ModelProfileDetail, ProfileProposalDecisionResult, ProfileRollbackResult, RoleCategory, RosterMirrorResolveResult, TalentProfileListResult,
-} from '../talent';
+import type { ModelScorecard } from '../talent';
 
 import type { TaskSnapshot, TaskSummary } from '../views/task';
 
@@ -198,33 +199,7 @@ export interface RpcCommands {
   'quota/refresh': { params: { backend?: BackendKind }; result: QuotaSnapshot[] };
   'models/list': { params: { backend?: BackendKind }; result: BackendModelList[] };
   'search/query': { params: { query: string; limit?: number }; result: SearchHit[] };
-  'talent/list': { params: Record<string, never>; result: TalentCandidate[] };
-  'fieldRecord/list': { params: FieldRecordListParams; result: FieldRecord[] };
-  'fieldRecord/confirm': { params: { id: FieldRecordId; edits?: Partial<Pick<FieldRecord, 'summary'>> }; result: FieldRecord };
-  /** Decide a pending `field_record_batch` gate: per-record items override the default decision; `expectedDrafts` enables optimistic concurrency checking. */
-  'fieldRecord/decideBatch': {
-    params: {
-      taskId: TaskId;
-      gateSeq: BoardSeq;
-      decision?: FieldRecordBatchDecision;
-      items?: FieldRecordBatchItemDecision[];
-      expectedDrafts?: ExpectedFieldRecordDraft[];
-    };
-    result: FieldRecordBatchDecisionResult;
-  };
-  /** One-click undo / soft-void of L1 records (by id or by whole task); L2 is recomputed and the mirror refreshed. */
-  'fieldRecord/revoke': { params: { recordIds?: FieldRecordId[]; taskId?: TaskId; reason?: string }; result: FieldRecordRevokeResult };
-  /** User-authored empirical record (evaluator = 'user'); allowed for the lead seat as well. */
-  'fieldRecord/userCreate': {
-    params: { taskId: TaskId; seatId: SeatId; summary: string; roleCategory?: RoleCategory; confounders?: FieldRecordConfounder[]; segmentId?: string };
-    result: FieldRecord;
-  };
-  'talent/profiles': { params: Record<string, never>; result: TalentProfileListResult };
-  'talent/profile': { params: { profileKey: string }; result: ModelProfileDetail };
-  'talent/decideProfileProposal': { params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' }; result: ProfileProposalDecisionResult };
-  'talent/rollbackProfileRevision': { params: { profileKey: string; rev: number }; result: ProfileRollbackResult };
-  /** Resolve a roster.md managed-block conflict: overwrite with the database rendering, or import edited record summaries first. */
-  'talent/resolveMirrorConflict': { params: { strategy: 'overwrite' | 'import' }; result: RosterMirrorResolveResult };
+  'model/scorecards': { params: Record<string, never>; result: ModelScorecard[] };
   'taskAllowlist/list': { params: { taskId: TaskId }; result: TaskAllowEntry[] };
   'taskAllowlist/revoke': { params: { taskId: TaskId; seatId: SeatId; pattern: string }; result: TaskAllowEntry[] };
   'permissionSettings/get': { params: Record<string, never>; result: PermissionSettings };

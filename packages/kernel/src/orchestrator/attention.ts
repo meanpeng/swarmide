@@ -1,5 +1,4 @@
-import type { ApprovalRequest, GateView, TaskId } from '@swarmide/shared';
-import type { AttentionItem } from '@swarmide/shared/v5';
+import type { ApprovalRequest, AttentionItem, GateView, TaskId } from '@swarmide/shared';
 import type { Store } from '../db/store';
 import { withSessionHints } from './policy';
 
@@ -19,7 +18,7 @@ function approvalItem(a: ApprovalRequest): AttentionItem {
   };
 }
 
-function gateItem(g: GateView): AttentionItem {
+function gateItem(g: GateView & { countsAsTodo: boolean }): AttentionItem {
   return {
     source: 'gate', id: g.seq, status: g.status, fromSnapshot: g.fromSnapshot, detail: g.payload as Extract<AttentionItem, { source: 'gate' }>['detail'],
     taskId: g.taskId, lane: g.lane, owner: g.owner,
@@ -27,7 +26,7 @@ function gateItem(g: GateView): AttentionItem {
     title: firstLine(g.title), summary: g.title,
     actor: g.from?.kind === 'seat' ? g.from.seatId : 'kernel',
     createdAt: g.createdAt, updatedAt: g.updatedAt,
-    countsAsTodo: g.owner === 'user' && g.lane === 'decision',
+    countsAsTodo: g.countsAsTodo,
     ...(g.receiptSeq ? { receipt: { summary: firstLine(g.title), seq: g.receiptSeq } } : {}),
   };
 }

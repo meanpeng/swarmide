@@ -12,7 +12,6 @@ import type { AdapterControl, KernelAdapter } from '../../src/adapters/types';
 import { Store } from '../../src/db/store';
 import type { AiCommandReviewer } from '../../src/orchestrator/decision-reviewer';
 import { Coordinator as Orchestrator } from '../../src/orchestrator/coordinator';
-import { RosterSync } from '../../src/roster/roster';
 import { Emitter } from '../../src/util/emitter';
 import { WorktreeManager } from '../../src/worktree/manager';
 
@@ -143,8 +142,7 @@ export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pi
   const codex = new FlowAdapter('codex', 'native');
   const agy = new FlowAdapter('antigravity', 'native');
   const worktrees = new WorktreeManager(store, { worktreeRoot: limits.worktreeRoot ?? path.join(tmpDir, 'wt') });
-  const roster = new RosterSync(store, { rosterPath: path.join(tmpDir, 'roster.md') });
-  const orch = new Orchestrator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, roster, null, {
+  const orch = new Orchestrator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, null, {
     maxGlobalConcurrent: limits.maxGlobal ?? 3,
     maxPerBackendConcurrent: limits.maxPerBackend ?? 2,
     pingpongLimit: limits.pingpongLimit ?? 12,
@@ -213,7 +211,7 @@ export async function hireSeats(
     handle: s.handle, access: s.access, permission: (s.access === 'read' ? 'read_only' : 'auto_edit') as import('@swarmide/shared').PermissionProfile,
     model: { backend: s.backend, modelId: s.modelId, effort: null },
     charter: { responsibility: s.handle, deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    checks: s.checks ?? [], candidateId: null,
+    checks: s.checks ?? [],
   }));
   const { proposalSeq } = orch.proposeStaffing(taskId, leadSeatId, 'hire', rows);
   const { seats } = await orch.decideStaffing({ taskId, proposalSeq, decision: 'approve' });

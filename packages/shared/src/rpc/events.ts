@@ -1,8 +1,11 @@
-import type { ApprovalRequest, EngineSession, QueuedMessage, Seat, Task, WorktreeInfo } from '../domain';
+import type { ApprovalRequest } from '../approval';
+import type { QueuedMessage } from '../composer';
+import type { Seat, WorktreeInfo } from '../seat';
+import type { EngineSession } from '../session';
+import type { Task } from '../task';
 import type { BoardEvent } from '../board/events';
 import type { SeatId, TaskId } from '../core';
 import type { ExperienceUpdatedEvent } from '../experience';
-import type { TalentUpdatedEvent } from '../talent';
 import type { QuotaSnapshot } from '../metrics';
 import type { EngineEvent, TurnItemEvent } from '../norm-event';
 import type { SeatPlanView } from '../plan';
@@ -30,7 +33,6 @@ export interface RpcEvents {
   'kernel/notice': { level: 'info' | 'warn' | 'error'; message: string; taskId: TaskId | null };
   'queue/updated': { taskId: TaskId; queue: QueuedMessage[] };
   'experience/updated': ExperienceUpdatedEvent;
-  'talent/updated': TalentUpdatedEvent;
   'terminal/output': { terminalId: TerminalId; data: string; offset?: number; endOffset?: number };
   'terminal/exit': { terminalId: TerminalId; exitCode: number | null };
   'taskSummary/updated': { taskId: TaskId; summary: TaskSummary | null };

@@ -1,7 +1,7 @@
 import type { StoredTurnMessage as AgentMessagePayload } from '../src/util/turn-message';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { BoardRecord, EventName, RpcEventFrame, RpcEvents, TurnItemEvent } from '@swarmide/shared';
+import type { BoardEvent, BoardRecord, EventName, TurnMessagePayload, RpcEventFrame, RpcEvents, TurnItemEvent } from '@swarmide/shared';
 import type { KernelEvents } from '../src/util/kernel-events';
 import { createKernel } from '../src/kernel';
 import { makeFakeAdapters } from './helpers/flow';
@@ -684,6 +684,55 @@ test('late same-turnId tool_update during async captureAfter finalization never 
     assert.deepEqual(persistedSteps[0], liveFinalStep);
   } finally {
     unsub();
+    await k.close();
+  }
+});
+
+test('long turn outlines split within the wire budget and retain every step, item ID and paragraph', async () => {
+  const adapters = makeFakeAdapters();
+  const claude = adapters['claude-code'];
+  claude.autoFinish = false;
+  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters });
+
+  try {
+    const { task } = await k.orchestrator.createTask({
+      title: '长回合摘要', projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+    });
+    k.orchestrator.sendMessage({
+      taskId: task.id, text: '查看长回合', mentions: [], focusSeatId: null, clientMessageId: 'long-outline',
+    });
+    await waitFor(() => claude.sent.length === 1, 'lead turn started');
+    const { handle } = claude.sent[0]!;
+    const turn = k.orchestrator.getTaskSnapshot(task.id).activeTurns![0]!;
+    const paragraphs = Array.from({ length: 150 }, (_, i) => `分析段落 ${i}`);
+    for (const [i, paragraph] of paragraphs.entries()) {
+      const base = { sessionId: handle.sessionId, backend: 'claude-code' as const, turnId: turn.turnId!, at: Date.now() };
+      claude.emitEvent({ ...base, type: 'text_delta', messageId: null, text: paragraph });
+      claude.emitEvent({
+        ...base, type: 'tool_call', toolCallId: `read-${i}`, name: 'read_file', kind: 'read',
+        title: '读取文件', input: { path: 'index.ts' }, status: 'completed',
+      });
+    }
+    claude.finish(handle, 'end_turn');
+    await waitFor(() => k.store.tasks.getSeat(task.id, task.leadSeatId)?.runtime === 'idle', 'lead idle');
+    const page = await k.rpc.call('board/page', { taskId: task.id, limit: 50 });
+    const messages = page.flatMap((event: BoardEvent) => event.kind === 'agent_message' && event.payload?.type === 'turn_message'
+      ? [{ body: event.body, payload: event.payload satisfies TurnMessagePayload }]
+      : []);
+    assert.ok(messages.length > 1);
+    const ids = messages.flatMap(({ payload }) => {
+      assert.ok(payload?.type === 'turn_message');
+      assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 8192);
+      return payload.flushedItemIds ?? [];
+    });
+    assert.deepEqual(messages.flatMap(({ body }) => body ? body.split('\n\n') : []), paragraphs);
+    assert.ok(turn.kernelTurnId);
+    const { steps } = await k.rpc.call('turn/steps', { taskId: task.id, kernelTurnId: turn.kernelTurnId });
+    assert.equal(steps.length, paragraphs.length * 2);
+    assert.deepEqual(ids, steps.map((step) => step.itemId));
+    assert.equal(messages.filter(({ payload }) => payload?.type === 'turn_message' && payload.turnEnd).length, 1);
+  } finally {
     await k.close();
   }
 });

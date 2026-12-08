@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { AgentMessagePayload, Seat, TaskId, SeatId } from '@swarmide/shared';
-import type { TurnSummary } from '@swarmide/shared/v5';
+import type { Seat, SeatId, TaskId, TurnSummary } from '@swarmide/shared';
 import type { OrchestratorContext } from '../src/orchestrator/context';
+import type { StoredTurnMessage } from '../src/util/turn-message';
 import type { ActiveTurnState } from '../src/orchestrator/ports';
-import { TurnFileObserver } from '../src/orchestrator/turn-files';
+import { TurnFileObserver } from '../src/orchestrator/turns/turn-files';
 import { captureCheckpoint, checkpointRef } from '../src/worktree/checkpoints';
 import { memoryKernel } from './helpers/kernel';
 import { flush, makeFakeAdapters } from './helpers/flow';
@@ -37,7 +37,7 @@ test('turn end persists one summary per kernel turn, pushes it, and serves steps
   await flush(30);
 
   const events = k.store.board.page(task.id, undefined, 50);
-  const final = events.find((e) => e.kind === 'agent_message' && (e.payload as AgentMessagePayload | null)?.turnEnd);
+  const final = events.find((e) => e.kind === 'agent_message' && (e.payload as StoredTurnMessage | null)?.turnEnd);
   assert.ok(final?.kernelTurnId);
   const summary = k.store.turnSummaries.get(task.id, final.kernelTurnId);
   assert.ok(summary, 'summary row written in the turn-end transaction');

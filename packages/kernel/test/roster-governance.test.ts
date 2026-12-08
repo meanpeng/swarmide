@@ -66,7 +66,7 @@ test('ephemeral isolation: dual tasks, same-name permanent coexistence, private 
       handle: '侦察', ephemeral: true, access: 'read', permission: 'read_only',
       model: { backend: 'antigravity', modelId: 'gemini-4-flash', effort: null },
       charter: { responsibility: '临时源码摸底', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-      checks: [], candidateId: null,
+      checks: [],
     }],
   }) as { seats: Array<{ id: SeatId; handle: string; ephemeral?: boolean }> };
   const ephA = k.store.tasks.getSeat(t1.task.id, ephRes.seats[0]!.id)!;
@@ -91,7 +91,7 @@ test('ephemeral isolation: dual tasks, same-name permanent coexistence, private 
         handle: '侦察', ephemeral: true, access: 'read', permission: 'read_only',
         model: { backend: 'antigravity', modelId: 'gemini-4-flash', effort: null },
         charter: { responsibility: '重名临时', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       }],
     }),
     /already in use|重名/,
@@ -140,7 +140,7 @@ test('ephemeral isolation: dual tasks, same-name permanent coexistence, private 
       handle: '临时同代隔离', ephemeral: true, access: 'read', permission: 'read_only',
       model: { backend: 'antigravity', modelId: 'gemini-4-flash', effort: null },
       charter: { responsibility: '临时只读', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-      checks: [], candidateId: null,
+      checks: [],
     }],
   });
   const ephIso = k.store.tasks.seatByHandle(t1.task.id, '临时同代隔离')!;
@@ -164,7 +164,7 @@ test('ephemeral isolation: dual tasks, same-name permanent coexistence, private 
     handle: '新测试岗', access: 'read', permission: 'read_only',
     model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: null },
     charter: { responsibility: '测试', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    checks: [], candidateId: null,
+    checks: [],
   }]);
   await k.orchestrator.decideStaffing({ taskId: t2.task.id, proposalSeq: rejProp.proposalSeq, decision: 'reject' });
   assert.equal(k.store.tasks.seatByHandle(t2.task.id, '侦察'), null);
@@ -176,7 +176,7 @@ test('ephemeral isolation: dual tasks, same-name permanent coexistence, private 
       handle: '单聊临时', ephemeral: true, access: 'read', permission: 'read_only',
       model: { backend: 'codex', modelId: 'gpt-5', effort: null },
       charter: { responsibility: '单聊辅助', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-      checks: [], candidateId: null,
+      checks: [],
     }],
   });
   await assert.rejects(
@@ -201,7 +201,7 @@ test('ephemeral isolation: dual tasks, same-name permanent coexistence, private 
       handle: '可转正开发', ephemeral: true, access: 'write', permission: 'full_access',
       model: { backend: 'codex', modelId: 'gpt-5', effort: null },
       charter: { responsibility: '核心实现', deliverables: [], ownedPaths: ['src/'], forbidden: [], autoApproveCommands: [] },
-      checks: [], candidateId: null,
+      checks: [],
     }],
   }) as { seats: Array<{ id: SeatId }> };
   const promotedId = ephToPromote.seats[0]!.id;
@@ -237,7 +237,6 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   const tA = await k.orchestrator.createTask({ title: '任务甲', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
   const tB = await k.orchestrator.createTask({ title: '任务乙', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
   const tC = await k.orchestrator.createTask({ title: '任务丙', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
-  const leadA = { taskId: tA.task.id, seatId: tA.task.leadSeatId, role: 'lead' as const };
   const leadB = { taskId: tB.task.id, seatId: tB.task.leadSeatId, role: 'lead' as const };
 
   // Hire permanent member in Task A with permission=full_access -> workspace_members MUST clamp to auto_edit
@@ -245,7 +244,7 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
     handle: '内核开发', access: 'write', permission: 'full_access',
     model: { backend: 'codex', modelId: 'gpt-5', effort: null },
     charter: { responsibility: '实现内核', deliverables: [], ownedPaths: ['packages/kernel/**'], forbidden: [], autoApproveCommands: [] },
-    checks: [], candidateId: null,
+    checks: [],
   }]);
   await k.orchestrator.decideStaffing({ taskId: tA.task.id, proposalSeq: propFull.proposalSeq, decision: 'approve' });
   const devA = k.store.tasks.seatByHandle(tA.task.id, '内核开发')!;
@@ -287,7 +286,12 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   assert.equal(p1.status, 'pending');
   const snapB = k.orchestrator.getTaskSnapshot(tB.task.id);
   assert.ok(gatesInLane(snapB, 'decision')?.some((g) => g.detail.type === 'roster_change' && g.id === p1.gateSeq));
-  assert.equal(parseGatePayload(k.store.board.getEvent(tB.task.id, p1.gateSeq)!.payload)?.type, 'roster_change');
+  const storedGate = k.store.board.getEvent(tB.task.id, p1.gateSeq)!;
+  assert.equal(parseGatePayload(storedGate.payload)?.type, 'roster_change');
+  assert.ok(Object.hasOwn(storedGate.payload as object, 'fingerprints'));
+  const detail = k.orchestrator.getTaskSnapshot(tB.task.id).attention?.filter((item) => item.source === 'gate').find((item) => item.id === p1.gateSeq)?.detail;
+  assert.equal(detail?.type, 'roster_change');
+  assert.ok(!Object.hasOwn(detail!, 'fingerprints'));
 
   // 2. Propose #2 for same seat -> automatically supersedes #1
   const p2 = await k.orchestrator.handleMcpTool(leadB, 'revise_roster', {
@@ -328,8 +332,8 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
 
   // 5. Concurrent double-click approval -> idempotent, applied once, preserves original memberId, refreshes idle devC, notifies active devA!
   const originalMemberId = k.store.tasks.workspaceMembers(repo).find((m) => m.handle === '内核开发')!.id;
-  const segsBefore = k.store.talent.segmentsOfSeat(tB.task.id, devB.id).length;
-  const idleSegmentsBefore = k.store.talent.segmentsOfSeat(tC.task.id, devC.id).length;
+  const segsBefore = k.store.execution.segmentsOfSeat(tB.task.id, devB.id).length;
+  const idleSegmentsBefore = k.store.execution.segmentsOfSeat(tC.task.id, devC.id).length;
   const [r1, r2] = await Promise.all([
     rpc.call('seat/decideRosterChange', { taskId: tB.task.id, gateSeq: p2.gateSeq, decision: 'approve' }),
     rpc.call('seat/decideRosterChange', { taskId: tB.task.id, gateSeq: p2.gateSeq, decision: 'approve' }),
@@ -340,7 +344,7 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   assert.equal(r1.auditSeq, r2.auditSeq);
 
   // Model segment switched properly (not raw updateSeat)
-  assert.equal(k.store.talent.segmentsOfSeat(tB.task.id, devB.id).length, segsBefore + 1);
+  assert.equal(k.store.execution.segmentsOfSeat(tB.task.id, devB.id).length, segsBefore + 1);
   // Original memberId preserved
   const wmAfter = k.store.tasks.workspaceMembers(repo).find((m) => m.handle === '内核开发')!;
   assert.equal(wmAfter.id, originalMemberId);
@@ -354,7 +358,7 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   assert.equal(devCAfter.permission, 'ask');
   assert.equal(devCAfter.model.modelId, 'gpt-6.2-astra');
   assert.equal(devCAfter.memberId, originalMemberId);
-  assert.equal(k.store.talent.segmentsOfSeat(tC.task.id, devC.id).length, idleSegmentsBefore + 1);
+  assert.equal(k.store.execution.segmentsOfSeat(tC.task.id, devC.id).length, idleSegmentsBefore + 1);
 
   // Active participated devA is NOT hot-modified, and Task A got a board notice
   const devAAfter = k.store.tasks.getSeat(tA.task.id, devA.id)!;
@@ -576,13 +580,13 @@ test('check_resources includeRoster (on-demand) & report_done optional assignmen
         handle: '架构幕僚', access: 'read', permission: 'read_only',
         model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' },
         charter: { responsibility: '架构权衡与反例分析', deliverables: [], ownedPaths: ['packages/kernel/**'], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
       {
         handle: '临时侦察', ephemeral: true, access: 'read', permission: 'read_only',
         model: { backend: 'antigravity', modelId: 'gemini-4-flash', effort: null },
         charter: { responsibility: '源码快速摸底', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
     ],
   });
@@ -596,7 +600,7 @@ test('check_resources includeRoster (on-demand) & report_done optional assignmen
   await k.orchestrator.createExperience({ projectDir: repo, scope: 'seat', seatHandle: '临时侦察', category: 'pitfall', title: '同名遗留', detail: '内容', paths: [] });
 
   // Default check_resources (includeRoster omitted/false) stays lightweight
-  const light = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeProfiles: false }) as {
+  const light = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false }) as {
     activeSeats: Array<Record<string, unknown>>;
   };
   assert.equal(light.activeSeats.find((s) => s.handle === '架构幕僚')?.responsibility, undefined);
@@ -608,7 +612,7 @@ test('check_resources includeRoster (on-demand) & report_done optional assignmen
   await flush(30);
 
   // check_resources with includeRoster=true returns compact roster profile, busyReason & batch experience counts
-  const full = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeProfiles: false, includeRoster: true }) as {
+  const full = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false, includeRoster: true }) as {
     activeSeats: Array<{
       handle: string; seatId: string; ephemeral: boolean; responsibility: string; ownedPaths: string[];
       effectivePermission: string; checks: string[]; busyReason: string | null; visibleExperiences: number;
@@ -642,14 +646,14 @@ test('check_resources includeRoster (on-demand) & report_done optional assignmen
   assert.equal(rep1.assignmentId, a1.assignmentId);
   assert.equal(k.store.workflow.getAssignment(task.id, a1.assignmentId as never)?.state, 'accepted');
   assert.equal(k.store.workflow.getAssignment(task.id, a2.assignmentId as never)?.state, 'working');
-  assert.equal(k.store.talent.kernelEventsOfType(task.id, 'closing_checklist').length, 0);
+  assert.equal(k.store.execution.kernelEventsOfType(task.id, 'closing_checklist').length, 0);
 
   // Reporting a2 closes the remaining assignment without a maintenance wake-up.
   await k.orchestrator.handleMcpTool({ taskId: task.id, seatId: advisor.id, role: 'member' }, 'report_done', {
     assignmentId: a2.assignmentId, summary: '方案二结论与反例',
   });
   assert.equal(k.store.workflow.getAssignment(task.id, a2.assignmentId as never)?.state, 'accepted');
-  assert.equal(k.store.talent.kernelEventsOfType(task.id, 'closing_checklist').length, 0);
+  assert.equal(k.store.execution.kernelEventsOfType(task.id, 'closing_checklist').length, 0);
 
   // Read-only member prompt includes report_done(assignmentId) guidance and fits budget
   const roPrompt = buildSystemPrompt(task, advisor, null, false);
@@ -658,12 +662,12 @@ test('check_resources includeRoster (on-demand) & report_done optional assignmen
 
   // Dismiss 架构幕僚 from THIS task only (preserving workspace roster) -> check_resources(includeRoster=true) exposes unjoinedWorkspaceMembers
   await k.orchestrator.handleMcpTool(leadCtx, 'dismiss', { seatHandle: '架构幕僚', scope: 'task' });
-  const lightAfterDismiss = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeProfiles: false }) as {
+  const lightAfterDismiss = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false }) as {
     unjoinedWorkspaceMembers?: unknown[];
   };
   assert.equal(lightAfterDismiss.unjoinedWorkspaceMembers, undefined);
 
-  const fullAfterDismiss = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeProfiles: false, includeRoster: true }) as {
+  const fullAfterDismiss = await k.orchestrator.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false, includeRoster: true }) as {
     activeSeats: Array<{ handle: string }>;
     unjoinedWorkspaceMembers?: Array<{ handle: string; access: string; effectivePermission: string; visibleExperiences: number; ownedPaths: string[] }>;
   };
@@ -701,7 +705,7 @@ test('R1 review blockers: read-only checked assignment report_done, batch worktr
   const repChecked = await k.orchestrator.handleMcpTool({ taskId: t1.task.id, seatId: roAuthor!.id, role: 'member' }, 'report_done', { summary: '完成初稿' }) as { note?: string };
   assert.match(repChecked.note ?? '', /submit_for_review/);
   assert.equal(k.store.workflow.getAssignment(t1.task.id, checkedAsg.assignmentId as never)?.state, 'working');
-  assert.equal(k.store.talent.kernelEventsOfType(t1.task.id, 'closing_checklist').length, 0);
+  assert.equal(k.store.execution.kernelEventsOfType(t1.task.id, 'closing_checklist').length, 0);
   // Dismissing roAuthor is still blocked because the checked assignment is open
   await assert.rejects(
     k.orchestrator.handleMcpTool(lead1, 'revise_roster', { rationale: '尝试解雇', changes: [{ seat: '只读作者', dismiss: {} }] }),
@@ -848,7 +852,7 @@ test('R1 review blockers: read-only checked assignment report_done, batch worktr
     handle: '同目标', ephemeral: true, access: 'read', permission: 'read_only',
     model: { backend: 'codex', modelId: 'gpt-5', effort: null },
     charter: { responsibility: '临时目标', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    checks: [], candidateId: null,
+    checks: [],
   }]);
   await k.orchestrator.decideStaffing({ taskId: t2.task.id, proposalSeq: ephTargetProp.proposalSeq, decision: 'approve' });
   const ephTargetT2 = k.store.tasks.seatByHandle(t2.task.id, '同目标')!;
@@ -889,13 +893,13 @@ test('R2 review blockers: atomic session invalidation & gating on revise, persis
         handle: '待退场A', access: 'read', permission: 'read_only',
         model: { backend: 'codex', modelId: 'gpt-5', effort: null },
         charter: { responsibility: '待退场', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
       {
         handle: '修订成员B', access: 'read', permission: 'read_only',
         model: { backend: 'codex', modelId: 'gpt-5', effort: null },
         charter: { responsibility: '旧职责', deliverables: [], ownedPaths: [], forbidden: ['old/forbidden/**'], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
     ]);
     await env.orch.decideStaffing({ taskId: tid, proposalSeq: hireProp.proposalSeq, decision: 'approve' });
@@ -922,21 +926,18 @@ test('R2 review blockers: atomic session invalidation & gating on revise, persis
     }) as { gateSeq: BoardSeq };
 
     // Pause closeTerminals(A) AND also pause codex.close(oldSessionId) first to test BOTH gating windows!
-    const rosterSvc = (env.orch as unknown as {
-      rosterService: { deps: { closeTerminals: (t: TaskId, s?: SeatId) => Promise<void> } };
-    }).rosterService;
     let enteredCloseTermA!: () => void;
     const closeTermAEntered = new Promise<void>((r) => { enteredCloseTermA = r; });
     let releaseCloseTermA!: () => void;
     const closeTermAGate = new Promise<void>((r) => { releaseCloseTermA = r; });
-    const origCloseTerm = rosterSvc.deps.closeTerminals;
-    rosterSvc.deps.closeTerminals = async (taskIdArg, seatIdArg) => {
+    const origCloseTerm = env.orch.terminals.closeSeat.bind(env.orch.terminals);
+    t.mock.method(env.orch.terminals, 'closeSeat', async (taskIdArg: TaskId, seatIdArg: SeatId) => {
       if (seatIdArg === seatA.id) {
         enteredCloseTermA();
         await closeTermAGate;
       }
       return origCloseTerm(taskIdArg, seatIdArg);
-    };
+    });
 
     let enteredCloseOldB!: () => void;
     const closeOldBEntered = new Promise<void>((r) => { enteredCloseOldB = r; });
@@ -1073,19 +1074,19 @@ test('R2 review blockers: atomic session invalidation & gating on revise, persis
         handle: 'T', ephemeral: true, access: 'read', permission: 'read_only',
         model: { backend: 'codex', modelId: 'gpt-5', effort: null },
         charter: { responsibility: '临时T', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
       {
         handle: 'P', ephemeral: false, access: 'read', permission: 'read_only',
         model: { backend: 'codex', modelId: 'gpt-5', effort: null },
         charter: { responsibility: '常驻P', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: [], candidateId: null,
+        checks: [],
       },
       {
         handle: 'C', ephemeral: false, access: 'read', permission: 'read_only',
         model: { backend: 'codex', modelId: 'gpt-5', effort: null },
         charter: { responsibility: '常驻审查C', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-        checks: ['T', 'P'], candidateId: null,
+        checks: ['T', 'P'],
       },
     ]);
     await k.orchestrator.decideStaffing({ taskId: taskA.task.id, proposalSeq: propA.proposalSeq, decision: 'approve' });
@@ -1136,14 +1137,14 @@ test('revise_roster summary shows model effort (with 默认 for null) and worksp
     handle: '内核审查', access: 'read', permission: 'read_only',
     model: { backend: 'codex', modelId: 'gpt-6.2-sol', effort: null },
     charter: { responsibility: '初版审查职责', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    checks: [], candidateId: null,
+    checks: [],
   }]);
   await k.orchestrator.decideStaffing({ taskId: t1.task.id, proposalSeq: hire.proposalSeq, decision: 'approve' });
   const hireWrite = k.orchestrator.proposeStaffing(t1.task.id, t1.task.leadSeatId, '招开发', [{
     handle: '写手', access: 'write', permission: 'ask',
     model: { backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'high' },
     charter: { responsibility: '初版开发职责', deliverables: [], ownedPaths: ['src/'], forbidden: [], autoApproveCommands: [] },
-    checks: [], candidateId: null,
+    checks: [],
   }]);
   await k.orchestrator.decideStaffing({ taskId: t1.task.id, proposalSeq: hireWrite.proposalSeq, decision: 'approve' });
 

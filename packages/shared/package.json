@@ -6,7 +6,6 @@
   "description": "Frozen cross-process contracts: domain types, NormEvent, Kernel<->UI RPC, generated Codex protocol types",
   "exports": {
     ".": "./src/index.ts",
-    "./v5": "./src/v5.ts",
     "./codex": "./src/codex-protocol.ts"
   },
   "scripts": {

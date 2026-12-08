@@ -278,7 +278,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
 
               {activeSeat && (
                 <span data-testid="composer-target" title="不带 @ 的消息发给这位成员" className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground">
-                  <SeatAvatar handle={activeSeat.handle} size={16} runtime={activeSeat.runtime} />@{activeSeat.handle}
+                  <SeatAvatar handle={activeSeat.handle} size={16} runtime={activeSeat.runtime} mood={activeSeat.runtime === 'idle' && hasPayload ? 'listening' : undefined} />@{activeSeat.handle}
                 </span>
               )}
 

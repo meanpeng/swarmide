@@ -6,7 +6,6 @@ import type { DraftMentionSlice } from '../slices/mentions';
 import type { NoticeSlice } from '../slices/notices';
 import type { SeatPlanSlice } from '../slices/seatPlans';
 import type { StreamSlice } from '../slices/streams';
-import type { TalentSlice } from '../slices/talent';
 import type { TaskListSlice } from '../slices/taskList';
 import type { SwarmActions } from '../swarmTypes';
 import type { SyncContext } from './context';
@@ -23,7 +22,6 @@ export interface StoreParts {
   readonly seatPlans: SeatPlanSlice;
   readonly mentions: DraftMentionSlice;
   readonly experience: ExperienceSlice;
-  readonly talent: TalentSlice;
   /** Re-establishes the kernel connection (owned by the store composer). */
   readonly connect: () => Promise<void>;
   /** Late-bound handle to the composed public actions (for actions that call sibling actions). */

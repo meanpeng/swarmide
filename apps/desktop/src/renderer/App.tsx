@@ -12,6 +12,7 @@ import {
   type NoticeBanner,
 } from './store/SwarmContext';
 import { Sidebar } from './components/Sidebar';
+import { AvatarSlotsProvider } from './lib/avatars';
 import { TopBar } from './components/TopBar';
 import { TimelineView } from './components/TimelineView';
 import { ActionDock } from './components/ActionDock';
@@ -22,6 +23,7 @@ import { DiffView } from './components/DiffView';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { terminalDrawer } from './lib/terminalDrawer';
 import { Composer } from './components/Composer';
+import { DraftTeamBar } from './components/timeline/DraftTeamBar';
 import { AskUserPanel } from './components/cards/AskUserPanel';
 import { RightPanel } from './components/RightPanel';
 import { SeatDrawer } from './components/SeatDrawer';
@@ -53,6 +55,8 @@ const EXTRA_TABS: readonly [CenterTab, React.ComponentType][] = [
 ];
 
 function SwarmShell() {
+  // Avatar slots of the task in view; the sidebar re-scopes them per project group.
+  const avatarSlots = useSwarmSelector((st) => st.tasks.find((t) => t.id === st.activeTaskId)?.avatarSlots ?? null);
   const { retryConnection, setCenterTab, dismissNotice, pauseNoticeDismiss, resumeNoticeDismiss } = useSwarmActions();
   const loading = useSwarmSelector((s) => s.loading);
   const connectionError = useSwarmSelector((s) => s.connectionError);
@@ -107,6 +111,7 @@ function SwarmShell() {
   }
 
   return (
+    <AvatarSlotsProvider value={avatarSlots}>
     <div className="h-screen w-screen flex overflow-hidden bg-background text-foreground">
       <Sidebar />
 
@@ -173,6 +178,7 @@ function SwarmShell() {
                 <ConnectedQueueBar />
                 <AskUserPanel />
                 <Composer />
+                {!activeTaskId && <DraftTeamBar />}
               </TabsContent>
               {EXTRA_TABS.map(([tab, View]) => (
                 <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
@@ -197,6 +203,7 @@ function SwarmShell() {
       <ApprovalTrayModal />
       <ImageViewer />
     </div>
+    </AvatarSlotsProvider>
   );
 }
 

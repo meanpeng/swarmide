@@ -1,11 +1,10 @@
-import type { AttentionItem } from '@swarmide/shared/v5';
-import { attentionGateEvent, attentionGates } from '../../store/taskState';
+import {
+  isRecommendedLabel, recommendedOptionIndex, type AskUserGatePayload, type AskUserQuestion,
+  type AskUserQuestionAnswer, type AttentionItem, type TaskId,
+} from '@swarmide/shared';
+import { attentionGates } from '../../store/taskState';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CornerDownLeft, HelpCircle, Loader2, PauseCircle, Timer, X } from 'lucide-react';
-import {
-  isRecommendedLabel, recommendedOptionIndex,
-  type AskUserGatePayload, type AskUserQuestion, type AskUserQuestionAnswer, type BoardEvent, type BoardSeq, type TaskId,
-} from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button, Input } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
@@ -295,10 +294,10 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
 export function selectPendingUserAsk(
   taskId: TaskId | null,
   attention: readonly AttentionItem[] | undefined,
-): { event: BoardEvent; payload: AskUserGatePayload } | null {
+) {
   const item = attentionGates(attention).toSorted((a, b) => a.id - b.id).find((gate) =>
     gate.taskId === taskId && gate.status === 'pending' && gate.lane === 'decision' && gate.detail.type === 'ask_user');
-  return item?.detail.type === 'ask_user' ? { event: attentionGateEvent(item), payload: item.detail } : null;
+  return item?.detail.type === 'ask_user' ? { id: item.id, taskId: item.taskId, fromSnapshot: item.fromSnapshot, payload: item.detail } : null;
 }
 
 export function AskUserPanel() {
@@ -307,18 +306,17 @@ export function AskUserPanel() {
   const [doneKeys, setDoneKeys] = useState<ReadonlySet<string>>(() => new Set());
   const pending = selectPendingUserAsk(snapshot?.task.id ?? null, snapshot?.attention);
   if (!pending) return null;
-  const { event, payload } = pending;
-  const key = `${event.taskId}:${event.seq}`;
+  const { id, taskId, fromSnapshot, payload } = pending;
+  const key = `${taskId}:${id}`;
   if (doneKeys.has(key)) return null;
   const markDone = () => setDoneKeys((prev) => new Set(prev).add(key));
-  const gateSeq = event.seq as BoardSeq;
   return (
     <div data-testid="composer-ask-user" className="flex max-h-[min(65%,36rem)] min-h-0 shrink flex-col bg-background px-6 pt-2 pb-0.5">
       <AskUserWizard
-        key={key} payload={payload} askerHandle={event.fromSnapshot?.handle ?? payload.askerHandle ?? payload.seatHandle}
-        onPauseTimeout={() => pauseAskUserTimeout(event.taskId, gateSeq)}
-        onSubmit={async (answers) => { await answerAskUser(event.taskId, gateSeq, answers); markDone(); }}
-        onCancel={async () => { await cancelAskUser(event.taskId, gateSeq); markDone(); }}
+        key={key} payload={payload} askerHandle={fromSnapshot?.handle ?? payload.askerHandle ?? payload.seatHandle}
+        onPauseTimeout={() => pauseAskUserTimeout(taskId, id)}
+        onSubmit={async (answers) => { await answerAskUser(taskId, id, answers); markDone(); }}
+        onCancel={async () => { await cancelAskUser(taskId, id); markDone(); }}
       />
     </div>
   );

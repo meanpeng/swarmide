@@ -1,6 +1,6 @@
 import { openLocalFile, showFileContextMenu } from '../../lib/localFileOpener';
 import { FileCode2, FilePlus2 } from 'lucide-react';
-import type { TurnFiles } from '@swarmide/shared/v5';
+import type { TurnFiles } from '@swarmide/shared';
 
 const resolvePath = (p: string, projectDir: string | null) =>
   p.startsWith('/') ? p : projectDir ? `${projectDir.replace(/\/$/, '')}/${p}` : null;

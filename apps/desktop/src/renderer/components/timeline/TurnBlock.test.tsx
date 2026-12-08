@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardRecord, ExperienceId, SeatId, TaskId, TurnId, TurnStep } from '@swarmide/shared';
-import type { KernelTurnId, TurnSummary } from '@swarmide/shared/v5';
+import type { BoardRecord, ExperienceId, KernelTurnId, SeatId, TaskId, TurnId, TurnStep, TurnSummary } from '@swarmide/shared';
 import { computeTurnTriggers, groupTimelineItems, isSilentTimelineEvent, selectShownTriggers, timelineGap, type TurnTimelineItem } from './mainline';
 import { TurnBlock } from './TurnBlock';
 import { makeBoardEvent, makeToolStep, makeTurnFeedFixtures, type ToolStep } from '../../test/componentTestHelpers';
@@ -274,5 +273,30 @@ describe('plan tool calls inside a turn', () => {
     expect(screen.getByTestId('turn-process')).toHaveAttribute('data-running', 'true');
     expect(screen.getByTestId('turn-process-toggle')).not.toHaveAttribute('aria-expanded');
     expect(screen.getByTestId('turn-process-toggle')).toHaveTextContent('处理中');
+  });
+
+  it('places the turn header below leading steered user messages so avatar stays attached to the turn body', () => {
+    const seg = leadSegment(1, [shell('a', 'git status', 'completed', 1000)]);
+    const steer = ev(2, { kind: 'user_message', from: { kind: 'user' }, turnId: TURN, body: '中途插话内容', payload: { deliveryMode: 'steer' } });
+    const final = leadFinal(3, [{ kind: 'text', text: '主控最终回复' }], 1000);
+    const items = groupTimelineItems([seg, steer, final], LEAD);
+    const turn = items[0] as TurnTimelineItem;
+
+    render(
+      <TurnBlock
+        header={<div data-testid="turn-header">主控</div>}
+        bodyClassName="pl-[26px]"
+        parts={turn.parts}
+        final={turn.final}
+        loadSteps={loadSteps}
+        renderEvent={(e) => <div data-testid="steer-msg">{e.body}</div>}
+      />,
+    );
+
+    const steerEl = screen.getByTestId('steer-msg');
+    const headerEl = screen.getByTestId('turn-header');
+    const textEl = screen.getByTestId('turn-text');
+    expect(steerEl.compareDocumentPosition(headerEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(headerEl.compareDocumentPosition(textEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

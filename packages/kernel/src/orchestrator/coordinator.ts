@@ -3,44 +3,45 @@ import path from 'node:path';
 import {
   type AbsPath, type AnswerAskUserParams, type BackendKind, type BoardSeq, type CommandParams, type DraftAttachment, type DraftMention,
   type EventName, type ExperienceCleanupParams, type ExperienceCreateParams, type ExperienceExportParams, type ExperienceId,
-  type ExperienceListParams, type ExperienceStatus, type ExperienceUpdatePatch, type FieldRecordListParams, type ModelRef,
-  type PermissionProfile, type PermissionSettingsPatch, type QueuedMessageId, type ReviewEscalationDecision, type RpcEvents,
+  type ExperienceListParams, type ExperienceStatus, type ExperienceUpdatePatch, type ModelRef,
+  type PermissionProfile, type PermissionSettingsPatch, type QueuedMessageId, type ReviewEscalationDecision,
   type Seat, type SeatId, type StaffingRow, type TaskId, type TaskSnapshot, type ComposerDraft,
 } from '@swarmide/shared';
 import type { KernelEvents } from '../util/kernel-events';
 import type { KernelAdapter } from '../adapters/types';
 import { Store } from '../db/store';
 import { KernelError } from '../errors';
-import { buildAssignmentViews } from './assignment-views';
+import { buildAssignmentViews } from './assignments/assignment-views';
 import { buildAttention } from './attention';
-import { turnStepsOf } from './turn-summaries';
+import { turnStepsOf } from './turns/turn-summaries';
 import { ExperienceService } from '../experience/service';
 import { dispatchRegisteredMcpTool, type McpDispatchServices } from '../mcp/registry';
 import type { McpCallerContext, SwarmMcpServer } from '../mcp/server';
 import { resolveSeatToolProfile, type SeatToolProfile } from '../mcp/tools';
-import type { RosterSync } from '../roster/roster';
-import { TalentService } from '../talent/service';
-import { TerminalManager } from '../terminal/manager';
+import { TerminalManager, type PtySpawner } from '../terminal/manager';
 import { Emitter } from '../util/emitter';
 import { toolTurnScope } from '../util/turn-scope';
 import type { WorktreeManager } from '../worktree/manager';
 import { ApprovalDesk } from './approvals';
-import { AssignmentFlow } from './assignment-flow';
+import { AssignmentFlow } from './assignments/assignment-flow';
+import { BackgroundChecks } from './checks/background-checks';
 import { AutoApprovalLedger } from './auto-approval-ledger';
-import { forkOrigin, TurnCheckpoints } from './checkpoints';
+import { forkOrigin, TurnCheckpoints } from './turns/checkpoints';
 import { emitSeat, isLeadFullAccess, requireTask, type OrchestratorContext, resolveActiveSeat } from './context';
 import type { AiCommandReviewer } from './decision-reviewer';
-import { DeliveryReader } from './deliveries';
+import { DeliveryReader } from './assignments/deliveries';
 import { DecisionGates } from './gates';
-import { IntegrationChecks } from './integration-checks';
-import { MailboxScheduler } from './mailbox-scheduler';
+import { IntegrationChecks } from './checks/integration-checks';
+import { MailboxScheduler } from './mailbox/mailbox-scheduler';
 import { reconcileMergeIntentsOnStartup, resolveMergeReconcileIntent } from './merge-intent';
 import { computeSeatSessionHints, ProjectionPublisher } from './projection-publisher';
-import { ReviewChecks } from './review-checks';
-import { RosterService } from './roster-service';
+import { ReviewChecks } from './checks/review-checks';
+import { RosterService } from './roster/roster-service';
+import { RosterState } from './roster/roster-shared';
+import { SteerRequests } from './mailbox/steer-requests';
 import { SeatPlans } from './seat-plans';
-import { SessionPool } from './session-pool';
-import { TurnStream } from './turn-stream';
+import { SessionPool } from './sessions/session-pool';
+import { TurnStream } from './turns/turn-stream';
 import { WorktreeFlow } from './worktree-flow';
 
 export interface OrchestratorOptions {
@@ -53,6 +54,7 @@ export interface OrchestratorOptions {
   maxCrashRestarts?: number;
   now?: () => number;
   aiReviewer?: AiCommandReviewer;
+  terminalSpawner?: PtySpawner;
 }
 
 /** How many recent turn summaries the task snapshot carries; older pages use `turn/summaries`. */
@@ -62,6 +64,8 @@ export class Coordinator {
   private readonly eventBus = new Emitter<{ event: EventName; payload: KernelEvents[EventName] }>();
   private closed = false;
   private readonly ctx: OrchestratorContext;
+  private readonly steer = new SteerRequests();
+  private readonly checks = new BackgroundChecks();
   private readonly turns: TurnStream;
   private readonly wtFlow: WorktreeFlow;
   private readonly projections: ProjectionPublisher;
@@ -77,20 +81,19 @@ export class Coordinator {
   readonly integrationChecks: IntegrationChecks;
   readonly mailbox: MailboxScheduler;
   readonly experience: ExperienceService;
-  readonly talent: TalentService;
   readonly seatPlans: SeatPlans;
-  readonly terminals: TerminalManager = new TerminalManager((event, payload) => this.emitDomainEvent(event, payload));
+  readonly terminals: TerminalManager;
 
   constructor(
     readonly store: Store,
     readonly adapters: Record<BackendKind, KernelAdapter>,
     readonly worktrees: WorktreeManager,
-    readonly roster: RosterSync,
     mcpServer: SwarmMcpServer | null = null,
     opts: OrchestratorOptions = {},
   ) {
     const now = opts.now ?? Date.now;
     const ledger = new AutoApprovalLedger();
+    const rosterState = new RosterState();
     this.ctx = {
       store, adapters, worktrees, maxReviewRounds: opts.maxReviewRounds ?? 2,
       now: () => now(), emit: (event, payload) => this.emitDomainEvent(event, payload),
@@ -98,6 +101,7 @@ export class Coordinator {
       resolveTargetSeat: (tid, h) => resolveActiveSeat(store, tid, h),
     };
 
+    this.terminals = new TerminalManager((event, payload) => this.emitDomainEvent(event, payload), opts.terminalSpawner);
     this.turns = new TurnStream(this.ctx);
     this.seatPlans = new SeatPlans(this.ctx);
     this.checkpoints = new TurnCheckpoints(this.ctx);
@@ -112,11 +116,6 @@ export class Coordinator {
       this.cancelPendingLaunches(tid, (t) => (t.launchState === 'sending' ? 'unknown_outcome' : 'pending'), true);
       for (const sessionId of this.turns.activeSessionIdsOfTask(tid)) await this.sessions.interruptHandle(sessionId).catch(() => false);
     });
-    this.talent = new TalentService({
-      store, roster, now: () => now(), emit: (event, payload) => this.emitDomainEvent(event, payload),
-      flushSegment: (tid, sid) => this.turns.flushSegment(tid, sid), drainQueue: () => this.mailbox.drainQueue(),
-      getActiveTurnModel: (sid) => this.turns.activeTurnIdentity(sid),
-    });
     this.deliveries = new DeliveryReader(store);
     this.wtFlow = new WorktreeFlow(this.ctx, (tid) => this.turns.activeSessionIdsOfTask(tid));
     this.approvals = new ApprovalDesk(
@@ -125,49 +124,28 @@ export class Coordinator {
       ledger, undefined, opts.aiReviewer,
     );
     this.sessions = new SessionPool(this.ctx, {
-      turns: this.turns, checkpoints: this.checkpoints, approvals: this.approvals, gates: this.gates, wtFlow: this.wtFlow, ledger, roster,
+      turns: this.turns, checkpoints: this.checkpoints, approvals: this.approvals, gates: this.gates, wtFlow: this.wtFlow, ledger,
       experience: this.experience, seatPlans: this.seatPlans, maxCrashRestarts: opts.maxCrashRestarts ?? 3,
-      clearSteerLock: (sid) => this.mailbox.clearSteerLock(sid),
-      pendingSteer: (sid) => this.mailbox.pendingSteer(sid),
+      steer: this.steer,
       checkStall: (tid) => this.mailbox.checkStall(tid),
-      touchSeatPlans: (tid) => this.seatPlans.touch(tid),
-      retrySeat: (tid, sid) => this.retrySeat(tid, sid),
-      governanceBusyReason: (tid, sid) => this.rosterService.governanceBusyReason(tid, sid),
     }, mcpServer);
-    this.reviewChecks = new ReviewChecks(this.ctx);
-    this.integrationChecks = new IntegrationChecks(this.ctx);
+    this.reviewChecks = new ReviewChecks(this.ctx, this.checks);
+    this.integrationChecks = new IntegrationChecks(this.ctx, this.checks);
     this.assignments = new AssignmentFlow(this.ctx, {
       turns: this.turns, deliveries: this.deliveries, gates: this.gates, wtFlow: this.wtFlow,
       integrationChecks: this.integrationChecks, experience: this.experience,
-      isReviewCheckRunning: (aid, cid, r) => this.reviewChecks.isRunningFor(aid, cid, r),
-      dropSeatSession: (s) => this.sessions.dropSeatSession(s),
-      touchSeatPlans: (tid) => this.seatPlans.touch(tid),
+      checks: this.checks,
+      sessions: this.sessions,
     });
     this.rosterService = new RosterService(this.ctx, {
-      turns: this.turns, gates: this.gates, wtFlow: this.wtFlow, roster, sessions: this.sessions,
-      isAssigning: (sid) => this.assignments.isAssigning(sid),
-      hasReviewCheckForSeat: (tid, sid) => this.reviewChecks.hasRunningForSeat(tid, sid),
-      cancelReviewChecks: async (tid, cid) => {
-        await Promise.all([
-          this.reviewChecks.cancel(tid, cid),
-          ...(cid === undefined ? [this.integrationChecks.cancel(tid), this.assignments.cancelPreflights(tid)] : []),
-        ]);
-      },
-      clearSteerLock: (sid) => this.mailbox.clearSteerLock(sid),
-      reconcileEscalations: (tid) => this.assignments.reconcileEscalations(tid),
-      getTaskSnapshot: (tid) => this.getTaskSnapshot(tid),
-      touchSeatPlans: (tid) => this.seatPlans.touch(tid),
-      closeTerminals: (tid, sid) => (sid ? this.terminals.closeSeat(tid, sid) : this.terminals.closeTask(tid)),
-      publishMemberRename: (dirs, handle, taskId) => this.experience.publishMemberRename(dirs, handle, taskId),
-      mergeSeatExperiencesInTx: (dir, src, tgt, handle, at, rk) => this.experience.mergeSeatExperiencesInTx(dir, src, tgt, handle, at, rk),
-      publishSeatMerge: (dirs, src, tgt, tid) => this.experience.publishSeatMerge(dirs, src, tgt, tid),
-      countSeatExperiences: (id) => this.experience.countSeatExperiences(id),
-    });
+      turns: this.turns, gates: this.gates, wtFlow: this.wtFlow, sessions: this.sessions,
+      assignments: this.assignments, checks: this.checks, steer: this.steer,
+      terminals: this.terminals, experience: this.experience,
+    }, rosterState);
     this.mailbox = new MailboxScheduler(this.ctx, {
       turns: this.turns, sessions: this.sessions,
-      isRetiring: (sid) => this.rosterService.isRetiring(sid),
-      isRewinding: (tid) => this.rewinding.has(tid),
-      hasReviewChecks: (tid) => this.reviewChecks.hasRunning(tid) || this.assignments.hasPreflight(tid),
+      retiring: rosterState.retiring, rewinding: this.rewinding, steer: this.steer,
+      checks: this.checks,
     }, { maxGlobalConcurrent: opts.maxGlobalConcurrent, maxPerBackendConcurrent: opts.maxPerBackendConcurrent, pingpongLimit: opts.pingpongLimit });
     this.projections = new ProjectionPublisher({
       store,
@@ -182,7 +160,7 @@ export class Coordinator {
   private emitDomainEvent<E extends EventName>(event: E, payload: KernelEvents[E]): void {
     this.eventBus.emit({ event, payload });
     this.projections.onDomainEvent(event, payload);
-    if (event === 'seat/updated') this.seatPlans.touch((payload as RpcEvents['seat/updated']).seat.taskId);
+    this.seatPlans.onDomainEvent(event, payload);
   }
 
   attachMcpServer(server: SwarmMcpServer): void { this.sessions.attachMcpServer(server); }
@@ -200,13 +178,12 @@ export class Coordinator {
     this.projections.close();
     await this.terminals.shutdown();
     this.gates.shutdown();
-    await Promise.all([this.sessions.shutdown(), this.reviewChecks.cancel(), this.integrationChecks.cancel(), this.assignments.cancelPreflights()]);
+    await Promise.all([this.sessions.shutdown(), this.checks.cancel()]);
   }
   async reconcileOnStartup(): Promise<void> {
     await reconcileMergeIntentsOnStartup(this.ctx, (tid) => this.wtFlow.cleanupTask(tid, (seat) => this.sessions.dropSeatSession(seat)));
     await this.rosterService.reconcileOnStartup();
     await this.experience.reconcilePendingMirrors();
-    this.roster.flushMirrorIfNeeded();
     for (const task of this.store.tasks.listTasks(false)) {
       if (task.status !== 'active' && task.status !== 'paused') continue;
       if (isLeadFullAccess(this.store, task.id)) this.gates.syncDecisionOwnership(task.id);
@@ -225,9 +202,9 @@ export class Coordinator {
   }
 
   private cancelPendingLaunches(taskId: TaskId, stateFor: (turn: { launchState: 'preparing' | 'sending' | 'sent' }) => 'pending' | 'unknown_outcome', holdCancelled = false): void {
-    for (const seat of this.store.tasks.listSeats(taskId)) this.mailbox.cancelSteer(seat.id);
+    for (const seat of this.store.tasks.listSeats(taskId)) this.steer.cancel(seat.id);
     for (const turn of this.turns.cancelPendingStartupTurns(taskId)) {
-      this.mailbox.clearSteerLock(turn.seatId);
+      this.steer.clear(turn.seatId);
       if (holdCancelled) this.sessions.holdCancelledLaunch(turn);
       this.store.board.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, stateFor(turn), this.ctx.now());
       this.store.tasks.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
@@ -236,7 +213,10 @@ export class Coordinator {
   }
 
   listTasks(opts: { query?: string; includeArchived?: boolean } = {}) { return this.rosterService.listTasks(opts); }
-  createTask(params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile }) { return this.rosterService.createTask(params); }
+  async createTask(...args: Parameters<RosterService['createTask']>) {
+    const { taskId, inheritedSeatIds } = await this.rosterService.createTask(...args);
+    return { ...this.getTaskSnapshot(taskId), inheritedSeatIds };
+  }
   renameTask(taskId: TaskId, title: string) { return this.rosterService.renameTask(taskId, title); }
   archiveTask(taskId: TaskId) { this.assertNotRewinding(taskId); return this.rosterService.archiveTask(taskId); }
 
@@ -304,12 +284,11 @@ export class Coordinator {
         await Promise.all([
           ...seats.map((seat) => this.sessions.stopForTaskRollback(seat)),
           this.wtFlow.settled(taskId),
+          this.checks.cancel(taskId),
         ]);
         await Promise.all([
           ...this.store.tasks.listSeats(taskId).map((seat) => this.sessions.stopForTaskRollback(seat)),
-          this.reviewChecks.cancel(taskId),
-          this.integrationChecks.cancel(taskId),
-          this.assignments.cancelPreflights(taskId),
+          this.checks.cancel(taskId),
         ]);
       }, (seat) => this.rosterService.dismissSeat(taskId, seat.id, true, {
         cascadeWorkspaceRoster: false,
@@ -333,7 +312,7 @@ export class Coordinator {
     const { checkpoint, origin, source, projectDir, repo } = await this.checkpoints.forkSource(params);
     const task = this.store.tasks.getTask(source.taskId)!;
     const lead = this.store.tasks.getSeat(task.id, task.leadSeatId)!;
-    return this.rosterService.createTask({
+    return this.createTask({
       title: `${task.title} · 分叉 #${source.seq}`, projectDir, lead: lead.model, permission: lead.permission,
     }, { checkpoint, origin, repo });
   }
@@ -356,7 +335,12 @@ export class Coordinator {
   }
   renameSeat(taskId: TaskId, seatId: SeatId, handle: string) { return this.trackTaskMutation(taskId, () => this.rosterService.renameSeat(taskId, seatId, handle)); }
   retrySeat(taskId: TaskId, seatId: SeatId) { return this.trackTaskMutation(taskId, () => this.rosterService.retrySeat(taskId, seatId)); }
-  setSeatModel(taskId: TaskId, seatId: SeatId, model: ModelRef) { return this.trackTaskMutation(taskId, () => this.sessions.setSeatModel(taskId, seatId, model)); }
+  setSeatModel(taskId: TaskId, seatId: SeatId, model: ModelRef) {
+    return this.trackTaskMutation(taskId, async () => this.retryAfterModelChange(await this.sessions.setSeatModel(taskId, seatId, model)));
+  }
+  private async retryAfterModelChange(seat: Seat): Promise<Seat> {
+    return seat.lifecycle === 'failed_provisioning' ? (await this.retrySeat(seat.taskId, seat.id)).seat : seat;
+  }
   async setSeatPermission(taskId: TaskId, seatId: SeatId, permission: PermissionProfile, confirmFullAccess?: boolean) {
     const wasLeadFullAccess = isLeadFullAccess(this.store, taskId);
     return this.trackTaskMutation(taskId, async () => {
@@ -394,7 +378,6 @@ export class Coordinator {
   }
 
   // ---- Convenience facades used by direct in-process callers/tests ----
-  listFieldRecords(params?: FieldRecordListParams) { return this.talent.listFieldRecords(params ?? {}); }
   listExperiences(p: ExperienceListParams) { return this.experience.list(p); }
   getExperience(id: ExperienceId) { return this.experience.get(id); }
   createExperience(p: ExperienceCreateParams) { return this.experience.create(p); }
@@ -419,9 +402,9 @@ export class Coordinator {
       sessions: this.sessions,
       checkpoints: this.checkpoints,
       experience: this.experience,
-      talent: this.talent,
       rollbackTurn: (params) => this.rollbackTurn(params),
       forkTurn: (params) => this.forkTurn(params),
+      switchModel: async (taskId, args) => this.retryAfterModelChange(await this.sessions.switchModel(taskId, args)),
     };
   }
 

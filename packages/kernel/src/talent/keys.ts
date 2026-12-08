@@ -1,5 +1,4 @@
-import type { CandidateId, RoleCategory, Seat } from '@swarmide/shared';
-import { sha256 } from '../util/ids';
+import type { RoleCategory, Seat } from '@swarmide/shared';
 export { canonicalModelId, extractEffortSuffix, parseProfileKey, profileKeyOf } from '../util/model-keys';
 
 /** Default role category from the seat's charter; the lead may override it per record. */
@@ -12,7 +11,3 @@ export function roleCategoryOf(seat: Pick<Seat, 'role' | 'access' | 'handle' | '
   if (/设计|架构|方案|调研|研究|design|architect|research/.test(text)) return 'design';
   return seat.access === 'write' ? 'impl' : 'review';
 }
-
-export const shortHash = (value: string, len = 6): string => sha256(value).slice(0, len);
-
-export const candidateIdFromAnchor = (anchor: string): CandidateId => `cand_${sha256(anchor).slice(0, 12)}` as CandidateId;

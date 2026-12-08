@@ -1,37 +1,22 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, RotateCcw } from 'lucide-react';
 import {
   BACKEND_LABEL, SUBSCRIPTION_TIERS, subscriptionTierKey,
   type BackendKind, type BackendModelList, type HiringModelSettings,
   type SubscriptionTier, type SubscriptionTierSettings as TierSettings,
 } from '@swarmide/shared';
-import { Badge, Button, Switch } from '@/components/ui';
+import { Badge, Button, Switch, PageSection, SegmentedControl } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { BackendIcon } from '../lib/avatars';
 import { COMMAND_DEFS, comboFromEvent, conflictsFor, findConflicts, formatCombo, type CommandId } from '../lib/keybindings';
 import { resetBinding, setBinding, setBindingOverrides, useBindings } from '../lib/useKeybindings';
+import { THEME_OPTIONS, setThemePreference, useThemePreference } from '../lib/theme';
 import { errorMessage, isMacPlatform } from './shared';
 
 const TIER_BACKENDS: BackendKind[] = ['codex', 'antigravity', 'claude-code'];
 const HIRING_BACKENDS: BackendKind[] = ['claude-code', 'codex', 'antigravity'];
 const titleOf = (id: CommandId) => COMMAND_DEFS.find((d) => d.id === id)?.title ?? id;
 
-export function SettingsSection({ title, desc, testId, action, className = 'space-y-3', children }: {
-  title: string; desc: string; testId?: string; action?: ReactNode; className?: string; children: ReactNode;
-}) {
-  const head = (
-    <div>
-      <h2 className="text-ui font-semibold text-foreground">{title}</h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">{desc}</p>
-    </div>
-  );
-  return (
-    <section className={className} data-testid={testId}>
-      {action ? <div className="flex items-start justify-between gap-3">{head}{action}</div> : head}
-      {children}
-    </section>
-  );
-}
 
 /** 「订阅档位」：每个后端一项（Codex 多账号按账号各一项），仅作参考信息提供给主控，不影响调度。 */
 export function SubscriptionTierSettings() {
@@ -67,7 +52,7 @@ export function SubscriptionTierSettings() {
   }, [client, ctl, settings, pushNotice]);
 
   return (
-    <SettingsSection title="订阅档位" desc="仅作参考信息，会随 check_resources 提供给主控，不做倍数换算，也不影响调度。保存在本机。" testId="settings-subscription-tiers">
+    <PageSection title="订阅档位" desc="仅作参考信息，会随 check_resources 提供给主控，不做倍数换算，也不影响调度。保存在本机。" testId="settings-subscription-tiers">
       <div className="rounded-xl border border-border bg-card">
         {rows.map((r) => (
           <div key={r.key} className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 last:border-b-0">
@@ -91,7 +76,7 @@ export function SubscriptionTierSettings() {
           </div>
         ))}
       </div>
-    </SettingsSection>
+    </PageSection>
   );
 }
 
@@ -123,7 +108,7 @@ export function HiringModelsSettings() {
   }, [client, ctl, settings, pushNotice]);
 
   return (
-    <SettingsSection title="招聘可用模型" desc="主控招聘和换模型时只能使用勾选的模型。你手动新建对话或编辑成员时仍可选择任意模型；新出现的模型默认勾选。" testId="settings-hiring-models">
+    <PageSection title="招聘可用模型" desc="主控招聘和换模型时只能使用勾选的模型。你手动新建对话或编辑成员时仍可选择任意模型；新出现的模型默认勾选。" testId="settings-hiring-models">
       {HIRING_BACKENDS.map((backend) => {
         const models = lists?.find((l) => l.backend === backend)?.models ?? [];
         const disabled = new Set(settings?.disabled[backend] ?? []);
@@ -159,7 +144,7 @@ export function HiringModelsSettings() {
           </div>
         );
       })}
-    </SettingsSection>
+    </PageSection>
   );
 }
 
@@ -188,7 +173,7 @@ export function KeybindingsSettings() {
   }, [recording, bindings, isMac]);
 
   return (
-    <SettingsSection
+    <PageSection
       title="快捷键" desc="点击快捷键后按下新组合；Esc 取消，退格/Delete 清空。设置保存在本机。" testId="settings-keybindings"
       action={
         <Button type="button" variant="outline" size="sm" onClick={() => { setBindingOverrides({}); setWarning(null); }}>
@@ -218,6 +203,15 @@ export function KeybindingsSettings() {
           );
         })}
       </div>
-    </SettingsSection>
+    </PageSection>
+  );
+}
+
+export function AppearanceSettings() {
+  const theme = useThemePreference();
+  return (
+    <PageSection title="外观" desc="选择浅色或深色界面；跟随系统时随 macOS 外观自动切换。" testId="settings-appearance">
+      <SegmentedControl label="界面主题" size="md" value={theme} options={THEME_OPTIONS} onChange={setThemePreference} />
+    </PageSection>
   );
 }

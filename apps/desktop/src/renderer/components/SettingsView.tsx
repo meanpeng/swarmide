@@ -1,16 +1,16 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { BarChart3, CheckCircle2, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldAlert, ShieldCheck, ShieldQuestion, Wrench, type LucideIcon } from 'lucide-react';
+import { BarChart3, CheckCircle2, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldAlert, ShieldCheck, ShieldQuestion, Wrench, Palette, type LucideIcon } from 'lucide-react';
 import { BACKEND_LABEL } from '@swarmide/shared';
-import { Badge, Button, Card, Input } from '@/components/ui';
+import { Badge, Button, Card, Input, PageHeader, PageSection } from '@/components/ui';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { BackendIcon } from '../lib/avatars';
 import { QuotaCards } from './QuotaCards';
 import { PermissionNoiseSettings } from './PermissionNoiseSettings';
-import { HiringModelsSettings, KeybindingsSettings, SettingsSection, SubscriptionTierSettings } from './SettingsPanels';
+import { AppearanceSettings, HiringModelsSettings, KeybindingsSettings, SubscriptionTierSettings } from './SettingsPanels';
 import { ConcurrencySettings } from './ConcurrencySettings';
 
-type CategoryId = 'quota' | 'models' | 'concurrency' | 'permissions' | 'keybindings' | 'diagnostics';
+type CategoryId = 'appearance' | 'quota' | 'models' | 'concurrency' | 'permissions' | 'keybindings' | 'diagnostics';
 
 /** keywords：该分类下各设置项标题，搜索框按它们过滤左侧分类。 */
 const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: string[] }[] = [
@@ -18,6 +18,7 @@ const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: s
   { id: 'models', label: '招聘可用模型', icon: Cpu, keywords: ['招聘可用模型', '模型', 'Claude Code', 'Codex', 'Antigravity'] },
   { id: 'concurrency', label: '成员并发', icon: Gauge, keywords: ['成员并发', '并发', '并发上限', '单引擎并发上限', '全局成员并发上限', '槽位', '调度'] },
   { id: 'permissions', label: '权限与审批', icon: ShieldQuestion, keywords: ['减少审批弹窗', '权限', '审批', '沙箱兜底', 'AI 灰区自动审批', 'API Key'] },
+  { id: 'appearance', label: '外观', icon: Palette, keywords: ['外观', '主题', '深色', '浅色', '暗色', '跟随系统'] },
   { id: 'keybindings', label: '快捷键', icon: Keyboard, keywords: ['快捷键', '命令面板'] },
   { id: 'diagnostics', label: '开发者诊断', icon: Wrench, keywords: ['开发者诊断', '能力检测', '运行环境', '只读保护', '命令沙箱'] },
 ];
@@ -46,12 +47,14 @@ export function SettingsView() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      <header className="drag-region flex h-[48px] shrink-0 select-none items-center justify-between gap-3 border-b border-border px-6">
-        <h1 className="no-drag text-sm font-semibold text-foreground">设置</h1>
-        <Button type="button" variant="outline" size="sm" disabled={refreshing} onClick={async () => { setRefreshing(true); try { await refreshQuotas(); } finally { setRefreshing(false); } }} className="no-drag">
-          <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />刷新额度
-        </Button>
-      </header>
+      <PageHeader
+        title="设置"
+        actions={(
+          <Button type="button" variant="outline" size="sm" disabled={refreshing} onClick={async () => { setRefreshing(true); try { await refreshQuotas(); } finally { setRefreshing(false); } }}>
+            <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />刷新额度
+          </Button>
+        )}
+      />
 
       <div className="flex min-h-0 flex-1">
         <nav aria-label="设置分类" data-testid="settings-nav" className="flex w-[220px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-3">
@@ -75,18 +78,19 @@ export function SettingsView() {
           <div className="mx-auto max-w-[760px] space-y-6">
             {current?.id === 'quota' && (
               <>
-                <SettingsSection title="订阅额度快照" desc="各后端账户的实时用量与重置时间，直接复用本机登录态，不读取或转存凭证。" testId="settings-quota-section">
+                <PageSection title="订阅额度快照" desc="各后端账户的实时用量与重置时间，直接复用本机登录态，不读取或转存凭证。" testId="settings-quota-section">
                   <QuotaCards quotas={quotas} />
-                </SettingsSection>
+                </PageSection>
                 <SubscriptionTierSettings />
               </>
             )}
             {current?.id === 'models' && <HiringModelsSettings />}
             {current?.id === 'concurrency' && <ConcurrencySettings />}
             {current?.id === 'permissions' && <PermissionNoiseSettings />}
+            {current?.id === 'appearance' && <AppearanceSettings />}
             {current?.id === 'keybindings' && <KeybindingsSettings />}
             {current?.id === 'diagnostics' && (
-              <SettingsSection title="开发者诊断" desc={`本机编程工具能力检测（${capabilities.length} 个后端）与运行环境信息`} testId="settings-diagnostics" className="space-y-4">
+              <PageSection title="开发者诊断" desc={`本机编程工具能力检测（${capabilities.length} 个后端）与运行环境信息`} testId="settings-diagnostics" className="space-y-4">
                 <div data-testid="settings-diagnostics-content" className="space-y-4">
                   <div className="grid grid-cols-1 gap-3">
                     {capabilities.map((cap) => (
@@ -125,7 +129,7 @@ export function SettingsView() {
                     </div>
                   )}
                 </div>
-              </SettingsSection>
+              </PageSection>
             )}
           </div>
         </div>

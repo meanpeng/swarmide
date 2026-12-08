@@ -2,7 +2,7 @@ import type { AbsPath, BackendKind, BoardSeq, EpochMs, ExperienceId, MemberId, S
 
 export type ExperienceScope = 'shared' | 'seat';
 export type ExperienceCategory = 'convention' | 'pitfall' | 'playbook' | 'preference';
-export type ExperienceStatus = 'active' | 'expired';
+export type ExperienceStatus = 'pending' | 'active' | 'expired';
 export type ExperienceMutationAction = 'created' | 'updated' | 'expired' | 'restored' | 'promoted' | 'deleted';
 
 export const EXPERIENCE_CATEGORY_LABEL: Readonly<Record<ExperienceCategory, string>> = {
@@ -49,6 +49,7 @@ export interface ExperienceSystemEventPayload extends Pick<ExperienceEntry, 'pro
   type: 'experience_recorded';
   action: 'created' | 'updated' | 'expired';
   entryId: ExperienceId;
+  pendingApproval?: true;
   before?: ExperienceSnapshot | null;
   undone?: boolean;
   undoneAt?: EpochMs;

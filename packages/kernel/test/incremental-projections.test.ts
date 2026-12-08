@@ -1,13 +1,13 @@
+import type { TaskId, SeatId, RpcEvents } from '@swarmide/shared';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import type {
-  AbsPath, AssignmentId, CandidateId, EngineSession, EngineSessionId, EpochMs, EventName,
-  FieldRecord, FieldRecordId, GateView, RpcEvents, SeatId, TaskId,
+  AbsPath, AssignmentId, EngineSession, EngineSessionId, EpochMs, EventName,
 } from '@swarmide/shared';
-import { buildAssignmentViews } from '../src/orchestrator/assignment-views';
+import { buildAssignmentViews } from '../src/orchestrator/assignments/assignment-views';
 import { projectGateView } from '../src/db/gate-repo';
 import { createKernel } from '../src/kernel';
 import { emptyCharter } from '../src/db/store';
@@ -72,7 +72,7 @@ test('ProjectionPublisher coalesces same-microtask mutations into one narrow upd
   assert.equal(projectionEvents(noopSlice, 'idleRoster/updated', taskId).length, 0, 'unchanged idleRoster must not re-emit');
 });
 
-test('attention/updated and GateRepo cover decision, talent, and lead lanes across full lifecycle', async (t) => {
+test('attention/updated and GateRepo cover decision and lead lanes across full lifecycle', async (t) => {
   const env = useEnv(t);
   const { orch, store, emitted } = env;
   const { taskId, leadId } = await newTask(env, 'claude-code');
@@ -85,7 +85,6 @@ test('attention/updated and GateRepo cover decision, talent, and lead lanes acro
       permission: 'auto_edit',
       access: 'write',
       checks: [],
-      candidateId: null,
     }]).proposalSeq,
     decision: 'approve',
   });
@@ -111,6 +110,7 @@ test('attention/updated and GateRepo cover decision, talent, and lead lanes acro
   // Also check TaskSummary reflects pendingDecisionGates = 1
   const askSummaries = projectionEvents(emitted.slice(startDecision), 'taskSummary/updated', taskId);
   assert.equal(askSummaries.at(-1)?.summary?.todoCount, 1);
+  assert.equal(afterAsk[0]!.items.filter((item) => item.countsAsTodo).length, askSummaries.at(-1)?.summary?.todoCount);
 
   // Switch lead to full_access -> decision gate transfers to lead lane
   const startTransfer = emitted.length;
@@ -124,6 +124,7 @@ test('attention/updated and GateRepo cover decision, talent, and lead lanes acro
   assert.equal(afterTransfer[0]!.items[0]!.owner, 'lead');
   const transferSummaries = projectionEvents(emitted.slice(startTransfer), 'taskSummary/updated', taskId);
   assert.equal(transferSummaries.at(-1)?.summary?.todoCount, 0);
+  assert.equal(afterTransfer[0]!.items.filter((item) => item.countsAsTodo).length, transferSummaries.at(-1)?.summary?.todoCount);
 
   // Lead resolves the lead-owned ask_user gate -> pendingGateViews empties
   const startLeadResolve = emitted.length;
@@ -137,39 +138,9 @@ test('attention/updated and GateRepo cover decision, talent, and lead lanes acro
   assert.equal(resolvedView?.status, 'resolved');
   assert.equal(resolvedView?.receiptSeq, leadReceipt.receiptSeq);
 
-  // Switch lead back to auto_edit so subsequent talent & decision gates are user-facing
+  // Switch lead back to auto_edit so subsequent decisions are user-facing
   await orch.setSeatPermission(taskId, leadId, 'auto_edit');
-  // Record substantive work (report_done) so submitFieldRecords accepts the member's model segment
-  await orch.handleMcpTool({ taskId, seatId: member.id, role: 'member' }, 'report_done', { summary: '已完成界面实现与自测' });
   await flushMicrotasks();
-
-  // 2. Talent lane: field_record_batch created -> decided (resolved)
-  const startTalent = emitted.length;
-  const leadSeat = store.tasks.getSeat(taskId, leadId)!;
-  const submitted = orch.talent.submitFieldRecords(taskId, leadSeat, {
-    records: [{ seatHandle: member.handle, roleCategory: 'impl', summary: '交付准确且无返工' }],
-  });
-  assert.equal(submitted.mode, 'pending_user_confirmation');
-  const batchSeq = submitted.seq!;
-  await flushMicrotasks();
-
-  const afterTalent = projectionEvents(emitted.slice(startTalent), 'attention/updated', taskId);
-  assert.equal(afterTalent.length, 1);
-  assert.equal(afterTalent[0]!.items[0]!.id, batchSeq);
-  assert.equal(afterTalent[0]!.items.length, 1);
-  assert.equal(afterTalent[0]!.items[0]!.lane, 'talent');
-  assert.equal(afterTalent[0]!.items[0]!.owner, 'user');
-  assert.equal(afterTalent[0]!.items[0]!.source, 'gate');
-  assert.equal(afterTalent[0]!.items[0]!.detail.type, 'field_record_batch');
-  assert.equal(orch.getTaskSnapshot(taskId).attention?.length, 1);
-
-  const startTalentResolve = emitted.length;
-  orch.talent.decideFieldRecordBatch({ taskId, gateSeq: batchSeq, decision: 'confirm_all' });
-  await flushMicrotasks();
-
-  const afterTalentResolve = projectionEvents(emitted.slice(startTalentResolve), 'attention/updated', taskId);
-  assert.equal(afterTalentResolve.length, 1);
-  assert.deepEqual(afterTalentResolve[0]!.items, []);
 
   // 3. Cancellation status projection (ask_user cancelled)
   const cancelAsk = orch.gates.askUser(taskId, leadId ? store.tasks.getSeat(taskId, leadId)! : member, {
@@ -182,58 +153,6 @@ test('attention/updated and GateRepo cover decision, talent, and lead lanes acro
   assert.equal(cancelledView?.status, 'cancelled');
   assert.equal(cancelledView?.lane, 'decision');
 
-  // 4. Talent lane: profile_update_proposal projection (pending -> rejected)
-  const propEv = store.gates.appendGate({
-    taskId,
-    from: { kind: 'kernel' },
-    body: '画像更新提议',
-    payload: {
-      type: 'profile_update_proposal',
-      status: 'pending',
-      profileKey: 'claude-code::claude-sonnet-4-5',
-      rationale: '补充观察结论',
-      ops: [],
-      diff: [],
-      evidenceRecordIds: [],
-    },
-    createdAt: 90,
-  });
-  const pendingPropView = projectGateView(propEv);
-  assert.equal(pendingPropView?.lane, 'talent');
-  assert.equal(pendingPropView?.owner, 'user');
-  assert.equal(pendingPropView?.status, 'pending');
-  store.gates.updatePayload(taskId, propEv.seq, {
-    ...(propEv.payload as Record<string, unknown>),
-    status: 'rejected',
-    decidedAt: 95,
-  });
-  const rejectedPropView = projectGateView(store.gates.getGateEvent(taskId, propEv.seq)!);
-  assert.equal(rejectedPropView?.status, 'rejected');
-  assert.equal(rejectedPropView?.updatedAt, 95);
-
-  // 5. Legacy single `field_record` gate projection (no top-level status)
-  const legacyRecord: FieldRecord = {
-    id: 'fr_legacy_1' as FieldRecordId,
-    candidateId: 'cand_1' as CandidateId,
-    taskId,
-    seatHandle: member.handle,
-    summary: '历史单条实测记录',
-    metrics: { reviewRounds: 1, blockersRaised: 0, blockersUpheld: 0, wallMinutes: 5, outputTokens: 100 },
-    confirmedByUser: false,
-    createdAt: 100 as EpochMs,
-  };
-  const legacyEv = store.gates.appendGate({
-    taskId,
-    from: { kind: 'kernel' },
-    body: '待确认实测记录',
-    payload: { type: 'field_record', record: legacyRecord },
-    createdAt: 100,
-  });
-  const pendingViews: GateView[] = store.gates.listPendingGateViews(taskId);
-  assert.equal(pendingViews.length, 1);
-  assert.equal(pendingViews[0]!.seq, legacyEv.seq);
-  assert.equal(pendingViews[0]!.lane, 'talent');
-  assert.equal(pendingViews[0]!.status, 'pending');
 });
 
 test('assignment/updated and idleRoster/updated emit narrow full-value updates on real transitions', async (t) => {
@@ -255,7 +174,6 @@ test('assignment/updated and idleRoster/updated emit narrow full-value updates o
     permission: 'auto_edit',
     access: 'read',
     checks: [],
-    candidateId: null,
   }]);
   const { seats: hired } = await orch.decideStaffing({ taskId: t1.task.id, proposalSeq: prop.proposalSeq, decision: 'approve' });
   const backendSeat = hired[0]!;
@@ -330,7 +248,6 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
     permission: 'auto_edit',
     access: 'read',
     checks: [],
-    candidateId: null,
   }]);
   const member = (await orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' })).seats[0]!;
   // Also hire a second member so we can isolate historical sessions on member without lead auto-drain interference
@@ -341,7 +258,6 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
     permission: 'auto_edit',
     access: 'read',
     checks: [],
-    candidateId: null,
   }]);
   const other = (await orch.decideStaffing({ taskId, proposalSeq: prop2.proposalSeq, decision: 'approve' })).seats[0]!;
 
@@ -445,7 +361,6 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
     permission: 'auto_edit',
     access: 'read',
     checks: [],
-    candidateId: null,
   }]);
   const tieSeat = (await orch.decideStaffing({ taskId, proposalSeq: prop3.proposalSeq, decision: 'approve' })).seats[0]!;
   store.runtime.insertSession(makeSession('es_tie_first', tieSeat.id, 900, 'nat_tie_1', 'closed'));
@@ -517,7 +432,6 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
     permission: 'auto_edit' as const,
     access: 'read' as const,
     checks: [] as string[],
-    candidateId: null,
   }));
   const prop = orch.proposeStaffing(t1.task.id, t1.task.leadSeatId, '批量建岗', rows);
   await orch.decideStaffing({ taskId: t1.task.id, proposalSeq: prop.proposalSeq, decision: 'approve' });
@@ -536,7 +450,6 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
     permission: 'auto_edit',
     access: 'read',
     checks: [],
-    candidateId: null,
     ephemeral: true,
   }]);
   const activeSeat = (await orch.decideStaffing({ taskId, proposalSeq: activeProp.proposalSeq, decision: 'approve' })).seats[0]!;

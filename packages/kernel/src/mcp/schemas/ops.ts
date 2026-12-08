@@ -37,7 +37,7 @@ export const OPS_TOOL_SPECS: readonly McpToolSchemaSpec[] = [
     auth: 'lead',
     schema: z.object({
       refresh: z.boolean().optional(),
-      includeProfiles: z.boolean().optional(),
+      includeScorecards: z.boolean().optional(),
       includeRoster: z.boolean().optional(),
     }),
   },

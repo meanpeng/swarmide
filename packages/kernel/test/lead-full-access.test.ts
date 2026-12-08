@@ -1,7 +1,8 @@
+import type { PendingDecisionGate } from '../src/orchestrator/gates';
 import { approvalDetails, gatesInLane } from './helpers/attention';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { BoardSeq, PendingDecisionGate, Seat, SeatId, SessionHandle } from '@swarmide/shared';
+import type { BoardSeq, Seat, SeatId, SessionHandle } from '@swarmide/shared';
 import { waitFor } from './helpers/adapters';
 import { useEnv, newTask, send } from './helpers/flow';
 

@@ -1,22 +1,23 @@
 import {
-  DECISION_GATE_KINDS, TALENT_GATE_KINDS,
+  DECISION_GATE_KINDS,
   type BoardRecord, type BoardSeq, type DecisionGateKind, type EpochMs,
   type GateKind, type GateLane, type GateOwner, type GatePayload, type GateView, type GateViewStatus, type TaskId,
 } from '@swarmide/shared';
 import { gateStatus, type BoardQueueRepo } from './board-queue-repo';
 import { j, type KernelDatabase } from './database';
+import { withoutRosterFingerprints, type StoredRosterChangeGate } from '../util/roster-gate';
+import { assertPayloadBudget } from '../util/placement';
 import { KernelError } from '../errors';
 
-type GateEventPayload = GatePayload | (Record<string, unknown> & { type: 'dispute' | 'pingpong_paused' });
+type GateEventPayload = GatePayload | StoredRosterChangeGate | (Record<string, unknown> & { type: 'dispute' | 'pingpong_paused' });
 type NewGate = Omit<Parameters<BoardQueueRepo['appendEvent']>[0], 'kind' | 'payload'> & { payload: GateEventPayload };
 
 const DECISION_GATE_SET: ReadonlySet<string> = new Set(DECISION_GATE_KINDS);
-const TALENT_GATE_SET: ReadonlySet<string> = new Set(TALENT_GATE_KINDS);
 const PENDING_GATE_KINDS: readonly GateKind[] = [
-  ...DECISION_GATE_KINDS, 'merge_preview', 'field_record', ...TALENT_GATE_KINDS,
+  ...DECISION_GATE_KINDS, 'merge_preview',
 ];
 const VIEWABLE_GATE_KINDS: readonly GateKind[] = [
-  ...DECISION_GATE_KINDS, ...TALENT_GATE_KINDS, 'field_record',
+  ...DECISION_GATE_KINDS,
 ];
 
 function numberField(obj: Record<string, unknown>, ...keys: string[]): number | null {
@@ -76,25 +77,6 @@ export function projectGateView(event: BoardRecord): GateView | null {
     owner = p.decisionOwner === 'lead' ? 'lead' : 'user';
     lane = owner === 'lead' ? 'lead' : 'decision';
     status = decisionGateStatus(type as DecisionGateKind, p);
-  } else if (TALENT_GATE_SET.has(type)) {
-    owner = 'user';
-    lane = 'talent';
-    const st = p.status;
-    if (type === 'field_record_batch') {
-      status = st === 'pending' || st === 'resolved' || st === 'superseded' ? st : null;
-    } else {
-      status = st === 'pending' || st === 'approved' || st === 'rejected' || st === 'superseded' ? st : null;
-    }
-  } else if (type === 'field_record') {
-    const rec = p.record;
-    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
-    const r = rec as Record<string, unknown>;
-    owner = 'user';
-    lane = 'talent';
-    const isPending = r.confirmedByUser !== true && r.status !== 'confirmed' && r.status !== 'ignored' && r.status !== 'revoked';
-    status = isPending ? 'pending' : 'resolved';
-    receiptSeq = null;
-    updatedAt = (numberField(r, 'decidedAt') ?? event.createdAt) as EpochMs;
   } else {
     return null;
   }
@@ -108,7 +90,7 @@ export function projectGateView(event: BoardRecord): GateView | null {
     status,
     owner,
     title: event.body,
-    payload: event.payload,
+    payload: withoutRosterFingerprints(p),
     receiptSeq,
     from: event.from,
     fromSnapshot: event.fromSnapshot,
@@ -137,10 +119,10 @@ export class GateRepo {
     return projectGateView(event);
   }
 
-  listPendingGateViews(taskId: TaskId): GateView[] {
-    return this.pendingGates(taskId, VIEWABLE_GATE_KINDS).flatMap((event) => {
+  listPendingGateViews(taskId: TaskId): (GateView & { countsAsTodo: boolean })[] {
+    return this.board.pendingGateEntries(taskId, VIEWABLE_GATE_KINDS).flatMap(({ event, countsAsTodo }) => {
       const view = projectGateView(event);
-      return view?.status === 'pending' ? [view] : [];
+      return view?.status === 'pending' ? [{ ...view, countsAsTodo }] : [];
     });
   }
 
@@ -169,6 +151,7 @@ export class GateRepo {
     if (!current) return;
     if (current.kind !== payload.type) throw new KernelError('conflict', '不能更改决策卡类型');
     const state: Record<string, unknown> = { ...payload };
+    assertPayloadBudget('gate', state);
     const result = this.db.run(
       `UPDATE gates SET status = ?, owner = ?, state_json = ?, version = version + 1, updated_at = MAX(updated_at + 1, ?)
        WHERE task_id = ? AND seq = ? AND version = ? AND status = ?`,

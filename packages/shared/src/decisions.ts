@@ -2,9 +2,9 @@
  * Decision and merge business types shared by gate payloads, board receipts and RPC results.
  * Kept in a leaf module so payload/board/view modules never import the RPC method tables.
  */
-import type { AssignmentId, BoardSeq, CandidateId, ModelRef, PermissionProfile } from './core';
-import type { ReviewCheckResult } from './delivery';
-import type { SeatCharter } from './domain';
+import type { AssignmentId, BoardSeq, ModelRef, PermissionProfile } from './core';
+import type { DiffStats, ReviewCheckResult } from './delivery';
+import type { SeatCharter } from './seat';
 
 export interface MergeVerification {
   scripts: string[];
@@ -17,6 +17,7 @@ export interface MergePreviewResult {
   targetHead: string;
   candidateSha: string;
   diffStat: string;
+  diffStats: DiffStats;
   checks: { name: string; ok: boolean | null }[];
   verification?: MergeVerification;
   mainDirty?: boolean;
@@ -30,7 +31,6 @@ export interface StaffingRow {
   permission: PermissionProfile;
   access: 'read' | 'write';
   checks: string[];
-  candidateId: CandidateId | null;
   ephemeral?: boolean;
 }
 

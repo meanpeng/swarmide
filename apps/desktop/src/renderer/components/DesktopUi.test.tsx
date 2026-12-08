@@ -137,6 +137,6 @@ describe('Desktop UI key V1 contracts', () => {
     expect(container.querySelector('code')).toHaveClass('text-2xs');
     const avatar = container.querySelector('span[aria-hidden="true"]') as HTMLElement;
     expect(avatar.style.width).toBe('32px');
-    expect(avatar.querySelector('circle')!.getAttribute('style')).toContain('var(--bot-lead)');
+    expect(avatar.querySelector('path')!.getAttribute('style')).toContain('var(--bot-lead)');
   });
 });

@@ -1,21 +1,22 @@
 import type {
   AnswerAskUserParams, BackendKind, BoardSeq, CommandParams, CreatedTaskSnapshot,
-  DecisionOwner, Seat, SeatId, StaffingRow, } from '@swarmide/shared';
+  DecisionOwner, Seat, SeatId, StaffingRow, TaskId, } from '@swarmide/shared';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import type { ExperienceService } from '../experience/service';
-import type { AssignmentFlow } from '../orchestrator/assignment-flow';
-import type { TurnCheckpoints } from '../orchestrator/checkpoints';
+import type { AssignmentFlow } from '../orchestrator/assignments/assignment-flow';
+import type { TurnCheckpoints } from '../orchestrator/turns/checkpoints';
 import { assertLead, isLeadFullAccess, type OrchestratorContext } from '../orchestrator/context';
 import type { DecisionGates } from '../orchestrator/gates';
-import { isHiringModelDisabled } from '../orchestrator/hiring-models';
-import type { IntegrationChecks } from '../orchestrator/integration-checks';
-import type { MailboxScheduler } from '../orchestrator/mailbox-scheduler';
+import { isHiringModelDisabled } from '../orchestrator/sessions/hiring-models';
+import type { IntegrationChecks } from '../orchestrator/checks/integration-checks';
+import type { MailboxScheduler } from '../orchestrator/mailbox/mailbox-scheduler';
 import { compactPendingDecisions, compactResolveDecisionResult } from '../orchestrator/mcp-compact';
-import type { ReviewChecks } from '../orchestrator/review-checks';
-import type { RosterService } from '../orchestrator/roster-service';
-import type { SessionPool } from '../orchestrator/session-pool';
-import type { TalentService } from '../talent/service';
+import type { ReviewChecks } from '../orchestrator/checks/review-checks';
+import type { RosterService } from '../orchestrator/roster/roster-service';
+import type { SessionPool } from '../orchestrator/sessions/session-pool';
+import { executionByProfile, modelScorecards, scorecardSummary } from '../talent/execution';
+import { profileKeyOf } from '../util/model-keys';
 import { parseMcpArgs } from './schema-normalize';
 import type { McpCallerContext } from './server';
 import { ALL_MCP_TOOLS, getToolDefinition, type McpToolAuth } from './tools';
@@ -32,7 +33,7 @@ export interface McpDispatchServices {
   readonly sessions: SessionPool;
   readonly checkpoints: TurnCheckpoints;
   readonly experience: ExperienceService;
-  readonly talent: TalentService;
+  switchModel(taskId: TaskId, args: Record<string, unknown>): Promise<Seat>;
   rollbackTurn(params: CommandParams<'checkpoint/rollback'>): Promise<{ receiptSeq: BoardSeq }>;
   forkTurn(params: CommandParams<'checkpoint/fork'>): Promise<CreatedTaskSnapshot>;
 }
@@ -176,17 +177,13 @@ const MCP_HANDLERS: Readonly<Record<string, McpHandlerFn>> = {
       ? services.rosterService.applyRosterChangeImmediate(taskId, seatId, args, models)
       : services.rosterService.proposeRosterChange(taskId, seatId, args, models);
   },
-  switch_model: ({ services, caller, args }) => services.sessions.switchModel(caller.taskId, args),
+  switch_model: ({ services, caller, args }) => services.switchModel(caller.taskId, args),
 
-  // ---- Knowledge (experience & talent) ----
+  // ---- Knowledge (experience and execution scorecards) ----
   experience_search: ({ services, caller, seat, args }) => services.experience.mcpSearch(caller.taskId, seat, args),
   experience_get: ({ services, caller, seat, args }) => services.experience.mcpGet(caller.taskId, seat, args),
   experience_record: ({ services, caller, seat, args }) => services.experience.mcpRecord(caller.taskId, seat, args),
   experience_promote: ({ services, caller, seat, args }) => services.experience.mcpPromote(caller.taskId, seat, args),
-  submit_field_records: ({ services, caller, seat, args }) => services.talent.submitFieldRecords(caller.taskId, seat, args),
-  revoke_field_records: ({ services, caller, seat, args }) => services.talent.mcpRevokeFieldRecords(caller.taskId, seat, args),
-  propose_profile_update: ({ services, caller, seat, args }) => services.talent.proposeProfileUpdate(caller.taskId, seat, args),
-  talent_profile_get: ({ services, args }) => services.talent.mcpProfileGet(args),
 
   // ---- Ops & checkpoints ----
   seat_context: ({ services, caller, args }) => services.sessions.mcpSeatContext(caller.taskId, args),
@@ -202,8 +199,22 @@ const MCP_HANDLERS: Readonly<Record<string, McpHandlerFn>> = {
     const target = services.ctx.resolveTargetSeat(caller.taskId, String(args.seatHandle ?? ''));
     return services.forkTurn({ ...await services.checkpoints.memberTarget(caller.taskId, target, args.turnSeq, phase), phase });
   },
-  check_resources: async ({ services, caller, args }) =>
-    services.talent.attachProfiles(await services.sessions.mcpCheckResources(caller.taskId, args), args.includeProfiles !== false),
+  check_resources: async ({ services, caller, args }) => {
+    const resources = await services.sessions.mcpCheckResources(caller.taskId, args, (id) => services.rosterService.governanceBusyReason(caller.taskId, id));
+    if (args.includeScorecards === false) return resources;
+    const keys = new Set(resources.backends.flatMap((backend) => backend.models.map((model) => profileKeyOf(backend.backend, model.modelId))));
+    const scorecards = executionByProfile(services.store, [...keys], services.ctx.now());
+    return { ...resources, backends: resources.backends.map((backend) => ({
+      ...backend, models: backend.models.map((model) => ({
+        ...model, scorecard: scorecardSummary(scorecards.get(profileKeyOf(backend.backend, model.modelId)) ?? []),
+      })),
+    })) };
+  },
+  model_scorecard_get: ({ services, args }) => {
+    if (typeof args.backend !== 'string' || typeof args.modelId !== 'string') return modelScorecards(services.store, services.ctx.now()).map(({ backend, modelId, slices }) => ({ backend, modelId, summary: scorecardSummary(slices) }));
+    const key = profileKeyOf(args.backend as BackendKind, args.modelId);
+    return { profileKey: key, slices: executionByProfile(services.store, [key], services.ctx.now()).get(key) ?? [] };
+  },
 };
 
 export const REGISTERED_MCP_TOOL_NAMES: readonly string[] = Object.keys(MCP_HANDLERS);
@@ -215,9 +226,8 @@ export function missingMcpHandlers(): string[] {
 }
 
 const KNOWLEDGE_CALLS = new Map<string, 'read' | 'write'>([
-  ['experience_get', 'read'], ['experience_search', 'read'], ['talent_profile_get', 'read'],
-  ['experience_record', 'write'], ['experience_promote', 'write'], ['submit_field_records', 'write'],
-  ['revoke_field_records', 'write'], ['propose_profile_update', 'write'],
+  ['experience_get', 'read'], ['experience_search', 'read'], ['model_scorecard_get', 'read'],
+  ['experience_record', 'write'], ['experience_promote', 'write'],
 ]);
 
 export async function dispatchRegisteredMcpTool(

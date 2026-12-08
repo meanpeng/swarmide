@@ -29,11 +29,10 @@ import { AskUserWizard } from './cards/AskUserPanel';
 import { RosterChangeCard } from './cards/RosterChangeCard';
 import { ReviewEscalationCard } from './cards/ReviewEscalationCard';
 import { StaffingCard } from './cards/StaffingCard';
-import { FieldRecordCard } from './cards/FieldRecordCard';
 import { QuotaBlockedCard } from './cards/QuotaBlockedCard';
 import { ApprovalCard } from './cards/ApprovalCard';
 import { deriveSeatDoing } from './RightPanel';
-import { makeApprovalRequest, makeBoardEvent, makeFieldRecord, makeStaffingRow } from '../test/componentTestHelpers';
+import { makeApprovalRequest, makeBoardEvent, makeStaffingRow } from '../test/componentTestHelpers';
 
 const T1 = 't1' as TaskId;
 const S_LEAD = 's-lead' as SeatId;
@@ -171,10 +170,9 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
   it('Decision cards, QueueBar, and ApprovalCard render Markdown vs literal shell commands cleanly', async () => {
     const user = userEvent.setup();
     const h = createKernelTestHarness();
-    const roster: RosterChangeGatePayload = { type: 'roster_change', status: 'pending', rationale: '重构 **渲染管线**', seatIds: ['s1' as SeatId], fingerprints: [], items: [{ kind: 'patch', seatId: 's1' as SeatId, handle: 'ui-eng', ephemeral: true, scope: 'task', patch: { ephemeral: false }, changesSummary: ['接入 **Streamdown**'], affectedTasks: [], before: { ephemeral: true, permission: 'auto_edit', model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: null }, responsibility: 'x', ownedPaths: [], forbidden: [], checks: [] } }] };
+    const roster: RosterChangeGatePayload = { type: 'roster_change', status: 'pending', rationale: '重构 **渲染管线**', seatIds: ['s1' as SeatId], items: [{ kind: 'patch', seatId: 's1' as SeatId, handle: 'ui-eng', ephemeral: true, scope: 'task', patch: { ephemeral: false }, changesSummary: ['接入 **Streamdown**'], affectedTasks: [], before: { ephemeral: true, permission: 'auto_edit', model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: null }, responsibility: 'x', ownedPaths: [], forbidden: [], checks: [] } }] };
     const escalation: ReviewEscalationPayload = { type: 'review_escalation', status: 'pending', assignmentId: 'asg-1', authorHandle: 'ui-eng', checkerHandle: 'reviewer', round: 2, reviewedSha: '1234567', blockers: [{ file: 'TimelineView.tsx', line: 10, why: '未渲染 **Markdown**', repro: '输入 `npm test`' }], suggestions: ['补充 `MarkdownCoverage`'] };
     const staffing: StaffingProposalPayload = { type: 'staffing_proposal', status: 'pending', rationale: '拆分为 **前端渲染** 与 `独立审查`。', rows: [makeStaffingRow('ui-eng', { charter: { responsibility: '负责 `apps/desktop/` 的 **Markdown**', deliverables: [], ownedPaths: ['apps/desktop/'], forbidden: [], autoApproveCommands: [] }, model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }, permission: 'auto_edit', access: 'write' })] };
-    const fieldRecord = makeFieldRecord('fr-1', { taskId: T1, seatHandle: 'ui-eng', summary: '完成 **Markdown** 与 `vitest`。', metrics: { reviewRounds: 1, blockersRaised: 0, blockersUpheld: 0, wallMinutes: 10, outputTokens: 1200 } });
     const quota: QuotaBlockedPayload = { type: 'quota_blocked', status: 'pending', seatId: S_LEAD, seatHandle: '主理', backend: 'claude-code', modelId: 'claude-opus-5-5', resetsAt: null, reason: '**5 小时窗口** 已用尽。' };
     const approval = makeApprovalRequest('ap-raw', { taskId: T1, seatId: S_LEAD, title: 'Run echo', command: 'echo "**literal_glob**" && ls *.ts', cwd: '/tmp' as never, rawInput: {}, sessionPattern: undefined, sessionDisabledReason: undefined });
 
@@ -183,7 +181,6 @@ describe('Unified Markdown rendering across user-visible desktop surfaces', () =
         <RosterChangeCard taskId={T1} gateSeq={49 as BoardSeq} payload={roster} />
         <ReviewEscalationCard taskId={T1} gateSeq={50 as BoardSeq} payload={escalation} />
         <StaffingCard taskId={T1} proposalSeq={51 as BoardSeq} payload={staffing} />
-        <FieldRecordCard record={fieldRecord} />
         <QuotaBlockedCard taskId={T1} gateSeq={52 as BoardSeq} payload={quota} />
         <QueueBar items={[{ id: 'q-1' as QueuedMessageId, taskId: T1, seatId: S_LEAD, clientMessageId: 'cm-1', focusSeatId: null, reason: 'steer_unsupported', text: '修 **气泡样式** 并跑 `npm test`', mentions: [], attachments: [], route: { mode: 'lead', mentions: [] }, rejections: [], createdAt: 1000, updatedAt: 1000, sendNowAt: null }]} onEdit={vi.fn()} onDelete={vi.fn()} onSendNow={vi.fn()} />
         <ApprovalCard approval={approval} />

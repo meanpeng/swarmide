@@ -8,7 +8,6 @@ import type { AssignmentId, BoardRecord, BoardSeq, NormEvent, QuotaBlockedGatePa
 import { KernelError } from '../src/errors';
 import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
 import { formatMailboxBatch } from '../src/orchestrator/prompts';
-import { RosterSync } from '../src/roster/roster';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { waitFor } from './helpers/adapters';
 import { board, hireSeats, makeEnv, newTask, send, type Env } from './helpers/flow';
@@ -65,7 +64,7 @@ test('decision inbox: quota_blocked card (local time, wait/switch/startup reconc
     send(env, t3.taskId, '跑一下', 'a1');
     await waitFor(() => env.claude.sent.length === 3, 'third turn');
     env.claude.emitNorm({ type: 'approval_request', sessionId: env.claude.sent[2]!.handle.sessionId, backend: 'claude-code', turnId: null, at: Date.now(), nativeRequestId: 'n1', toolCallId: null, title: 'Run build', command: 'npm run build', paths: [], rawInput: { tool: 'Bash', kind: 'command', swarmTool: false, input: { command: 'npm run build' } }, options: [] } as NormEvent);
-    const restarted = new Orchestrator(env.store, { 'claude-code': env.claude, codex: env.codex, antigravity: env.agy }, env.worktrees, new RosterSync(env.store, { rosterPath: path.join(tmp, 'roster.md') }), null, {});
+    const restarted = new Orchestrator(env.store, { 'claude-code': env.claude, codex: env.codex, antigravity: env.agy }, env.worktrees, null, {});
     await restarted.reconcileOnStartup();
     assert.equal(env.store.workflow.pendingApprovals(t3.taskId).length, 0);
     await restarted.shutdown();

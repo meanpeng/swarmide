@@ -1,8 +1,10 @@
+import { withoutRosterFingerprints } from '../util/roster-gate';
+import type { PendingDecisionGate } from './gates';
 /** Compact MCP payload projections for board_read, pending_decisions, resolve_decision, check_resources and mailbox notices. */
 import crypto from 'node:crypto';
 import {
   normalizeAskUserQuestions, subscriptionTierKey, type Assignment, type BackendKind, type BackendModelList,
-  type BoardRecord, type BoardSeq, type EngineSession, type PendingDecisionGate, type PermissionProfile,
+  type BoardRecord, type BoardSeq, type EngineSession, type PermissionProfile,
   type QuotaSnapshot, type ReviewBlocker, type ReviewCheckResultPayload, type ReviewVerdict, type Seat, } from '@swarmide/shared';
 import { costTierOf } from '../util/model-cost';
 import { withoutPlacement } from '../util/placement';
@@ -181,7 +183,7 @@ export function compactBoardEvent(event: BoardRecord, includeSteps: boolean): Re
     };
   }
 
-  return p ? { ...base, body: event.body, payload: withoutPlacement(p) } : { ...base, body: event.body };
+  return p ? { ...base, body: event.body, payload: withoutPlacement(withoutRosterFingerprints(p)) } : { ...base, body: event.body };
 }
 
 export interface CompactPendingDecision {

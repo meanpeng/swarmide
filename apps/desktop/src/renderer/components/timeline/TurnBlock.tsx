@@ -1,7 +1,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CornerDownRight, Lightbulb, Loader2 } from 'lucide-react';
-import { countTurnWork, isTurnWorkStep, type AgentMessagePayload, type BoardEvent, type CommandParams, type CommandResult, type PersistedTurnStep, type TurnMessagePart, type TurnStep } from '@swarmide/shared';
+import {
+  countTurnWork, isTurnWorkStep, type TurnMessagePayload, type BoardEvent, type CommandParams,
+  type CommandResult, type PersistedTurnStep, type TurnMessagePart, type TurnStep, type TurnSummary,
+} from '@swarmide/shared';
 import { Badge } from '@/components/ui';
+import { cn } from '@/lib/utils';
 import { formatElapsed } from '../../lib/metricsFormat';
 import { useOptionalSwarmSelector } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
@@ -13,7 +17,6 @@ import { describeRunningStep, formatWorkCounts, WorkStepList } from './WorkSteps
 import { isEventBackedSwarmStep, isPlanToolName } from './toolMeta';
 import { hasTurnFileDetails, TurnFilesList, TurnFilesStat } from './TurnChangeSummary';
 import { readTurnEnd, TURN_STOP_LABEL, TurnEndActions } from './TurnEndRow';
-import type { TurnSummary } from '@swarmide/shared/v5';
 import type { ToolStep, ToolTiming, WorkStep } from '../../store/timelineTypes';
 
 type Row =
@@ -65,7 +68,7 @@ function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): { flow
     if (part.kind === 'post') { addText(part.ev.body, `post${part.ev.seq}`); continue; }
     if (part.kind === 'steps') {
       const { ev } = part;
-      const outline = (ev.payload as AgentMessagePayload | null)?.parts;
+      const outline = (ev.payload as TurnMessagePayload | null)?.parts;
       outline?.forEach((piece, index) => {
         const key = `p${ev.seq}-${index}`;
         if (piece.kind === 'text') addText(ev.body.slice(piece.from, piece.to), key);
@@ -254,7 +257,7 @@ function ProcessRow({
  * 一个回合：文字和需要用户看到的事件按顺序显示，过程收成末尾一行；运行中的回合在过程行下露出最近几步。
  */
 export function TurnBlock({
-  parts, final, live, loadSteps, forceOpenSeqs, renderEvent, renderFoldEvent = renderEvent, onInspectTool, end, summary, anchors = true, markdownClassName = '',
+  parts, final, live, loadSteps, forceOpenSeqs, renderEvent, renderFoldEvent = renderEvent, onInspectTool, end, summary, anchors = true, markdownClassName = '', header, bodyClassName,
 }: {
   parts: TurnPart[];
   final: BoardEvent | null;
@@ -272,6 +275,10 @@ export function TurnBlock({
   /** 为每条主控分段消息留一个定位锚点；外层已有锚点时关掉。 */
   anchors?: boolean;
   markdownClassName?: string;
+  /** 回合发送者头（头像与名称）；置于前置用户插话之后，紧贴回合正文。 */
+  header?: ReactNode;
+  /** 回合正文的额外容器样式（如头下缩进）。 */
+  bodyClassName?: string;
 }) {
   const { flow, process } = useMemo(() => buildTurn(parts, live), [parts, live]);
   const latestSeqByTurn = useMemo(() => {
@@ -302,33 +309,48 @@ export function TurnBlock({
   const copyText = texts.length ? texts.map((t) => t.text).join('\n\n') : null;
   const forceOpen = Boolean(forceOpenSeqs) && process.rows.some((r) => r.kind !== 'step' && forceOpenSeqs!.has(r.ev.seq));
   const showProcess = Boolean(live) || Boolean(final) || process.rows.length > 0;
+  let leadingEnd = 0;
+  while (leadingEnd < flow.length) {
+    const item = flow[leadingEnd]!;
+    if (item.kind === 'visible' && item.ev.kind === 'user_message') leadingEnd++;
+    else break;
+  }
+  const leadingUser = leadingEnd > 0 ? flow.slice(0, leadingEnd) : [];
+  const bodyFlow = leadingEnd > 0 ? flow.slice(leadingEnd) : flow;
+  const renderFlow = (items: FlowItem[]) => items.map((item) =>
+    item.kind === 'visible' ? (
+      <Fragment key={`v${item.ev.seq}`}>{renderEvent(item.ev)}</Fragment>
+    ) : (
+      <div key={item.key} data-testid="turn-text"><MarkdownContent content={item.text} streaming={item.streaming} className={markdownClassName} /></div>
+    ),
+  );
 
   return (
     <div className="relative space-y-2">
       {/* 定位锚点绝对定位，不占回合内的间距。 */}
       {anchors && parts.filter((p) => p.kind === 'steps' || p.kind === 'post').map((p) => <span key={p.ev.seq} id={`board-seq-${p.ev.seq}`} className="absolute left-0 top-0 size-0" aria-hidden="true" />)}
-      {flow.map((item) =>
-        item.kind === 'visible' ? (
-          <Fragment key={`v${item.ev.seq}`}>{renderEvent(item.ev)}</Fragment>
-        ) : (
-          <div key={item.key} data-testid="turn-text"><MarkdownContent content={item.text} streaming={item.streaming} className={markdownClassName} /></div>
-        ),
-      )}
-      {showProcess && (
-        <ProcessRow
-          fold={process}
-          final={final}
-          live={live}
-          turnStartedAt={turnStartedAt}
-          forceOpen={forceOpen}
-          onInspectTool={onInspectTool}
-          renderEvent={renderFoldEvent}
-          readSteps={readSteps}
-          end={end}
-          copyText={copyText}
-          summary={summary}
-        />
-      )}
+      {leadingUser.length > 0 && <div className="space-y-2">{renderFlow(leadingUser)}</div>}
+      <div className={cn(header && 'space-y-1')}>
+        {header}
+        <div className={cn('space-y-2', bodyClassName)}>
+          {renderFlow(bodyFlow)}
+          {showProcess && (
+            <ProcessRow
+              fold={process}
+              final={final}
+              live={live}
+              turnStartedAt={turnStartedAt}
+              forceOpen={forceOpen}
+              onInspectTool={onInspectTool}
+              renderEvent={renderFoldEvent}
+              readSteps={readSteps}
+              end={end}
+              copyText={copyText}
+              summary={summary}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

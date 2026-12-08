@@ -3,9 +3,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AskUserGatePayload, EpochMs, FieldRecordAutoConfirmedPayload, FieldRecordId, QuotaBlockedGatePayload, SeatId, TaskId } from '@swarmide/shared';
+import type { AskUserGatePayload, EpochMs, QuotaBlockedGatePayload, SeatId, TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
-import { makeSeat } from '../src/orchestrator/roster-shared';
+import { makeSeat } from '../src/orchestrator/roster/roster-shared';
 import { databaseForTest } from './helpers/kernel';
 import { newTask, useEnv } from './helpers/flow';
 
@@ -90,38 +90,31 @@ test('board audit rows are immutable and domain projections survive reopening', 
     store.tasks.insertSeat(makeSeat({
       id: leadId, taskId, handle: '主控', role: 'lead', charter: emptyCharter(),
       model: { backend: 'codex', modelId: 'm', effort: null }, access: 'write',
-      permission: 'ask', lifecycle: 'active', candidateId: null, createdAt: 1 as EpochMs,
+      permission: 'ask', lifecycle: 'active', createdAt: 1 as EpochMs,
     }));
   });
   const gate = store.gates.appendGate({ taskId, from, body: '继续？', payload: question, createdAt: 1 });
-  const recordIds = ['fr_test' as FieldRecordId];
-  const payload: FieldRecordAutoConfirmedPayload = {
-    type: 'field_record_auto_confirmed', recordIds, records: [],
-    undo: { method: 'fieldRecord/revoke', params: { recordIds } },
-  };
-  const receipt = store.board.appendEvent({ taskId, from, kind: 'system', body: '已自动记录', payload, createdAt: 2 });
   const steer = store.board.appendEvent({ taskId, from: { kind: 'user' }, kind: 'user_message', body: '插话', payload: { deliveryMode: 'steer' }, createdAt: 2 });
   const db = databaseForTest(store);
-  db.run("INSERT INTO talent_candidates(id,name,backend,model_id) VALUES ('candidate','测试','codex','m')");
-  db.run("INSERT INTO field_records(id,candidate_id,seat_handle,summary,status,created_at,revoked_at) VALUES (?,'candidate','测试','总结','revoked',2,3)", recordIds[0]);
   assert.throws(() => db.run('UPDATE board_events SET body = ? WHERE task_id = ? AND seq = ?', 'changed', taskId, gate.seq), /append-only and immutable/);
+  assert.throws(() => store.gates.updatePayload(taskId, gate.seq, { ...question, question: '你'.repeat(30_000) }, 1), /over its .* budget/);
+  assert.deepEqual(store.gates.getGateEvent(taskId, gate.seq)?.payload, question);
   const resolved = { ...question, status: 'resolved', answer: '继续', decidedAt: 3 } as const;
   store.gates.updatePayload(taskId, gate.seq, resolved, 1);
   assert.throws(() => store.gates.updatePayload(taskId, gate.seq, question, 1), /状态已变化/);
   store.board.markSteerFallback(taskId, steer.seq);
   assert.deepEqual(db.all('SELECT payload_json FROM board_events WHERE task_id = ? ORDER BY seq', taskId).map((row) => JSON.parse(row.payload_json)),
-    [question, { ...payload, anchor: { task: true }, links: {}, severity: 'info' }, { deliveryMode: 'steer' }], 'system payloads carry the derived placement');
+    [question, { deliveryMode: 'steer' }]);
   assert.equal(db.get('SELECT version FROM gates WHERE task_id = ? AND seq = ?', taskId, gate.seq)?.version, 2);
   store.close();
 
   store = new Store(file);
   const projected = [
     { ...gate, payload: resolved },
-    { ...receipt, payload: { ...(receipt.payload as object), revokedAt: 3 } },
     { ...steer, payload: { deliveryMode: 'steer', steerFallback: true } },
   ];
   assert.deepEqual(store.board.page(taskId, undefined, 10), projected);
-  assert.deepEqual(store.board.eventsBySeqs(taskId, [gate.seq, receipt.seq, steer.seq]), projected);
+  assert.deepEqual(store.board.eventsBySeqs(taskId, [gate.seq, steer.seq]), projected);
   assert.deepEqual(store.board.getEvent(taskId, gate.seq), projected[0]);
   assert.deepEqual(store.gates.pendingGates(taskId), []);
   assert.deepEqual(store.gates.byStatus(taskId, 'ask_user', 'resolved'), [projected[0]]);

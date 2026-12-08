@@ -1,0 +1,321 @@
+import type { SteerRequests } from '../mailbox/steer-requests';
+import type {
+  AbsPath, BackendKind, BackendModelList, BoardSeq, Effort, EngineCapabilities, EngineSessionId, HiringModelSettings, MemberId, ModelRef,
+  PermissionProfile, PermissionSettings, PermissionSettingsPatch, QuotaSnapshot, Seat, SeatId, SessionHandle, SlashCommandItem,
+  SubscriptionTierSettings, TaskId,
+} from '@swarmide/shared';
+import type { KernelAdapter } from '../../adapters/types';
+import { KernelError } from '../../errors';
+import type { ExperienceService } from '../../experience/service';
+import type { SwarmMcpServer } from '../../mcp/server';
+import { DisposableStore } from '../../util/disposable';
+import type { ApprovalDesk } from '../approvals';
+import type { AutoApprovalLedger } from '../auto-approval-ledger';
+import type { TurnCheckpoints } from '../turns/checkpoints';
+import { ALL_BACKENDS, effectiveSeatPermission, emitSession, isLeadFullAccess, RECOVERABLE_RUNTIMES, requireSeat, requeueStuckMail, summarizeSeatWorktree, type ActiveTurnState, type OrchestratorContext } from '../context';
+import { EngineCatalog } from './engine-catalog';
+import type { DecisionGates } from '../gates';
+import { filterHiringModels, formatHiringModelDisabledError, isHiringModelDisabled } from './hiring-models';
+import { compactCheckResourcesBackend, compactCheckResourcesSeat, compactCheckResourcesWorkspaceMember } from '../mcp-compact';
+import { NormIngest } from './norm-ingest';
+import type { SeatPlans } from '../seat-plans';
+import { SessionLifecycle } from './session-lifecycle';
+import { SessionSettings } from './session-settings';
+import { TurnRunner } from '../turns/turn-runner';
+import type { TurnStream } from '../turns/turn-stream';
+import type { WorktreeFlow } from '../worktree-flow';
+
+export interface SessionPoolDeps {
+  readonly turns: TurnStream;
+  readonly checkpoints: TurnCheckpoints;
+  readonly approvals: ApprovalDesk;
+  readonly gates: DecisionGates;
+  readonly wtFlow: WorktreeFlow;
+  readonly ledger: AutoApprovalLedger;
+  readonly experience: ExperienceService;
+  readonly seatPlans?: SeatPlans;
+  readonly maxCrashRestarts: number;
+  readonly steer: SteerRequests;
+  checkStall(taskId: TaskId): void;
+}
+
+export class SessionPool {
+  private readonly contextActions = new Set<SeatId>();
+  private readonly subscriptions = new DisposableStore();
+  private readonly catalog: EngineCatalog;
+  private readonly sessions: SessionLifecycle;
+  private readonly settings: SessionSettings;
+  private readonly runner: TurnRunner;
+
+  constructor(private readonly ctx: OrchestratorContext, private readonly deps: SessionPoolDeps, mcpServer: SwarmMcpServer | null = null) {
+    this.catalog = new EngineCatalog(ctx);
+    this.sessions = new SessionLifecycle(ctx, deps, this.catalog, {
+      finishing: (id) => this.runner.finishing(id),
+      markHostShutdown: (turn) => this.runner.markHostShutdown(turn),
+      finishClosedTurn: (turn, seat, reason) => this.runner.finishClosedTurn(turn, seat, reason),
+    }, mcpServer);
+    this.settings = new SessionSettings(ctx, this.sessions, deps.turns, deps.approvals);
+    this.runner = new TurnRunner(ctx, deps, this.sessions);
+    const ingest = new NormIngest(ctx, deps, this.sessions, this.runner);
+    for (const adapter of Object.values(ctx.adapters)) {
+      this.subscriptions.add(adapter.onEvent((ev) => ingest.onNormEvent(ev)));
+      this.subscriptions.add(adapter.onControl((control) => ingest.onAdapterControl(control)));
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    try {
+      this.subscriptions.dispose();
+    } finally {
+      await this.runner.settleFinishes();
+      await this.sessions.closeAll();
+      await this.runner.settleFinishes();
+      this.sessions.clearHandles();
+      for (const turn of this.deps.turns.allActive()) this.runner.markHostShutdown(turn);
+      this.deps.turns.clear();
+      await Promise.all(Object.values(this.ctx.adapters).map((a) => a.shutdown().catch(() => undefined)));
+    }
+  }
+
+  attachMcpServer(server: SwarmMcpServer): void { this.sessions.attachMcpServer(server); }
+  revokeTaskMcp(taskId: TaskId): void { this.sessions.revokeTaskMcp(taskId); }
+  revokeSeatMcp(seatId: SeatId): void { this.sessions.revokeSeatMcp(seatId); }
+  getHandle(id: EngineSessionId): SessionHandle | undefined { return this.sessions.getHandle(id); }
+  hasHandle(id: EngineSessionId): boolean { return this.sessions.hasHandle(id); }
+  hasActiveContextAction(seatId: SeatId): boolean { return this.contextActions.has(seatId); }
+  hasOpeningSession(seatId: SeatId): boolean { return this.sessions.hasOpeningSession(seatId); }
+  hasBackgroundTasks(id: EngineSessionId): boolean { return this.sessions.backgroundTasks(id) > 0; }
+  isTurnActive(id: EngineSessionId): boolean { return this.sessions.isTurnActive(id); }
+
+  probeBackends(): Promise<EngineCapabilities[]> { return this.catalog.probeBackends(); }
+  refreshQuota(backend?: BackendKind): Promise<QuotaSnapshot[]> { return this.catalog.refreshQuota(backend); }
+  listModels(backend?: BackendKind): Promise<BackendModelList[]> { return this.catalog.listModels(backend); }
+  listSlashCommands(projectDir?: AbsPath | null, backend?: BackendKind): SlashCommandItem[] { return this.catalog.listSlashCommands(projectDir, backend); }
+
+  getPermissionSettings(): PermissionSettings { return this.settings.getPermissionSettings(); }
+  setPermissionSettings(patch: PermissionSettingsPatch): Promise<PermissionSettings> { return this.settings.setPermissionSettings(patch); }
+  testAiAutoApproval(candidateKey?: string) { return this.settings.testAiAutoApproval(candidateKey); }
+  getHiringModelSettings(): HiringModelSettings { return this.settings.getHiringModelSettings(); }
+  setHiringModelSettings(settings: HiringModelSettings): HiringModelSettings { return this.settings.setHiringModelSettings(settings); }
+  getSubscriptionTiers(): SubscriptionTierSettings { return this.settings.getSubscriptionTiers(); }
+  setSubscriptionTiers(settings: SubscriptionTierSettings): SubscriptionTierSettings { return this.settings.setSubscriptionTiers(settings); }
+  setSeatPermission(taskId: TaskId, seatId: SeatId, permission: PermissionProfile, confirmFullAccess?: boolean): Promise<Seat> {
+    return this.settings.setSeatPermission(taskId, seatId, permission, confirmFullAccess);
+  }
+
+  interruptSession(taskId: TaskId, seatId: SeatId): Promise<{ ok: boolean }> { return this.sessions.interruptSession(taskId, seatId); }
+  interruptHandle(sessionId: EngineSessionId): Promise<boolean> { return this.sessions.interruptHandle(sessionId); }
+  compactSession(taskId: TaskId, seatId: SeatId): Promise<{ mode: 'native' | 'summary_relay' }> { return this.sessions.compactSession(taskId, seatId); }
+  resetSeatSession(taskId: TaskId, seatId: SeatId, requestedBy: 'user' | 'lead' = 'user'): Promise<{ ok: true }> {
+    return this.sessions.resetSeatSession(taskId, seatId, requestedBy);
+  }
+  stopForTaskRollback(seat: Seat): Promise<void> { return this.sessions.stopForTaskRollback(seat); }
+  dropSeatSession(seat: Seat, preparingTurn?: ActiveTurnState): Promise<void> { return this.sessions.dropSeatSession(seat, preparingTurn); }
+  ensureHandle(seat: Seat, preparingTurn?: ActiveTurnState): Promise<{ handle: SessionHandle; relayContext: string | null }> {
+    return this.sessions.ensureHandle(seat, preparingTurn);
+  }
+  closeSession(sessionId: EngineSessionId, preparingTurn?: ActiveTurnState): Promise<void> { return this.sessions.closeSession(sessionId, preparingTurn); }
+  hasCancelledLaunch(seatId: SeatId): boolean { return this.runner.hasCancelledLaunch(seatId); }
+  holdCancelledLaunch(turn: ActiveTurnState): void { this.runner.holdCancelledLaunch(turn); }
+  executeTurn(seat: Seat, turn: ActiveTurnState): Promise<void> { return this.runner.executeTurn(seat, turn); }
+
+  steerTarget(turn: ActiveTurnState): { adapter: KernelAdapter; handle: SessionHandle } | null {
+    const adapter = this.ctx.adapters[turn.backend];
+    const handle = turn.sessionId ? this.sessions.getHandle(turn.sessionId) : undefined;
+    if (!handle || adapter.capabilities.steer !== 'native' || !adapter.isTurnActive(handle)) return null;
+    const seat = this.ctx.store.tasks.getSeat(turn.taskId, turn.seatId);
+    return seat && !this.sessions.sessionToolsCover(seat, handle.sessionId) ? null : { adapter, handle };
+  }
+
+  reconcileDeadSessions(now: number): void {
+    const { store } = this.ctx;
+    for (const a of store.workflow.pendingApprovals()) if (!this.sessions.hasHandle(a.sessionId)) store.workflow.decideApproval(a.id, 'expired', null, now);
+    for (const s of store.runtime.openSessions()) if (!this.sessions.hasHandle(s.id)) store.runtime.updateSession(s.id, { state: s.state === 'starting' ? 'crashed' : 'closed', closedAt: now });
+  }
+
+  async setSeatModel(taskId: TaskId, seatId: SeatId, model: ModelRef, resumeReviews = false): Promise<Seat> {
+    const { store } = this.ctx;
+    const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
+    const wasBlocked = RECOVERABLE_RUNTIMES.has(seat.runtime);
+    const handle = seat.currentSessionId ? this.sessions.getHandle(seat.currentSessionId) : undefined;
+    const adapter = this.ctx.adapters[model.backend];
+    let sessionClosed = false;
+
+    if (handle && seat.model.backend === model.backend && adapter.capabilities.liveModelSwitch) {
+      await adapter.setModel(handle, model.modelId, model.effort);
+      store.runtime.updateSession(handle.sessionId, { model, ...(seat.model.modelId === model.modelId ? {} : { context: this.sessions.estimatedContext(model) }) });
+      emitSession(this.ctx, handle.sessionId);
+    } else if (seat.currentSessionId) {
+      await this.closeSession(seat.currentSessionId);
+      store.tasks.updateSeat(taskId, seatId, { currentSessionId: null });
+      sessionClosed = true;
+    }
+
+    const latest = store.tasks.getSeat(taskId, seatId)!;
+    store.tx(() => {
+      if (wasBlocked) requeueStuckMail(store, taskId, seatId, this.ctx.now());
+      store.tasks.switchModelSegment(taskId, seatId, model, this.ctx.now());
+      store.tasks.updateSeat(taskId, seatId, { model, runtime: wasBlocked || sessionClosed ? 'idle' : latest.runtime, statusReason: wasBlocked ? null : latest.statusReason });
+    });
+    const updated = store.tasks.getSeat(taskId, seatId)!;
+    this.ctx.emit('seat/updated', { seat: updated });
+    if (wasBlocked) this.deps.gates.resolveQuotaGatesOfSeat(taskId, seatId, 'switched', model);
+    if (updated.lifecycle === 'failed_provisioning') return updated;
+    const resumedReviews = resumeReviews && this.resumePendingReviews(updated);
+    const resumedWork = resumeReviews && (wasBlocked || sessionClosed) && await this.resumePendingWork(updated);
+    if (wasBlocked || sessionClosed || resumedReviews || resumedWork) this.ctx.drainQueue();
+    return updated;
+  }
+
+  async switchModel(taskId: TaskId, args: Record<string, unknown>): Promise<Seat> {
+    const target = this.ctx.resolveTargetSeat(taskId, String(args.seatHandle ?? ''));
+    const backend = String(args.backend ?? '') as BackendKind;
+    const modelId = String(args.modelId ?? '').trim();
+    if (!ALL_BACKENDS.includes(backend) || !modelId) throw new KernelError('bad_request', 'valid backend and modelId are required');
+    const hiring = this.getHiringModelSettings();
+    if (isHiringModelDisabled(hiring, backend, modelId)) {
+      const modelLists = await this.listModels();
+      throw new KernelError('bad_request', formatHiringModelDisabledError(backend, modelId, modelLists, hiring));
+    }
+    return this.setSeatModel(taskId, target.id, { backend, modelId, effort: (args.effort ?? null) as Effort | null }, true);
+  }
+
+  private emitSeatHandoffs(seat: Seat, build: () => Array<{ body: string; refs: BoardSeq[]; payload: Record<string, unknown> }>): boolean {
+    if (seat.lifecycle !== 'active' || this.ctx.isClosed()) return false;
+    const { store } = this.ctx, { taskId } = seat;
+    const events = store.tx(() => build().map(({ body, refs, payload }) => {
+      const event = store.board.appendEvent({ taskId, kind: 'handoff', from: { kind: 'kernel' }, body, refs, payload, createdAt: this.ctx.now() });
+      store.board.insertDelivery(taskId, event.seq, seat.id, 'handoff');
+      return store.board.getEvent(taskId, event.seq)!;
+    }));
+    for (const event of events) this.ctx.emit('board/appended', { event });
+    return events.length > 0;
+  }
+
+  private resumePendingReviews(seat: Seat): boolean {
+    const { store } = this.ctx, { taskId } = seat;
+    return this.emitSeatHandoffs(seat, () => store.workflow.assignmentsOf(taskId).flatMap((assignment) => {
+      if (assignment.state !== 'in_review' || !assignment.checkerSeatIds.includes(seat.id)) return [];
+      const { id: assignmentId, reviewRound: round, deliverySha } = assignment;
+      if (store.workflow.verdicts(taskId, assignmentId, round).some((v) => v.checkerSeatId === seat.id && v.reviewedSha === deliverySha)) return [];
+      const request = store.board.reviewRoundEvents(taskId, assignmentId, round).findLast((event) => event.kind === 'review_request');
+      if (!request) return [];
+      return [{
+        body: `模型已切换。请用 board_read 读取提审 #${request.seq} 并继续第 ${round} 轮审查（assignmentId=${assignmentId}）。`,
+        refs: [request.seq], payload: { type: 'review_resume', assignmentId, round, deliverySha },
+      }];
+    }));
+  }
+
+  private async resumePendingWork(seat: Seat): Promise<boolean> {
+    const { store } = this.ctx, { taskId } = seat;
+    const wt = await summarizeSeatWorktree(store, taskId, seat.id);
+    const wtHint = wt ? `当前${wt.summary}。` : '';
+    return this.emitSeatHandoffs(seat, () => store.workflow.assignmentsOf(taskId).flatMap((assignment) => {
+      if (assignment.seatId !== seat.id || (assignment.state !== 'working' && assignment.state !== 'changes_requested')) return [];
+      const { id: assignmentId, reviewRound: round, state } = assignment;
+      const refs = store.board.assignmentEventRefs(taskId, assignmentId, round);
+      const refNote = refs.length ? `请先用 board_read 读取相关记录（${refs.map((s) => `#${s}`).join('、')}）并核对工作树现状` : '请先核对工作树现状';
+      const stageLabel = state === 'changes_requested' ? `第 ${round} 轮退回修复中` : '开发中';
+      return [{
+        body: `模型已切换接力。派工单（assignmentId=${assignmentId}，${stageLabel}）尚未完成。${wtHint}${refNote}，完成后执行 prepare_delivery_check 并提交审查。`,
+        refs, payload: { type: 'work_resume', assignmentId, round, state, ...(wt ? { worktreeDirty: wt.dirty, worktreeFiles: wt.files.slice(0, 10) } : {}) },
+      }];
+    }));
+  }
+
+  async mcpSeatContext(taskId: TaskId, args: Record<string, unknown>) {
+    const { store } = this.ctx;
+    const action = args.action;
+    const target = typeof args.seatHandle === 'string' ? this.ctx.resolveTargetSeat(taskId, args.seatHandle) : null;
+    if (target?.role === 'lead') throw new KernelError('bad_request', '请选择子代理成员');
+    if (action === 'inspect') {
+      const seats = target ? [target] : store.tasks.listSeats(taskId).filter((s) => s.role === 'member' && s.lifecycle === 'active');
+      return {
+        seats: seats.map((s) => {
+          const sess = s.currentSessionId ? store.runtime.getSession(s.currentSessionId) : null;
+          const c = sess?.context;
+          return {
+            handle: s.handle, model: s.model, runtime: s.runtime, statusReason: s.statusReason,
+            backgroundTasks: sess ? this.sessions.backgroundTasks(sess.id) ?? 0 : 0, sessionStartedAt: sess?.createdAt ?? null,
+            successionReason: sess?.successionReason ?? null, usedTokens: c?.usedTokens ?? null, windowTokens: c?.windowTokens ?? null,
+            usedProvenance: c?.usedProvenance ?? 'unknown', windowProvenance: c?.windowProvenance ?? 'unknown',
+          };
+        }),
+      };
+    }
+    if (!target || (action !== 'compact' && action !== 'reset')) throw new KernelError('bad_request', '请选择子代理及 compact 或 reset 操作');
+    const h = target.currentSessionId ? this.sessions.getHandle(target.currentSessionId) : null;
+    if (target.runtime !== 'idle' || this.deps.turns.has(target.id) || this.contextActions.has(target.id) || (h && (this.ctx.adapters[h.backend].isTurnActive(h) || (this.sessions.backgroundTasks(h.sessionId) ?? 0) > 0))) {
+      throw new KernelError('conflict', `成员 @${target.handle} 当前未空闲`);
+    }
+    this.contextActions.add(target.id);
+    try {
+      if (action === 'reset') return await this.resetSeatSession(taskId, target.id, 'lead');
+      const result = await this.compactSession(taskId, target.id);
+      this.ctx.emit('board/appended', { event: store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: h ? `已请求压缩 @${target.handle} 的会话上下文（${result.mode}）。` : `@${target.handle} 当前没有可压缩的会话。`, payload: { type: 'context_compact_requested', seatId: target.id, mode: result.mode, hadSession: Boolean(h) }, createdAt: this.ctx.now() }) });
+      return result;
+    } finally { this.contextActions.delete(target.id); this.ctx.drainQueue(); }
+  }
+
+  async mcpCheckResources(taskId: TaskId, args: Record<string, unknown>, governanceBusyReason: (seatId: SeatId) => string | null) {
+    const { store } = this.ctx;
+    const task = store.tasks.getTask(taskId);
+    const refresh = args.refresh !== false;
+    const includeRoster = args.includeRoster === true;
+    const quotas = refresh ? await this.refreshQuota() : store.runtime.latestQuotas();
+    const modelLists = await this.listModels();
+    const hiringSettings = this.getHiringModelSettings();
+    const tierSettings = this.getSubscriptionTiers();
+    const activeSeats = store.tasks.listSeats(taskId).filter((s) => s.lifecycle === 'active');
+    const participants = store.tasks.taskParticipantIds(taskId);
+    const blockedBackends = new Set(activeSeats.filter((s) => s.runtime === 'quota_blocked').map((s) => s.model.backend));
+    const handleById = includeRoster ? new Map(activeSeats.map((s) => [s.id, s.handle])) : null;
+    const leadFullAccess = includeRoster ? isLeadFullAccess(store, taskId) : false;
+    const expCounts = includeRoster && task?.projectDir ? await this.deps.experience.countActiveByScope(task.projectDir) : null;
+
+    const backends = ALL_BACKENDS.map((backend) => compactCheckResourcesBackend({
+      backend, quotas: quotas.filter((q) => q.backend === backend), tiers: tierSettings.tiers,
+      recentlyQuotaBlocked: blockedBackends.has(backend),
+      models: filterHiringModels(hiringSettings, backend, modelLists.find((l) => l.backend === backend)?.models ?? []),
+    }));
+    const unjoinedWorkspaceMembers = includeRoster && task?.projectDir
+      ? (() => {
+          const activeMemberIds = new Set(activeSeats.map((s) => s.memberId).filter((id): id is MemberId => Boolean(id)));
+          return store.tasks.workspaceMembers(task.projectDir)
+            .filter((m) => !activeMemberIds.has(m.id))
+            .map((member) => compactCheckResourcesWorkspaceMember({
+              member, leadFullAccess,
+              visibleExperiences: expCounts ? expCounts.shared + (expCounts.bySeat.get(member.handle) ?? 0) : 0,
+            }));
+        })()
+      : [];
+    return {
+      checkedAt: new Date(this.ctx.now()).toISOString(),
+      backends,
+      activeSeats: activeSeats.map((s) => compactCheckResourcesSeat({
+        seat: s, context: s.currentSessionId ? store.runtime.getSession(s.currentSessionId)?.context ?? null : null,
+        participatedInTask: s.role === 'lead' || participants.has(s.id), includeRoster,
+        effectivePermission: includeRoster ? effectiveSeatPermission(s, leadFullAccess) : undefined,
+        checks: includeRoster ? s.checks.map((id) => handleById!.get(id)).filter((h): h is string => Boolean(h)) : undefined,
+        busyReason: includeRoster ? governanceBusyReason(s.id) : undefined,
+        visibleExperiences: includeRoster && expCounts ? expCounts.shared + (s.ephemeral ? 0 : (expCounts.bySeat.get(s.handle) ?? 0)) : 0,
+      })),
+      ...(unjoinedWorkspaceMembers.length > 0 ? { unjoinedWorkspaceMembers } : {}),
+    };
+  }
+
+  async withCheckpointRollback<T>(seat: Seat, apply: () => Promise<T>): Promise<T> {
+    const { id, taskId, currentSessionId } = seat;
+    const { store } = this.ctx;
+    if (this.deps.turns.has(id) || this.contextActions.has(id) || this.sessions.hasOpeningSession(id)
+      || (currentSessionId && (this.isTurnActive(currentSessionId) || this.hasBackgroundTasks(currentSessionId) || this.sessions.hasClosingSession(currentSessionId)))
+      || store.board.deliveriesFor(taskId, id, ['pending', 'delivered']).length > 0
+      || store.board.listQueued(taskId).some((item) => item.seatId === id)) {
+      throw new KernelError('conflict', '请等待此成员结束回合、后台操作和待发消息，再执行回退');
+    }
+    this.contextActions.add(id);
+    try { return await apply(); }
+    finally { this.contextActions.delete(id); this.ctx.drainQueue(); }
+  }
+}

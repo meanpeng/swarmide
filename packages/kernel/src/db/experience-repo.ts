@@ -10,6 +10,7 @@ export interface ExperienceUndoRecord {
   beforeVersion: number; afterVersion: number; undone: boolean; undoneAt: number | null; createdAt: number;
 }
 export interface ExperienceQueryFilter {
+  excludePending?: boolean;
   projectDir: AbsPath; repoKey?: string | null; scope?: ExperienceScope; seatHandle?: string | null; memberId?: MemberId | null; status?: ExperienceStatus | 'all';
   category?: ExperienceCategory; sourceTaskId?: TaskId; query?: string; limit?: number; offset?: number;
 }
@@ -26,7 +27,7 @@ export class ExperienceRepo {
       : { sql: `${prefix}project_dir = ?`, params: [projectDir] };
   }
 
-  private scopeWhere(prefix: string, filter: Pick<ExperienceQueryFilter, 'projectDir' | 'repoKey' | 'scope' | 'seatHandle' | 'memberId' | 'status' | 'category' | 'sourceTaskId'>) {
+  private scopeWhere(prefix: string, filter: Pick<ExperienceQueryFilter, 'projectDir' | 'repoKey' | 'scope' | 'seatHandle' | 'memberId' | 'status' | 'category' | 'sourceTaskId' | 'excludePending'>) {
     const ws = this.wsCond(prefix, filter.projectDir, filter.repoKey);
     const where = [ws.sql], params: unknown[] = [...ws.params];
     if (filter.scope) { where.push(`${prefix}scope = ?`); params.push(filter.scope); }
@@ -36,6 +37,7 @@ export class ExperienceRepo {
       else { where.push(`${prefix}seat_handle = ?`); params.push(filter.seatHandle); }
     }
     if (filter.status && filter.status !== 'all') { where.push(`${prefix}status = ?`); params.push(filter.status); }
+    if (filter.excludePending) where.push(`${prefix}status <> 'pending'`);
     if (filter.category) { where.push(`${prefix}category = ?`); params.push(filter.category); }
     if (filter.sourceTaskId) {
       where.push(

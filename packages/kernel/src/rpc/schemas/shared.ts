@@ -1,8 +1,8 @@
 import type {
   AbsPath, ApprovalDecision, ApprovalId, AssignmentId, BackendKind, BoardSeq,
-  CandidateId, CommandName, CommandParams, Effort, ExperienceCategory,
-  ExperienceId, ExperienceScope, ExperienceStatus, FieldRecordConfounder, FieldRecordId, FieldRecordStatus,
-  FollowUpMode, PermissionProfile, QueuedMessageId, ReviewEscalationDecision, RoleCategory,
+  CommandName, CommandParams, Effort, ExperienceCategory,
+  ExperienceId, ExperienceScope, ExperienceStatus,
+  FollowUpMode, PermissionProfile, QueuedMessageId, ReviewEscalationDecision,
   SeatId, TaskId, TerminalId,
 } from '@swarmide/shared';
 import { z } from 'zod';
@@ -12,8 +12,6 @@ export const taskIdSchema = brandStr<TaskId>();
 export const seatIdSchema = brandStr<SeatId>();
 export const assignmentIdSchema = brandStr<AssignmentId>();
 export const approvalIdSchema = brandStr<ApprovalId>();
-export const candidateIdSchema = brandStr<CandidateId>();
-export const fieldRecordIdSchema = brandStr<FieldRecordId>();
 export const experienceIdSchema = brandStr<ExperienceId>();
 export const queuedMessageIdSchema = brandStr<QueuedMessageId>();
 export const absPathSchema = brandStr<AbsPath>();
@@ -25,12 +23,9 @@ export const effortSchema: z.ZodType<Effort, Effort> = z.enum(['none', 'low', 'm
 export const permissionSchema: z.ZodType<PermissionProfile, PermissionProfile> = z.enum(['read_only', 'ask', 'auto_edit', 'full_access']);
 export const followUpModeSchema: z.ZodType<FollowUpMode, FollowUpMode> = z.enum(['steer', 'queue']);
 export const reviewEscalationDecisionSchema: z.ZodType<ReviewEscalationDecision, ReviewEscalationDecision> = z.enum(['reopen', 'waive']);
-export const roleCategorySchema: z.ZodType<RoleCategory, RoleCategory> = z.enum(['impl', 'review', 'design', 'verify', 'debug', 'lead']);
-export const fieldRecordStatusSchema: z.ZodType<FieldRecordStatus, FieldRecordStatus> = z.enum(['draft', 'confirmed', 'ignored', 'revoked']);
-export const fieldRecordConfounderSchema: z.ZodType<FieldRecordConfounder, FieldRecordConfounder> = z.enum(['spec_change', 'env_infra', 'quota_limit', 'merge_conflict']);
 export const experienceScopeSchema: z.ZodType<ExperienceScope, ExperienceScope> = z.enum(['shared', 'seat']);
 export const experienceCategorySchema: z.ZodType<ExperienceCategory, ExperienceCategory> = z.enum(['convention', 'pitfall', 'playbook', 'preference']);
-export const experienceStatusSchema: z.ZodType<ExperienceStatus, ExperienceStatus> = z.enum(['active', 'expired']);
+export const experienceStatusSchema: z.ZodType<ExperienceStatus, ExperienceStatus> = z.enum(['pending', 'active', 'expired']);
 
 export const modelRefSchema = z.object({
   backend: backendSchema,
@@ -53,7 +48,6 @@ export const staffingRowSchema = z.object({
   permission: permissionSchema,
   access: z.enum(['read', 'write']),
   checks: z.array(z.string()),
-  candidateId: candidateIdSchema.nullable(),
   ephemeral: z.boolean().optional(),
 });
 

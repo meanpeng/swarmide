@@ -6,7 +6,9 @@
  * `BoardRecord` rows and converts them in one place, its board feed projection.
  */
 import type { BoardSeq, EpochMs, SeatId, TaskId, TurnId } from '../core';
-import type { BoardActor, BoardRecord, TurnCheckpointMarker, TurnMessagePart, UserMessagePayload } from '../domain';
+import type { BoardActor, BoardEventKind, BoardRecord } from './record';
+import type { UserMessagePayload } from '../composer';
+import type { TurnCheckpointMarker, TurnMessagePart } from '../turn';
 import type { StopReason } from '../norm-event';
 import type { HandoffPayload, ReportDonePayload, ReviewRequestPayload, ReviewVerdictPayload } from './collab';
 import type { KernelTurnId } from './common';
@@ -48,16 +50,16 @@ interface EventBase {
 }
 
 /** `null` payloads: plain user messages without attachments, and member posts without a typed payload. */
-export type BoardEvent =
-  | (EventBase & { kind: 'user_message'; payload: UserMessagePayload | null })
-  | (EventBase & { kind: 'agent_message'; payload: AgentMessagePayload | null })
-  | (EventBase & { kind: 'handoff'; payload: HandoffPayload })
-  | (EventBase & { kind: 'review_request'; payload: ReviewRequestPayload })
-  | (EventBase & { kind: 'review_verdict'; payload: ReviewVerdictPayload })
-  | (EventBase & { kind: 'gate'; payload: GateEventPayload })
-  | (EventBase & { kind: 'system'; payload: SystemPayload });
+type Variant<K extends BoardEventKind, P> = EventBase & { kind: K; payload: P };
 
-export type BoardEventKind = BoardEvent['kind'];
+export type BoardEvent =
+  | Variant<'user_message', UserMessagePayload | null>
+  | Variant<'agent_message', AgentMessagePayload | null>
+  | Variant<'handoff', HandoffPayload>
+  | Variant<'review_request', ReviewRequestPayload>
+  | Variant<'review_verdict', ReviewVerdictPayload>
+  | Variant<'gate', GateEventPayload>
+  | Variant<'system', SystemPayload>;
 
 /**
  * What classification / grouping / routing functions may receive. Taking this type instead of `BoardEvent`

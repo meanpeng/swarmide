@@ -1,16 +1,14 @@
 import { boardFeedEvent, type StoredTurnMessage } from '../../../../../packages/kernel/src/util/turn-message';
-import { turnSteps } from '../../../../../packages/kernel/src/orchestrator/turn-summaries';
-import type { AttentionItem } from '@swarmide/shared/v5';
-import type { GateView } from '@swarmide/shared';
+import { turnSteps } from '../../../../../packages/kernel/src/orchestrator/turns/turn-summaries';
+import type {
+  AbsPath, ApprovalId, ApprovalRequest, AttentionItem, BoardEvent, BoardRecord, BoardSeq, CommandName,
+  CommandParams, CommandResult, GateView, KernelClient, ModelRef, RpcFrame, Seat,
+  SeatCharter, SeatId, StaffingRow, TaskId, TaskSummary, TurnId, TurnItemEvent, TurnStep,
+} from '@swarmide/shared';
 import type { ReactNode } from 'react';
 import { expect } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type {
-  AbsPath, ApprovalId, ApprovalRequest, BoardEvent, BoardRecord, BoardSeq, CommandName, CommandParams,
-  CommandResult, FieldRecord, FieldRecordId, KernelClient, ModelRef, RpcFrame, Seat,
-  SeatCharter, SeatId, StaffingRow, TaskId, TaskSummary, TurnId, TurnItemEvent, TurnStep,
-} from '@swarmide/shared';
 import { RpcDispatcher } from '../../../../../packages/kernel/src/rpc/dispatcher';
 import { makeEnv } from '../../../../../packages/kernel/test/helpers/flow';
 import type { SwarmDesktopApi } from '../../shared/desktopApi';
@@ -46,7 +44,7 @@ export const makeCharter = (responsibility = '', overrides: Partial<SeatCharter>
 
 export const makeStaffingRow = (handle: string, overrides: Partial<StaffingRow> = {}): StaffingRow => ({
   handle, charter: makeCharter(`${handle}职责`), model: DEFAULT_DEV_MODEL,
-  permission: 'read_only', access: 'read', checks: [], candidateId: null, ...overrides,
+  permission: 'read_only', access: 'read', checks: [], ...overrides,
 });
 
 export const makeSeat = (overrides: Partial<Seat> = {}): Seat => ({
@@ -54,7 +52,7 @@ export const makeSeat = (overrides: Partial<Seat> = {}): Seat => ({
   charter: makeCharter('负责前端页面', { ownedPaths: ['apps/desktop/'] }),
   model: { backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' },
   permission: 'auto_edit', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [],
-  candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null,
+  currentSessionId: null, worktree: null, lastReadSeq: null,
   statusReason: null, createdAt: 1000, dismissedAt: null, ...overrides,
 });
 
@@ -100,17 +98,10 @@ export const makeApprovalRequest = (id: string, overrides: Partial<ApprovalReque
   decidedAt: null, createdAt: 1, sessionPattern: `make ${id} *`, sessionDisabledReason: null, ...overrides,
 });
 
-export const makeFieldRecord = (id: string, overrides: Partial<FieldRecord> = {}): FieldRecord => ({
-  id: id as FieldRecordId, candidateId: 'cand-x' as FieldRecord['candidateId'], taskId: 't' as TaskId,
-  seatHandle: '后端开发', summary: `实测 ${id}`, confirmedByUser: true, createdAt: 1, status: 'confirmed',
-  metrics: { reviewRounds: null, blockersRaised: null, blockersUpheld: null, wallMinutes: null, outputTokens: null },
-  ...overrides,
-} as FieldRecord);
-
 export const makeTaskSummary = (id: string, overrides: Partial<TaskSummary> = {}): TaskSummary => ({
   id: id as TaskId, title: id, projectDir: '/tmp/demo-repo' as AbsPath, status: 'active', updatedAt: 100,
-  memberHandles: [], anyRunning: false, todoCount: 0, failedSeatCount: 0, ...overrides,
-});
+  memberHandles: [], avatarSlots: {}, anyRunning: false, todoCount: 0, failedSeatCount: 0, ...overrides,
+} as TaskSummary);
 
 export const makeToolStep = (over: Partial<ToolStep> = {}): ToolStep => ({
   kind: 'tool', toolCallId: 'tc-1', name: 'shell', toolKind: 'execute', title: 'shell', status: 'completed', ...over,
@@ -245,8 +236,9 @@ export async function openSeatDrawer(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByTestId('seat-drawer');
 }
 
+/** 成员 page → 「工作区经验 ›」 sub-view. */
 export async function openWorkspaceExpTab(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('tab', { name: '工作区经验' }));
+  await user.click(await screen.findByTestId('roles-open-experience'));
   return screen.findByTestId('workspace-experience-tab');
 }
 
@@ -256,13 +248,6 @@ export async function openRightPanel(user: ReturnType<typeof userEvent.setup>) {
 }
 
 export const leadActor = (taskId: TaskId, leadId: SeatId) => ({ taskId, seatId: leadId, role: 'lead' as const });
-
-export function submitFieldRecords(h: KernelTestHarness, taskId: TaskId, leadId: SeatId, records: Array<{ seatHandle: string; summary: string }>) {
-  return h.orch.handleMcpTool(leadActor(taskId, leadId), 'submit_field_records', { records }) as Promise<{
-    seq: BoardSeq;
-    records: Array<{ id: FieldRecordId; seatHandle: string }>;
-  }>;
-}
 
 export function fillSystemEvents(
   h: KernelTestHarness,
@@ -304,7 +289,7 @@ export async function setupTalentTask(
 
 export function postSeatTurnMessage(h: KernelTestHarness, taskId: TaskId, seatId: SeatId, body = '回合内消息') {
   const seat = h.store.tasks.getSeat(taskId, seatId)!;
-  const seg = h.store.talent.openSegment(taskId, seatId) ?? h.store.talent.segmentsOfSeat(taskId, seatId).at(-1);
+  const seg = h.store.execution.openSegment(taskId, seatId) ?? h.store.execution.segmentsOfSeat(taskId, seatId).at(-1);
   if (!seg) throw new Error(`seat ${seat.handle} has no model segment`);
   h.store.board.appendEvent({
     taskId, kind: 'agent_message', from: { kind: 'seat', seatId }, body, createdAt: Date.now(),

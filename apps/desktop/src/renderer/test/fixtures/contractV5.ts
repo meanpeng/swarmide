@@ -1,14 +1,13 @@
 /**
  * Contract v5 fixtures for stage-4 desktop work (V1 timeline) before the stage-2 kernel lands.
  * Content is lifted from a real collaboration session (P0 refactor batch) so copy, lengths and ordering
- * are realistic. Every value is typed against `@swarmide/shared/v5`, so contract drift breaks compilation here.
+ * are realistic. Every value is typed against `@swarmide/shared`, so contract drift breaks compilation here.
  */
 import type {
-  ApprovalId, ApprovalRequest, AssignmentId, BoardSeq, EngineSessionId, ExperienceId, Seat, SeatId, SeatRuntime, TaskId,
+  ApprovalId, ApprovalRequest, AssignmentId, AssignmentView, AttentionItem, BoardEvent, BoardSeq,
+  EngineSessionId, ExperienceId, KernelTurnId, Links, Seat, SeatId, SeatRuntime, TaskId, TaskSnapshot,
+  TurnSummary,
 } from '@swarmide/shared';
-import type {
-  AssignmentView, AttentionItem, BoardEvent, KernelTurnId, Links, TaskSnapshot, TurnSummary,
-} from '@swarmide/shared/v5';
 
 const T0 = 1_796_560_000_000;
 const at = (min: number) => T0 + min * 60_000;
@@ -31,7 +30,7 @@ function seat(id: SeatId, handle: string, role: Seat['role'], backend: Seat['mod
     id, taskId, handle, role, model: { backend, modelId, effort: 'high' }, permission,
     access: permission === 'read_only' ? 'read' : 'write', lifecycle: 'active', runtime,
     charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null,
+    checks: [], currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null,
     createdAt: at(0), dismissedAt: null,
   };
 }

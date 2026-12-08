@@ -81,22 +81,25 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
     const user = userEvent.setup();
     const { unmount } = renderWithSwarm(client, <DiffView />);
     await screen.findByTestId('diff-summary');
-    await waitFor(() => expect(callsCount).toBe(1));
 
-    const unifiedBtn = screen.getByRole('button', { name: '统一' });
-    const splitBtn = screen.getByRole('button', { name: '并排' });
-    expect(unifiedBtn).toHaveAttribute('aria-pressed', 'true');
+    const unifiedBtn = screen.getByRole('radio', { name: '统一' });
+    const splitBtn = screen.getByRole('radio', { name: '并排' });
+    expect(unifiedBtn).toHaveAttribute('aria-checked', 'true');
     await user.click(splitBtn);
-    expect(splitBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(splitBtn).toHaveAttribute('aria-checked', 'true');
+
+    expect(callsCount).toBe(0);
+    await user.click(screen.getByTestId('delivery-item-merge'));
+    await waitFor(() => expect(callsCount).toBe(1));
 
     const wt = (await h.client.call('task/get', { taskId: seed.taskUiId })).worktrees[0]!;
     await act(async () => { emit('worktree/updated', { worktree: { ...wt, headSha: 'bbb2222' } }); });
     await waitFor(() => expect(callsCount).toBe(2));
 
-    await act(async () => { resolveSecond({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)', checks: [] }); });
+    await act(async () => { resolveSecond({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)', diffStats: { files: 1, additions: 3, deletions: 0 }, checks: [] }); });
     expect(await screen.findByTestId('merge-candidate-sha')).toHaveTextContent('bbb2222');
     expect(screen.getByTestId('merge-apply-btn')).toBeEnabled();
-    await act(async () => { resolveFirst({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'aaa1111', diffStat: '', checks: [] }); });
+    await act(async () => { resolveFirst({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'aaa1111', diffStat: '', diffStats: { files: 0, additions: 0, deletions: 0 }, checks: [] }); });
     expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent('bbb2222');
     unmount();
 
@@ -104,7 +107,7 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
     const { client: c2, emit: emit2, calls: calls2 } = wrapKernelClient(h.client, async (m, _p, fb) => {
       if (m === 'merge/preview') {
         return {
-          targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)',
+          targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)', diffStats: { files: 1, additions: 3, deletions: 0 },
           checks: [{ name: 'assignment:one', ok: true }],
           verification: { scripts: ['test'], status: verificationStatus, results: verificationStatus === 'passed' ? [{ command: 'npm run test', status: 'passed', exitCode: 0, output: 'ok' }] : [] },
         } as never;
@@ -132,7 +135,7 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
           return {
             targetBranch: 'main', targetHead: '88dc6ec',
             candidateSha: tid === s.taskUiId ? 'c4f92a1' : '99aa11b',
-            diffStat: '1 file changed, 2 insertions(+)', checks: [],
+            diffStat: '1 file changed, 2 insertions(+)', diffStats: { files: 1, additions: 2, deletions: 0 }, checks: [],
           } as CommandResult<typeof method>;
         }
         return fallback();
@@ -140,6 +143,7 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
     });
 
     await user.click(screen.getByRole('tab', { name: 'Diff' }));
+    await user.click(await screen.findByTestId('delivery-item-merge'));
     await waitFor(() => expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent('c4f92a1'));
     expect(calls.filter((c) => c.method === 'merge/preview' && (c.params as { taskId: string }).taskId === seed.taskUiId)).toHaveLength(1);
 

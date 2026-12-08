@@ -14,7 +14,7 @@ import type { StoreParts } from './parts';
  * Returns the unsubscribe function.
  */
 export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen: number): () => void {
-  const { ctx, approvals, taskList, streams, notices, activeTask, mentions, experience, talent, seatPlans } = parts;
+  const { ctx, approvals, taskList, streams, notices, activeTask, mentions, experience, seatPlans } = parts;
   let agyCatalogRefreshed = false;
 
   const onBuf = <K extends BufferedEvent['kind']>(kind: K, fn: (payload: RpcEvents[K], eventSeq: number) => void) =>
@@ -96,7 +96,6 @@ export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen:
       ctx.setState({ experienceChangeSeq: ctx.state.experienceChangeSeq + 1 }, SKIP);
       experience.onUpdated(c, ev);
     }),
-    c.on('talent/updated', (ev) => talent.onUpdated(c, ev, gen)),
   ];
   return () => { for (const unsub of unsubs) unsub(); };
 }

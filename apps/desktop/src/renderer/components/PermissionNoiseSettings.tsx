@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BACKEND_LABEL, type PermissionSettings, type PermissionSettingsPatch } from '@swarmide/shared';
-import { Badge, Button, Card, Input, Switch } from '@/components/ui';
+import { Badge, Button, Card, Input, Switch, PageSection } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { errorMessage } from './shared';
-import { SettingsSection } from './SettingsPanels';
 
 const THRESHOLD_OPTIONS = [
   { value: 0.8, label: '0.80（宽松）' },
@@ -75,7 +74,7 @@ export function PermissionNoiseSettings() {
   const ai = settings.aiAutoApproval;
 
   return (
-    <SettingsSection title="减少审批弹窗" desc="少弹窗而不放宽底线：推送、递归删除、读写凭证、网络外发等硬门禁永远需要你确认。" testId="permission-noise-settings">
+    <PageSection title="减少审批弹窗" desc="少弹窗而不放宽底线：推送、递归删除、读写凭证、网络外发等硬门禁永远需要你确认。" testId="permission-noise-settings">
       <Card className="gap-0 divide-y divide-border overflow-hidden rounded-xl bg-card shadow-none">
         {(['claude-code'] as const).map((backend) => (
           <div key={backend} className="flex items-start justify-between gap-4 px-4 py-3.5">
@@ -143,6 +142,6 @@ export function PermissionNoiseSettings() {
       <p className="text-xs text-muted-foreground" data-testid="agy-full-access-note">
         Antigravity 成员单独开启「完全放行」时，部分操作仍可能要求确认。主控开启时会使用免审批会话。
       </p>
-    </SettingsSection>
+    </PageSection>
   );
 }

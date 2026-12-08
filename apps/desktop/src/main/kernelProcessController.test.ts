@@ -127,7 +127,9 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
       once: vi.fn(),
       loadFile: vi.fn(),
       loadURL: vi.fn(),
+      setBackgroundColor: vi.fn(),
     };
+    const nativeTheme = { themeSource: 'system' as 'system' | 'light' | 'dark', shouldUseDarkColors: false };
     vi.resetModules();
     vi.doMock('electron', () => ({
       app: { isPackaged: false, commandLine: { hasSwitch: () => false }, getPath: () => tmpDir, whenReady: () => Promise.resolve(), on: vi.fn() },
@@ -135,6 +137,7 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
       dialog: { showOpenDialog: vi.fn() },
       ipcMain: { handle: (ch: string, fn: (...args: unknown[]) => Promise<unknown>) => handlers.set(ch, fn) },
       MessageChannelMain: vi.fn(),
+      nativeTheme,
       Notification: { isSupported: () => false },
       shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
       utilityProcess: { fork: vi.fn() },
@@ -156,6 +159,13 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
 
       const unkAtt = await save(evt, { base64: b64, mimeType: 'image/x-unknown' }) as { path: string };
       expect(unkAtt.path.endsWith('.png')).toBe(true);
+
+      const setTheme = handlers.get('desktop:setThemeSource')!;
+      await setTheme(evt, 'dark');
+      expect(nativeTheme.themeSource).toBe('dark');
+      expect(fakeWin.setBackgroundColor).toHaveBeenCalledOnce();
+      await setTheme(evt, 'sepia');
+      expect(nativeTheme.themeSource).toBe('dark');
     } finally {
       vi.doUnmock('electron');
       vi.resetModules();

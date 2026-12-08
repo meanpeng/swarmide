@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { isRunningToolStatus } from '@swarmide/shared';
 import { Check, CheckCircle2, Copy, FileDiff, FileText, Loader2, Search, Sparkles, Terminal, Wrench, X, XCircle } from 'lucide-react';
-import { Badge, Button, Separator, Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui';
+import { Badge, Button, Separator, Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle, EmptyState } from '@/components/ui';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
 import { useCopyFeedback } from '../shared';
 import { classifyTool, extractEditDiff, formatToolDuration, getToolStatusLabel, humanizeToolName, isFailedToolStatus, resolveToolTiming } from './toolMeta';
@@ -29,7 +29,7 @@ function PayloadSection({ title, copyLabel, text, emptyText, testId, maxHeight }
       {text ? (
         <pre data-testid={testId} className={`m-0 ${maxHeight} overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-surface p-3 font-mono text-xs leading-relaxed text-foreground`}>{text}</pre>
       ) : (
-        <div className="rounded-xl border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">{emptyText}</div>
+        <EmptyState variant="framed" className="px-3 py-2.5 text-left">{emptyText}</EmptyState>
       )}
     </section>
   );

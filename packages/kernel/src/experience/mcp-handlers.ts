@@ -49,7 +49,7 @@ export class ExperienceMcpHandlers {
       ? { memberId: seat.memberId } : { memberId: null, seatHandle: seat.handle };
     const compact = (list: readonly ExperienceEntry[]) => list.map(({ id, scope, seatHandle, category: cat, title, paths, status: st, pinned, hitCount, sourceTaskId: srcTaskId, updatedAt }) => ({ id, scope, seatHandle, category: cat, title, paths, status: st, pinned, hitCount, sourceTaskId: srcTaskId, updatedAt }));
     const listPage = (scope?: ExperienceScope, owner?: { seatHandle?: string; memberId?: MemberId | null }, pageLimit = limit, pageOffset = offset) =>
-      this.deps.store.experience.listPage({ projectDir: normDir, repoKey, scope, ...owner, status, category, sourceTaskId, query, limit: pageLimit, offset: pageOffset });
+      this.deps.store.experience.listPage({ projectDir: normDir, repoKey, scope, ...owner, status, excludePending: true, category, sourceTaskId, query, limit: pageLimit, offset: pageOffset });
     if (seat.role !== 'lead' && !seat.memberId) {
       if (scopeArg === 'seat') return { entries: [], totalCount: 0, hasMore: false, note: '临时成员不读写按名称绑定的成员私有经验，仅可检索工作区公共经验。' };
       const page = listPage('shared');
@@ -78,7 +78,7 @@ export class ExperienceMcpHandlers {
     if (ids.length === 0) throw new KernelError('bad_request', 'ids 至少需要包含 1 个经验编号');
     const { normDir, repoKey } = await resolveExperienceWorkspace(task.projectDir);
     const visible = this.deps.store.experience.getMany(ids).filter((e) =>
-      this.workspace.entryBelongsToWorkspace(e, normDir, repoKey)
+      e.status !== 'pending' && this.workspace.entryBelongsToWorkspace(e, normDir, repoKey)
       && (seat.role === 'lead' || e.scope === 'shared' || (seat.memberId != null && e.memberId === seat.memberId)));
     if (visible.length === 0) return { entries: [] };
     this.deps.store.experience.incrementHits(visible.map((e) => e.id));
@@ -146,19 +146,28 @@ export class ExperienceMcpHandlers {
       const title = checkText(args.title, EXPERIENCE_LIMITS.TITLE_MAX_LEN, '经验标题', true);
       const detail = checkText(args.detail, EXPERIENCE_LIMITS.DETAIL_MAX_LEN, '经验详细说明', false);
       const category = checkEnum(args.category, CATEGORIES, '经验分类'), paths = sanitizePaths(args.paths);
+      const pending = paths.length > 0;
       const txRes = store.tx(() => {
         const dup = store.experience.listAllInScope({ projectDir: normDir, repoKey, scope, memberId: owner.memberId, ...(owner.memberId ? {} : { seatHandle: owner.seatHandle }), status: 'active' }).find((e) => isSimilarTitle(e.title, title));
         if (dup) return { kind: 'dup' as const, dup };
         const entry = store.experience.insert({
-          id: newId('exp') as ExperienceId, projectDir: normDir, scope, seatHandle: owner.seatHandle, memberId: owner.memberId, category, title, detail, paths, status: 'active', pinned: false,
+          id: newId('exp') as ExperienceId, projectDir: normDir, scope, seatHandle: owner.seatHandle, memberId: owner.memberId, category, title, detail, paths, status: pending ? 'pending' : 'active', pinned: false,
           sourceTaskId: taskId, sourceSeatHandle: seat.handle, sourceModelId: seat.model.modelId, sourceBackend: seat.model.backend, hitCount: 0, createdAt: now, updatedAt: now,
         }, repoKey);
         const boardEv = this.appendSystemNotice(taskId, seat, 'created', entry, null, 0, store.experience.getVersion(entry.id), now);
-        return { kind: 'ok' as const, entry, boardEv, dirs: this.workspace.markAffectedDirsDirty(normDir, repoKey) };
+        return { kind: 'ok' as const, entry, boardEv, dirs: pending ? [] : this.workspace.markAffectedDirsDirty(normDir, repoKey) };
       });
-      return txRes.kind === 'dup'
-        ? dupResp(txRes.dup, `已存在高度相似的经验条目 [${txRes.dup.id}]「${txRes.dup.title}」，请使用 action="update" 并传入 entryId="${txRes.dup.id}" 修订原条目，避免重复堆叠。`)
-        : commit(txRes.entry, txRes.boardEv, 'created', txRes.dirs);
+      if (txRes.kind === 'dup') {
+        const next = txRes.dup.paths.length ? '请由维护者在工作区经验中修订。' : '请使用 action="update" 修订原条目。';
+        return dupResp(txRes.dup, `已有相似经验「${txRes.dup.title}」。${next}`);
+      }
+      if (pending) {
+        if (quota) this.bumpTurnWrite(quota.key, quota.used + 1);
+        this.deps.emit('board/appended', { event: txRes.boardEv });
+        this.workspace.emitUpdated(normDir, 'created', txRes.entry);
+        return { ok: true, entry: txRes.entry, boardSeq: txRes.boardEv.seq, message: '目录经验已提交，待维护者确认后生效。' };
+      }
+      return commit(txRes.entry, txRes.boardEv, 'created', txRes.dirs);
     }
 
     const entryId = typeof args.entryId === 'string' ? (args.entryId.trim() as ExperienceId) : ('' as ExperienceId);
@@ -184,6 +193,8 @@ export class ExperienceMcpHandlers {
       if (!existing || !this.workspace.entryBelongsToWorkspace(existing, normDir, repoKey)) throw new KernelError('not_found', `当前工作区中未找到经验条目：${entryId}`);
       if (seat.role !== 'lead' && (existing.scope !== 'seat' || existing.memberId !== seat.memberId))
         throw new KernelError('bad_request', '普通成员只能修订或失效本成员经验，无权修改工作区公共经验或其他成员经验');
+      if (existing.status === 'pending' || existing.paths.length || basePatch.paths?.length)
+        throw new KernelError('conflict', '目录经验由维护者在工作区经验中确认和修订');
       const patch = { ...basePatch };
       let targetScope = existing.scope;
       let targetMemberId: MemberId | null = existing.memberId ?? null;
@@ -236,6 +247,8 @@ export class ExperienceMcpHandlers {
     const { promoted, changed, dirs } = this.deps.store.tx(() => {
       const existing = this.deps.store.experience.get(entryId);
       if (!existing || !this.workspace.entryBelongsToWorkspace(existing, normDir, repoKey)) throw new KernelError('not_found', `当前工作区中未找到经验条目：${entryId}`);
+      if (existing.status === 'pending' || existing.paths.length)
+        throw new KernelError('conflict', '目录经验由维护者在工作区经验中确认和提升');
       if (existing.scope === 'shared') return { promoted: existing, changed: false, dirs: [] as AbsPath[] };
       const existingRepoKey = this.deps.store.experience.getRepoKey(entryId);
       const next = this.deps.store.experience.update(entryId, { scope: 'shared', seatHandle: null }, this.deps.now())!;
@@ -249,10 +262,10 @@ export class ExperienceMcpHandlers {
 
   private appendSystemNotice(taskId: TaskId, actor: Seat, action: 'created' | 'updated' | 'expired', entry: ExperienceEntry, before: ExperienceSnapshot | null, beforeVersion: number, afterVersion: number, now: number): BoardRecord {
     const scopeLabel = entry.scope === 'shared' ? '工作区公共经验' : '成员经验';
-    const verb = action === 'created' ? '沉淀了 1 条' : action === 'updated' ? '修订了 1 条' : '标记过期了 1 条';
+    const verb = entry.status === 'pending' ? '提交了 1 条待确认的' : action === 'created' ? '沉淀了 1 条' : action === 'updated' ? '修订了 1 条' : '标记过期了 1 条';
     const ev = this.deps.store.board.appendEvent({
       taskId, kind: 'system', from: { kind: 'kernel' }, body: `@${actor.handle} ${verb}${scopeLabel}：${entry.title}`, createdAt: now,
-      payload: { type: 'experience_recorded', action, entryId: entry.id, projectDir: entry.projectDir, scope: entry.scope, seatHandle: entry.seatHandle, category: entry.category, title: entry.title, undone: false, actorSeatId: actor.id, actorHandle: actor.handle } satisfies ExperienceSystemEventPayload,
+      payload: { type: 'experience_recorded', action, entryId: entry.id, projectDir: entry.projectDir, scope: entry.scope, seatHandle: entry.seatHandle, category: entry.category, title: entry.title, ...(entry.status === 'pending' ? { pendingApproval: true } : {}), undone: false, actorSeatId: actor.id, actorHandle: actor.handle } satisfies ExperienceSystemEventPayload,
     });
     this.deps.store.experience.insertUndoLog({ taskId, seq: ev.seq, entryId: entry.id, projectDir: entry.projectDir, actorHandle: actor.handle, action, before, after: snapOf(entry), beforeVersion, afterVersion, createdAt: now });
     return ev;

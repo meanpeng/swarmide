@@ -1,11 +1,10 @@
-import type { TurnMessagePart, TurnStep, TurnWorkCounts } from '../domain';
+import type { TurnMessagePart, TurnStep, TurnWorkCounts } from '../turn';
 
 const PLAN_TOOLS = new Set(['update_steps', 'update_plan', 'todowrite', 'taskcreate', 'taskupdate', 'tasklist', 'taskget']);
 const EVENT_BACKED_TOOLS = new Set([
   'assign', 'handoff', 'submit_for_review', 'review_verdict', 'board_post',
-  'propose_staffing', 'ask_user', 'dispute', 'request_staff', 'revise_roster', 'draft_field_record',
+  'propose_staffing', 'ask_user', 'dispute', 'request_staff', 'revise_roster',
   'prepare_delivery_check', 'run_review_check', 'experience_record', 'arbitrate_review',
-  'submit_field_records', 'propose_profile_update',
 ]);
 
 export function isPlanToolName(name: string | null | undefined): boolean {

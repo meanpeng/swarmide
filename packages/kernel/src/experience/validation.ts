@@ -5,7 +5,7 @@ import { sanitizeExperienceText } from '../util/redact';
 
 export const CATEGORIES = new Set<ExperienceCategory>(['convention', 'pitfall', 'playbook', 'preference']);
 export const SCOPES = new Set<ExperienceScope>(['shared', 'seat']);
-export const STATUSES = new Set<ExperienceStatus>(['active', 'expired']);
+export const STATUSES = new Set<ExperienceStatus>(['pending', 'active', 'expired']);
 const MAX_PATH_LEN = 200;
 
 export const snapOf = (e: ExperienceEntry): ExperienceSnapshot => ({

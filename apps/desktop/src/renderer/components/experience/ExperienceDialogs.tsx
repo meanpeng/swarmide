@@ -4,7 +4,7 @@ import {
   EXPERIENCE_CATEGORY_LABEL, EXPERIENCE_LIMITS,
   type ExperienceCategory, type ExperienceCleanupResult, type ExperienceEntry, type ExperienceExportResult, type ExperienceScope,
 } from '@swarmide/shared';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Switch, Textarea, SectionLabel } from '@/components/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Switch, Textarea, SectionLabel, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { errorMessage } from '../shared';
@@ -272,14 +272,14 @@ export function ExperienceCleanupDialog({ open, onOpenChange, scope, seatHandle 
                 {([[applied ? '已合并重复' : '待合并重复', result.mergedCount, false], [applied ? '已清理过期' : '待清理过期', result.prunedExpiredCount, false], ['受保护置顶', result.protectedPinnedCount, true]] as const).map(([label, val, shield]) => (
                   <div key={label} className="rounded-xl border border-border bg-card px-3 py-2.5">
                     <div className="flex items-center gap-1 text-2xs text-muted-foreground">{shield && <Shield className="size-3" />}<span>{label}</span></div>
-                    <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{val}</div>
+                    <div className="mt-0.5 text-base font-semibold tabular-nums text-foreground">{val}</div>
                   </div>
                 ))}
               </div>
               {!result.actions.length ? (
-                <div data-testid="exp-cleanup-empty" className="rounded-xl border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+                <EmptyState variant="framed" data-testid="exp-cleanup-empty" className="py-6">
                   当前经验库很整洁，暂无可合并的重复条目或可清理的过期条目。
-                </div>
+                </EmptyState>
               ) : (
                 <div className="space-y-1.5">
                   <SectionLabel>{applied ? '已执行动作明细' : '预计执行动作明细'} ({result.actions.length})</SectionLabel>

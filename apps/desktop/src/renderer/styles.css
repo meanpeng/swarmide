@@ -56,18 +56,57 @@
   --ring: #18181b;
   --radius: 0.5rem;
 
-  /* 14 semantic avatar palette slots */
-  /* Member avatars (Grok-Bot style): body colours per theme; the lead is a black ball with white eyes. */
-  --bot-lead: #17181c; --bot-lead-eye: #ffffff;
-  --bot-1: #2fa98f; --bot-2: #7b5cf0; --bot-3: #f0642a; --bot-4: #8a5a3b;
-  --bot-5: #ee9022; --bot-6: #3478f6; --bot-7: #e0408f; --bot-eye: #ffffff;
+  /* The lead's avatar: a black ball with white eyes (members use the Grok Bot palette, see lib/seatAvatar.tsx). */
+  --bot-lead: #111111; --bot-lead-eye: #ffffff;
 }
 
-/* Dark theme values for the avatars: the lead turns white with dark eyes, colours lift and soften. */
+/* Dark theme: the same token names, re-valued. The lead's avatar turns white with dark eyes. */
 .dark {
-  --bot-lead: #f2f2f4; --bot-lead-eye: #17181c;
-  --bot-1: #4fcdb2; --bot-2: #a08bff; --bot-3: #ff8a5b; --bot-4: #c08e6b;
-  --bot-5: #ffb547; --bot-6: #62a2ff; --bot-7: #ff71b2; --bot-eye: #ffffff;
+  color-scheme: dark;
+  --background: #161618;
+  --foreground: #ececee;
+  --sidebar: #1c1c1f;
+  --sidebar-foreground: #ececee;
+  --sidebar-border: #2a2a2e;
+  --sidebar-accent: #26262a;
+  --sidebar-selected: #303035;
+  --sidebar-accent-foreground: #ececee;
+  --card: #1c1c1f;
+  --card-foreground: #ececee;
+  --popover: #222226;
+  --popover-foreground: #ececee;
+  --primary: #ececee;
+  --primary-foreground: #161618;
+  --secondary: #26262a;
+  --secondary-foreground: #e4e4e7;
+  --muted: #232327;
+  --muted-foreground: #9a9aa2;
+  --foreground-secondary: #c8c8cd;
+  --faint-foreground: #5e5e66;
+  --surface: #1a1a1d;
+  --accent: #27272c;
+  --accent-foreground: #ececee;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --destructive-subtle-foreground: #fca5a5;
+  --warning: #f59e0b;
+  --warning-foreground: #161618;
+  --warning-subtle-foreground: #fcd34d;
+  --success: #22c55e;
+  --success-foreground: #0b1a10;
+  --success-subtle-foreground: #86efac;
+  --info: #3b82f6;
+  --info-foreground: #ffffff;
+  --info-subtle-foreground: #93c5fd;
+  --success-subtle: #13261a; --success-line: #1f4d30;
+  --warning-subtle: #2a200d; --warning-line: #5c4416;
+  --destructive-subtle: #2c1616; --destructive-line: #5e2626;
+  --info-subtle: #121e33; --info-line: #24406e;
+  --border: #2a2a2e;
+  --input: #36363c;
+  --ring: #d4d4d8;
+
+  --bot-lead: #f4f4f4; --bot-lead-eye: #1a1a1a;
 }
 
 @theme inline {
@@ -145,8 +184,8 @@
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.12); border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.24); }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--foreground) 12%, transparent); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--foreground) 24%, transparent); }
 
 .swarm-tiptap-editor .ProseMirror {
   outline: none; min-height: 24px; max-height: 180px; overflow-y: auto;
@@ -186,6 +225,17 @@
 .hljs-type, .hljs-class .hljs-title, .hljs-built_in { color: #953800; }
 .hljs-deletion { color: #82071e; background: #ffebe9; }
 .hljs-addition { color: #116329; background: #dafbe1; }
+
+/* GitHub-Dark syntax highlighting */
+.dark .hljs { color: #e6edf3; }
+.dark .hljs-comment, .dark .hljs-quote { color: #8b949e; }
+.dark .hljs-keyword, .dark .hljs-selector-tag, .dark .hljs-meta .hljs-keyword { color: #ff7b72; }
+.dark .hljs-string, .dark .hljs-attr, .dark .hljs-template-tag { color: #a5d6ff; }
+.dark .hljs-number, .dark .hljs-literal, .dark .hljs-variable, .dark .hljs-template-variable, .dark .hljs-tag .hljs-attr { color: #79c0ff; }
+.dark .hljs-title, .dark .hljs-section, .dark .hljs-title.function_ { color: #d2a8ff; }
+.dark .hljs-type, .dark .hljs-class .hljs-title, .dark .hljs-built_in { color: #ffa657; }
+.dark .hljs-deletion { color: #ffdcd7; background: #67060c; }
+.dark .hljs-addition { color: #aff5b4; background: #033a16; }
 
 svg.lucide { stroke-width: 1.75px; }
 

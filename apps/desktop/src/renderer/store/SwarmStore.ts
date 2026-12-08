@@ -12,7 +12,6 @@ import { DraftMentionSlice } from './slices/mentions';
 import { NoticeSlice } from './slices/notices';
 import { SeatPlanSlice } from './slices/seatPlans';
 import { StreamSlice } from './slices/streams';
-import { TalentSlice } from './slices/talent';
 import { TaskListSlice } from './slices/taskList';
 import type { SwarmActions, SwarmContextValue, SwarmState } from './swarmTypes';
 import { bindClientSubscriptions } from './sync/bindings';
@@ -54,7 +53,6 @@ export class SwarmStore {
       taskList: new TaskListSlice(ctx, approvals),
       notices: new NoticeSlice(ctx),
       activeTask: new ActiveTaskSlice(ctx, approvals, board, streams, seatPlans),
-      talent: new TalentSlice(ctx),
       connect: () => this.connect(),
       actions: () => this.actions,
     };
@@ -112,7 +110,6 @@ export class SwarmStore {
     this.unsubClientEvents = null;
     this.ownedDispose?.();
     this.ownedDispose = null;
-    this.parts.talent.teardown();
   }
 
   private async connect(): Promise<void> {
@@ -136,7 +133,6 @@ export class SwarmStore {
         void parts.activeTask.refreshActive();
         parts.taskList.queue();
         void this.actions.refreshExperiences();
-        if (ctx.state.client) void parts.talent.triggerRefresh(ctx.state.client);
       },
     });
     if (ctx.connectionGen !== gen) { resolved.dispose?.(); return; }

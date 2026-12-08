@@ -10,7 +10,7 @@ import { createKernel } from '../src/kernel';
 import { hireSeats, makeFakeAdapters } from './helpers/flow';
 import { databaseForTest, memoryKernel } from './helpers/kernel';
 
-test('v5 Store round-trips assignments, exposes session columns, and rejects newer schemas', () => {
+test('v6 Store round-trips assignments, exposes session columns, and rejects newer schemas', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-dbv4-'));
   const file = path.join(dir, 'kernel.sqlite');
   try {
@@ -21,7 +21,7 @@ test('v5 Store round-trips assignments, exposes session columns, and rejects new
     const tid = 'tsk_1' as TaskId, sid = 'seat_1' as SeatId, aid = 'asg_1' as AssignmentId;
     s1.tx(() => {
       s1.tasks.insertTask({ id: tid, title: 'V3', projectId: null, projectDir: null, status: 'active', leadSeatId: sid, createdAt: now, updatedAt: now });
-      s1.tasks.insertSeat({ id: sid, taskId: tid, handle: '主控', role: 'lead', charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, model: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
+      s1.tasks.insertSeat({ id: sid, taskId: tid, handle: '主控', role: 'lead', charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, model: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
       s1.workflow.insertAssignment({ title: '测试交付', id: aid, taskId: tid, seatId: sid, brief: 'do x', state: 'working', reviewRound: 0, checkerSeatIds: [], deliverySha: null, createdAt: now, updatedAt: now });
     });
     s1.close();
@@ -53,12 +53,12 @@ test('staffing proposals are read back from board events', async (t) => {
   const snap = await k.orchestrator.createTask({ title: 'SSOT', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
   const prop = k.orchestrator.proposeStaffing(snap.task.id, snap.seats[0]!.id, '招人', [{
     handle: '后端', access: 'write', permission: 'auto_edit', model: { backend: 'codex', modelId: 'gpt-5', effort: null },
-    charter: { responsibility: 'API', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [], candidateId: null,
+    charter: { responsibility: 'API', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [],
   }]);
   assert.equal(k.store.gates.staffingProposal(snap.task.id, prop.proposalSeq)?.status, 'pending');
 });
 
-test('opening a v4 WAL database backs up all assets and starts a clean v5', () => {
+test('opening a v4 WAL database backs up all assets and starts a clean v6', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-v4wal-'));
   const srcFile = path.join(dir, 'src.sqlite'), targetFile = path.join(dir, 'kernel.sqlite');
   const assets = ['members', 'talent_candidates', 'field_records', 'workspace_experiences', 'model_profile_claims', 'model_context_windows'] as const;
@@ -101,7 +101,9 @@ test('opening a v4 WAL database backs up all assets and starts a clean v5', () =
         assert.equal(bak.prepare("SELECT value FROM meta WHERE key = 'fixture_setting'").get()?.value, 'fixture_value');
         for (const table of assets) {
           assert.equal(bak.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count, 1, table);
-          assert.equal(db.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count, 0, table);
+          const retired = table === 'talent_candidates' || table === 'field_records' || table === 'model_profile_claims';
+          if (retired) assert.equal(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table), undefined);
+          else assert.equal(db.get(`SELECT COUNT(*) AS count FROM ${table}`)?.count, 0, table);
         }
       } finally { bak.close(); }
     } finally { s.close(); }

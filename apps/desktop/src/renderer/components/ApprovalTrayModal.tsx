@@ -1,5 +1,5 @@
 import { ExternalLink, ShieldAlert } from 'lucide-react';
-import { Badge, Button, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui';
+import { Badge, Button, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, EmptyState } from '@/components/ui';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { ApprovalGroups } from './cards/ApprovalGroups';
@@ -45,9 +45,9 @@ export function ApprovalTrayModal() {
             </div>
           )}
           {approvalTaskIds.length === 0 ? (
-            <div className="py-10 text-center text-ui text-muted-foreground">
+            <EmptyState>
               {decisionTasks.length === 0 ? '当前没有需要你处理的事项' : '没有待处理的权限审批请求'}
-            </div>
+            </EmptyState>
           ) : (
             approvalTaskIds.map((taskId) => {
               const isOther = taskId !== activeTaskId;

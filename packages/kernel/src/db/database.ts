@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 export type Row = Record<string, any>;
 export type SyncResult<T> = T extends PromiseLike<unknown> ? never : T;
-export const SCHEMA_VERSION = '5' as const;
+export const SCHEMA_VERSION = '6' as const;
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
   return value !== null && (typeof value === 'object' || typeof value === 'function') && typeof (value as { then?: unknown }).then === 'function';

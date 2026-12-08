@@ -146,3 +146,31 @@ export const TabsTrigger = ({ className, ...props }: React.ComponentProps<typeof
 export const TabsContent = ({ className, ...props }: React.ComponentProps<typeof TabsP.Content>) => (
   <TabsP.Content data-slot="tabs-content" className={cn('flex-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-1 focus-visible:ring-offset-background', className)} {...props} />
 );
+
+export interface SegmentOption<V extends string> { value: V; label: React.ReactNode; icon?: React.ComponentType<{ className?: string }> }
+
+/** A small exclusive choice (layout, theme…): same look as TabsList, but a plain value without tab panels. */
+export function SegmentedControl<V extends string>({ value, options, onChange, label, size = 'sm', className }: {
+  value: V; options: readonly SegmentOption<V>[]; onChange: (value: V) => void; label: string; size?: 'sm' | 'md'; className?: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} data-slot="segmented" className={cn('inline-flex w-fit items-center gap-0.5 rounded-md bg-muted p-0.5', className)}>
+      {options.map(({ value: v, label: text, icon: Icon }) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={value === v}
+          onClick={() => onChange(v)}
+          className={cn(
+            'inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
+            size === 'md' ? 'h-7 px-3 text-xs' : 'h-6 px-2 text-xs',
+            value === v ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {Icon && <Icon className="size-3" />}{text}
+        </button>
+      ))}
+    </div>
+  );
+}

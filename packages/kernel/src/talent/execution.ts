@@ -1,6 +1,7 @@
-import type { AssignmentId, ModelRef, ProfileExecutionSlice, ReviewPanelStats, Seat, SeatId, Task, TaskId, TaskMetrics } from '@swarmide/shared';
+import { ROLE_CATEGORY_LABEL } from '@swarmide/shared';
+import type { AssignmentId, ModelRef, ModelScorecard, ModelExecutionSlice, ReviewPanelStats, Seat, SeatId, Task, TaskId, TaskMetrics } from '@swarmide/shared';
 import type { Store } from '../db/store';
-import { canonicalModelId, extractEffortSuffix, roleCategoryOf } from './keys';
+import { canonicalModelId, extractEffortSuffix, parseProfileKey, roleCategoryOf } from './keys';
 import { computeSegmentMetrics } from './metrics';
 
 type ReviewSample = { reviewers: Array<ModelRef | null>; missingVerdicts: number; passed: boolean };
@@ -54,12 +55,12 @@ function countReview(target: { firstReview: { passed: number; total: number }; f
   }
 }
 
-export function executionByProfile(store: Store, keys: readonly string[], now: number): Map<string, ProfileExecutionSlice[]> {
+export function executionByProfile(store: Store, keys: readonly string[] | undefined, now: number): Map<string, ModelExecutionSlice[]> {
   const tasks = new Map<TaskId, Task>();
-  const seats = new Map<Seat['id'], { seat: Seat; segments: ReturnType<Store['talent']['segmentsOfSeat']> }>();
+  const seats = new Map<Seat['id'], { seat: Seat; segments: ReturnType<Store['execution']['segmentsOfSeat']> }>();
   const reviews = new Map<TaskId, ReturnType<typeof firstReviews>>();
-  const profiles = new Map<string, Map<string, ProfileExecutionSlice>>();
-  for (const sample of store.talent.executionSegments({ profileKeys: keys })) {
+  const profiles = new Map<string, Map<string, ModelExecutionSlice>>();
+  for (const sample of store.execution.executionSegments({ profileKeys: keys })) {
     const { segment, finishedTurns, reportedTurns, outputTokens } = sample;
     const task = tasks.get(segment.taskId) ?? store.tasks.getTask(segment.taskId);
     if (!task) continue;
@@ -68,13 +69,12 @@ export function executionByProfile(store: Store, keys: readonly string[], now: n
     if (!entry) {
       const seat = store.tasks.getSeat(task.id, segment.seatId);
       if (!seat) continue;
-      entry = { seat, segments: store.talent.segmentsOfSeat(task.id, seat.id) };
+      entry = { seat, segments: store.execution.segmentsOfSeat(task.id, seat.id) };
       seats.set(seat.id, entry);
     }
-    const observed = computeSegmentMetrics(store, task, entry.seat, segment, entry.segments, now);
+    const observed = computeSegmentMetrics(store, task.id, entry.seat, segment, entry.segments, now);
     if (!observed.substantive && finishedTurns === 0) continue;
-    const { metrics } = observed;
-    const roleCategory = metrics.verdictsGiven && !metrics.deliveries && !metrics.reportsDone ? 'review' : roleCategoryOf(entry.seat);
+    const roleCategory = observed.reviewOnly ? 'review' : roleCategoryOf(entry.seat);
     let group = profiles.get(segment.profileKey);
     if (!group) {
       group = new Map();
@@ -90,15 +90,15 @@ export function executionByProfile(store: Store, keys: readonly string[], now: n
       group.set(sliceKey, slice);
     }
     slice.segments++;
-    if (metrics.activeWorkMinutes != null) slice.activeWorkMinutes = (slice.activeWorkMinutes ?? 0) + metrics.activeWorkMinutes;
+    if (observed.activeWorkMinutes != null) slice.activeWorkMinutes = (slice.activeWorkMinutes ?? 0) + observed.activeWorkMinutes;
     if (finishedTurns || reportedTurns) {
       const output = slice.output ??= { tokens: 0, reportedTurns: 0, finishedTurns: 0 };
       output.tokens += outputTokens;
       output.reportedTurns += reportedTurns;
       output.finishedTurns += finishedTurns;
     }
-    if (sample.confounded || observed.autoConfounders.length) continue;
-    slice.qualityReworkRounds += metrics.qualityReworkRounds ?? 0;
+    if (observed.quotaBlocked) continue;
+    slice.qualityReworkRounds += observed.qualityReworkRounds;
     const samples = reviews.get(task.id) ?? firstReviews(store, task.id);
     reviews.set(task.id, samples);
     for (const assignment of observed.reviewedAssignments) {
@@ -109,27 +109,43 @@ export function executionByProfile(store: Store, keys: readonly string[], now: n
   return new Map([...profiles].map(([key, group]) => [key, [...group.values()]]));
 }
 
+export function modelScorecards(store: Store, now: number): ModelScorecard[] {
+  return [...executionByProfile(store, undefined, now)].flatMap(([profileKey, slices]) => {
+    const model = parseProfileKey(profileKey);
+    return model ? [{ profileKey, backend: model.backend, modelId: model.canonicalModelId, slices }] : [];
+  }).sort((a, b) => a.profileKey.localeCompare(b.profileKey));
+}
+
 export function taskMetrics(store: Store, taskId: TaskId): TaskMetrics {
   const samples = firstReviews(store, taskId);
   const reviewStats = { firstReview: { passed: 0, total: 0 }, firstReviewByPanel: [] as ReviewPanelStats[] };
   let acceptedDeliveries = 0;
   for (const assignment of store.workflow.assignmentsOf(taskId)) {
-    const review = samples.get(assignment.id);
-    if (!review) continue;
-    countReview(reviewStats, review);
     if (assignment.state === 'accepted') acceptedDeliveries++;
+    const review = samples.get(assignment.id);
+    if (review) countReview(reviewStats, review);
   }
 
   const outputByBackend: TaskMetrics['outputByBackend'] = {};
-  for (const sample of store.talent.executionSegments({ taskId })) {
+  for (const sample of store.execution.executionSegments({ taskId })) {
     if (!sample.finishedTurns && !sample.reportedTurns) continue;
     const data = outputByBackend[sample.segment.backend] ??= { tokens: null, reportedTurns: 0, finishedTurns: 0 };
     if (sample.reportedTurns) data.tokens = (data.tokens ?? 0) + sample.outputTokens;
     data.reportedTurns += sample.reportedTurns;
     data.finishedTurns += sample.finishedTurns;
   }
-  const recalledEntries = store.talent.kernelEventsOfType(taskId, 'experience_recalled').reduce(
+  const recalledEntries = store.execution.kernelEventsOfType(taskId, 'experience_recalled').reduce(
     (sum, event) => sum + (Array.isArray(event.payload.entries) ? event.payload.entries.length : 0), 0,
   );
   return { ...reviewStats, acceptedDeliveries, outputByBackend, mcpCalls: store.tasks.mcpCalls(taskId), recalledEntries };
+}
+
+/** Compact resource-query summary. Full reviewer groups are read on demand. */
+export function scorecardSummary(slices: readonly ModelExecutionSlice[]): string {
+  if (!slices.length) return '暂无执行样本';
+  const [sample, ...other] = [...slices].sort((a, b) => b.segments - a.segments);
+  const head = sample!;
+  const first = head.firstReview.total > 0 ? `首审 ${head.firstReview.passed}/${head.firstReview.total}，返工 ${head.qualityReworkRounds}` : '暂无首审';
+  const output = head.output?.reportedTurns ? `，输出 ${head.output.tokens} tokens (${head.output.reportedTurns}/${head.output.finishedTurns} 回合)` : '';
+  return `${ROLE_CATEGORY_LABEL[head.roleCategory]}/${head.effort ?? '默认'} · ${head.segments} 段 · ${first}${output}${other.length ? ` · 另 ${other.length} 组见详情` : ''}`;
 }

@@ -26,16 +26,16 @@ flowchart LR
   - `packages/kernel/src/db/**` 严禁反向依赖 `orchestrator/`、`experience/` 或 `talent/`；`experience/` 与 `talent/` 严禁反向依赖 `orchestrator/`；`orchestrator/` 严禁直接依赖具体适配器实现或使用 `instanceof`；业务服务显式依赖具名 repo（`store.tasks` / `store.board` / `store.gates` 等），严禁绕过 repo 直调 SQL；生产源码（含 `import type`）保持 **0 循环依赖**，全部生产文件 ≤ 600 行（棘轮基线已清零 `{}`）。
 - **`apps/desktop`**：薄主进程（生命周期与窗口）+ React 渲染进程（`MessagePort` 客户端、切片化 `SwarmStore` + `useSwarmControllers()` 控制器与 `TimelineView` 按事件 `kind` 注册表渲染 + 阈值自适应虚拟化），严禁直接 import `@swarmide/kernel`，渲染组件严禁直调底层字符串 RPC。
 
-## 存储、Schema v5 与单向镜像
+## 存储、Schema v6 与单向镜像
 
-- **Schema v5 单一事实源**：`packages/kernel/src/db/schema.sql` 定义全部正式表、列、约束与索引（`meta.schema_version = '5'`）。核心运行路径严禁保留启动期 `ALTER TABLE`、历史字段回填或双轨兼容逻辑。
+- **Schema v6 单一事实源**：`packages/kernel/src/db/schema.sql` 定义全部正式表、列、约束与索引（`meta.schema_version = '6'`）。核心运行路径严禁保留启动期 `ALTER TABLE`、历史字段回填或双轨兼容逻辑。
   - **稳定工作区成员身份（`members` 表）**：任务内 `seats.member_id` 外键指向稳定 `members.id`（主控与临时成员为 `NULL`），成员私有经验 `workspace_experiences` 按 `member_id` 建键，彻底消除跨任务同代判定与改名经验搬运。
   - **独立门禁投影表（`gates` 表）与不可变看板日志**：门禁状态统一写入 `gates` 表由 `GateRepo` 管理，`board_events` 挂有 `trg_board_events_immutable` 触发器机械禁止 `UPDATE`，回归纯追加审计日志；`ProjectionPublisher` 在微任务中合批下发任务摘要、待办与空闲成员快照，以及按派活 ID 上推的 `assignment/updated`。任务快照附带 `asOfEventSeq`，桌面按实体合并后到的更新。
   - **统一 Turn / Item 生命周期**：`TurnStream` 为回合内 `thought` / `text` / `tool` 分配确定性 `itemId`，通过 `turn/item`（`started → delta → completed`）与 `flushedItemIds` 同步与去重。回合消息和用户插话共用看板事件的 `kernelTurnId`。`board/page` 与看板推送共用摘要投影，展开历史过程时由 `turn/steps` 按回合读取原始条目及所属看板序号。回退预览通过 `checkpoint/get` 读取影响范围。
-- **v5 空库启动**：检测到旧版数据库时，内核在独占锁与 WAL checkpoint 校验通过后将其完整备份至 `backups/<name>.v<old>-<ts>.bak`，并重建干净的 v5 空库。检测到更高未知版本号时，内核拒绝启动并保留原文件。本次升级的经验、画像、实测、成员和设置都从新库开始。
-- **SQLite 唯一事实源与单向导出**：工作区经验 Markdown 镜像与 `roster.md` 托管区块均为 DB 单向导出产物；普通读取 RPC（`talent/list`、`fieldRecord/list`、`talent/profiles`、`experience/list`）不执行隐式磁盘回填或写库副作用。
+- **v6 空库启动**：检测到旧版数据库时，内核在独占锁与 WAL checkpoint 校验通过后将其完整备份至 `backups/<name>.v<old>-<ts>.bak`，并重建干净的 v6 空库。检测到更高未知版本号时，内核拒绝启动并保留原文件。经验、成员和设置从新库开始积累。
+- **SQLite 唯一事实源与单向导出**：工作区经验 Markdown 镜像由 DB 单向导出；普通读取 RPC（`model/scorecards`、`experience/list`）不执行隐式磁盘回填或写库副作用。
 
-- **经验与模型观测**：常驻提示只提供查阅方式，现有回合投递按相关性附上最多三则短摘录。主动查阅计数和自动召回事实独立记录，均只描述使用情况。模型执行统计按档位与岗位，从模型段、审查与回合事实投影至 `check_resources` 和画像详情。首审按实际投票模型和档位的组合统计，缺席和身份未知单列；返修与环境失败分别计量。手写实测由现有资料界面管理，成员工具列表省去常规画像写入。任务用 `task/metrics` 按需读取首审、已验收交付、各后端原始输出及报告覆盖、档案类 MCP 次数；计数只采集通过授权与参数校验的调用。
+- **经验与模型观测**：常驻提示只提供查阅方式，现有回合投递按相关性附上最多三则短摘录。主动查阅计数和自动召回事实独立记录，均只描述使用情况。模型执行统计按档位与岗位，从模型段、审查与回合事实投影至 `check_resources` 和成员页的模型记分卡。首审按实际投票模型和档位的组合统计，缺席和身份未知单列；返修与环境失败分别计量。Agent 提交的目录经验记录来源任务、成员和模型，经维护者批准后才可召回或导出。任务用 `task/metrics` 按需读取首审、已验收交付、各后端原始输出及报告覆盖、知识工具调用次数；计数只采集通过授权与参数校验的调用。
 
 - **提审检查**：任务可用 `set_task_contract.deliveryChecks` 指定候选提交的根 npm 检查，与集成检查分别配置。`submit_for_review` 提交候选后立即返回，内核在后台用现有隔离运行器验证候选 SHA，任务归档或内核关闭时取消。确认的检查失败以 `delivery_preflight_failed` 退回作者，不发给审查人；检查期间候选、派活或检查约定有变化时，本次结果作废并同样退回。基线缺少检查脚本、候选改写了检查入口、检查超时或环境不可用时，提审记录带上对应状态。
 

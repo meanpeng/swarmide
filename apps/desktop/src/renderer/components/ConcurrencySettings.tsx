@@ -7,7 +7,7 @@ import {
   DEFAULT_MAX_PER_BACKEND_CONCURRENT,
   type ConcurrencySettings as ConcurrencyConfig,
 } from '@swarmide/shared';
-import { Button, Input } from '@/components/ui';
+import { Button, Input, PageSection } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 
 const DEFAULT_CONFIG: ConcurrencyConfig = {
@@ -137,14 +137,11 @@ export function ConcurrencySettings() {
   };
 
   return (
-    <section className="space-y-3" data-testid="settings-concurrency">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-ui font-semibold text-foreground">成员并发</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            调整同时运行的成员数量（范围 {CONCURRENCY_LIMIT_MIN}–{CONCURRENCY_LIMIT_MAX}），修改后立即生效并保存在本机，排队中的成员会自动启动。
-          </p>
-        </div>
+    <PageSection
+      title="成员并发"
+      desc={`调整同时运行的成员数量（范围 ${CONCURRENCY_LIMIT_MIN}–${CONCURRENCY_LIMIT_MAX}），修改后立即生效并保存在本机，排队中的成员会自动启动。`}
+      testId="settings-concurrency"
+      action={(
         <Button
           type="button"
           variant="outline"
@@ -156,8 +153,8 @@ export function ConcurrencySettings() {
         >
           <RotateCcw className="size-3.5" />恢复默认
         </Button>
-      </div>
-
+      )}
+    >
       <div className="rounded-xl border border-border bg-card">
         <LimitRow
           id="concurrency-per-backend"
@@ -182,6 +179,6 @@ export function ConcurrencySettings() {
           提示：当前全局成员并发上限（{settings.maxGlobalConcurrent}）低于单引擎上限（{settings.maxPerBackendConcurrent}），成员实际总数仍受全局上限约束。
         </p>
       )}
-    </section>
+    </PageSection>
   );
 }

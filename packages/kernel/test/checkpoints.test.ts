@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import type { AbsPath, AgentMessagePayload, AssignmentId, BoardRecord, BoardSeq, CreatedTaskSnapshot, TaskId } from '@swarmide/shared';
+import type { AbsPath, AssignmentId, BoardRecord, BoardSeq, CreatedTaskSnapshot, TaskId } from '@swarmide/shared';
+import type { StoredTurnMessage } from '../src/util/turn-message';
 import { createKernel } from '../src/kernel';
 import { isToolAllowedForRole } from '../src/mcp/tools';
 import { sha256 } from '../src/util/ids';
@@ -17,7 +18,7 @@ import { type FlowAdapter, hireSeats, makeFakeAdapters } from './helpers/flow';
 const git = (dir: string, ...args: string[]) => gitOrThrow(dir, args);
 const put = (dir: string, name: string, value: string) => fs.writeFile(path.join(dir, name), value);
 const get = (dir: string, name: string) => fs.readFile(path.join(dir, name), 'utf8');
-const marker = (event: BoardRecord) => (event.payload as AgentMessagePayload | null)?.checkpoint;
+const marker = (event: BoardRecord) => (event.payload as StoredTurnMessage | null)?.checkpoint;
 
 async function until<T>(probe: () => T | undefined, label: string): Promise<T> {
   const end = Date.now() + 12000;
@@ -68,7 +69,7 @@ async function fixture(t: TestContext, persistent = false) {
   const open = (engines = makeFakeAdapters(false)) => createKernel({
     dataDir: root, dbPath: persistent ? path.join(root, 'kernel.sqlite') : ':memory:',
     startMcp: false, sweepOrphans: false, worktreeRoot: path.join(root, 'wt'),
-    rosterPath: path.join(root, 'roster.md'), adapters: engines, worktree: { cloneDepDirs: [] },
+    adapters: engines, worktree: { cloneDepDirs: [] },
   });
   const kernel = await open(adapters);
   t.after(async () => {
@@ -597,7 +598,7 @@ test('shutdown records an interrupted active turn with both checkpoints availabl
     const turns = events.filter((event) => marker(event));
     assert.equal(turns.length, 1);
     const [turn] = turns;
-    assert.equal((turn!.payload as AgentMessagePayload).turnEnd?.stopReason, 'interrupted');
+    assert.equal((turn!.payload as StoredTurnMessage).turnEnd?.stopReason, 'interrupted');
     assert.equal(turn!.body, 'partial reply');
     const target = { taskId, turnSeq: turn!.seq };
     const restartedGot = await restarted.rpc.call('checkpoint/get', target);

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AssignmentView } from '@swarmide/shared/v5';
-import { TASK_SNAPSHOT_FIELDS } from '@swarmide/shared/v5';
+import { TASK_SNAPSHOT_FIELDS, type AssignmentView } from '@swarmide/shared';
 import { createScenario } from './helpers/scenario-dsl';
 
 const hireTeam = async (t: Parameters<typeof createScenario>[0]) => {

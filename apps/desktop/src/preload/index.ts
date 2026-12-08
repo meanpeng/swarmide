@@ -89,6 +89,7 @@ if (trusted) {
     pickFiles: (opts): Promise<DraftAttachment[]> => ipcRenderer.invoke('desktop:pickFiles', opts),
     saveClipboardImage: (opts): Promise<DraftAttachment | null> => ipcRenderer.invoke('desktop:saveClipboardImage', opts),
     readImageDataUrl: (filePath): Promise<string | null> => ipcRenderer.invoke('desktop:readImageDataUrl', filePath),
+    setThemeSource: (source) => ipcRenderer.invoke('desktop:setThemeSource', source),
     getPathForFile: (file) => {
       try { return webUtils.getPathForFile(file) || null; } catch { return null; }
     },

@@ -1,9 +1,8 @@
-import type { AttentionItem } from '@swarmide/shared/v5';
 import type {
-  ApprovalRequest, BackendKind, BackendModelList, BoardEvent, EngineEvent, EngineSession,
-  MentionCandidate, ModelRef, NormEvent, PermissionProfile, QueuedMessage, QueuedMessageId,
-  QuotaSnapshot, ResumableSessionHint, Seat, SeatId, SeatPlanView, SeatSessionHint, TalentCandidate, Task,
-  TaskId, TaskSnapshot, TaskSummary, TurnItemEvent, WorktreeInfo, RpcEvents,
+  ApprovalRequest, AttentionItem, BoardEvent, EngineEvent, EngineSession,
+  MentionCandidate, ModelRef, NormEvent, PermissionProfile, QueuedMessage, QueuedMessageId, QuotaSnapshot,
+  ResumableSessionHint, RpcEvents, Seat, SeatId, SeatPlanView, SeatSessionHint, Task, TaskId,
+  TaskSnapshot, TaskSummary, TurnItemEvent, WorktreeInfo,
 } from '@swarmide/shared';
 import type { QueuedMessageItem } from './timelineTypes';
 
@@ -137,15 +136,6 @@ export const attentionGates = (items: readonly AttentionItem[] = []): AttentionG
   items.filter((item) => item.source === 'gate');
 export const attentionApprovals = (items: readonly AttentionItem[] = []): ApprovalRequest[] =>
   items.flatMap((item) => item.source === 'approval' ? [item.detail] : []);
-
-export function attentionGateEvent(item: AttentionGate): BoardEvent {
-  return {
-    taskId: item.taskId, seq: item.id, kind: 'gate',
-    from: item.actor === 'kernel' ? { kind: 'kernel' } : { kind: 'seat', seatId: item.actor },
-    body: item.summary, payload: item.detail, fromSnapshot: item.fromSnapshot ?? null,
-    to: [], refs: [], turnId: null, kernelTurnId: null, createdAt: item.createdAt,
-  };
-}
 
 /** Upserts or removes one `TaskSummary` by `taskId` while preserving kernel `updatedAt DESC` order. */
 export function applyTaskSummaryUpdate(tasks: readonly TaskSummary[], taskId: TaskId, summary: TaskSummary | null): TaskSummary[] {
@@ -338,20 +328,7 @@ export function foldBufferedSnapshotEvents(
   return { mergedSnap, mergedEvents, seatTouchedDuringFetch, mergedQueue };
 }
 
-export function seedModelListsFromTalent(talentList: TalentCandidate[]): BackendModelList[] {
-  const byBackend = new Map<BackendKind, BackendModelList['models']>();
-  for (const t of talentList) {
-    const list = byBackend.get(t.model.backend) ?? [];
-    if (!list.some((m) => m.modelId === t.model.modelId)) {
-      list.push({ modelId: t.model.modelId, label: t.name, efforts: ['low', 'medium', 'high'], isDefault: list.length === 0 });
-    }
-    byBackend.set(t.model.backend, list);
-  }
-  const now = Date.now();
-  return (['claude-code', 'codex', 'antigravity'] as const)
-    .filter((b) => byBackend.get(b)?.length)
-    .map((b) => ({ backend: b, models: byBackend.get(b)!, fetchedAt: now, error: null }));
-}
+
 
 export const upsertQueuedMessageInMap = (prev: Record<string, QueuedMessageItem[]>, taskId: TaskId, item: QueuedMessageItem) =>
   ({ ...prev, [taskId]: upsertByKey(prev[taskId] ?? [], item, (m) => m.id === item.id) });

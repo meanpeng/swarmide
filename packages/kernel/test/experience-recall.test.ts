@@ -189,14 +189,14 @@ test('experience recall: failed adapter.send does not burn dedup or record a rec
     mentions: [], focusSeatId: null, clientMessageId: 'msg_retry_1',
   });
   await waitFor(() => attempts === 1 && k.store.tasks.getSeat(taskId, lead.id)?.runtime === 'failed', 'first attempt failed');
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 0);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 0);
 
   await k.orchestrator.retrySeat(taskId, lead.id);
   await waitFor(() => attempts === 2 && claude.sent.length === 1, 'second attempt accepted on same session');
   assert.deepEqual(seenRecallByAttempt, [true, true]);
   claude.finish(claude.sent[0]!.handle);
   await waitFor(() => k.store.tasks.getSeat(taskId, lead.id)?.runtime === 'idle', 'second attempt finished');
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
   await flush();
 });
 
@@ -221,12 +221,12 @@ test('experience recall: async turn_end error after send does not burn dedup or 
   // Kernel automatically retries on the same live session handle (willRetry -> pending)
   await waitFor(() => claude.sent.length === 2, 'auto retry on same session');
   assert.equal(claude.sent[1]!.handle.sessionId, claude.sent[0]!.handle.sessionId);
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 0);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 0);
   assert.match(claude.sent[1]!.input.text, new RegExp(dbExp.id));
   assert.match(claude.sent[1]!.input.text, /ACP 异步拒绝后同会话重试仍须带入经验正文/);
   claude.finish(claude.sent[1]!.handle, 'end_turn');
   await waitFor(() => k.store.tasks.getSeat(taskId, lead.id)?.runtime === 'idle', 'retry completed');
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
   await flush();
 });
 
@@ -246,11 +246,11 @@ test('experience recall: mid-generation error after text_delta records the recal
   });
   await waitFor(() => claude.sent.length === 1, 'first send accepted');
   assert.match(claude.sent[0]!.input.text, new RegExp(dbExp.id));
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 0);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 0);
 
   // Model begins generating (text_delta) -> prompt has been consumed by model, commit recall immediately
   claude.text(claude.sent[0]!.handle, '开始分析...');
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
 
   // Then the turn errors mid-generation -> auto-retry on same session handle must NOT re-inject
   claude.finish(claude.sent[0]!.handle, 'error');
@@ -259,7 +259,7 @@ test('experience recall: mid-generation error after text_delta records the recal
   assert.doesNotMatch(claude.sent[1]!.input.text, new RegExp(dbExp.id));
   claude.finish(claude.sent[1]!.handle, 'end_turn');
   await waitFor(() => k.store.tasks.getSeat(taskId, lead.id)?.runtime === 'idle', 'retry completed');
-  assert.equal(k.store.talent.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
+  assert.equal(k.store.execution.kernelEventsOfType(taskId, 'experience_recalled').length, 1);
   await flush();
 });
 
@@ -343,7 +343,7 @@ test('experience recall: end-to-end injection on user_message, assign, review_re
   await flush();
 
   // 4. Assign triggers recall for worker; submit_for_review triggers recall for reviewer
-  const [dev, reviewer] = await hireSeats(k.orchestrator, taskId, lead.id, [
+  const [dev] = await hireSeats(k.orchestrator, taskId, lead.id, [
     { handle: '内核开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
     { handle: '代码审查', access: 'read', backend: 'antigravity', modelId: 'gemini-3' },
   ]);
@@ -382,7 +382,7 @@ test('experience_recalled: emits once on committed recall (never on early error)
     title: '公共数据库连接规范', detail: '公共详情内容。',
     paths: ['packages/kernel/src/db/store.ts'],
   });
-  const privateDevExp = await k.orchestrator.createExperience({
+  await k.orchestrator.createExperience({
     projectDir, scope: 'seat', seatHandle: '内核开发', category: 'playbook',
     title: '内核私有排查口诀', detail: '仅内核开发可见的私有排查步骤。',
     paths: ['packages/kernel/src/db/store.ts'],

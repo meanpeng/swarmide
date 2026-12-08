@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, ListTree } from 'lucide-react';
-import { Badge, Button, EmptyState } from '@/components/ui';
+import { Badge, Button, EmptyState, PageToolbar } from '@/components/ui';
 import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';
 import { SeatAvatar } from '../lib/avatars';
 import { DELIVERY_COLUMNS, DELIVERY_STATUS_LABEL, groupDeliveries, openBlockerCount, useDeliveries } from '../lib/deliveryView';
@@ -22,19 +22,22 @@ export function BoardView() {
   const grouped = groupDeliveries(deliveries);
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-surface px-6 py-2.5">
-        <div className="text-ui font-semibold text-foreground">{mode === 'delivery' ? `交付看板 · ${deliveries.length} 项` : '事件日志'}</div>
-        <Button type="button" variant={mode === 'log' ? 'default' : 'outline'} size="sm" aria-pressed={mode === 'log'} onClick={() => setMode((m) => (m === 'log' ? 'delivery' : 'log'))}>
-          <ListTree className="size-3" />事件日志
-        </Button>
-      </div>
+      <PageToolbar
+        title={mode === 'delivery' ? '交付看板' : '事件日志'}
+        summary={mode === 'delivery' ? `${deliveries.length} 项` : undefined}
+        actions={(
+          <Button type="button" variant={mode === 'log' ? 'default' : 'outline'} size="sm" aria-pressed={mode === 'log'} onClick={() => setMode((m) => (m === 'log' ? 'delivery' : 'log'))}>
+            <ListTree className="size-3" />事件日志
+          </Button>
+        )}
+      />
 
       {mode === 'log' ? (
         <BoardEventLog />
       ) : deliveries.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center px-6 text-center text-ui leading-relaxed text-muted-foreground">
+        <EmptyState variant="page" className="leading-relaxed">
           {loaded ? '还没有成员交付。主控派活后，每一项交付会在这里按进度分列显示。' : '正在读取交付…'}
-        </div>
+        </EmptyState>
       ) : (
         <div className="flex-1 overflow-auto px-6 py-4">
           <div className="flex min-w-[900px] gap-3">
@@ -46,7 +49,7 @@ export function BoardView() {
                   <span className="tabular-nums text-muted-foreground">{grouped[col.id].length}</span>
                 </header>
                 {grouped[col.id].length === 0 ? (
-                  <div className="px-1 py-4 text-center text-xs text-muted-foreground">暂无</div>
+                  <EmptyState variant="list" className="py-4">暂无</EmptyState>
                 ) : (
                   grouped[col.id].map((d) => (
                     <button key={d.assignmentId} type="button" data-testid={`delivery-card-${d.assignmentId}`} onClick={() => openDelivery(d.assignmentId)} className="w-full cursor-pointer space-y-2 rounded-xl border border-border bg-card p-3 text-left transition-colors hover:border-input hover:bg-accent">

@@ -1,5 +1,5 @@
 import type {
-  AbsPath, CandidateId, Effort, MemberId, ModelRef, PermissionProfile, ProjectId, Seat, SeatCharter, SeatId, SeatLifecycle, SeatRuntime, Task, TaskContract, TaskId, TaskMetrics, TaskStatus, TaskSummary,
+  AbsPath, Effort, MemberId, ModelRef, PermissionProfile, ProjectId, Seat, SeatCharter, SeatId, SeatLifecycle, SeatRuntime, Task, TaskContract, TaskId, TaskMetrics, TaskStatus, TaskSummary,
 } from '@swarmide/shared';
 import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 import { toWorktree } from './runtime-repo';
@@ -18,7 +18,7 @@ export interface TaskExt {
 export interface SeatExt { proposalSeq: number | null; frozenReason: string | null; crashCount: number; }
 export interface WorkspaceMember {
   id: MemberId; projectDir: AbsPath; repoKey: string | null; handle: string; charter: SeatCharter; model: ModelRef;
-  permission: PermissionProfile; access: Seat['access']; candidateId: CandidateId | null;
+  permission: PermissionProfile; access: Seat['access'];
   checksHandles: string[]; createdAt: number; updatedAt: number;
 }
 
@@ -129,10 +129,10 @@ export class TaskSeatRepo {
     const eph = s.ephemeral ? 1 : 0;
     this.db.run(
       `INSERT INTO seats(id, task_id, handle, role, charter_json, backend, model_id, effort, permission, access, ephemeral, member_id, roster_inherited, lifecycle, runtime,
-         candidate_id, current_session_id, last_read_seq, status_reason, proposal_seq, created_at, dismissed_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         current_session_id, last_read_seq, status_reason, proposal_seq, created_at, dismissed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       s.id, s.taskId, s.handle, s.role, j(s.charter), s.model.backend, s.model.modelId, s.model.effort, s.permission, s.access, eph, s.memberId ?? null, ext.inheritedFromRoster ? 1 : 0,
-      s.lifecycle, s.runtime, s.candidateId, s.currentSessionId, s.lastReadSeq, s.statusReason, ext.proposalSeq ?? null, s.createdAt, s.dismissedAt,
+      s.lifecycle, s.runtime, s.currentSessionId, s.lastReadSeq, s.statusReason, ext.proposalSeq ?? null, s.createdAt, s.dismissedAt,
     );
     this.insertModelSegment(s.taskId, s.id, s.model, 'hire', s.createdAt);
   }
@@ -186,13 +186,13 @@ export class TaskSeatRepo {
 
   updateSeat(
     taskId: TaskId, seatId: SeatId,
-    patch: Partial<Pick<Seat, 'handle' | 'lifecycle' | 'runtime' | 'statusReason' | 'currentSessionId' | 'lastReadSeq' | 'model' | 'permission' | 'access' | 'ephemeral' | 'memberId' | 'candidateId' | 'dismissedAt' | 'charter'>>,
+    patch: Partial<Pick<Seat, 'handle' | 'lifecycle' | 'runtime' | 'statusReason' | 'currentSessionId' | 'lastReadSeq' | 'model' | 'permission' | 'access' | 'ephemeral' | 'memberId' | 'dismissedAt' | 'charter'>>,
   ): void {
     const cols: Record<string, unknown> = {
       handle: patch.handle, lifecycle: patch.lifecycle, runtime: patch.runtime, status_reason: patch.statusReason,
       current_session_id: patch.currentSessionId, last_read_seq: patch.lastReadSeq, permission: patch.permission,
       access: patch.access, ephemeral: patch.ephemeral === undefined ? undefined : patch.ephemeral ? 1 : 0,
-      member_id: patch.memberId, candidate_id: patch.candidateId, dismissed_at: patch.dismissedAt,
+      member_id: patch.memberId, dismissed_at: patch.dismissedAt,
       charter_json: patch.charter !== undefined ? j(patch.charter) : undefined,
     };
     if (patch.model !== undefined) {
@@ -366,7 +366,7 @@ export class TaskSeatRepo {
       id: row.id, projectDir: row.project_dir, repoKey: row.repo_key, handle: row.handle,
       charter: pj<SeatCharter>(row.charter_json, emptyCharter()),
       model: { backend: row.backend, modelId: row.model_id, effort: (row.effort ?? null) as Effort | null },
-      permission: row.permission as PermissionProfile, access: row.access, candidateId: row.candidate_id ?? null,
+      permission: row.permission as PermissionProfile, access: row.access,
       checksHandles: pj<string[]>(row.checks_json, []).filter((handle) => handle !== row.handle && onRoster.has(handle)),
       createdAt: row.created_at, updatedAt: row.updated_at,
     };
@@ -385,16 +385,18 @@ export class TaskSeatRepo {
         }
       }
       const id = member.id ?? source?.memberId ?? (newId('mem') as MemberId);
+      // A new member takes the project's next avatar slot; an update keeps the slot it has.
+      const avatarSlot = Number(this.db.get('SELECT COALESCE(MAX(avatar_slot), -1) + 1 AS n FROM members WHERE project_dir = ?', projectDir)?.n ?? 0);
       const result = this.db.run(
-        `INSERT INTO members(id, project_dir, repo_key, handle, charter_json, backend, model_id, effort, permission, access, candidate_id, checks_json, created_at, updated_at)
+        `INSERT INTO members(id, project_dir, repo_key, handle, charter_json, backend, model_id, effort, permission, access, checks_json, avatar_slot, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET repo_key=excluded.repo_key, charter_json=excluded.charter_json, backend=excluded.backend,
            model_id=excluded.model_id, effort=excluded.effort, permission=excluded.permission, access=excluded.access,
-           candidate_id=excluded.candidate_id, checks_json=excluded.checks_json, updated_at=MAX(members.updated_at + 1, excluded.updated_at)
+           checks_json=excluded.checks_json, updated_at=MAX(members.updated_at + 1, excluded.updated_at)
          WHERE members.status = 'active' AND members.project_dir = excluded.project_dir AND members.handle = excluded.handle`,
         id, projectDir, member.repoKey ?? null, member.handle, j({ ...member.charter, deliverables: [] }),
         member.model.backend, member.model.modelId, member.model.effort, member.permission, member.access,
-        member.candidateId, j(member.checksHandles), now, now,
+        j(member.checksHandles), avatarSlot, now, now,
       );
       if (!result.changes) throw new KernelError('conflict', '工作区成员已更名或退场，请刷新后重试');
       if (source) this.updateSeat(source.taskId, source.id, { memberId: id });
@@ -465,7 +467,7 @@ export class TaskSeatRepo {
     return {
       id: r.id, taskId: r.task_id, memberId: r.member_id ?? null, handle: r.handle, role: r.role, charter: pj<SeatCharter>(r.charter_json, emptyCharter()),
       model: { backend: r.backend, modelId: r.model_id, effort: (r.effort ?? null) as Effort | null }, permission: r.permission as PermissionProfile,
-      access: r.access, ephemeral: r.ephemeral === 1, lifecycle: r.lifecycle as SeatLifecycle, runtime: r.runtime as SeatRuntime, checks, candidateId: r.candidate_id ?? null,
+      access: r.access, ephemeral: r.ephemeral === 1, lifecycle: r.lifecycle as SeatLifecycle, runtime: r.runtime as SeatRuntime, checks,
       currentSessionId: r.current_session_id ?? null, worktree: wt ? toWorktree(wt) : null, lastReadSeq: r.last_read_seq ?? null,
       statusReason: r.status_reason ?? null, createdAt: r.created_at, dismissedAt: r.dismissed_at ?? null,
     };

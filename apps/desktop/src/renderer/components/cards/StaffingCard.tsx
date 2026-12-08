@@ -1,5 +1,5 @@
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, ShieldAlert, ShieldCheck, SlidersHorizontal, Sparkles, UserPlus, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, ShieldAlert, ShieldCheck, SlidersHorizontal, UserPlus, X, XCircle } from 'lucide-react';
 import { BACKEND_LABEL, type BackendKind, type BoardSeq, type Effort, type PermissionProfile, type StaffingProposalPayload, type StaffingRow, type TaskId } from '@swarmide/shared';
 import {
   Alert, AlertDescription, Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, type BadgeProps,
@@ -48,7 +48,7 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
   taskId: TaskId; proposalSeq: BoardSeq; payload: StaffingProposalPayload; inDock?: boolean;
 }) {
   const { decideStaffing } = useSwarmActions();
-  const { quotas, talent, modelLists } = useShallowSwarm((s) => ({ quotas: s.quotas, talent: s.talent, modelLists: s.modelLists }));
+  const { quotas, modelLists } = useShallowSwarm((s) => ({ quotas: s.quotas, modelLists: s.modelLists }));
   const [rows, setRows] = useState<StaffingRow[]>(() => payload.rows.map(normalizeRow));
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [rationaleExpanded, setRationaleExpanded] = useState(false);
@@ -93,7 +93,7 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
   const handleBackendChange = (idx: number, backend: BackendKind) => {
     const group = modelLists.find((m) => m.backend === backend);
     const def = group?.models.find((m) => m.isDefault) ?? group?.models[0];
-    if (def) updateRow(idx, { candidateId: null, model: { backend, modelId: def.modelId, effort: def.efforts[0] ?? null } });
+    if (def) updateRow(idx, { model: { backend, modelId: def.modelId, effort: def.efforts[0] ?? null } });
   };
 
   const fullAccessRows = rows.filter((r) => r.permission === 'full_access');
@@ -135,7 +135,6 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
           const backendModels = modelLists.find((m) => m.backend === row.model.backend)?.models ?? [];
           const efforts: Effort[] = backendModels.find((m) => m.modelId === row.model.modelId)?.efforts ?? ['low', 'medium', 'high'];
           const selectedEffort = row.model.effort ?? (efforts.includes('medium') ? 'medium' : efforts[0]);
-          const matchedTalent = talent.find((t) => t.id === row.candidateId || (t.model.backend === row.model.backend && t.model.modelId === row.model.modelId));
           const permBadge = summarizePerm(row);
           const effShort = shortEffort(row.model.effort);
 
@@ -193,7 +192,7 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
                       onChange={(e) => {
                         const modelId = e.target.value;
                         const nextEffs = backendModels.find((m) => m.modelId === modelId)?.efforts ?? [];
-                        updateRow(idx, { candidateId: null, model: { ...row.model, modelId, effort: row.model.effort && nextEffs.includes(row.model.effort) ? row.model.effort : null } });
+                        updateRow(idx, { model: { ...row.model, modelId, effort: row.model.effort && nextEffs.includes(row.model.effort) ? row.model.effort : null } });
                       }}
                     >
                       {backendModels.map((m) => <option key={m.modelId} value={m.modelId}>{m.label}</option>)}
@@ -216,16 +215,6 @@ export function StaffingCard({ taskId, proposalSeq, payload, inDock = false }: {
                       <option value="full_access">完全放行（高风险）</option>
                     </SelectField>
                   </div>
-                  {matchedTalent && (
-                    <div className="flex items-start gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-2xs text-muted-foreground">
-                      <Sparkles className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
-                      <span className="leading-relaxed">
-                        <span className="font-medium text-foreground">擅长：</span>{matchedTalent.strengths}
-                        <span className="mx-1.5 text-border">·</span>
-                        <span className="font-medium text-foreground">短板：</span>{matchedTalent.weaknesses}
-                      </span>
-                    </div>
-                  )}
                 </div>
               )}
             </div>

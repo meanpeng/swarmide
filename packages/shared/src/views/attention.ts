@@ -5,8 +5,10 @@
  * (`merge/preview`, `merge/check`), because its validity depends on the current target head.
  */
 import type { ApprovalId, BoardSeq, EpochMs, SeatId, TaskId } from '../core';
-import type { ApprovalRequest, ApprovalState, BoardRecord, GateLane, GateViewStatus } from '../domain';
-import type { GatePayload } from '../payloads';
+import type { ApprovalRequest, ApprovalState } from '../approval';
+import type { GateLane, GateViewStatus } from '../board/gate-state';
+import type { BoardRecord } from '../board/record';
+import type { GatePayload } from '../board/gates';
 
 export interface AttentionEnvelope {
   taskId: TaskId;

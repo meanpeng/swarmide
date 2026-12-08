@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSwarmSelector } from '../store/SwarmContext';
-import { SeatAvatar } from '../lib/avatars';
+import { AvatarSlotsProvider, AvatarStack, SeatAvatar } from '../lib/avatars';
 import { MarkdownContent } from './MarkdownContent';
 import { PlainMessageText } from './PlainMessageText';
 import { groupTasksByWorkspace } from './Sidebar';
@@ -16,7 +16,7 @@ function FocusProbe() {
 }
 
 describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace avatars', () => {
-  it('draws the lead as a theme-coloured ball, gives members a stable shape, and shows state through the eyes', () => {
+  it('draws the lead as a theme-coloured ball, gives members a stable shape, and labels their state', () => {
     const { container } = render(
       <div>
         <SeatAvatar handle="后端大师" size={18} runtime="running" />
@@ -33,11 +33,12 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
 
     expect(spans[1]!.style.width).toBe('32px');
     expect(spans[1]!.getAttribute('data-avatar-shape')).toBe('circle');
-    expect(spans[1]!.querySelector('circle')!.getAttribute('style')).toContain('var(--bot-lead)');
+    expect(spans[1]!.querySelector('path')!.getAttribute('style')).toContain('var(--bot-lead)');
     expect(spans[1]!.getAttribute('title')).toBeNull();
 
     expect(spans[2]!.getAttribute('data-avatar-shape')).toBe(spans[0]!.getAttribute('data-avatar-shape'));
-    expect(spans[2]!.getAttribute('data-avatar-state')).toBe('blocked');
+    expect(spans[2]!.getAttribute('data-avatar-state')).toBe('error');
+    expect(spans[2]!.getAttribute('title')).toBe('出错');
   });
 
   it('renders an inline avatar before matched @seat mentions and jumps to member session on click', async () => {
@@ -79,5 +80,45 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
     expect(groups[0]!.memberHandles).toEqual([
       '后端大师', '审查官', '界面核心', '内核开发', '消融评测', '规则落地', '体验补全', '界面视图',
     ]);
+  });
+
+  it('the stack starts with the lead, and every later bot is cut out of the one before it', () => {
+    render(<AvatarStack handles={['主控', '后端大师', '审查官']} cutout="var(--sidebar)" />);
+    const bots = screen.getAllByTestId('seat-avatar-svg').map((svg) => svg.closest('[data-avatar-shape]')!.parentElement as HTMLElement);
+    expect(bots).toHaveLength(3);
+    expect(bots[0]!.querySelector('[data-avatar-shape]')).toHaveAttribute('data-avatar-shape', 'circle');
+    expect(bots[0]!.style.filter).toBe('');
+    for (const b of bots.slice(1)) expect(b.style.filter).toContain('var(--sidebar)');
+  });
+
+  it('within a project every member gets its own shape and colour, none of them the lead circle', () => {
+    const handles = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛'];
+    render(
+      <AvatarSlotsProvider value={Object.fromEntries(handles.map((h, i) => [h, i]))}>
+        {handles.map((h) => <SeatAvatar key={h} handle={h} />)}
+      </AvatarSlotsProvider>,
+    );
+    const looks = screen.getAllByTestId('seat-avatar-svg').map((svg) => {
+      const shape = svg.closest('[data-avatar-shape]')!.getAttribute('data-avatar-shape');
+      const fill = (svg.firstElementChild as SVGElement).style.fill;
+      return { shape, fill };
+    });
+    expect(new Set(looks.map((l) => `${l.shape}|${l.fill}`)).size).toBe(handles.length);
+    expect(new Set(looks.slice(0, 7).map((l) => l.shape)).size).toBe(7);
+    expect(looks.some((l) => l.shape === 'circle')).toBe(false);
+  });
+
+  it('a member without a slot (e.g. still proposed) never borrows a look a numbered member already wears', () => {
+    const slots = Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`成员${i}`, i]));
+    render(
+      <AvatarSlotsProvider value={slots}>
+        {[...Object.keys(slots), '候选人'].map((h) => <SeatAvatar key={h} handle={h} />)}
+      </AvatarSlotsProvider>,
+    );
+    const looks = screen.getAllByTestId('seat-avatar-svg').map((svg) => {
+      const shape = svg.closest('[data-avatar-shape]')!.getAttribute('data-avatar-shape');
+      return `${shape}|${(svg.firstElementChild as SVGElement).style.fill}`;
+    });
+    expect(new Set(looks).size).toBe(36);
   });
 });

@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { CornerDownRight, GitPullRequestArrow, MessageSquare, SearchCheck, Send, ShieldCheck, Users } from 'lucide-react';
-import type { BoardEvent } from '@swarmide/shared';
-import type { AssignmentView } from '@swarmide/shared/v5';
+import type { AssignmentView, BoardEvent } from '@swarmide/shared';
 import { SeatAvatar } from '../../lib/avatars';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui';
 import { cn } from '@/lib/utils';

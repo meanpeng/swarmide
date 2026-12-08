@@ -28,7 +28,6 @@ export interface SeatToolProfile {
 }
 
 const REVIEW_TOOLS = new Set(['review_verdict', 'run_review_check']);
-const PROFILE_WRITE_TOOLS = new Set(['submit_field_records', 'revoke_field_records', 'propose_profile_update']);
 
 const ALL_SPECS: readonly McpToolSchemaSpec[] = [
   ...BOARD_TOOL_SPECS,
@@ -78,7 +77,7 @@ export function resolveSeatToolProfile(
 export function toolsForSeat(profile: SeatToolProfile): { name: string; description: string; inputSchema: Record<string, unknown> }[] {
   let list: readonly McpToolDefinition[];
   if (profile.role === 'lead') {
-    list = ALL_MCP_TOOLS.filter(({ name }) => !PROFILE_WRITE_TOOLS.has(name));
+    list = ALL_MCP_TOOLS;
   } else if (profile.access === 'read') {
     list = WORKER_TOOLS.filter((t) => t.name !== 'prepare_delivery_check' && (profile.hasCheckedAssignment || t.name !== 'submit_for_review'));
   } else if (profile.access === 'write' && profile.canReview === false) {

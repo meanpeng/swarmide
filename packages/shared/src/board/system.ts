@@ -4,12 +4,12 @@
  * Field shapes mirror what the kernel writes today; the six body-only writes and `seat_plan` are resolved as noted.
  */
 import type { AssignmentId, BoardSeq, SeatId, TaskId } from '../core';
-import type { AutoApprovalSummaryPayload } from '../domain';
+import type { AutoApprovalSummaryPayload } from '../approval';
 import type { ExperienceRecalledEventPayload, ExperienceSystemEventPayload } from '../experience';
 import type { ReviewCheckResult, ReviewCheckResultPayload } from '../delivery';
-import type { AskUserAnswerPayload, SeatRevisedPayload } from '../payloads';
+import type { AskUserAnswerPayload } from './ask-user';
+import type { SeatRevisedPayload } from './roster-change';
 import type { CheckpointPhase, ReviewEscalationDecisionPayload } from '../decisions';
-import type { FieldRecordAutoConfirmedPayload } from '../talent';
 import type { Anchor, KernelTurnId, Placement } from './common';
 
 type Sys<T extends string, A extends Anchor, Body = unknown> = { type: T } & Placement<A> & Body;
@@ -24,7 +24,6 @@ export type SystemPayload =
   | Sys<'experience_recalled', TurnA, From<ExperienceRecalledEventPayload>>
   | Sys<'experience_recorded', TurnA | TaskA, From<ExperienceSystemEventPayload>>
   | Sys<'auto_approval_summary', TurnA, From<AutoApprovalSummaryPayload>>
-  | Sys<'field_record_auto_confirmed', TaskA, From<FieldRecordAutoConfirmedPayload>>
   // ── assignment lifecycle ──
   | Sys<'delivery_check_prepared', AsgA, { assignmentId: AssignmentId; round: number; baseSha: string; deliverySha: string; worktree: string }>
   | Sys<'review_check_result', AsgA, From<ReviewCheckResultPayload>>

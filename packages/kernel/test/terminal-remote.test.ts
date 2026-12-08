@@ -318,11 +318,10 @@ test('gh pr checks: parses JSON even on non-zero exit, summarizes buckets, maps 
 
 test('kernel RPC: terminal/open resolves cwd, rejects unbound/archived tasks; archive and shutdown kill terminals', async (context) => {
   const dir = fs.realpathSync(tmp('term-task-'));
-  const k = await memoryKernel(context);
+  const { spawner, ptys } = fakeSpawner();
+  const k = await memoryKernel(context, undefined, { orchestrator: { terminalSpawner: spawner } });
   const lead = { backend: 'claude-code' as const, modelId: 'sonnet', effort: null };
   const snap = await k.orchestrator.createTask({ title: 'T', projectDir: dir as AbsPath, lead, permission: 'auto_edit' });
-  const { spawner, ptys } = fakeSpawner();
-  (k.orchestrator as unknown as { terminals: TerminalManager }).terminals = new TerminalManager(() => {}, spawner);
   const t = k.orchestrator.openTerminal({ taskId: snap.task.id });
   assert.equal(t.cwd, dir);
   assert.equal(k.orchestrator.terminals.list(snap.task.id).length, 1);

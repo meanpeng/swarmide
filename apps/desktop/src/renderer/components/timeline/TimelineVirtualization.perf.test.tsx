@@ -1,27 +1,15 @@
 import { Profiler, type ProfilerOnRenderCallback } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
-  CONTRACT_VERSION,
-  type BoardEvent,
-  type BoardSeq,
-  type CommandName,
-  type CommandParams,
-  type CommandResult,
-  type EventName,
-  type FieldRecordBatchGatePayload,
-  type KernelClient,
-  type RpcEvents,
-  type SeatId,
-  type TaskId,
-  type TaskSnapshot,
-  type TaskSummary,
+  CONTRACT_VERSION, PRESENTATION, type BoardEvent, type BoardSeq, type CommandName, type CommandParams,
+  type CommandResult, type MergeGatePayload, type EventName, type KernelClient, type RpcEvents,
+  type SeatId, type TaskId, type TaskSnapshot, type TaskSummary,
 } from '@swarmide/shared';
 import { useSwarmActions } from '../../store/SwarmContext';
-import { makeBoardEvent, makeFieldRecord, makeSeat, makeTaskSummary, renderWithSwarm } from '../../test/componentTestHelpers';
+import { makeBoardEvent, makeSeat, makeTaskSummary, renderWithSwarm } from '../../test/componentTestHelpers';
 import { TimelineView } from '../TimelineView';
-import { PRESENTATION } from '@swarmide/shared/v5';
 import { TIMELINE_RENDERERS } from './eventRenderers';
 import {
   DEFAULT_ROW_HEIGHT,
@@ -32,6 +20,11 @@ import {
   computeVirtualWindow,
   findOffsetIndex,
 } from './virtualWindow';
+
+// Provide an inline editor to exercise pinning independently of the retired evaluation card.
+vi.mock('../cards/MergePreviewCard', () => ({
+  MergePreviewCard: () => <input aria-label="编辑备注" defaultValue="Original summary" />,
+}));
 
 const TASK_ID = 'task-perf' as TaskId;
 const LEAD_ID = 'seat-perf-lead' as SeatId;
@@ -92,9 +85,6 @@ function createPerfClient(initialEvents: BoardEvent[]) {
         case 'models/list': return [] as unknown as CommandResult<M>;
         case 'capabilities/list': return [] as unknown as CommandResult<M>;
         case 'quota/refresh': return [] as unknown as CommandResult<M>;
-        case 'talent/list': return [] as unknown as CommandResult<M>;
-        case 'talent/profiles': return null as unknown as CommandResult<M>;
-        case 'fieldRecord/list': return [] as unknown as CommandResult<M>;
         case 'experience/list': return { entries: [], mirrorDir: null, seatHandles: [], overThreshold: false } as unknown as CommandResult<M>;
         default: return undefined as unknown as CommandResult<M>;
       }
@@ -329,18 +319,10 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     unmount();
   });
 
-  it('BLOCKER #1: pending interactive gate card preserves uncommitted draft edits when scrolled offscreen and back', async () => {
+  it('BLOCKER #1: interactive timeline row preserves uncommitted draft edits when scrolled offscreen and back', async () => {
     const initial = generateEvents(400, 1);
-    const batchPayload: FieldRecordBatchGatePayload = {
-      type: 'field_record_batch',
-      status: 'pending',
-      records: [makeFieldRecord('fr-batch-1', {
-        taskId: TASK_ID,
-        seatHandle: '主控',
-        summary: 'Original summary',
-        confirmedByUser: false,
-        status: 'draft',
-      })],
+    const preview: MergeGatePayload = {
+      type: 'merge_preview', status: 'ready', targetBranch: 'main', targetHead: 'a', candidateSha: 'b', diffStat: '', checks: [],
     };
     const gateSeq = 401;
     const gateEvent = makeBoardEvent({
@@ -348,8 +330,8 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
       seq: gateSeq,
       kind: 'gate',
       from: { kind: 'seat', seatId: LEAD_ID },
-      body: '实测记录批量确认',
-      payload: batchPayload,
+      body: '合入预览',
+      payload: preview,
       createdAt: 1_700_000_000_000 + gateSeq * 1000,
     });
     const { client } = createPerfClient([...initial, gateEvent]);
@@ -362,10 +344,10 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     mockViewportHeight(scrollEl, 800);
 
     // Gate card is at the bottom (index 400) and initially visible.
-    const summaryInput = await screen.findByDisplayValue('Original summary') as HTMLInputElement;
-    await user.clear(summaryInput);
-    await user.type(summaryInput, 'Edited draft');
-    expect(summaryInput.value).toBe('Edited draft');
+    const nameInput = await screen.findByRole<HTMLInputElement>('textbox', { name: '编辑备注' });
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Edited draft');
+    expect(nameInput.value).toBe('Edited draft');
 
     // Scroll all the way to the top so row 400 leaves the active window.
     scrollEl.scrollTop = 0;
@@ -388,24 +370,16 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
   it('BLOCKER #1b (d57421c0): crossing 300->301 threshold keeps the exact DOM instance and uncommitted draft without remounting', async () => {
     const first297 = generateEvents(297, 1);
     const gateSeq = 298;
-    const batchPayload: FieldRecordBatchGatePayload = {
-      type: 'field_record_batch',
-      status: 'pending',
-      records: [makeFieldRecord('fr-cross-1', {
-        taskId: TASK_ID,
-        seatHandle: '主控',
-        summary: 'Original summary',
-        confirmedByUser: false,
-        status: 'draft',
-      })],
+    const preview: MergeGatePayload = {
+      type: 'merge_preview', status: 'ready', targetBranch: 'main', targetHead: 'a', candidateSha: 'b', diffStat: '', checks: [],
     };
     const gateEvent = makeBoardEvent({
       taskId: TASK_ID,
       seq: gateSeq,
       kind: 'gate',
       from: { kind: 'seat', seatId: LEAD_ID },
-      body: '实测记录批量确认',
-      payload: batchPayload,
+      body: '合入预览',
+      payload: preview,
       createdAt: 1_700_000_000_000 + gateSeq * 1000,
     });
     const tail2 = generateEvents(2, 299);
@@ -416,10 +390,10 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     const itemsEl = await screen.findByTestId('timeline-items');
     expect(itemsEl).not.toHaveAttribute('data-virtualized');
 
-    const summaryInput = await screen.findByDisplayValue('Original summary') as HTMLInputElement;
-    await user.clear(summaryInput);
-    await user.type(summaryInput, 'Edited draft');
-    expect(summaryInput.value).toBe('Edited draft');
+    const nameInput = await screen.findByRole<HTMLInputElement>('textbox', { name: '编辑备注' });
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Edited draft');
+    expect(nameInput.value).toBe('Edited draft');
 
     // Receive row 301 while editing -> crosses VIRTUALIZE_THRESHOLD without remounting row 298.
     appendEvent(makeBoardEvent({
@@ -434,7 +408,7 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
 
     await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
     const afterInput = screen.getByDisplayValue('Edited draft');
-    expect(afterInput).toBe(summaryInput);
+    expect(afterInput).toBe(nameInput);
     unmount();
   });
 

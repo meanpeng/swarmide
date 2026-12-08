@@ -1,5 +1,4 @@
-import type { BoardSeq, ExperienceId, SeatId, TaskId, TurnId } from '@swarmide/shared';
-import type { KernelTurnId, TurnFiles, TurnSummary } from '@swarmide/shared/v5';
+import type { BoardSeq, ExperienceId, KernelTurnId, SeatId, TaskId, TurnFiles, TurnId, TurnSummary } from '@swarmide/shared';
 import { j, pj, type KernelDatabase, type Row } from './database';
 
 const toSummary = (r: Row): TurnSummary => ({

@@ -50,7 +50,6 @@ function makeRow(handle: string, access: 'read' | 'write' = 'read', checks: stri
     permission: access === 'write' ? 'auto_edit' : 'read_only',
     access,
     checks,
-    candidateId: null,
   };
 }
 
@@ -69,6 +68,10 @@ test('workspace roster propagation, dismissal protection & archived isolation', 
       { handle: '作者', access: 'write', backend: 'codex', modelId: 'gpt-5' },
       { handle: '审查', access: 'read', backend: 'antigravity', modelId: 'gemini-3', checks: ['作者'] },
     ]);
+    const slotsOf = (id: string) => k.store.tasks.listTaskSummaries().find((t) => t.id === id)!.avatarSlots;
+    // Hires register as provisioning finishes, so the two first members may take slots 0 and 1 in either order.
+    const firstSlots = slotsOf(t1.task.id);
+    assert.deepEqual(new Set([firstSlots['作者'], firstSlots['审查']]), new Set([0, 1]));
     const dev2 = k.store.tasks.seatByHandle(t2.task.id, '作者');
     assert.ok(dev2 && !dev2.worktree); // lazy worktree
     assert.equal(k.store.tasks.seatByHandle(tArch.task.id, '作者'), null);
@@ -81,6 +84,12 @@ test('workspace roster propagation, dismissal protection & archived isolation', 
     // Archived task is read-only for dismissal & staffing
     await assert.rejects(k.orchestrator.dismissSeat(tArch.task.id, dev1!.id, false), /not found|已归档/);
     assert.equal(k.store.tasks.getSeat(t1.task.id, dev1!.id)!.lifecycle, 'active');
+
+    // Avatar slots follow project join order, are shared by every task of the project, and never shift on retirement
+    await hireSeats(k.orchestrator, t1.task.id, t1.seats[0]!.id, [{ handle: '测试', access: 'write', backend: 'codex', modelId: 'gpt-5' }]);
+    // 审查 retired: its slot stays taken, 作者 keeps its slot, the newcomer takes the next one.
+    assert.deepEqual(slotsOf(t1.task.id), { 作者: firstSlots['作者'], 审查: firstSlots['审查'], 测试: 2 });
+    assert.deepEqual(slotsOf(t2.task.id), slotsOf(t1.task.id));
   } finally { await k.close(); cleanup(); }
 });
 
@@ -156,7 +165,7 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
   const kernel = await createKernel({
     dataDir,
     dbPath: path.join(dataDir, 'kernel.sqlite'),
-    rosterPath: path.join(dataDir, 'roster.md'),
+
     adapters: makeFakeAdapters(false),
   });
   try {

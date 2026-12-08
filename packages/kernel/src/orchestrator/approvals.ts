@@ -7,7 +7,7 @@ import { effectiveSeatPermission, emitSeat, isLeadFullAccess, requireSeat, requi
 import { reviewCommandWithTypeSafe, type AiCommandReviewer } from './decision-reviewer';
 import { readStoredPermissionSettings, resolveAiAutoApproval } from './permission-settings';
 import { describeSessionApproval, evaluatePolicy, isGitCommitCommand, isSandboxEscapeInput, NON_COMMAND_SESSION_REASON, withSessionHints } from './policy';
-import { preverifyProjectScripts, systemProjectScriptEnv, type ProjectScriptEnv } from './project-scripts';
+import { preverifyProjectScripts, systemProjectScriptEnv, type ProjectScriptEnv } from './checks/project-scripts';
 import { displayPattern, type ShellSegment } from './shell-safety';
 
 export interface ApprovalDeskDeps {

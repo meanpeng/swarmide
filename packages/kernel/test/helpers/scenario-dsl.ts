@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { BackendKind, BoardRecord, BoardEventKind, ReviewBlocker, ReviewVerdict, Seat, Task } from '@swarmide/shared';
-import type { AssignmentFlow } from '../../src/orchestrator/assignment-flow';
-import type { CheckedDelivery, DeliveryVerification } from '../../src/orchestrator/delivery-verification';
+import type { AssignmentFlow } from '../../src/orchestrator/assignments/assignment-flow';
+import type { CheckedDelivery, DeliveryVerification } from '../../src/orchestrator/assignments/delivery-verification';
 import { waitFor, withFakeCapabilities } from './adapters';
 import { hireSeats, useEnv, type Env, type FlowAdapter } from './flow';
 

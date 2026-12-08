@@ -1,5 +1,5 @@
 import type { AssignmentId, EpochMs, SeatId, TaskId } from './core';
-import type { ReviewBlocker } from './domain';
+import type { ReviewBlocker } from './assignment';
 
 export type DeliveryStatus = 'working' | 'in_review' | 'changes_requested' | 'escalated' | 'accepted' | 'merged';
 export interface ReviewCheckResult { command: string; status: 'passed' | 'failed' | 'unavailable' | 'timed_out'; exitCode: number | null; output: string; }
@@ -11,10 +11,12 @@ export interface DeliveryVerdictSummary {
   reviewedSha: string; blockers: ReviewBlocker[]; suggestions: string[]; createdAt: EpochMs;
 }
 
+export interface DiffStats { files: number; additions: number; deletions: number; }
+
 export interface DeliverySummary {
   assignmentId: AssignmentId; taskId: TaskId; authorSeatId: SeatId; authorHandle: string;
   checkerSeatIds: SeatId[]; checkerHandles: string[]; title: string; status: DeliveryStatus;
-  reviewRound: number; deliverySha: string | null; diffStat: string;
+  reviewRound: number; deliverySha: string | null; diffStats: DiffStats | null;
   latestVerdict: DeliveryVerdictSummary | null; blockers: ReviewBlocker[]; createdAt: EpochMs; updatedAt: EpochMs;
 }
 

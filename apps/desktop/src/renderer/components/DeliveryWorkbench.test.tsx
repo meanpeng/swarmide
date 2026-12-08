@@ -126,7 +126,6 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     for (const g of ['working', 'in_review', 'changes_requested', 'accepted', 'merged']) {
       expect(within(list).getByTestId(`delivery-group-${g}`)).toBeInTheDocument();
     }
-    await waitFor(() => expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent(candidateSha.slice(0, 7)), { timeout: 4000 });
 
     const blockers = await screen.findByTestId('delivery-blockers', undefined, { timeout: 4000 });
     await screen.findByTestId('code-diff-viewer', undefined, { timeout: 4000 });
@@ -142,6 +141,8 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     expect(await screen.findByTestId('delivery-diff-unavailable')).toHaveTextContent('还没有可看的提交');
     await user.click(screen.getByTestId('delivery-item-workspace'));
     expect(await screen.findByTestId('git-commit-bar')).toBeInTheDocument();
+    await user.click(screen.getByTestId('delivery-item-merge'));
+    await waitFor(() => expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent(candidateSha.slice(0, 7)), { timeout: 4000 });
   }, 15_000);
 
   it('BoardView renders 5 columns (escalated in 需修改), jumps to Diff on card click, and toggles EventLog', async () => {

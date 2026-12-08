@@ -2,7 +2,7 @@ import type { BoardRecord, BoardSeq, Seat, SeatId, TaskId } from '@swarmide/shar
 import { KernelError } from '../errors';
 import { emitTask, fromSnapshotOf, isLeadFullAccess, type OrchestratorContext } from './context';
 import { compactBoardEvent, filterBoardEventForSeat, paginateVisibleBoardEvents } from './mcp-compact';
-import { redactExperienceHintOutput } from './step-payload';
+import { redactExperienceHintOutput } from './turns/step-payload';
 
 export interface BoardToolsDeps {
   readonly ctx: OrchestratorContext;

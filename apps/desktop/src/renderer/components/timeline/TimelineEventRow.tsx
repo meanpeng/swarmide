@@ -1,6 +1,5 @@
 import { memo } from 'react';
-import type { BoardEvent } from '@swarmide/shared';
-import { presentationKeyOf } from '@swarmide/shared/v5';
+import { presentationKeyOf, type BoardEvent } from '@swarmide/shared';
 import { isSilentTimelineEvent } from './mainline';
 import {
   TIMELINE_RENDERERS,

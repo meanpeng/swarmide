@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TaskId } from '@swarmide/shared';
 import { createKernel } from '../src/kernel';
-import { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT, resolveConcurrencyLimit } from '../src/orchestrator/mailbox-scheduler';
+import { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT, resolveConcurrencyLimit } from '../src/orchestrator/mailbox/mailbox-scheduler';
 import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
-import { RosterSync } from '../src/roster/roster';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { buildSystemPrompt } from '../src/orchestrator/prompts';
 import { toolsForRole } from '../src/mcp/tools';
@@ -148,7 +147,6 @@ test('concurrencySettings RPC updates limits live, wakes queued members, persist
     env.store,
     { 'claude-code': env.claude, codex: env.codex, antigravity: env.agy },
     env.worktrees,
-    new RosterSync(env.store),
     null,
     {},
   );

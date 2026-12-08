@@ -5,7 +5,7 @@ import type { ApprovalOption, PermissionProfile } from '@swarmide/shared';
 import { pickOption } from '../src/adapters/agy';
 import { emptyCharter } from '../src/db/store';
 import { evaluatePolicy } from '../src/orchestrator/policy';
-import { isVerifiedProjectScript, preverifyProjectScripts, type ProjectScriptEnv } from '../src/orchestrator/project-scripts';
+import { isVerifiedProjectScript, preverifyProjectScripts, type ProjectScriptEnv } from '../src/orchestrator/checks/project-scripts';
 import { parseShellLine } from '../src/orchestrator/shell-safety';
 
 const ROOT = '/wt/seat';
@@ -171,7 +171,7 @@ test('agy pickOption NEVER selects allow_always, for once or session scope', () 
 });
 
 test('systemProjectScriptEnv.unchangedSince against a real repo: committed+clean true; edited, staged-edit, untracked, renamed-away false', async () => {
-  const { systemProjectScriptEnv } = await import('../src/orchestrator/project-scripts');
+  const { systemProjectScriptEnv } = await import('../src/orchestrator/checks/project-scripts');
   const { gitOrThrow } = await import('../src/worktree/git');
   const fs = await import('node:fs');
   const os = await import('node:os');

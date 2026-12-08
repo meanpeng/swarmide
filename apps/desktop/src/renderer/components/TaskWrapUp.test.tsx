@@ -2,15 +2,14 @@ import { boardFeedEvent } from '../../../../../packages/kernel/src/util/turn-mes
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardRecord, FieldRecord, FieldRecordId, ModelRef, Seat, SeatId, TaskId, TaskSnapshot } from '@swarmide/shared';
+import type { BoardRecord, ModelRef, Seat, SeatId, TaskId, TaskSnapshot } from '@swarmide/shared';
 import { createKernelTestHarness, createTempGitRepo, wrapKernelClient, type KernelTestHarness } from '../test/kernelTestHarness';
 import { RightPanel } from './RightPanel';
 import { App } from '../App';
-import { partitionMemberSeats, summarizeWrapUp, wrapUpTotal } from './taskWrapUp';
+import { partitionMemberSeats, summarizeWrapUp } from './taskWrapUp';
 import {
   SelectTaskButtons,
   makeBoardEvent,
-  makeFieldRecord,
   makeSeat,
   makeStaffingRow,
   openRightPanel,
@@ -24,23 +23,9 @@ const T0 = 1_000_000;
 const ev = (seq: number, partial: Partial<BoardRecord> & Pick<BoardRecord, 'kind'>) =>
   makeBoardEvent({ taskId: TASK, seq, createdAt: T0 + seq, ...partial });
 
-const rec = (id: string, status: FieldRecord['status'], summary = `实测 ${id}`) =>
-  makeFieldRecord(id, { taskId: TASK, status, summary, confirmedByUser: status === 'confirmed', createdAt: T0 });
-
 const expPayload = (title: string, extra: Record<string, unknown> = {}) => ({
   type: 'experience_recorded', action: 'created', entryId: `exp_${title}`, projectDir: '/tmp/p', scope: 'shared', seatHandle: null,
   category: 'pitfall', title, actorSeatId: 'seat_lead', actorHandle: '主控', ...extra,
-});
-
-const autoPayload = (ids: string[], extra: Record<string, unknown> = {}) => ({
-  type: 'field_record_auto_confirmed', recordIds: ids,
-  records: ids.map((id) => ({ id, seatHandle: '审查', summary: `自动 ${id}`, profileKey: 'codex:gpt', effort: null, roleCategory: null })),
-  undo: { method: 'fieldRecord/revoke', params: { recordIds: ids } }, ...extra,
-});
-
-const profilePayload = (status: 'pending' | 'approved' | 'rejected', key: string) => ({
-  type: 'profile_update_proposal', status, profileKey: key, rationale: `${key} 稳定结论`, ops: [], diff: [], evidenceRecordIds: [],
-  ...(status === 'approved' ? { appliedRev: 3 } : {}),
 });
 
 async function setupRosterPair(h: KernelTestHarness, handles: string[]) {
@@ -54,25 +39,13 @@ async function setupRosterPair(h: KernelTestHarness, handles: string[]) {
 }
 
 describe('summarizeWrapUp', () => {
-  it('counts live experiences, kernel-confirmed records of this task and applied profile updates', () => {
-    const events = [
+  it('counts saved experiences and excludes undone entries', () => {
+    const result = summarizeWrapUp([
       ev(1, { kind: 'system', payload: expPayload('A') }),
       ev(2, { kind: 'system', payload: expPayload('B', { undone: true }) }),
-      ev(3, { kind: 'system', payload: autoPayload(['r1', 'r2']) }),
-      ev(5, { kind: 'gate', payload: { type: 'field_record_batch', status: 'resolved', records: [rec('r2', 'confirmed'), rec('r4', 'confirmed')] } }),
-      ev(7, { kind: 'gate', payload: profilePayload('approved', 'codex:gpt') }),
-      ev(8, { kind: 'gate', payload: profilePayload('pending', 'claude:opus') }),
-      ev(9, { kind: 'gate', payload: profilePayload('rejected', 'agy:neon') }),
-      ev(10, { kind: 'system', body: '普通提示' }),
-    ];
-    const confirmed = [rec('r2', 'confirmed'), rec('r4', 'confirmed'), rec('r9', 'confirmed'), { ...rec('other', 'confirmed'), taskId: 'tsk_other' as TaskId }];
-    const r = summarizeWrapUp(events, confirmed, TASK);
-    expect(r.experiences.map((i) => i.seq)).toEqual([1]);
-    expect(r.experiences[0]!.text).toBe('新增「A」');
-    expect(r.records.map((i) => [i.key, i.seq])).toEqual([['rec-r2', 5], ['rec-r4', 5], ['rec-r9', null]]);
-    expect(r.profiles).toEqual([{ key: 'prof-7', seq: 7, text: 'codex:gpt r3：codex:gpt 稳定结论' }]);
-    expect(wrapUpTotal(r)).toBe(5);
-    expect(wrapUpTotal(summarizeWrapUp([ev(1, { kind: 'system', body: 'x' })], [], TASK))).toBe(0);
+      ev(3, { kind: 'system', body: '普通提示' }),
+    ]);
+    expect(result.map((item) => item.seq)).toEqual([1]);
   });
 });
 
@@ -93,18 +66,11 @@ describe('partitionMemberSeats', () => {
 });
 
 describe('RightPanel: wrap-up receipt and idle history seats', () => {
-  it('in the real App: tracks partial revokes live and jumps into the chat timeline', async () => {
+  it('in the real App: jumps into the chat timeline', async () => {
     const h = createKernelTestHarness({ withTempDir: true });
     const created = await h.client.call('task/create', { title: '收尾回执', projectDir: h.tempDir, lead: LEAD_MODEL, permission: 'full_access' });
     const taskId = created.task.id;
     const leadId = created.task.leadSeatId;
-    await h.proposeStaffing(taskId, '需要协作成员', [makeStaffingRow('后端开发'), makeStaffingRow('方案设计')]);
-    for (const handle of ['后端开发', '方案设计']) {
-      await h.orch.handleMcpTool({ taskId, seatId: h.store.tasks.seatByHandle(taskId, handle)!.id, role: 'member' }, 'report_done', { summary: `${handle}完成` });
-    }
-    const sub = await h.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'submit_field_records', {
-      records: [{ seatHandle: '后端开发', summary: '实现稳健' }, { seatHandle: '方案设计', summary: '方案清晰' }],
-    }) as { records: Array<{ id: FieldRecordId }> };
     const expEv = h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('收尾经验'), actorSeatId: leadId } });
 
     const user = userEvent.setup();
@@ -112,17 +78,10 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     await openRightPanel(user);
 
     const toggle = await screen.findByTestId('wrap-up-receipt-toggle');
-    await waitFor(() => expect(toggle).toHaveTextContent('本任务收尾经验 1 · 实测 2 · 简历 0'));
+    await waitFor(() => expect(toggle).toHaveTextContent('本任务收尾经验 1'));
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await user.click(toggle);
     const details = screen.getByTestId('wrap-up-receipt-details');
-    expect(within(details).getByTestId('wrap-up-group-records')).toHaveTextContent('@后端开发 实现稳健');
-
-    await act(async () => { await h.client.call('fieldRecord/revoke', { recordIds: [sub.records[0]!.id] }); });
-    await waitFor(() => expect(toggle).toHaveTextContent('实测 1'));
-    expect(within(details).getByTestId('wrap-up-group-records')).not.toHaveTextContent('实现稳健');
-    expect(within(details).getByTestId('wrap-up-group-records')).toHaveTextContent('@方案设计 方案清晰');
-
     expect(screen.getByRole('tab', { name: '对话' })).toHaveAttribute('aria-selected', 'true');
     await user.click(within(details).getByTestId(`wrap-up-jump-exp-${expEv.seq}`));
     expect(screen.getByRole('tab', { name: '对话' })).toHaveAttribute('aria-selected', 'true');
@@ -130,7 +89,7 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     expect(screen.getByTestId('experience-recorded-row')).toBe(document.getElementById(`board-seq-${expEv.seq}`));
   });
 
-  it('hides the receipt and shows empty member state when the task has no wrap-up records or participating members', async () => {
+  it('hides the receipt and shows empty member state when the task has no wrap-up experiences or participating members', async () => {
     const h = createKernelTestHarness();
     await h.orch.createTask({ title: '空任务', projectDir: null, lead: LEAD_MODEL, permission: 'auto_edit' });
     renderWithSwarm(h.client, <RightPanel />);

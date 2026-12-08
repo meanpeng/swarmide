@@ -5,6 +5,7 @@ import {
   EXPERIENCE_LIMITS,
   type BoardSeq,
   type ExperienceCleanupResult,
+  type ExperienceEntry,
   type ExperienceListResult,
   type KernelClient,
   type SeatId,
@@ -127,6 +128,30 @@ describe('ExperienceUi: SeatDrawer project experience section', () => {
 });
 
 describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
+  it('lets a maintainer approve or reject a submitted directory experience', async () => {
+    const { h, created, leadSeat } = await setupExpTask('目录经验审批');
+    const actor = { taskId: created.task.id, seatId: leadSeat.id, role: 'lead' as const };
+    const propose = async (title: string, paths: string[]) => {
+      const result = await h.orch.handleMcpTool(actor, 'experience_record', {
+        action: 'create', scope: 'shared', category: 'convention', title, detail: '提交维护者确认。', paths,
+      }) as { entry: ExperienceEntry };
+      return result.entry;
+    };
+    const entry = await propose('内核目录约定', ['packages/kernel']);
+    const rejected = await propose('渲染组件目录约定', ['apps/desktop']);
+
+    const user = userEvent.setup();
+    renderWithSwarm(h.client, <RolesView />);
+    const tab = scopeIds(await openWorkspaceExpTab(user));
+    const card = await tab.find(`experience-entry-${entry.id}`);
+    expect(card).toHaveTextContent('待确认');
+    await user.click(within(card).getByRole('button', { name: '批准生效' }));
+    await waitFor(() => expect(tab.get(`experience-entry-${entry.id}`)).toHaveAttribute('data-status', 'active'));
+    await user.click(within(tab.get(`experience-entry-${rejected.id}`)).getByRole('button', { name: '驳回' }));
+    await user.click(tab.get(`exp-confirm-delete-${rejected.id}`));
+    await waitFor(() => expect(tab.query(`experience-entry-${rejected.id}`)).not.toBeInTheDocument());
+  });
+
   it('filters by scope/status/category/keyword, promotes seat entry to shared, and opens mirror dir with fallback', async () => {
     const { h, repoDir } = await setupExpTask('工作区经验管理');
     const sharedEntry = await createExp(h.client, repoDir!, '统一使用 Vitest 跑前端单测', '所有桌面端测试统一使用 vitest。', { scope: 'shared', category: 'convention', paths: ['apps/desktop/vitest.config.ts'] });

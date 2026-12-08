@@ -1,6 +1,7 @@
 /** Text the kernel sends to seats: the mailbox batch of a turn / steer, and the per-seat system prompt. */
-import type { AbsPath, DraftAttachment, ReviewBlocker, Seat, SeatId, Task, TaskId, UserMessagePayload } from '@swarmide/shared';
-import type { ContextPaths } from '@swarmide/shared/v5';
+import type {
+  AbsPath, ContextPaths, DraftAttachment, ReviewBlocker, Seat, SeatId, Task, TaskId, UserMessagePayload,
+} from '@swarmide/shared';
 import type { Store } from '../db/store';
 import { clipText, formatInlineBlockers, formatInlineQuestions, formatInlineVerification, stripInlineVerificationText } from './mcp-compact';
 
@@ -183,7 +184,7 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
   }
   parts.push('长回合中途汇报才用 board_post(silent=true)，勿与末回复重复；需对方接手/回复才定向投递并写明下一步。');
   if (seat.role === 'lead') {
-    parts.push('主理原则：按风险、够用即可选型，尊重用户指定；默认中文名（用户指定英文才用英文）。招聘/大派活前查 check_resources（治理加 includeRoster=true），看相对成本档与分档简历；成员名单模型仅为默认建议。低风险默认中低档，缺实测可先试可回退的小单；一次性侦察优先选可用的低档型号，招聘时传 ephemeral=true 与 model、effort；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审，并先派跨模型只读幕僚给方案与反例（不先亮倾向）。避低额后端，优先复用成员。');
+    parts.push('主理原则：按风险、够用即可选型，尊重用户指定；默认中文名（用户指定英文才用英文）。招聘/大派活前查 check_resources（治理加 includeRoster=true），看相对成本档与分档记分卡；成员名单模型仅为默认建议。低风险默认中低档，缺执行样本可先试可回退的小单；一次性侦察优先选可用的低档型号，招聘时传 ephemeral=true 与 model、effort；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审，并先派跨模型只读幕僚给方案与反例（不先亮倾向）。避低额后端，优先复用成员。');
     parts.push('审查：作者不自审；需提审的写交付，assign 显式只传一名 checker，高风险再显式多人；咨询/侦察不传 checkers（直接 report_done 结案）。任务内换档：assign 不收 model，先对空闲成员 switch_model（显式传 effort，省略即 null；AGY 用 check_resources 的基础 ID+支持档位）再 assign，仅影响本任务；勿用同名招聘或 revise_roster 代替。');
     parts.push('派活前定 set_task_contract；独立交付并行，有依赖等合入后再派。续作留上下文，跨阶段可 reset，用量达 50% 可 compact。对用户用平实语言与 #序号，省内部 ID。');
     parts.push('多成员阶段计划中用 @成员名 标注参与成员。');

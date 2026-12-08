@@ -1,8 +1,9 @@
+import { gateTodoCondition, gateTodoKinds } from './gate-todo';
 import type {
-  BoardActor, BoardRecord, BoardEventKind, BoardSeq, FieldRecordAutoConfirmedPayload, GateKind, CheckpointPhase, ComposerRoute, EngineSessionId, EpochMs, QueuedMessage, QueuedMessageId, SearchHit, SeatId, TaskId, TurnId,
+  BoardActor, BoardRecord, BoardEventKind, BoardSeq, GateKind, CheckpointPhase, ComposerRoute, EngineSessionId, EpochMs, QueuedMessage, QueuedMessageId, SearchHit, SeatId, TaskId, TurnId,
 } from '@swarmide/shared';
 import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
-import { withPlacement } from '../util/placement';
+import { assertPayloadBudget, withPlacement } from '../util/placement';
 import { scopedKernelTurnId, scopedTurnActor, scopedTurnId } from '../util/turn-scope';
 
 export interface DeliveryRow { seq: BoardSeq; seatId: SeatId; mode: string; state: string; }
@@ -23,10 +24,6 @@ type NewBoardEvent = {
 
 export function gateStatus(payload: Record<string, unknown>): string {
   if (typeof payload.status === 'string') return payload.status;
-  if (payload.type === 'field_record') {
-    const record = payload.record as { confirmedByUser?: boolean; status?: string } | undefined;
-    return record?.confirmedByUser || (record?.status && record.status !== 'draft') ? 'resolved' : 'pending';
-  }
   return 'resolved';
 }
 
@@ -52,6 +49,7 @@ export class BoardQueueRepo {
     const turnId = e.turnId !== undefined ? e.turnId : scopedTurnId(e);
     const kernelTurnId = e.kernelTurnId !== undefined ? e.kernelTurnId : scopedKernelTurnId(e);
     const payload = withPlacement(e.kind, e.payload, kernelTurnId, e.refs ?? []);
+    assertPayloadBudget(e.kind, payload);
     let fromSnapshot = e.fromSnapshot ?? null;
     if (e.from.kind === 'seat' && fromSnapshot) {
       // Pin mid-turn events to the model & execution segment actually running this turn (even if seat.model changed mid-turn).
@@ -90,12 +88,17 @@ export class BoardQueueRepo {
   }
 
   pendingGates(taskId: TaskId, kinds: readonly GateKind[]): BoardRecord[] {
+    return this.pendingGateEntries(taskId, kinds).map(({ event }) => event);
+  }
+
+  pendingGateEntries(taskId: TaskId, kinds: readonly GateKind[]): { event: BoardRecord; countsAsTodo: boolean }[] {
     if (!kinds.length) return [];
     return this.db.all(
-      `SELECT e.*, g.state_json AS gate_state FROM gates g JOIN board_events e USING (task_id, seq)
+      `SELECT e.*, g.state_json AS gate_state, (${gateTodoCondition}) AS counts_as_todo
+       FROM gates g JOIN board_events e USING (task_id, seq)
        WHERE g.task_id = ? AND g.status = 'pending' AND g.kind IN (${placeholders(kinds.length)}) ORDER BY g.seq`,
-      taskId, ...kinds,
-    ).map((row) => this.toEvent(row));
+      ...gateTodoKinds, taskId, ...kinds,
+    ).map((row) => ({ event: this.toEvent(row), countsAsTodo: row.counts_as_todo === 1 }));
   }
 
   markSteerFallback(taskId: TaskId, seq: BoardSeq): void {
@@ -273,30 +276,10 @@ export class BoardQueueRepo {
       const undo = this.db.get('SELECT undone_at FROM experience_undo_log WHERE task_id = ? AND seq = ? AND undone = 1', row.task_id, row.seq);
       if (undo) return { ...payload, undone: true, undoneAt: undo.undone_at };
     }
-    if (row.kind === 'system' && payload.type === 'field_record_auto_confirmed') {
-      return this.fieldRecordReceipt(payload as unknown as FieldRecordAutoConfirmedPayload);
-    }
     return payload;
   }
 
-  private fieldRecordReceipt(payload: FieldRecordAutoConfirmedPayload): FieldRecordAutoConfirmedPayload {
-    if (!Array.isArray(payload.recordIds)) return payload;
-    const recordIds = [...new Set(payload.recordIds)];
-    if (!recordIds.length) return payload;
-    const records = this.db.all(
-      `SELECT id, summary, status, revoked_at FROM field_records WHERE id IN (${placeholders(recordIds.length)})`, ...recordIds,
-    );
-    const byId = new Map(records.map((record) => [record.id, record]));
-    const allRevoked = records.length === recordIds.length && records.every((record) => record.status === 'revoked');
-    return {
-      ...payload,
-      recordIds,
-      ...(Array.isArray(payload.records) ? {
-        records: payload.records.map((record) => ({ ...record, summary: byId.get(record.id)?.summary ?? record.summary })),
-      } : {}),
-      ...(allRevoked ? { revokedAt: Math.max(...records.map((record) => Number(record.revoked_at))) as EpochMs } : {}),
-    };
-  }
+
 
   insertDelivery(taskId: TaskId, seq: BoardSeq, seatId: SeatId, mode: 'direct' | 'lead' | 'focus' | 'mention_ref' | 'handoff' | 'broadcast'): void {
     this.db.run("INSERT INTO deliveries(task_id, seq, seat_id, mode, state) VALUES (?,?,?,?,'pending')", taskId, seq, seatId, mode);

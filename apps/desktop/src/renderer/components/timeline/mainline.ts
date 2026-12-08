@@ -1,25 +1,10 @@
 import {
-  EXPERIENCE_CATEGORY_LABEL,
-  parseGatePayload,
-  type AbsPath,
-  type AgentMessagePayload,
-  type AssignmentId,
-  type AssignmentState,
-  type BoardEvent,
-  type ExperienceCategory,
-  type ExperienceId,
-  type ExperienceRecalledEventPayload,
-  type ExperienceRecalledItem,
-  type ExperienceScope,
-  type ExperienceSystemEventPayload,
-  type FieldRecordAutoConfirmedPayload,
-  type FieldRecordId,
-  type SeatId,
-  type TurnCheckpointMarker,
-  type TurnId,
-  type UserMessagePayload,
+  EXPERIENCE_CATEGORY_LABEL, parseGatePayload, presentationOf, type AbsPath, type TurnMessagePayload,
+  type AssignmentId, type AssignmentState, type AssignmentView, type BoardEvent, type BoardEventMeta,
+  type ExperienceCategory, type ExperienceId, type ExperienceRecalledEventPayload, type ExperienceRecalledItem,
+  type ExperienceScope, type ExperienceSystemEventPayload,
+  type SeatId, type TurnCheckpointMarker, type TurnId, type UserMessagePayload,
 } from '@swarmide/shared';
-import { presentationOf, type AssignmentView, type BoardEventMeta } from '@swarmide/shared/v5';
 
 const EXP_ACTIONS = new Set<ExperienceSystemEventPayload['action']>(['created', 'updated', 'expired']);
 const EXP_SCOPES = new Set<ExperienceScope>(['shared', 'seat']);
@@ -103,6 +88,7 @@ export function parseExperienceRecordedEvent(ev: BoardEventMeta): ExperienceSyst
     seatHandle: typeof p.seatHandle === 'string' ? p.seatHandle : null,
     category: p.category,
     title: p.title,
+    ...(p.pendingApproval === true ? { pendingApproval: true } : {}),
     ...(typeof p.undone === 'boolean' ? { undone: p.undone } : {}),
     ...(typeof p.undoneAt === 'number' ? { undoneAt: p.undoneAt } : {}),
     actorSeatId: p.actorSeatId as SeatId,
@@ -140,33 +126,17 @@ export function parseExperienceRecalledEvent(ev: BoardEventMeta): ExperienceReca
   };
 }
 
-export function parseFieldRecordAutoConfirmedEvent(ev: BoardEventMeta): FieldRecordAutoConfirmedPayload | null {
-  const p = sysRecord(ev, 'field_record_auto_confirmed');
-  if (!p || !Array.isArray(p.recordIds) || !p.recordIds.every(isNonEmptyStr)) return null;
-  const records = Array.isArray(p.records)
-    ? p.records.filter((r): r is FieldRecordAutoConfirmedPayload['records'][number] =>
-        Boolean(r) && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string' &&
-        typeof (r as { seatHandle?: unknown }).seatHandle === 'string' && typeof (r as { summary?: unknown }).summary === 'string')
-    : [];
-  const recordIds = [...new Set(p.recordIds as FieldRecordId[])];
-  return {
-    type: 'field_record_auto_confirmed', recordIds, records,
-    undo: { method: 'fieldRecord/revoke', params: { recordIds } },
-    ...(typeof p.revokedAt === 'number' ? { revokedAt: p.revokedAt } : {}),
-  };
-}
-
 export const isExperienceRecordedEvent = (ev: BoardEventMeta): boolean => parseExperienceRecordedEvent(ev) !== null;
 
 export function readCheckpointMarker(payload: unknown): TurnCheckpointMarker | null {
   if (!payload || typeof payload !== 'object') return null;
-  const marker = (payload as AgentMessagePayload).checkpoint;
+  const marker = (payload as TurnMessagePayload).checkpoint;
   return marker?.before === true || marker?.after === true ? marker : null;
 }
 
 export function isEmptyAgentMessage(ev: BoardEvent): boolean {
   if (ev.kind !== 'agent_message' || ev.body?.trim() || readCheckpointMarker(ev.payload)) return false;
-  return (ev.payload as AgentMessagePayload | null)?.hasSteps !== true;
+  return (ev.payload as TurnMessagePayload | null)?.hasSteps !== true;
 }
 
 export type TurnPart =
@@ -196,9 +166,9 @@ function actorSeatOf(ev: BoardEventMeta): SeatId | null {
   return typeof id === 'string' ? (id as SeatId) : null;
 }
 
-function turnMessagePayload(ev: BoardEventMeta, seatId: SeatId | null): AgentMessagePayload | null {
+function turnMessagePayload(ev: BoardEventMeta, seatId: SeatId | null): TurnMessagePayload | null {
   if (ev.kind !== 'agent_message' || !(ev.kernelTurnId ?? ev.turnId) || ev.from.kind !== 'seat' || (seatId && ev.from.seatId !== seatId)) return null;
-  const p = ev.payload as AgentMessagePayload | null | undefined;
+  const p = ev.payload as TurnMessagePayload | null | undefined;
   return p && typeof p === 'object' && (p.segment === true || p.turnEnd) ? p : null;
 }
 
@@ -278,10 +248,15 @@ export function assignmentOf(ev: BoardEventMeta): AssignmentId | null {
   return typeof id === 'string' && id ? id as AssignmentId : null;
 }
 
-const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
+export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
   briefed: '待开始', working: '进行中', in_review: '审查中', changes_requested: '待修改',
   accepted: '已验收', escalated: '待裁决', cancelled: '已取消',
 };
+
+/** The seat's open assignment (latest one not accepted or cancelled): its brief and the member row's status. */
+export function currentAssignmentOf(assignments: readonly AssignmentView[], seatId: SeatId): AssignmentView | null {
+  return assignments.findLast((a) => a.authorSeatId === seatId && a.state !== 'cancelled' && a.state !== 'accepted') ?? null;
+}
 
 /**
  * What one run of an assignment's events amounts to, read from the assignment projection rather than the
@@ -341,7 +316,6 @@ export function isSilentTimelineEvent(ev: BoardEventMeta, ctx: SilentEventContex
     if (gate.type === 'review_escalation') return gate.status === 'pending' && !gate.resolution;
     if (gate.type === 'roster_change') return gate.status === 'pending';
     if (gate.type === 'quota_blocked') return gate.status === 'pending';
-    if (gate.type === 'field_record') return !gate.record.confirmedByUser;
     if (gate.type === 'ask_user') return gate.decisionOwner === 'lead' && gate.status === 'pending';
     return false;
   }

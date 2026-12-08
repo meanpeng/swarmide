@@ -1,5 +1,5 @@
 import type { BackendKind, EngineSessionId, EpochMs, SeatId, TaskId, TurnId } from './core';
-import type { TurnStep } from './domain';
+import type { TurnStep } from './turn';
 import type { ContextUsage, QuotaSnapshot, TokenTotals } from './metrics';
 import type { PlanEntry } from './plan';
 

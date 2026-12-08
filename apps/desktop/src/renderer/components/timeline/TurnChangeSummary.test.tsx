@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { TurnFiles } from '@swarmide/shared/v5';
+import type { TurnFiles } from '@swarmide/shared';
 import { TurnFilesList, TurnFilesStat } from './TurnChangeSummary';
 
 describe('turn file changes', () => {

@@ -8,13 +8,13 @@ export const SWARM_TOOL_LABELS: Record<string, string> = {
   propose_staffing: '提出招聘计划', assign: '派活', board_read: '查看看板', board_post: '发消息',
   handoff: '转交', submit_for_review: '提交审查', review_verdict: '审查结论', report_done: '汇报完成',
   revise_roster: '修订成员', set_task_contract: '更新任务约定',
-  draft_field_record: '起草实测记录', ask_user: '向你提问', request_staff: '申请增援', dispute: '提出异议',
+  ask_user: '向你提问', request_staff: '申请增援', dispute: '提出异议',
   accept_and_merge: '验收合入', dismiss: '解雇', switch_model: '切换模型', seat_context: '查看成员状态',
   check_resources: '探测额度与资源', sync_worktree: '同步工作树', arbitrate_review: '仲裁审查',
   experience_get: '查阅经验', experience_search: '搜索经验', experience_record: '记录经验', experience_promote: '推广经验',
   pending_decisions: '查看待决事项', resolve_decision: '处理决策', prepare_delivery_check: '准备交付检查',
   run_review_check: '复跑审查检查', rename_seat: '成员改名', retry_seat: '重试成员', resume_collaboration: '恢复协作',
-  submit_field_records: '提交实测记录', revoke_field_records: '撤销实测记录', propose_profile_update: '更新模型画像', talent_profile_get: '查阅模型简历',
+  model_scorecard_get: '查阅模型记分卡',
 };
 
 const BACKEND_TOOL_LABELS: Record<string, string> = { update_steps: '更新计划', manage_task: '管理后台任务', ToolSearch: '加载工具' };

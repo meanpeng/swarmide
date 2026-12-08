@@ -9,7 +9,7 @@ import { childEnv } from '../src/adapters/bins';
 import { emptyCharter, Store } from '../src/db/store';
 import { createKernel } from '../src/kernel';
 import { summarizeSeatWorktree } from '../src/orchestrator/context';
-import { isVerifiedProjectScript, systemProjectScriptEnv } from '../src/orchestrator/project-scripts';
+import { isVerifiedProjectScript, systemProjectScriptEnv } from '../src/orchestrator/checks/project-scripts';
 import { parseShellLine } from '../src/orchestrator/shell-safety';
 import { gitEnv, gitExec, gitOrThrow } from '../src/worktree/git';
 import { WorktreeManager } from '../src/worktree/manager';
@@ -53,7 +53,6 @@ function makeSeat(taskId: TaskId, id: SeatId, handle: string, role: 'lead' | 'me
     lifecycle: 'active',
     runtime: 'idle',
     checks: [],
-    candidateId: null,
     currentSessionId: null,
     worktree: null,
     lastReadSeq: null,

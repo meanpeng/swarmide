@@ -151,15 +151,20 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
 
   it('RolesView & SettingsView render clean layouts with collapsed Developer Diagnostics', async () => {
     const h = createKernelTestHarness({ capabilities: { antigravity: { readOnlyEnforcement: 'none' } } });
-    await seedStandardWorkspace(h, { withoutPendingItems: true });
+    const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
+    await h.orch.handleMcpTool({ taskId: seed.taskUiId, seatId: seed.backendId, role: 'member' }, 'report_done', {
+      summary: '已完成实现与自测',
+    });
     const user = userEvent.setup();
 
     const { unmount } = renderWithSwarm(h.client, <RolesView />);
-    await screen.findByTestId('roles-talent-grid');
+    const model = await screen.findByTestId('scorecard-codex::gpt-6.2-astra');
+    expect(within(model).getByRole('columnheader', { name: '执行段' })).toBeInTheDocument();
+    expect(model).toHaveTextContent('暂无首审');
+    expect(screen.queryByText('实测记录')).not.toBeInTheDocument();
     expect(screen.queryByTestId('quota-card-codex')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /刷新额度/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('tab', { name: '任务在岗总览' }));
-    expect(await screen.findByText(/仅主控/)).toBeInTheDocument();
+    expect(await screen.findByTestId('roles-active-seats')).toHaveTextContent('主控');
     expect(screen.queryByText(/主理/)).not.toBeInTheDocument();
     unmount();
 

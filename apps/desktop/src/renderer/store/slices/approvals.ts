@@ -1,5 +1,4 @@
-import type { AttentionItem } from '@swarmide/shared/v5';
-import type { ApprovalRequest, KernelClient, TaskId, TaskSummary } from '@swarmide/shared';
+import type { ApprovalRequest, AttentionItem, KernelClient, TaskId, TaskSummary } from '@swarmide/shared';
 import { SKIP, type SyncContext } from '../sync/context';
 import { applyApprovalToPending, attentionApprovals } from '../taskState';
 

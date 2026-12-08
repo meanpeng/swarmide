@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { Assignment, BoardRecord, BoardSeq, ReviewCheckResultPayload, RpcEvents, StaffingRow } from '@swarmide/shared';
 import { emptyCharter } from '../src/db/store';
-import type { CheckedDelivery } from '../src/orchestrator/delivery-verification';
+import type { CheckedDelivery } from '../src/orchestrator/assignments/delivery-verification';
 import { formatMailboxBatch } from '../src/orchestrator/prompts';
 import { gitOrThrow } from '../src/worktree/git';
 import { waitFor } from './helpers/adapters';
@@ -16,7 +16,7 @@ function staff(handle: string, access: 'read' | 'write'): StaffingRow {
   return {
     handle, charter: { ...emptyCharter(), responsibility: handle },
     model: { backend: 'antigravity', modelId: 'm', effort: null },
-    permission: access === 'write' ? 'ask' : 'read_only', access, checks: [], candidateId: null,
+    permission: access === 'write' ? 'ask' : 'read_only', access, checks: [],
   };
 }
 

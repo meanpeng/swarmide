@@ -3,20 +3,20 @@ import test from 'node:test';
 import type { BoardSeq, Seat, SeatId, TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
 import { evaluatePolicy } from '../src/orchestrator/policy';
-import { resolveRoute } from '../src/orchestrator/router';
+import { resolveRoute } from '../src/orchestrator/mailbox/router';
 import { databaseForTest } from './helpers/kernel';
 
 function seedTask(store: Store, taskId: TaskId, title: string, leadId: SeatId): void {
   const now = 1_700_000_000_000;
   store.tx(() => {
     store.tasks.insertTask({ id: taskId, title, projectId: null, projectDir: null, status: 'active', leadSeatId: leadId, createdAt: now, updatedAt: now });
-    store.tasks.insertSeat({ id: leadId, taskId, handle: '主控', role: 'lead', charter: emptyCharter(), model: { backend: 'claude-code', modelId: 'sonnet', effort: 'high' }, permission: 'ask', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
+    store.tasks.insertSeat({ id: leadId, taskId, handle: '主控', role: 'lead', charter: emptyCharter(), model: { backend: 'claude-code', modelId: 'sonnet', effort: 'high' }, permission: 'ask', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
     store.board.reindexTaskTitle(taskId, title);
   });
 }
 
 function addMember(store: Store, taskId: TaskId, id: SeatId, handle: string, lifecycle: Seat['lifecycle'] = 'active'): void {
-  store.tasks.insertSeat({ id, taskId, handle, role: 'member', charter: emptyCharter(), model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, permission: 'ask', access: 'write', lifecycle, runtime: 'idle', checks: [], candidateId: null, currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: 1_700_000_000_001, dismissedAt: lifecycle === 'dismissed' ? 1_700_000_000_002 : null });
+  store.tasks.insertSeat({ id, taskId, handle, role: 'member', charter: emptyCharter(), model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' }, permission: 'ask', access: 'write', lifecycle, runtime: 'idle', checks: [], currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: 1_700_000_000_001, dismissedAt: lifecycle === 'dismissed' ? 1_700_000_000_002 : null });
 }
 
 test('SQLite composite FK and active triggers block cross-task and non-active deliveries/mentions', () => {

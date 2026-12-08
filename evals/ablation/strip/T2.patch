@@ -1,0 +1,141 @@
+diff --git packages/kernel/src/orchestrator/mailbox-scheduler.ts packages/kernel/src/orchestrator/mailbox-scheduler.ts
+index 75b449d..c105a7f 100644
+--- packages/kernel/src/orchestrator/mailbox-scheduler.ts
++++ packages/kernel/src/orchestrator/mailbox-scheduler.ts
+@@ -423,11 +423,10 @@ export class MailboxScheduler {
+     if (this.ctx.isClosed()) return;
+     const { store } = this.ctx;
+     const queueHeads = this.collectQueueHeads();
+-    const memberByBackend = new Map<BackendKind, number>(), leadByBackend = new Map<BackendKind, number>();
++    const memberByBackend = new Map<BackendKind, number>();
+     let memberTotal = 0;
+     for (const t of this.deps.turns.allActive()) {
+-      if (t.role === 'lead') leadByBackend.set(t.backend, (leadByBackend.get(t.backend) ?? 0) + 1);
+-      else { memberTotal++; memberByBackend.set(t.backend, (memberByBackend.get(t.backend) ?? 0) + 1); }
++      memberTotal++; memberByBackend.set(t.backend, (memberByBackend.get(t.backend) ?? 0) + 1);
+     }
+ 
+     const activeSeats = store.allActiveSeats();
+@@ -486,10 +485,8 @@ export class MailboxScheduler {
+ 
+       if (seat.runtime === 'awaiting_approval' || (seat.currentSessionId && this.deps.sessions.isTurnActive(seat.currentSessionId))) continue;
+       if (store.seatExt(seat.taskId, seat.id).frozenReason) { this.markQueued(seat, '等待工作树写入解锁'); continue; }
+-      const isLead = seat.role === 'lead';
+-      if (isLead && (leadByBackend.get(seat.model.backend) ?? 0) >= 1) { this.markQueued(seat, '等待同引擎的主控槽位'); continue; }
+-      if (!isLead && (memberByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend) { this.markQueued(seat, '等待同引擎的成员槽位'); continue; }
+-      if (!isLead && memberTotal >= this.maxGlobal) { this.markQueued(seat, '等待全局成员槽位'); continue; }
++      if ((memberByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend) { this.markQueued(seat, '等待同引擎的成员槽位'); continue; }
++      if (memberTotal >= this.maxGlobal) { this.markQueued(seat, '等待全局成员槽位'); continue; }
+ 
+       let seqs = pending.map((d) => d.seq);
+       if (queue.length && !this.hasPendingQueuedDelivery(seat.taskId, seat.id)) {
+@@ -498,8 +495,7 @@ export class MailboxScheduler {
+       }
+       if (!seqs.length) continue;
+ 
+-      if (isLead) leadByBackend.set(seat.model.backend, (leadByBackend.get(seat.model.backend) ?? 0) + 1);
+-      else { memberTotal++; memberByBackend.set(seat.model.backend, (memberByBackend.get(seat.model.backend) ?? 0) + 1); }
++      memberTotal++; memberByBackend.set(seat.model.backend, (memberByBackend.get(seat.model.backend) ?? 0) + 1);
+       const turnState = this.deps.turns.begin(seat, seqs);
+       store.setDeliveryState(seat.taskId, seat.id, seqs, 'delivered', this.ctx.now());
+       store.updateSeat(seat.taskId, seat.id, { runtime: 'running', statusReason: null });
+diff --git packages/kernel/test/scheduler-concurrency.test.ts packages/kernel/test/scheduler-concurrency.test.ts
+index 78bf3ec..988c733 100644
+--- packages/kernel/test/scheduler-concurrency.test.ts
++++ packages/kernel/test/scheduler-concurrency.test.ts
+@@ -1,10 +1,6 @@
+ import assert from 'node:assert/strict';
+ import { test } from 'node:test';
+ import { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT, resolveConcurrencyLimit } from '../src/orchestrator/mailbox-scheduler';
+-import { buildSystemPrompt } from '../src/orchestrator/prompts';
+-import { toolsForRole } from '../src/mcp/tools';
+-import { waitFor } from './helpers/adapters';
+-import { hireSeats, makeEnv } from './helpers/flow';
+ 
+ test('resolveConcurrencyLimit honors explicit > valid positive env > fallback', () => {
+   assert.equal(DEFAULT_MAX_GLOBAL_CONCURRENT, 4);
+@@ -13,53 +9,3 @@ test('resolveConcurrencyLimit honors explicit > valid positive env > fallback',
+   assert.equal(resolveConcurrencyLimit(2, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', 4, { SWARMIDE_MAX_GLOBAL_CONCURRENT: '6' }), 2);
+   for (const bad of ['', '0', '-3', '2.5', '4px', 'NaN']) assert.equal(resolveConcurrencyLimit(undefined, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', 4, { SWARMIDE_MAX_GLOBAL_CONCURRENT: bad }), 4);
+ });
+-
+-test('default member limits (4 global / 3 per-backend), dedicated per-backend lead slot & cross-task lead cap', async () => {
+-  const prevG = process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT, prevB = process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT;
+-  delete process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT;
+-  delete process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT;
+-  const env = makeEnv({ maxGlobal: 4, maxPerBackend: 3 });
+-  try {
+-    const snap = await env.orch.createTask({ title: '并发', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
+-    const taskId = snap.task.id, leadId = snap.task.leadSeatId;
+-    const seats = await hireSeats(env.orch, taskId, leadId, [
+-      { handle: '甲', access: 'read', backend: 'claude-code', modelId: 'm' },
+-      { handle: '乙', access: 'read', backend: 'claude-code', modelId: 'm' },
+-      { handle: '丙', access: 'read', backend: 'claude-code', modelId: 'm' },
+-      { handle: '丁', access: 'read', backend: 'claude-code', modelId: 'm' },
+-      { handle: '戊', access: 'read', backend: 'codex', modelId: 'm' },
+-      { handle: '己', access: 'read', backend: 'codex', modelId: 'm' },
+-    ]);
+-    await waitFor(() => env.claude.sent.length === 1, 'lead approval');
+-    env.claude.finish(env.claude.sent[0]!.handle);
+-
+-    seats.forEach((s, i) => env.orch.sendMessage({ taskId, text: `@${s.handle} 做${i + 1}`, mentions: [{ seatId: s.id, handle: s.handle, start: 0, end: s.handle.length + 1 }], focusSeatId: null, clientMessageId: `d${i}` }));
+-    await waitFor(() => env.claude.sent.length === 4 && env.codex.sent.length === 1, '3 claude + 1 codex');
+-    assert.equal(env.store.getSeat(taskId, seats[3]!.id)!.runtime, 'queued');
+-    assert.equal(env.store.getSeat(taskId, seats[5]!.id)!.runtime, 'queued');
+-
+-    // Lead responds immediately using dedicated slot despite full member pool
+-    env.orch.sendMessage({ taskId, text: '主控汇报', mentions: [], focusSeatId: null, clientMessageId: 'lp' });
+-    await waitFor(() => env.claude.sent.length === 5, 'lead immediate');
+-    assert.equal(env.store.getSeat(taskId, leadId)!.runtime, 'running');
+-
+-    // Cross-task same-backend lead waits on 1-per-backend lead slot; codex lead runs concurrently
+-    const tB = await env.orch.createTask({ title: 'B', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
+-    const tC = await env.orch.createTask({ title: 'C', projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask' });
+-    env.orch.sendMessage({ taskId: tB.task.id, text: 'B问', mentions: [], focusSeatId: null, clientMessageId: 'lb' });
+-    env.orch.sendMessage({ taskId: tC.task.id, text: 'C问', mentions: [], focusSeatId: null, clientMessageId: 'lc' });
+-    await waitFor(() => env.codex.sent.length === 2, 'codex lead runs');
+-    assert.equal(env.store.getSeat(tB.task.id, tB.task.leadSeatId)!.runtime, 'queued');
+-    assert.equal(env.store.getSeat(tC.task.id, tC.task.leadSeatId)!.runtime, 'running');
+-
+-    // Lead prompt & propose_staffing schema include Chinese handle + context hygiene guidance
+-    const leadPrompt = buildSystemPrompt(snap.task, env.store.getSeat(taskId, leadId)!);
+-    assert.match(leadPrompt, /主理原则：[\s\S]*中文名[\s\S]*reset[\s\S]*50%[\s\S]*compact/);
+-    const handleSchema = (toolsForRole('lead').find((t) => t.name === 'propose_staffing')?.inputSchema as any)?.properties?.rows?.items?.properties?.handle;
+-    assert.match(String(handleSchema?.description ?? ''), /中文/);
+-  } finally {
+-    if (prevG === undefined) delete process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT; else process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT = prevG;
+-    if (prevB === undefined) delete process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT; else process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT = prevB;
+-    await env.cleanup();
+-  }
+-});
+diff --git packages/kernel/test/orchestrator.test.ts packages/kernel/test/orchestrator.test.ts
+index fb30ea7..6df3ef6 100644
+--- packages/kernel/test/orchestrator.test.ts
++++ packages/kernel/test/orchestrator.test.ts
+@@ -43,7 +43,7 @@ test('orchestrator: workspace member inheritance, staffing -> two-round review e
+   } finally { await k.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
+-test('orchestrator: concurrency limits (lead dedicated slot), quota_blocked without fallback & ping-pong circuit breaker', async () => {
++test('orchestrator: concurrency limits, quota_blocked without fallback & ping-pong circuit breaker', async () => {
+   const adapters = makeFakeAdapters();
+   const claude = adapters['claude-code'] as FlowAdapter;
+   claude.autoFinish = false;
+@@ -56,16 +56,13 @@ test('orchestrator: concurrency limits (lead dedicated slot), quota_blocked with
+       { handle: '乙', access: 'read', backend: 'claude-code', modelId: 'sonnet' },
+     ]);
+ 
+-    // Member occupies global=1 / perBackend=1; lead still gets its dedicated slot
++    // Member occupies global=1 / perBackend=1
+     k.orchestrator.sendMessage({ taskId, text: '@甲 工作', mentions: [{ seatId: m1!.id, handle: '甲', start: 0, end: 2 }], focusSeatId: null, clientMessageId: 'l1' });
+     await flush(30);
+     assert.equal(k.store.getSeat(taskId, m1!.id)!.runtime, 'running');
+     k.orchestrator.sendMessage({ taskId, text: '@乙 排队', mentions: [{ seatId: m2!.id, handle: '乙', start: 0, end: 2 }], focusSeatId: null, clientMessageId: 'l2' });
+     await flush(30);
+     assert.equal(k.store.getSeat(taskId, m2!.id)!.runtime, 'queued');
+-    k.orchestrator.sendMessage({ taskId, text: '主控并行', mentions: [], focusSeatId: null, clientMessageId: 'l3' });
+-    await flush(30);
+-    assert.equal(k.store.getSeat(taskId, lead.id)!.runtime, 'running');
+ 
+     // Quota exhaustion blocks seat with gate (no cross-backend fallback)
+     const m1Turn = claude.sent.find((s) => s.input.text.includes('工作'))!;

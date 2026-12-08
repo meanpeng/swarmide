@@ -200,9 +200,7 @@ describe('SwarmStore experience slice & isolation', () => {
     const offline = new SwarmStore();
     try {
       const p1 = offline.actions.getExperience('exp_1' as ExperienceEntry['id']);
-      const p2 = offline.actions.getTalentProfile('codex::gpt-6.2-astra');
       await expect(p1).rejects.toThrow('当前未连接内核');
-      await expect(p2).rejects.toThrow('当前未连接内核');
     } finally {
       offline.dispose();
     }

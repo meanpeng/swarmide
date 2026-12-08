@@ -1,3 +1,4 @@
+import { readDiffStats } from './diff-stats';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -393,14 +394,17 @@ export class WorktreeManager {
     const [targetHead, candidateSha, dirty] = await Promise.all([
       revParse(repoRoot, targetRef), revParse(integration.path), this.dirtyFiles(repoRoot),
     ]);
-    const diffStat = (await gitExec(repoRoot, ['diff', '--stat', `${targetHead}...${candidateSha}`])).stdout.trim();
+    const range = `${targetHead}...${candidateSha}`;
+    const [stat, diffStats] = await Promise.all([gitExec(repoRoot, ['diff', '--stat', range]), readDiffStats(repoRoot, range)]);
+    if (!diffStats) throw new KernelError('conflict', '无法读取候选提交的变更统计');
+    const diffStat = stat.stdout.trim();
     const checks = this.store.workflow.assignmentsOf(taskId).map((a) => ({
       name: `assignment:${a.id}`,
       ok: a.state === 'accepted' ? true : a.state === 'escalated' || a.state === 'changes_requested' ? false : null,
     }));
     const mainDirty = dirty === null || dirty.size > 0;
     const mainDirtyOverlap = dirty && dirty.size > 0 ? (await this.touchedFiles(repoRoot, targetHead, candidateSha)).filter((f) => dirty.has(f)) : [];
-    return { targetBranch, targetHead, candidateSha, diffStat, checks, mainDirty, mainDirtyOverlap };
+    return { targetBranch, targetHead, candidateSha, diffStat, diffStats, checks, mainDirty, mainDirtyOverlap };
   }
 
   private async dirtyFiles(dir: AbsPath): Promise<Set<string> | null> {
@@ -467,7 +471,7 @@ export class WorktreeManager {
       this.assertTaskNotFrozen(taskId);
       const preview = await this.mergePreview(taskId);
       if (preview.targetHead !== targetHead || preview.candidateSha !== candidateSha) throw new KernelError('conflict', '目标或候选提交已变化，请刷新预览后重新检查');
-      if (!preview.diffStat.trim()) throw new KernelError('conflict', '没有可检查的合入变更');
+      if (preview.diffStats.files === 0) throw new KernelError('conflict', '没有可检查的合入变更');
       const anc = await gitExec(integration.path, ['merge-base', '--is-ancestor', targetHead, candidateSha]);
       if (anc.code === 0) return { repoRoot: integration.repoRoot, candidateSha };
       if (anc.code !== 1) throw new KernelError('conflict', '无法确认集成分支的提交关系');

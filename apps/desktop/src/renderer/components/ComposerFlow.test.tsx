@@ -25,6 +25,8 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
     await user.click(screen.getByTestId('new-task-btn'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    expect(screen.getByTestId('draft-welcome')).toHaveTextContent('要做点什么？');
+    expect(await screen.findByTestId('draft-team-bar')).toHaveTextContent('编队');
     await user.click(screen.getByRole('button', { name: '展开右侧栏' }));
     expect(await screen.findByRole('region', { name: '工作区成员' })).toHaveTextContent('后端大师');
     expect(callSpy.mock.calls.filter(([m]) => m === 'task/create')).toHaveLength(0);

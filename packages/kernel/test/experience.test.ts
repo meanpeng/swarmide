@@ -675,7 +675,7 @@ test('experience: offline secret redaction & <private> stripping on create/updat
 
 test('experience_search: lead seatHandle="*" scans all members with offset pagination while members stay isolated', async (t) => {
   const { k, taskId, lead, projectDir } = await experienceFixture(t, 'swarmide-exp-wildcard-');
-  const [dev, rev] = await hireSeats(k.orchestrator, taskId, lead.id, [
+  const [dev] = await hireSeats(k.orchestrator, taskId, lead.id, [
     { handle: '后端开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
     { handle: '代码审查', access: 'read', backend: 'claude-code', modelId: 'sonnet' },
   ]);
@@ -741,7 +741,7 @@ test('lead can reassign experience scope and seatHandle via experience_record wi
   const prop = k.orchestrator.proposeStaffing(taskId, lead.id, '临时侦察测试', [{
     handle: '临时侦察', access: 'read', permission: 'read_only', ephemeral: true,
     charter: { responsibility: '侦察', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    model: { backend: 'claude-code', modelId: 'haiku', effort: null }, checks: [], candidateId: null,
+    model: { backend: 'claude-code', modelId: 'haiku', effort: null }, checks: [],
   }]);
   await k.orchestrator.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
   assert.ok(dev && reviewer);
@@ -817,4 +817,31 @@ test('lead can reassign experience scope and seatHandle via experience_record wi
   const own = await devRec({ action: 'create', category: 'pitfall', title: '开发自有经验', detail: '内容。' });
   await assert.rejects(devRec({ action: 'update', entryId: own.entry!.id, scope: 'shared' }), /无权修改经验作用域或归属成员/);
   await assert.rejects(devRec({ action: 'update', entryId: own.entry!.id, seatHandle: '代码审查' }), /无权修改经验作用域或归属成员/);
+});
+
+test('directory experience stays private to maintainer review until approved', async (t) => {
+  const { k, taskId, lead, projectDir } = await experienceFixture(t, 'swarmide-exp-approval-');
+  const ctx = { taskId, seatId: lead.id, role: 'lead' as const };
+  const tool = (name: string, args: Record<string, unknown>) => k.orchestrator.handleMcpTool(ctx, name, args);
+  const { entry } = await tool('experience_record', {
+    action: 'create', scope: 'shared', category: 'convention',
+    title: '内核目录的测试约定', detail: '使用对应模块的隔离测试。', paths: ['packages/kernel'],
+  }) as { entry: ExperienceEntry };
+  assert.equal(entry.status, 'pending');
+  assert.equal(entry.sourceTaskId, taskId);
+  assert.equal(entry.sourceSeatHandle, lead.handle);
+  assert.equal(entry.sourceModelId, lead.model.modelId);
+  assert.deepEqual((await k.orchestrator.listExperiences({ projectDir, status: 'pending' })).entries.map((e) => e.id), [entry.id]);
+  assert.deepEqual(await tool('experience_get', { ids: [entry.id] }), { entries: [] });
+  assert.deepEqual(await tool('experience_search', { includeExpired: true }), { entries: [], totalCount: 0, hasMore: false });
+  assert.deepEqual(k.store.experience.listActiveVisibleWithPaths(entry.projectDir, lead.handle), []);
+  await assert.rejects(tool('experience_record', { action: 'expire', entryId: entry.id }), /维护者/);
+  await assert.rejects(tool('experience_promote', { entryId: entry.id }), /维护者/);
+
+  const approved = await k.rpc.call('experience/setStatus', { id: entry.id, status: 'active' });
+  assert.equal(approved.status, 'active');
+  assert.deepEqual(k.store.experience.listActiveVisibleWithPaths(entry.projectDir, lead.handle).map((e) => e.id), [entry.id]);
+  const { mirrorDir } = await k.orchestrator.listExperiences({ projectDir });
+  assert.match(fs.readFileSync(path.join(mirrorDir, '_shared.md'), 'utf8'), /内核目录的测试约定/);
+  await assert.rejects(tool('experience_record', { action: 'update', entryId: entry.id, paths: [] }), /维护者/);
 });

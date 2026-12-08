@@ -104,7 +104,6 @@ function makeRow(handle: string, access: 'read' | 'write' = 'read', checks: stri
     permission: access === 'write' ? 'auto_edit' : 'read_only',
     access,
     checks,
-    candidateId: null,
   };
 }
 

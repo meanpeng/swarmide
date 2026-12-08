@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { AlertTriangle, BookMarked, Download, FolderOpen, Loader2, Plus, Search, Sparkles, X } from 'lucide-react';
 import { EXPERIENCE_CATEGORY_LABEL, type ExperienceCategory, type ExperienceEntry, type ExperienceStatus } from '@swarmide/shared';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, Input } from '@/components/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Input, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { shortenPath } from '../../lib/avatars';
 import { useExperienceSlice, useSwarmActions } from '../../store/SwarmContext';
@@ -53,14 +53,16 @@ export function WorkspaceExperienceTab() {
 
   const countsComplete = experienceEntries.length < KERNEL_LIST_CAP;
   const counts = useMemo(() => {
-    let shared = 0, active = 0, expired = 0;
+    let shared = 0, active = 0, expired = 0, pending = 0;
     const bySeat = new Map<string, number>();
     for (const e of experienceEntries) {
-      if (e.status === 'active') active++; else expired++;
+      if (e.status === 'active') active++;
+      else if (e.status === 'expired') expired++;
+      else pending++;
       if (e.scope === 'shared') shared++;
       else if (e.seatHandle) bySeat.set(e.seatHandle, (bySeat.get(e.seatHandle) ?? 0) + 1);
     }
-    return { total: experienceEntries.length, shared, active, expired, bySeat };
+    return { total: experienceEntries.length, shared, active, expired, pending, bySeat };
   }, [experienceEntries]);
 
   const handleOpenMirrorDir = async () => {
@@ -111,7 +113,7 @@ export function WorkspaceExperienceTab() {
             <span className="truncate text-sm font-semibold text-foreground">{dirInfo.folderName} · 工作区经验库</span>
             <Badge variant="muted" className="tabular-nums">
               {countsComplete
-                ? `${counts.active} 生效${counts.expired > 0 ? ` · ${counts.expired} 已过期` : ''}`
+                ? `${counts.active} 生效${counts.pending > 0 ? ` · ${counts.pending} 待确认` : ''}${counts.expired > 0 ? ` · ${counts.expired} 已过期` : ''}`
                 : q.totalCount !== null && !hasServerFilter ? `共 ${q.totalCount} 条` : `${KERNEL_LIST_CAP}+ 条`}
             </Badge>
           </div>
@@ -172,7 +174,7 @@ export function WorkspaceExperienceTab() {
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5">
-            {([['all', '全部状态'], ['active', '生效中'], ['expired', '已过期']] as const).map(([val, label]) => (
+            {([['all', '全部状态'], ['pending', '待确认'], ['active', '生效中'], ['expired', '已过期']] as const).map(([val, label]) => (
               <button key={val} type="button" aria-pressed={statusFilter === val} data-testid={`exp-filter-status-${val}`} onClick={() => setStatusFilter(val)} className={cn('cursor-pointer rounded-md px-2 py-1 text-2xs transition-colors', statusFilter === val ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground')}>
                 {label}
               </button>
@@ -198,11 +200,11 @@ export function WorkspaceExperienceTab() {
           <Loader2 className="size-4 animate-spin" /><span>正在加载工作区经验…</span>
         </div>
       ) : effectiveError && !q.entries.length ? null : !q.entries.length ? (
-        <div data-testid="workspace-exp-empty" className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
+        <EmptyState variant="framed" data-testid="workspace-exp-empty" className="py-10">
           {!experienceEntries.length && !hasServerFilter
             ? '当前工作区暂无项目经验，点击右上角「新增经验」或等待成员在协作中自动沉淀。'
             : '没有符合当前筛选条件的经验条目。'}
-        </div>
+        </EmptyState>
       ) : (
         <div className="space-y-2.5" data-testid="workspace-exp-list">
           {q.entries.map((entry) => (

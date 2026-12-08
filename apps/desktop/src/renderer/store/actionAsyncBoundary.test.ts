@@ -13,14 +13,12 @@ describe('SwarmStore actions keep an async boundary around throwing guards', () 
   const seq = 1 as BoardSeq;
 
   const cases: [string, (a: SwarmStore['actions']) => Promise<unknown>][] = [
-    ['getTalentProfile', (a) => a.getTalentProfile('k')],
     ['listExperiences', (a) => a.listExperiences()],
     ['getExperience', (a) => a.getExperience('e' as ExperienceId)],
     ['createExperience', (a) => a.createExperience({ title: 't', body: 'b' } as never)],
     ['deleteExperience', (a) => a.deleteExperience('e' as ExperienceId)],
     ['cleanupExperiences', (a) => a.cleanupExperiences()],
     ['exportExperiences', (a) => a.exportExperiences()],
-    ['resolveTalentMirrorConflict', (a) => a.resolveTalentMirrorConflict('import')],
     ['answerAskUser', (a) => a.answerAskUser(tid, seq, 'yes')],
     ['pauseAskUserTimeout', (a) => a.pauseAskUserTimeout(tid, seq)],
     ['cancelAskUser', (a) => a.cancelAskUser(tid, seq)],

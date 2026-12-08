@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Folder, GitBranch, UserMinus, X } from 'lucide-react';
-import { type EngineSession, type QuotaSnapshot, type Seat } from '@swarmide/shared';
-import type { AssignmentView } from '@swarmide/shared/v5';
-import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Progress, SectionLabel } from '@/components/ui';
+import type { AssignmentView, EngineSession, QuotaSnapshot, Seat } from '@swarmide/shared';
+import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Progress, SectionLabel, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { getActiveSeat, getSeatSession, useSeatLiveStream, useSwarmActions, type LiveSeatStream } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
@@ -14,6 +13,7 @@ import { IdleSeatsGroup } from './IdleSeatsGroup';
 import { partitionMemberSeats } from './taskWrapUp';
 import { useIntervalNow } from './shared';
 import { EphemeralTag } from './EphemeralTag';
+import { currentAssignmentOf } from './timeline/mainline';
 
 const CONTEXT_UNKNOWN_HINT = '该后端没有上报上下文窗口大小，所以算不出占用比例；已用量（如有）仍会照实显示。不影响正常使用。';
 const COMPACT_DISABLED_HINT = '首个回合结束后才有可压缩的上下文';
@@ -204,7 +204,7 @@ export function RightPanel() {
             {memberSeats.map((seat) => {
               const isFocused = focusSeatId === seat.id;
               const runningSince = snapshot.activeTurns?.find((t) => t.seatId === seat.id)?.startedAt ?? null;
-              const assignment = snapshot.assignments.findLast((a) => a.authorSeatId === seat.id && a.state !== 'cancelled' && a.state !== 'accepted') ?? null;
+              const assignment = currentAssignmentOf(snapshot.assignments, seat.id);
               const isAlertState = seat.runtime === 'quota_blocked' || seat.runtime === 'failed';
               return (
                 <div key={seat.id} onClick={() => setFocusSeatId(isFocused ? null : seat.id)} className={cn('group relative rounded-lg px-1.5 py-1.5 transition-colors cursor-pointer', isFocused ? 'bg-info-subtle ring-1 ring-inset ring-info-line' : 'hover:bg-accent')}>
@@ -231,9 +231,9 @@ export function RightPanel() {
             })}
           </div>
         ) : (
-          <div data-testid="right-panel-empty-members" className="rounded-lg border border-dashed border-border px-3 py-3 text-center text-xs text-muted-foreground">
+          <EmptyState variant="framed" data-testid="right-panel-empty-members" className="rounded-lg px-3 py-3">
             目前没有成员参与任务
-          </div>
+          </EmptyState>
         )}
         <IdleSeatsGroup seats={idleSeats} />
       </section>

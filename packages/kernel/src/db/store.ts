@@ -3,14 +3,14 @@ import { defaultSqlDir, KernelDatabase, SCHEMA_VERSION, type DatabaseOptions, ty
 import { ExperienceRepo, type ExperienceQueryFilter, type ScopeActiveCount } from './experience-repo';
 import { GateRepo } from './gate-repo';
 import { RuntimeRepo, type MergeIntent, type MergeIntentState, type PendingWorktreeCleanup } from './runtime-repo';
-import { TalentRepo } from './talent-repo';
+import { ExecutionRepo } from './execution-repo';
 import { emptyCharter, TaskSeatRepo, type SeatExt, type TaskExt, type WorkspaceMember } from './task-seat-repo';
 import { SeatPlanRepo } from './seat-plan-repo';
 import { TurnSummaryRepo } from './turn-summary-repo';
 import { WorkflowRepo } from './workflow-repo';
 
 export {
-  BoardQueueRepo, defaultSqlDir, emptyCharter, ExperienceRepo, GateRepo, KernelDatabase, RuntimeRepo, SCHEMA_VERSION, TalentRepo, TaskSeatRepo, WorkflowRepo,
+  BoardQueueRepo, defaultSqlDir, emptyCharter, ExperienceRepo, GateRepo, KernelDatabase, RuntimeRepo, SCHEMA_VERSION, ExecutionRepo, TaskSeatRepo, WorkflowRepo,
   type DatabaseOptions, type DeliveryRow, type ExperienceQueryFilter, type MergeIntent, type MergeIntentState, type PendingWorktreeCleanup, type ScopeActiveCount, type SeatExt, type TaskExt, type WorkspaceMember,
 };
 
@@ -21,7 +21,7 @@ export class Store {
   readonly gates: GateRepo;
   readonly workflow: WorkflowRepo;
   readonly runtime: RuntimeRepo;
-  readonly talent: TalentRepo;
+  readonly execution: ExecutionRepo;
   readonly experience: ExperienceRepo;
   readonly turnSummaries: TurnSummaryRepo;
   readonly seatPlans: SeatPlanRepo;
@@ -33,7 +33,7 @@ export class Store {
     this.gates = new GateRepo(this.kernelDb, this.board);
     this.workflow = new WorkflowRepo(this.kernelDb);
     this.runtime = new RuntimeRepo(this.kernelDb);
-    this.talent = new TalentRepo(this.kernelDb);
+    this.execution = new ExecutionRepo(this.kernelDb);
     this.experience = new ExperienceRepo(this.kernelDb);
     this.turnSummaries = new TurnSummaryRepo(this.kernelDb);
     this.seatPlans = new SeatPlanRepo(this.kernelDb);

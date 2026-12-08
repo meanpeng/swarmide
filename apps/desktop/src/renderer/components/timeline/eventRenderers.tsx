@@ -1,16 +1,9 @@
 import React, { useState, type ReactNode } from 'react';
 import { ChevronRight, CornerDownRight, Scale, Terminal } from 'lucide-react';
 import {
-  parseGatePayload,
-  type BoardEvent,
-  type DraftAttachment,
-  type ReviewCheckResultPayload,
-  type Seat,
-  type SeatId,
-  type StaffingProposalPayload,
-  type UserMessagePayload,
+  parseGatePayload, type AttentionItem, type BoardEvent, type DraftAttachment, type PresentationKey, type ReviewCheckResultPayload,
+  type Seat, type SeatId, type StaffingProposalPayload, type UserMessagePayload,
 } from '@swarmide/shared';
-import type { PresentationKey } from '@swarmide/shared/v5';
 import { Badge } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSeatLiveStream } from '../../store/SwarmContext';
@@ -23,9 +16,6 @@ import { RosterChangeCard, SeatRevisedRow, parseSeatRevisedEvent } from '../card
 import { ReviewEscalationCard } from '../cards/ReviewEscalationCard';
 import { QuotaBlockedCard } from '../cards/QuotaBlockedCard';
 import { MergePreviewCard } from '../cards/MergePreviewCard';
-import { FieldRecordCard } from '../cards/FieldRecordCard';
-import { FieldRecordBatchCard } from '../cards/FieldRecordBatchCard';
-import { ProfileUpdateProposalCard } from '../cards/ProfileUpdateProposalCard';
 import { AskUserCard, AskUserReceiptNotice } from '../cards/AskUserCard';
 import { TurnBlock } from './TurnBlock';
 import { SystemNotice } from './SystemNotice';
@@ -34,7 +24,7 @@ import { MessageHoverMeta } from './MessageHoverMeta';
 import { MemberWorkCard } from './MemberWorkCard';
 import { CompactCollabEvent, TurnTrigger } from './CompactCollabEvent';
 import { AutoApprovalSummary } from './AutoApprovalSummary';
-import { ExperienceRecalledRow, ExperienceRecordedRow, FieldRecordRecordedRow } from './NoticeRows';
+import { ExperienceRecalledRow, ExperienceRecordedRow } from './NoticeRows';
 import {
   askUserReceiptGateSeq,
   isAutoApprovalSummary,
@@ -42,14 +32,16 @@ import {
   isSteeredUserPayload,
   parseExperienceRecalledEvent,
   parseExperienceRecordedEvent,
-  parseFieldRecordAutoConfirmedEvent,
 } from './mainline';
 import { turnEndContext, type TurnRowContext } from './TimelineTurnRow';
+
+type AttentionGate = Extract<AttentionItem, { source: 'gate' }>;
 
 type ExtendedUserPayload = UserMessagePayload & { deliveryMode?: string; steered?: boolean; isSteer?: boolean };
 
 export interface TimelineRowContext extends TurnRowContext {
   focusSeatId: SeatId | null;
+  attentionBySeq?: ReadonlyMap<number, AttentionGate>;
   seatById: Map<SeatId, Seat>;
   staffingProposalBySeq: Map<number, { ev: BoardEvent; payload: StaffingProposalPayload }>;
   decidedProposalWithDecisionSeq: Set<number>;
@@ -69,7 +61,7 @@ export interface TimelineEventRenderArgs {
 
 export type TimelineEventRenderer = (args: TimelineEventRenderArgs) => ReactNode;
 
-function wrapSeq(ev: BoardEvent, isHighlighted: boolean, node: ReactNode, cls = 'seq-highlight rounded-2xl p-1'): ReactNode {
+function wrapSeq(ev: Pick<BoardEvent, 'seq'>, isHighlighted: boolean, node: ReactNode, cls = 'seq-highlight rounded-2xl p-1'): ReactNode {
   return <div id={`board-seq-${ev.seq}`} className={isHighlighted ? cls : ''}>{node}</div>;
 }
 
@@ -122,33 +114,38 @@ function LiveMemberWorkCard({ fallbackLine, ...props }: Omit<React.ComponentProp
   return <MemberWorkCard {...props} liveLine={stream?.lastLine || fallbackLine} />;
 }
 
-export function renderGateCard(
-  ev: BoardEvent,
+function renderGateCard(
+  { taskId, seq, actor, fromSnapshot }: Pick<BoardEvent, 'taskId' | 'seq' | 'fromSnapshot'> & { actor: SeatId | null },
   gate: NonNullable<ReturnType<typeof parseGatePayload>>,
   ctx: TimelineRowContext,
 ): ReactNode | null {
   switch (gate.type) {
-    case 'staffing_proposal': return <StaffingCard taskId={ev.taskId} proposalSeq={ev.seq} payload={gate} />;
-    case 'review_escalation': return <ReviewEscalationCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
-    case 'quota_blocked': return <QuotaBlockedCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
-    case 'field_record': return <FieldRecordCard record={gate.record} />;
-    case 'field_record_batch': return <FieldRecordBatchCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
-    case 'profile_update_proposal': return <ProfileUpdateProposalCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} />;
+    case 'staffing_proposal': return <StaffingCard taskId={taskId} proposalSeq={seq} payload={gate} />;
+    case 'review_escalation': return <ReviewEscalationCard taskId={taskId} gateSeq={seq} payload={gate} />;
+    case 'quota_blocked': return <QuotaBlockedCard taskId={taskId} gateSeq={seq} payload={gate} />;
     case 'roster_change': {
-      const mergedReceiptSeq = ctx.rosterGateSeqs.has(ev.seq) && typeof gate.receiptSeq === 'number' ? gate.receiptSeq : null;
-      return <>{mergedReceiptSeq !== null && <span id={`board-seq-${mergedReceiptSeq}`} aria-hidden="true" />}<RosterChangeCard taskId={ev.taskId} gateSeq={ev.seq} payload={gate} /></>;
+      const mergedReceiptSeq = ctx.rosterGateSeqs.has(seq) && typeof gate.receiptSeq === 'number' ? gate.receiptSeq : null;
+      return <>{mergedReceiptSeq !== null && <span id={`board-seq-${mergedReceiptSeq}`} aria-hidden="true" />}<RosterChangeCard taskId={taskId} gateSeq={seq} payload={gate} /></>;
     }
-    case 'merge_preview': return <MergePreviewCard key={`${ev.taskId}-${ev.seq}`} taskId={ev.taskId} initialPayload={gate} />;
+    case 'merge_preview': return <MergePreviewCard key={`${taskId}-${seq}`} taskId={taskId} initialPayload={gate} />;
     case 'ask_user': {
       if (gate.status !== 'resolved') return null;
-      const askerSeatId = ev.from.kind === 'seat' ? ev.from.seatId : null;
-      const askerHandle = ev.fromSnapshot?.handle ?? (askerSeatId ? ctx.seatById.get(askerSeatId)?.handle : undefined) ?? gate.askerHandle ?? gate.seatHandle;
-      const mergedReceiptSeq = ctx.askUserGateSeqs.has(ev.seq) && typeof gate.receiptSeq === 'number' ? gate.receiptSeq : null;
+      const askerHandle = fromSnapshot?.handle ?? (actor ? ctx.seatById.get(actor)?.handle : undefined) ?? gate.askerHandle ?? gate.seatHandle;
+      const mergedReceiptSeq = ctx.askUserGateSeqs.has(seq) && typeof gate.receiptSeq === 'number' ? gate.receiptSeq : null;
       return <>{mergedReceiptSeq !== null && <span id={`board-seq-${mergedReceiptSeq}`} aria-hidden="true" />}<AskUserCard payload={gate} askerHandle={askerHandle} /></>;
     }
     default: return null;
   }
 }
+
+export function renderAttentionGate(item: AttentionGate, ctx: TimelineRowContext, highlighted: boolean): ReactNode {
+  const card = renderGateCard({
+    taskId: item.taskId, seq: item.id, fromSnapshot: item.fromSnapshot ?? null,
+    actor: item.actor === 'kernel' ? null : item.actor,
+  }, item.detail, ctx);
+  return card ? <React.Fragment key={item.id}>{wrapSeq({ seq: item.id }, highlighted, card)}</React.Fragment> : null;
+}
+
 
 function renderUserMessageEvent({ ev, isHighlighted }: TimelineEventRenderArgs): ReactNode {
   const userPayload = ev.payload as ExtendedUserPayload | null;
@@ -176,8 +173,6 @@ function renderStructuredNotice(ev: BoardEvent, isHighlighted: boolean, ctx: Tim
   if (expRecorded) return <ExperienceRecordedRow ev={ev} payload={expRecorded} isHighlighted={isHighlighted} onOpenDrawer={ctx.onOpenDrawer} />;
   const expRecalled = parseExperienceRecalledEvent(ev);
   if (expRecalled) return <ExperienceRecalledRow ev={ev} payload={expRecalled} isHighlighted={isHighlighted} />;
-  const autoRecorded = parseFieldRecordAutoConfirmedEvent(ev);
-  if (autoRecorded) return <FieldRecordRecordedRow ev={ev} payload={autoRecorded} isHighlighted={isHighlighted} />;
   return undefined;
 }
 
@@ -296,9 +291,11 @@ function renderAgentMessageEvent({ ev, isHighlighted, ctx, trigger, inFold }: Ti
 }
 
 function renderGateEvent(args: TimelineEventRenderArgs): ReactNode {
+  const pending = args.ctx.attentionBySeq?.get(args.ev.seq);
+  if (pending) return renderAttentionGate(pending, args.ctx, args.isHighlighted);
   const gate = parseGatePayload(args.ev.payload);
   if (gate) {
-    const card = renderGateCard(args.ev, gate, args.ctx);
+    const card = renderGateCard({ ...args.ev, actor: args.ev.from.kind === 'seat' ? args.ev.from.seatId : null }, gate, args.ctx);
     return card ? wrapSeq(args.ev, args.isHighlighted, card) : null;
   }
   return renderAgentMessageEvent(args);
@@ -325,15 +322,11 @@ export const TIMELINE_RENDERERS = {
   'gate:ask_user': renderGateEvent,
   'gate:quota_blocked': renderGateEvent,
   'gate:merge_preview': renderGateEvent,
-  'gate:field_record': renderGateEvent,
-  'gate:field_record_batch': renderGateEvent,
-  'gate:profile_update_proposal': renderGateEvent,
   'gate:dispute': renderGateEvent,
   'gate:pingpong_paused': renderGateEvent,
   'system:experience_recalled': renderSystemEvent,
   'system:experience_recorded': renderSystemEvent,
   'system:auto_approval_summary': renderSystemEvent,
-  'system:field_record_auto_confirmed': renderSystemEvent,
   'system:delivery_check_prepared': renderSystemEvent,
   'system:review_check_result': renderSystemEvent,
   'system:review_arbitration': renderSystemEvent,

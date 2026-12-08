@@ -21,7 +21,7 @@ export type KernelContractAnchor = {
 export { KernelError, toRpcError } from './errors';
 export { createKernel, defaultDataDir, type CreateKernelOptions, type KernelInstance } from './kernel';
 export {
-  Store, KernelDatabase, TaskSeatRepo, BoardQueueRepo, WorkflowRepo, RuntimeRepo, TalentRepo, ExperienceRepo,
+  Store, KernelDatabase, TaskSeatRepo, BoardQueueRepo, WorkflowRepo, RuntimeRepo, ExecutionRepo, ExperienceRepo,
   SCHEMA_VERSION, emptyCharter, defaultSqlDir,
 } from './db/store';
 export { ExperienceService, type ExperienceServiceDeps } from './experience/service';
@@ -40,21 +40,16 @@ export { AdapterError, defaultDeps, type AdapterControl, type AdapterDeps, type 
 export { SwarmMcpServer, defaultShimPath, type McpCallerContext, type McpToolHandler } from './mcp/server';
 export { ALL_MCP_TOOLS, toolsForRole, isToolAllowedForRole } from './mcp/tools';
 export { WorktreeManager, type ProjectInspection, type AutoCommitResult, type IntegrateResult, type SyncResult } from './worktree/manager';
-export { RosterSync, parseRosterMarkdown, mergeLiveModels, appendFieldRecordToFile, defaultRosterPath } from './roster/roster';
-export { TalentService, type TalentServiceDeps } from './talent/service';
 export { canonicalModelId, profileKeyOf, parseProfileKey, roleCategoryOf } from './talent/keys';
-export { checkProfileText } from './talent/guard';
-export { MANAGED as ROSTER_MANAGED_MARKERS, writeRosterMirror, renderManagedBlocks, stripManagedBlocks, mirrorStatus } from './talent/mirror';
-export { buildProfileSummary, compactProfileLine, aggregateSlices } from './talent/profiles';
 export { Coordinator, Coordinator as Orchestrator, type OrchestratorOptions } from './orchestrator/coordinator';
-export { resolveRoute, type RouteResolution } from './orchestrator/router';
+export { resolveRoute, type RouteResolution } from './orchestrator/mailbox/router';
 export {
   evaluatePolicy, hardGateReason, matchesAllowlist, unwrapShell, isSecretPath, describeSessionApproval, isSafeReadOnlyCommand, autoEditCommandReason,
   type SessionApprovalInfo,
 } from './orchestrator/policy';
 export { parseShellLine, readOnlySegmentReason } from './orchestrator/shell-safety';
-export { classifyFailure, TRANSIENT_REASON_PREFIX } from './orchestrator/failures';
-export { sanitizeReviewFindings, evaluateVerdictTransition } from './orchestrator/review';
+export { classifyFailure, TRANSIENT_REASON_PREFIX } from './orchestrator/turns/failures';
+export { sanitizeReviewFindings, evaluateVerdictTransition } from './orchestrator/assignments/review';
 export { RpcDispatcher, KERNEL_VERSION, type AttachedConnection } from './rpc/dispatcher';
 export { TokenRateMeter, estimateTokens } from './metrics/rate';
 export { contextUsage, emptyTotals, quotaStatus, isExhausted } from './metrics/context';

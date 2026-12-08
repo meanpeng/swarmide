@@ -25,7 +25,7 @@ export function BoardEventLog() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-surface px-6 py-2.5">
+      <div className="mx-auto flex w-full max-w-[828px] items-center justify-between gap-2 px-6 pt-3 pb-1">
         <div className="flex flex-wrap items-center gap-1.5">
           {(['all', 'user_message', 'agent_message', 'review_verdict', 'gate', 'system'] as const).map((k) => (
             <Button key={k} type="button" variant={kindFilter === k ? 'default' : 'outline'} size="sm" onClick={() => setKindFilter(k)} className="h-6 rounded-full px-2.5 text-xs">
@@ -36,9 +36,9 @@ export function BoardEventLog() {
         <span className="font-mono text-2xs text-muted-foreground">head #{snapshot.headSeq ?? 0}</span>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-6 py-4">
+      <div className="flex-1 overflow-y-auto px-6 pt-2 pb-4">
         <div className="mx-auto max-w-[780px] space-y-2.5">
-          {filtered.length === 0 && <div className="py-16 text-center text-ui text-muted-foreground">当前筛选下暂无看板消息</div>}
+          {filtered.length === 0 && <EmptyState>当前筛选下暂无看板消息</EmptyState>}
           {filtered.map((ev) => {
             const rawHandle = ev.from.kind === 'user' ? '用户' : ev.from.kind === 'kernel' ? '系统' : ev.fromSnapshot?.handle ?? seatMap.get(ev.from.seatId)?.handle ?? '成员';
             const senderHandle = rawHandle === '主理' ? '主控' : rawHandle;

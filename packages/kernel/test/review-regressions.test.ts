@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { Assignment, BoardRecord, ReviewCheckResultPayload } from '@swarmide/shared';
 import { resolveNodeBin } from '../src/adapters/bins';
 import { evaluatePolicy } from '../src/orchestrator/policy';
-import { detectSandboxLimitation, isSafeReviewCheckFilter, runReviewCheck, type ExtendedReviewCheckResult } from '../src/orchestrator/review-check-runner';
+import { detectSandboxLimitation, isSafeReviewCheckFilter, runReviewCheck, type ExtendedReviewCheckResult } from '../src/orchestrator/checks/review-check-runner';
 import { createKernel } from '../src/kernel';
 import { memoryKernel } from './helpers/kernel';
 import { gitOrThrow } from '../src/worktree/git';
@@ -63,7 +63,7 @@ test('regressions: same-backend session reopen, review gate guards, chronologica
   claude.text(h, '我来提议增援');
   const prop = k.orchestrator.proposeStaffing(taskId, lead.id, '加一名测试', [{
     handle: '测试', access: 'read', permission: 'read_only', model: { backend: 'codex', modelId: 'gpt-5', effort: null },
-    charter: { responsibility: '测试', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [], candidateId: null,
+    charter: { responsibility: '测试', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [],
   }]);
   const events = k.store.board.page(taskId, undefined, 50);
   const prefixEv = events.find((e) => e.kind === 'agent_message' && e.body.includes('我来提议增援'));

@@ -1,22 +1,26 @@
 import { useMemo, useState } from 'react';
 import { Archive, Check, ChevronDown, ChevronRight, Folder, MessageSquare, Pencil, Plus, Search, Settings, Users, X } from 'lucide-react';
 import type { TaskId, TaskSummary } from '@swarmide/shared';
-import { Badge, Button, Input } from '@/components/ui';
+import { Badge, Button, Input, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector, type LiveSeatStream } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
-import { SeatAvatar, shortenPath } from '../lib/avatars';
+import { AvatarSlotsProvider, AvatarStack, shortenPath } from '../lib/avatars';
 import { deriveTaskStatus, formatRelativeTime } from '../lib/metricsFormat';
 import { taskTodoCount } from '../store/taskState';
 
 const COLLAPSED_GROUPS_KEY = 'swarmide:sidebarCollapsedGroups:v1';
 export const PURE_CHAT_GROUP_KEY = '__pure_chat__';
 const MAX_WORKSPACE_AVATARS = 6;
+/** Every task has a lead; the stack starts with it so a project row shows the whole team. */
+const LEAD_HANDLE = '主控';
 
 export interface WorkspaceGroup {
   key: string; projectDir: string | null; label: string; sublabel?: string; tooltip: string;
   isPureChat: boolean; activeTasks: TaskSummary[]; endedTasks: TaskSummary[];
   memberHandles: string[];
+  /** The project's avatar slots (same in every task of a project); null for the pure-chat bucket, whose tasks number their own. */
+  avatarSlots: Readonly<Record<string, number>> | null;
   anyRunning: boolean; pendingApprovals: number; latestUpdatedAt: number;
 }
 
@@ -47,7 +51,7 @@ export function groupTasksByWorkspace(
       group = {
         key, projectDir: normDir, label: isPureChat ? '纯对话' : shortenPath(normDir!).folderName || normDir!,
         tooltip: isPureChat ? '未绑定项目目录的纯对话任务' : normDir!, isPureChat,
-        activeTasks: [], endedTasks: [], memberHandles: [], anyRunning: false, pendingApprovals: 0, latestUpdatedAt: task.updatedAt,
+        activeTasks: [], endedTasks: [], memberHandles: [], avatarSlots: null, anyRunning: false, pendingApprovals: 0, latestUpdatedAt: task.updatedAt,
       };
       map.set(key, group);
     }
@@ -67,6 +71,11 @@ export function groupTasksByWorkspace(
       for (const h of t.memberHandles) {
         if (!seen.has(h)) { seen.add(h); g.memberHandles.push(h); }
       }
+    }
+    if (!g.isPureChat) {
+      g.avatarSlots = Object.assign({}, ...[...g.activeTasks, ...g.endedTasks].reverse().map((t) => t.avatarSlots));
+      const slotOf = (h: string) => g.avatarSlots?.[h] ?? Number.MAX_SAFE_INTEGER;
+      g.memberHandles.sort((a, b) => slotOf(a) - slotOf(b));
     }
   }
   return Array.from(map.values()).sort((a, b) => (a.isPureChat !== b.isPureChat ? (a.isPureChat ? 1 : -1) : b.latestUpdatedAt - a.latestUpdatedAt));
@@ -200,7 +209,8 @@ export function Sidebar() {
           const totalCount = group.activeTasks.length + group.endedTasks.length;
           const slug = group.isPureChat ? 'pure-chat' : group.label;
           return (
-            <section key={group.key} data-testid={`workspace-group-${slug}`} className="space-y-0.5">
+            <AvatarSlotsProvider key={group.key} value={group.avatarSlots}>
+            <section data-testid={`workspace-group-${slug}`} className="space-y-0.5">
               <div data-testid="workspace-group-header" className="group/ws rounded-lg px-2 py-1.5 hover:bg-sidebar-accent transition-colors" title={group.tooltip}>
                 <div className="flex items-center justify-between gap-1">
                   <button type="button" data-testid={`workspace-toggle-${slug}`} aria-expanded={!isCollapsed} onClick={() => toggleGroup(group.key)} className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -226,13 +236,9 @@ export function Sidebar() {
                   <div
                     data-testid={`workspace-members-${slug}`}
                     className="mt-1.5 flex items-center pl-5"
-                    title={`${group.memberHandles.length} 位成员：${group.memberHandles.join('、')}`}
+                    title={`主控 + ${group.memberHandles.length} 位成员：${group.memberHandles.join('、')}`}
                   >
-                    <span className="flex items-center -space-x-1.5">
-                      {group.memberHandles.slice(0, MAX_WORKSPACE_AVATARS).map((h) => (
-                        <SeatAvatar key={h} handle={h} size={16} className="ring-1 ring-sidebar" />
-                      ))}
-                    </span>
+                    <AvatarStack handles={[LEAD_HANDLE, ...group.memberHandles.slice(0, MAX_WORKSPACE_AVATARS)]} cutout="var(--sidebar)" />
                     {group.memberHandles.length > MAX_WORKSPACE_AVATARS && (
                       <span
                         data-testid={`workspace-members-overflow-${slug}`}
@@ -256,9 +262,15 @@ export function Sidebar() {
                 </div>
               )}
             </section>
+            </AvatarSlotsProvider>
           );
         })}
-        {workspaceGroups.length === 0 && <div className="px-3 py-8 text-center text-xs text-muted-foreground">暂无任务，点击上方「+ 新任务」开始</div>}
+        {workspaceGroups.length === 0 && (
+          <EmptyState variant="list" className="leading-relaxed">
+            <p>暂无任务</p>
+            <p className="mt-1">点击上方「+ 新任务」开始</p>
+          </EmptyState>
+        )}
       </div>
 
       <div className="shrink-0 border-t border-sidebar-border p-2.5 no-drag">

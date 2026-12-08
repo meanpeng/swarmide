@@ -1,64 +1,12 @@
 import { z } from 'zod';
 import {
   absPathSchema, boardSeqSchema, emptyParamsSchema, experienceCategorySchema, experienceIdSchema,
-  experienceScopeSchema, experienceStatusSchema, fieldRecordConfounderSchema, fieldRecordIdSchema,
-  fieldRecordStatusSchema, roleCategorySchema, seatIdSchema, taskIdSchema,
+  experienceScopeSchema, experienceStatusSchema,
+  taskIdSchema,
 } from './shared';
 
 export const KNOWLEDGE_RPC_SCHEMAS = {
-  'talent/list': emptyParamsSchema,
-  'fieldRecord/list': z.object({
-    status: z.union([fieldRecordStatusSchema, z.literal('all')]).optional(),
-    taskId: taskIdSchema.optional(),
-    profileKey: z.string().optional(),
-  }).optional().transform((v) => v ?? {}),
-  'fieldRecord/confirm': z.object({
-    id: fieldRecordIdSchema,
-    edits: z.object({ summary: z.string().optional() }).optional(),
-  }),
-  'fieldRecord/decideBatch': z.object({
-    taskId: taskIdSchema,
-    gateSeq: boardSeqSchema,
-    decision: z.enum(['confirm_all', 'ignore_all']).optional(),
-    items: z.array(z.object({
-      recordId: fieldRecordIdSchema,
-      action: z.enum(['confirm', 'ignore']),
-      summary: z.string().optional(),
-    })).optional(),
-    expectedDrafts: z.array(z.object({
-      recordId: fieldRecordIdSchema,
-      summary: z.string(),
-    })).optional(),
-  }),
-  'fieldRecord/revoke': z.object({
-    recordIds: z.array(fieldRecordIdSchema).optional(),
-    taskId: taskIdSchema.optional(),
-    reason: z.string().optional(),
-  }).optional().transform((v) => v ?? {}),
-  'fieldRecord/userCreate': z.object({
-    taskId: taskIdSchema,
-    seatId: seatIdSchema,
-    summary: z.string(),
-    roleCategory: roleCategorySchema.optional(),
-    confounders: z.array(fieldRecordConfounderSchema).optional(),
-    segmentId: z.string().optional(),
-  }),
-  'talent/profiles': emptyParamsSchema,
-  'talent/profile': z.object({
-    profileKey: z.string(),
-  }),
-  'talent/decideProfileProposal': z.object({
-    taskId: taskIdSchema,
-    gateSeq: boardSeqSchema,
-    decision: z.enum(['approve', 'reject']),
-  }),
-  'talent/rollbackProfileRevision': z.object({
-    profileKey: z.string(),
-    rev: z.number().int(),
-  }),
-  'talent/resolveMirrorConflict': z.object({
-    strategy: z.enum(['overwrite', 'import']),
-  }),
+  'model/scorecards': emptyParamsSchema,
   'experience/list': z.object({
     projectDir: absPathSchema,
     scope: experienceScopeSchema.optional(),

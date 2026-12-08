@@ -1,5 +1,4 @@
-import type { AgentMessagePayload, BoardEvent, EngineEvent, SeatId, TaskId, TurnItemEvent, TurnStep } from '@swarmide/shared';
-import type { TurnSummary } from '@swarmide/shared/v5';
+import type { TurnMessagePayload, BoardEvent, EngineEvent, SeatId, TaskId, TurnItemEvent, TurnStep, TurnSummary } from '@swarmide/shared';
 import type { ActiveTurnSnapshot, ToolStep, ToolTiming } from './timelineTypes';
 import { omitKey, type BufferedEvent } from './taskState';
 
@@ -101,7 +100,7 @@ function mergeUniqueIds(list: readonly string[] | undefined, ids: Iterable<strin
 export function stripFlushedSegmentFromStream(cur: LiveSeatStream, event: BoardEvent): LiveSeatStream {
   if (event.kernelTurnId && cur.kernelTurnId && event.kernelTurnId !== cur.kernelTurnId) return cur;
   if (event.turnId && cur.turnId && event.turnId !== cur.turnId) return cur;
-  const payload = event.payload as AgentMessagePayload | null;
+  const payload = event.payload as TurnMessagePayload | null;
   const flushedItemIds = new Set(payload?.flushedItemIds ?? []);
   const nextFlushedIds = mergeUniqueIds(cur.flushedItemIds, flushedItemIds);
   const remainingSteps = cur.steps.filter((step) => !step.itemId || !flushedItemIds.has(step.itemId));
@@ -125,7 +124,7 @@ function finishStream(streams: Record<string, LiveSeatStream>, seatId: SeatId, k
 
 export function applyBoardTurnMessage(streams: Record<string, LiveSeatStream>, event: BoardEvent): Record<string, LiveSeatStream> {
   if (event.kind !== 'agent_message' || event.from.kind !== 'seat') return streams;
-  const payload = event.payload as AgentMessagePayload | null;
+  const payload = event.payload as TurnMessagePayload | null;
   const seatId = event.from.seatId;
   const cur = streams[seatId];
   if (!cur || cur.taskId !== event.taskId) return streams;

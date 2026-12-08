@@ -55,7 +55,7 @@ test('MCP registry consistency: 1:1 tool/handler parity, clean normalized JSON S
   }
 
   const leadTools = toolsForSeat({ role: 'lead' });
-  assert.ok(leadTools.some(({ name }) => name === 'talent_profile_get'));
+  assert.ok(leadTools.some(({ name }) => name === 'model_scorecard_get'));
   assert.ok(!leadTools.some(({ name }) => ['submit_field_records', 'revoke_field_records', 'propose_profile_update'].includes(name)));
 
   const profiles: Record<keyof typeof PRE_P1_1_TOOL_SCHEMA_BASELINE, SeatToolProfile> = {
@@ -247,7 +247,9 @@ test('RPC schema type checks reject dropping an optional field from a nested int
     attachments: draftAttachmentSchema.omit({ mimeType: true }).array().optional(),
   });
   type AssertNever<T extends never> = T;
-  type MissingNestedField = AssertNever<RpcSchemaFor<'queue/update', typeof stripped>>;
+  // Compile-time check: the stripped schema must no longer satisfy the RPC params type.
+  const missingNestedField: AssertNever<RpcSchemaFor<'queue/update', typeof stripped>> | null = null;
+  assert.equal(missingNestedField, null);
 
   const attachment = { id: 'file-1', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', mimeType: 'text/plain' };
   const parsed = parseRpcParams('queue/update', { taskId: 'task-1', queueId: 'queue-1', text: '', mentions: [], attachments: [attachment] });
@@ -283,9 +285,7 @@ test('RPC registry completeness, Zod boundary validation, undefined-params toler
   assert.ok(await rpc.call('concurrencySettings/get', undefined as never));
   assert.ok(await rpc.call('hiringModels/get', undefined as never));
   assert.ok(await rpc.call('subscriptionTiers/get', undefined as never));
-  assert.ok(Array.isArray(await rpc.call('talent/list', undefined as never)));
-  assert.ok(await rpc.call('talent/profiles', undefined as never));
-  assert.ok(Array.isArray(await rpc.call('fieldRecord/list', undefined as never)));
+  assert.ok(Array.isArray(await rpc.call('model/scorecards', undefined as never)));
   assert.ok(Array.isArray(await rpc.call('terminal/list', undefined as never)));
 
   // 4. Nested/optional fields like git/prCreate.draft are never silently stripped

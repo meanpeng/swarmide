@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { Assignment, MergePreviewResult } from '@swarmide/shared';
 import { toolsForRole } from '../src/mcp/tools';
-import type { WorktreeIntegrationCheckReport } from '../src/orchestrator/integration-checks';
+import type { WorktreeIntegrationCheckReport } from '../src/orchestrator/checks/integration-checks';
 import { gitOrThrow } from '../src/worktree/git';
 import { hireSeats, makeEnv } from './helpers/flow';
 
@@ -104,7 +104,7 @@ test('configured merge checks verify the combined commit and expire when the tar
 });
 
 test('removeDirTree removes directories containing nested Electron .asar files without ASAR deadlock', async () => {
-  const { removeDirTree } = await import('../src/orchestrator/review-check-runner');
+  const { removeDirTree } = await import('../src/orchestrator/checks/review-check-runner');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-asar-rm-'));
   const asarDir = path.join(root, 'repo', 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'Resources');
   fs.mkdirSync(asarDir, { recursive: true });

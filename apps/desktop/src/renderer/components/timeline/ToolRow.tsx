@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { isRunningToolStatus as isRunningStatus } from '@swarmide/shared';
 import {
-  ArrowRightLeft, BookCheck, CircleCheck, Contact, CircleHelp, ClipboardList, Eye, FileDiff, FileSignature, FileText,
+  ArrowRightLeft, CircleCheck, Contact, CircleHelp, ClipboardList, Eye, FileDiff, FileSignature, FileText,
   GitMerge, GitPullRequestArrow, Loader2, MessageSquare, RefreshCw, Search, SearchCheck,
-  Send, ShieldAlert, Sparkles, SquareTerminal, UserCog, UserMinus, UserPlus, Users, Workflow, Wrench, XCircle, type LucideIcon,
+  Send, ShieldAlert, SquareTerminal, UserCog, UserMinus, UserPlus, Users, Workflow, Wrench, XCircle, type LucideIcon,
 } from 'lucide-react';
 import { CodeDiffViewer } from '../CodeDiffViewer';
 import { ActivityButton, ActivityDetails, ActivityLine } from './ActivityRow';
@@ -18,10 +18,10 @@ const SWARM_TOOL_ICONS: Record<string, LucideIcon> = {
   propose_staffing: Users, assign: Send, board_read: ClipboardList, board_post: MessageSquare,
   handoff: ArrowRightLeft, submit_for_review: GitPullRequestArrow, review_verdict: SearchCheck,
   report_done: CircleCheck, revise_roster: UserCog,
-  set_task_contract: FileSignature, draft_field_record: FileSignature, ask_user: CircleHelp,
+  set_task_contract: FileSignature, ask_user: CircleHelp,
   request_staff: UserPlus, dispute: ShieldAlert, accept_and_merge: GitMerge, dismiss: UserMinus,
   switch_model: RefreshCw, seat_context: Users, sync_worktree: RefreshCw,
-  submit_field_records: BookCheck, propose_profile_update: Sparkles, talent_profile_get: Contact,
+  model_scorecard_get: Contact,
 };
 
 export interface ToolRowProps {

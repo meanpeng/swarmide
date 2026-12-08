@@ -5,7 +5,11 @@
  * seatAssignments are gone).
  */
 import type { AbsPath, BoardSeq, EpochMs, SeatId, TaskId } from '../core';
-import type { ActiveTurnSnapshot, EngineSession, QueuedMessage, Seat, SeatSessionHint, Task, WorktreeInfo } from '../domain';
+import type { QueuedMessage } from '../composer';
+import type { Seat, WorktreeInfo } from '../seat';
+import type { EngineSession, SeatSessionHint } from '../session';
+import type { Task } from '../task';
+import type { ActiveTurnSnapshot } from '../turn';
 import type { SeatPlanView } from '../plan';
 import type { AssignmentView } from './assignment';
 import type { AttentionItem } from './attention';
@@ -41,6 +45,12 @@ export interface TaskSummary {
   status: Task['status'];
   projectDir: AbsPath | null;
   memberHandles: string[];
+  /**
+   * Avatar slot per member handle, unique within the project and stable across its tasks: members are numbered
+   * in the order they joined the project (retired ones keep their number). The desktop maps a slot to a distinct
+   * shape and colour. Projectless tasks number their own member seats.
+   */
+  avatarSlots: Record<string, number>;
   anyRunning: boolean;
   /** Count of attention items with `countsAsTodo` and owner `user`. */
   todoCount: number;

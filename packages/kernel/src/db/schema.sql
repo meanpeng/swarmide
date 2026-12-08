@@ -35,25 +35,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   pingpong_count         INTEGER NOT NULL DEFAULT 0,
   stall_stage            INTEGER NOT NULL DEFAULT 0,  -- 0 none, 1 lead pinged, 2 user notified
   mcp_calls              INTEGER NOT NULL DEFAULT 0,  -- authorized, parsed swarm MCP tool calls
-  mcp_knowledge_reads    INTEGER NOT NULL DEFAULT 0,  -- experience_get / experience_search / talent_profile_get
+  mcp_knowledge_reads    INTEGER NOT NULL DEFAULT 0,  -- experience_get / experience_search / model_scorecard_get
   mcp_knowledge_writes   INTEGER NOT NULL DEFAULT 0,  -- experience and profile writes
   pause_reason           TEXT,
   created_at             INTEGER NOT NULL,
   updated_at             INTEGER NOT NULL,
   FOREIGN KEY (id, lead_seat_id) REFERENCES seats(task_id, id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (id, non_git_writer_seat_id) REFERENCES seats(task_id, id) DEFERRABLE INITIALLY DEFERRED
-);
-
-CREATE TABLE IF NOT EXISTS talent_candidates (
-  id            TEXT PRIMARY KEY,
-  name          TEXT NOT NULL,
-  backend       TEXT NOT NULL CHECK (backend IN ('claude-code','codex','antigravity')),
-  model_id      TEXT NOT NULL,
-  effort        TEXT,
-  strengths     TEXT NOT NULL DEFAULT '',
-  weaknesses    TEXT NOT NULL DEFAULT '',
-  available     INTEGER NOT NULL DEFAULT 1,
-  roster_anchor TEXT
 );
 
 CREATE TABLE IF NOT EXISTS seats (
@@ -71,7 +59,6 @@ CREATE TABLE IF NOT EXISTS seats (
   suppress_roster_refill INTEGER NOT NULL DEFAULT 0 CHECK (suppress_roster_refill IN (0, 1)),
   lifecycle             TEXT NOT NULL CHECK (lifecycle IN ('proposed','approved','provisioning','failed_provisioning','active','dismissed')),
   runtime               TEXT NOT NULL DEFAULT 'idle' CHECK (runtime IN ('idle','queued','running','awaiting_approval','quota_blocked','interrupted','failed')),
-  candidate_id          TEXT REFERENCES talent_candidates(id),
   current_session_id    TEXT,
   last_read_seq         INTEGER,
   status_reason         TEXT,
@@ -127,14 +114,15 @@ CREATE TABLE IF NOT EXISTS members (
   effort         TEXT,
   permission     TEXT NOT NULL,
   access         TEXT NOT NULL,
-  candidate_id   TEXT,
   checks_json    TEXT NOT NULL DEFAULT '[]',
   status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','retired')),
+  avatar_slot    INTEGER NOT NULL,  -- per-project look (shape + colour); allocated at join, kept through rename and retirement
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL,
   retired_at     INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_members_active_handle ON members(project_dir, handle) WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_members_avatar_slot ON members(project_dir, avatar_slot);
 
 CREATE TABLE IF NOT EXISTS engine_sessions (
   id                  TEXT PRIMARY KEY,
@@ -411,39 +399,6 @@ CREATE TABLE IF NOT EXISTS model_context_windows (
   PRIMARY KEY (backend, model_id)
 );
 
-CREATE TABLE IF NOT EXISTS field_records (
-  id                  TEXT PRIMARY KEY,
-  candidate_id        TEXT NOT NULL REFERENCES talent_candidates(id),
-  task_id             TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-  seat_handle         TEXT NOT NULL,
-  summary             TEXT NOT NULL,
-  metrics_json        TEXT NOT NULL DEFAULT '{}',
-  confirmed_by_user   INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_by_user IN (0, 1)),
-  status              TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','confirmed','ignored','revoked')),
-  profile_key         TEXT,
-  backend             TEXT,
-  model_id            TEXT,
-  effort              TEXT,
-  role_category       TEXT,
-  seat_id             TEXT,
-  segment_id          TEXT,
-  evaluator           TEXT,
-  attribution_quality TEXT NOT NULL DEFAULT 'clean',
-  confounders_json    TEXT NOT NULL DEFAULT '[]',
-  task_label          TEXT,
-  task_group_key      TEXT,
-  project_hash        TEXT,
-  dedupe_key          TEXT,
-  batch_seq           INTEGER,
-  decided_at          INTEGER,
-  revoked_at          INTEGER,
-  revoke_reason       TEXT,
-  created_at          INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS field_records_dedupe ON field_records(dedupe_key) WHERE dedupe_key IS NOT NULL;
-CREATE INDEX IF NOT EXISTS field_records_profile ON field_records(profile_key, status);
-CREATE INDEX IF NOT EXISTS field_records_task ON field_records(task_id, status);
-
 -- Full-text search (rebuildable). trigram for CJK; queries < 3 chars fall back to LIKE on a bounded scope.
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
   task_id UNINDEXED, seq UNINDEXED, title, body, tokenize = 'trigram'
@@ -461,7 +416,7 @@ CREATE TABLE IF NOT EXISTS workspace_experiences (
   title              TEXT NOT NULL,
   detail             TEXT NOT NULL,
   paths_json         TEXT NOT NULL DEFAULT '[]',
-  status             TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','expired')),
+  status             TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('pending','active','expired')),
   pinned             INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   source_task_id     TEXT REFERENCES tasks(id) ON DELETE SET NULL,
   source_seat_handle TEXT,
@@ -522,7 +477,7 @@ CREATE TABLE IF NOT EXISTS experience_mirror_state (
   synced_gen  INTEGER NOT NULL DEFAULT 0
 );
 
--- Model résumé: which model (and effort) a seat actually ran between two switches; L1 records are attributed to a segment.
+-- Model and effort actually used by a seat between switches.
 CREATE TABLE IF NOT EXISTS seat_model_segments (
   id            TEXT PRIMARY KEY,
   task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -549,33 +504,6 @@ CREATE TABLE IF NOT EXISTS seat_turn_spans (
   ended_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS seat_turn_spans_seat ON seat_turn_spans(task_id, seat_id, started_at);
-
--- L3 structured profile claims (current state) per profile_key = backend::canonicalModelId.
-CREATE TABLE IF NOT EXISTS model_profile_claims (
-  id                    TEXT PRIMARY KEY,
-  profile_key           TEXT NOT NULL,
-  kind                  TEXT NOT NULL CHECK (kind IN ('strengths','weaknesses','cautions','observations')),
-  text                  TEXT NOT NULL,
-  status                TEXT NOT NULL CHECK (status IN ('observation','stable','archived')),
-  evidence_json         TEXT NOT NULL DEFAULT '[]',
-  last_evidence_at      INTEGER,
-  created_at            INTEGER NOT NULL,
-  updated_at            INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS model_profile_claims_key ON model_profile_claims(profile_key, status);
-
--- Immutable L3 snapshots; rollback restores a snapshot and appends a new revision.
-CREATE TABLE IF NOT EXISTS model_profile_revisions (
-  profile_key   TEXT NOT NULL,
-  rev           INTEGER NOT NULL,
-  actor         TEXT NOT NULL CHECK (actor IN ('user','lead','kernel')),
-  note          TEXT NOT NULL DEFAULT '',
-  task_id       TEXT,
-  proposal_seq  INTEGER,
-  snapshot_json TEXT NOT NULL,
-  created_at    INTEGER NOT NULL,
-  PRIMARY KEY (profile_key, rev)
-);
 
 -- Per-turn summary projection (one row per kernel turn). files_json is either
 -- {"status":"observed","items":[...]} or {"status":"unavailable","reason":...}; never a guessed empty list.
@@ -614,4 +542,4 @@ CREATE TABLE IF NOT EXISTS seat_plans (
   FOREIGN KEY (task_id, seat_id) REFERENCES seats(task_id, id) ON DELETE CASCADE
 );
 
-INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '6');

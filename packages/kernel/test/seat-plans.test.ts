@@ -10,7 +10,6 @@ import {
 import type { KernelEvents } from '../src/util/kernel-events';
 import { Store } from '../src/db/store';
 import { Coordinator } from '../src/orchestrator/coordinator';
-import { RosterSync } from '../src/roster/roster';
 import { newId } from '../src/util/ids';
 import { WorktreeManager } from '../src/worktree/manager';
 import { FlowAdapter, hireSeats } from './helpers/flow';
@@ -23,8 +22,7 @@ function makeTimedEnv(dbPath = ':memory:') {
   const codex = new FlowAdapter('codex', 'native');
   const agy = new FlowAdapter('antigravity', 'native');
   const worktrees = new WorktreeManager(store, { worktreeRoot: path.join(tmpDir, 'wt'), now: () => nowMs });
-  const roster = new RosterSync(store, { rosterPath: path.join(tmpDir, 'roster.md'), now: () => nowMs });
-  const orch = new Coordinator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, roster, null, {
+  const orch = new Coordinator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, null, {
     now: () => nowMs, experienceMirrorEnabled: false,
   });
   const emitted: { event: EventName; payload: KernelEvents[EventName] }[] = [];

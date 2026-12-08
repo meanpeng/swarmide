@@ -9,13 +9,12 @@ import { defaultDeps, type KernelAdapter } from './adapters/types';
 import { Store } from './db/store';
 import { SwarmMcpServer } from './mcp/server';
 import { Coordinator, type OrchestratorOptions } from './orchestrator/coordinator';
-import { RosterSync } from './roster/roster';
 import { RpcDispatcher } from './rpc/dispatcher';
 import { PidRegistry } from './util/proc';
 import { WorktreeManager, type WorktreeManagerOptions } from './worktree/manager';
 
 export interface CreateKernelOptions {
-  dataDir?: AbsPath; dbPath?: string; worktreeRoot?: AbsPath; rosterPath?: AbsPath;
+  dataDir?: AbsPath; dbPath?: string; worktreeRoot?: AbsPath;
   socketPath?: string; shimPath?: string;
   adapters?: Partial<Record<BackendKind, KernelAdapter>>;
   startMcp?: boolean; sweepOrphans?: boolean;
@@ -24,7 +23,7 @@ export interface CreateKernelOptions {
 
 export interface KernelInstance {
   readonly dataDir: AbsPath; readonly store: Store; readonly adapters: Record<BackendKind, KernelAdapter>;
-  readonly worktrees: WorktreeManager; readonly roster: RosterSync; readonly mcpServer: SwarmMcpServer | null;
+  readonly worktrees: WorktreeManager; readonly mcpServer: SwarmMcpServer | null;
   readonly orchestrator: Coordinator; readonly rpc: RpcDispatcher; readonly pids: PidRegistry;
   close(inflight?: Promise<unknown>): Promise<void>;
 }
@@ -40,13 +39,12 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
   const now = opts.now ?? Date.now;
   const store = new Store(dbPath);
   const worktrees = new WorktreeManager(store, { ...opts.worktree, worktreeRoot: opts.worktreeRoot ?? opts.worktree?.worktreeRoot, now });
-  const roster = new RosterSync(store, { rosterPath: opts.rosterPath, now });
   const adapters: Record<BackendKind, KernelAdapter> = {
     'claude-code': opts.adapters?.['claude-code'] ?? new ClaudeCodeAdapter(defaultDeps({ bin: resolveBin('claude-code').path, pids, now })),
     codex: opts.adapters?.codex ?? new CodexAdapter(defaultDeps({ bin: resolveBin('codex').path, pids, now }), { homeDirectory: path.resolve(dataDir, 'codex-home') }),
     antigravity: opts.adapters?.antigravity ?? new AgyAdapter(defaultDeps({ bin: resolveBin('antigravity').path, pids, now }), { homeDirectory: path.resolve(dataDir, 'agy-home') }),
   };
-  const orchestrator = new Coordinator(store, adapters, worktrees, roster, null, {
+  const orchestrator = new Coordinator(store, adapters, worktrees, null, {
     ...opts.orchestrator, dataDir: opts.orchestrator?.dataDir ?? dataDir,
     experienceMirrorEnabled: opts.orchestrator?.experienceMirrorEnabled ?? Boolean(opts.dataDir || dbPath !== ':memory:'), now,
   });
@@ -79,5 +77,5 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
     const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
     if (firstRejected) throw firstRejected.reason;
   })();
-  return { dataDir, store, adapters, worktrees, roster, mcpServer, orchestrator, rpc, pids, close };
+  return { dataDir, store, adapters, worktrees, mcpServer, orchestrator, rpc, pids, close };
 }

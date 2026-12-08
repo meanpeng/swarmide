@@ -39,7 +39,6 @@ const sharedRoot = path.join(DIST, 'packages/shared/src');
 const PACKAGE_MAP = {
   '@swarmide/shared': path.join(sharedRoot, 'index.js'),
   '@swarmide/shared/codex': path.join(sharedRoot, 'codex-protocol.js'),
-  '@swarmide/shared/v5': path.join(sharedRoot, 'v5.js'),
 };
 
 function resolveSpecifier(fromFile, spec) {

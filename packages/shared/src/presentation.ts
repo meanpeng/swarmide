@@ -9,7 +9,7 @@ import type { ReportDonePayload, HandoffPayload } from './board/collab';
 import type { TurnMessagePayload } from './board/events';
 import type { GateEventType } from './board/gates';
 import type { SystemPayloadType } from './board/system';
-import type { BoardEventKind } from './board/events';
+import type { BoardEventKind } from './board/record';
 
 export type PresentationKey =
   | 'user_message'
@@ -57,16 +57,12 @@ export const PRESENTATION = {
   'gate:ask_user': p('decision', 'gate', 'info', LEAD_PROCESS),
   'gate:quota_blocked': p('decision', 'gate', 'error', LEAD_PROCESS),
   'gate:merge_preview': p('decision', 'gate'),
-  'gate:field_record': p('decision', 'gate'),
-  'gate:field_record_batch': p('decision', 'gate'),
-  'gate:profile_update_proposal': p('decision', 'gate'),
   'gate:dispute': p('process', 'assignment'),
   'gate:pingpong_paused': p('process', 'task', 'warn'),
 
   'system:experience_recalled': p('process', 'turn'),
   'system:experience_recorded': p('process', 'turn'),
   'system:auto_approval_summary': p('process', 'turn'),
-  'system:field_record_auto_confirmed': p('process', 'task'),
   'system:delivery_check_prepared': p('hidden', 'assignment'),
   'system:review_check_result': p('process', 'assignment', 'info', { budgetBytes: EVIDENCE_BUDGET }),
   'system:review_arbitration': p('process', 'assignment'),
@@ -112,8 +108,8 @@ export function presentationOf(kind: BoardEventKind, payload: unknown): Presenta
 
 /**
  * Payload size budgets per form (bytes of serialized payload in `board/page`). Steps and raw long logs are
- * never allowed in `board/page`; anything larger goes through a detail RPC. Initial values — finalize from
- * measured data in stage 1 (proposal §8).
+ * never allowed in `board/page`; anything larger goes through a detail RPC. Enforced when the kernel appends
+ * to the board (`assertPayloadBudget`); decision cards and evidence-carrying rows get `EVIDENCE_BUDGET`.
  */
 export const PAYLOAD_BUDGET: Readonly<Record<Form, number>> = {
   message: 8 * 1024,
@@ -126,3 +122,17 @@ export const payloadBudgetFor = (key: PresentationKey): number => {
   const entry: Presentation = PRESENTATION[key];
   return entry.budgetBytes ?? PAYLOAD_BUDGET[entry.form];
 };
+
+/** Serialized size of a payload as it travels in `board/page` (UTF-8 bytes of its JSON). */
+export function payloadBytes(payload: unknown): number {
+  const json = JSON.stringify(payload ?? null);
+  let bytes = 0;
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < json.length) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  return bytes;
+}

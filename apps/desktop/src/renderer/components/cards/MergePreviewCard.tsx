@@ -7,7 +7,9 @@ import { errorMessage } from '../shared';
 import { useShallowSwarm } from '../useShallowSelector';
 import { DecisionCardHeader } from './cardPrimitives';
 
-interface BoundMergePreview extends MergePreviewResult { taskId: TaskId; }
+type BoundMergePreview = { taskId: TaskId } & (MergePreviewResult | MergeGatePayload);
+const hasCandidate = (preview: BoundMergePreview) => 'diffStats' in preview && preview.diffStats.files > 0;
+const verificationOf = (preview: BoundMergePreview) => 'diffStats' in preview ? preview.verification : undefined;
 const CHECK_STATUS: Record<ReviewCheckResult['status'], string> = { passed: '通过', failed: '失败', unavailable: '未能执行', timed_out: '超时' };
 
 export function MergePreviewCard({
@@ -85,7 +87,8 @@ export function MergePreviewCard({
   };
 
   const applyMerge = async () => {
-    if (!client || !currentTaskId || !preview || preview.taskId !== currentTaskId || busy || preview.mainDirtyOverlap?.length || (preview.verification && preview.verification.status !== 'passed') || !preview.diffStat.trim()) return;
+    const verification = preview && verificationOf(preview);
+    if (!client || !currentTaskId || !preview || preview.taskId !== currentTaskId || busy || preview.mainDirtyOverlap?.length || (verification && verification.status !== 'passed') || !hasCandidate(preview)) return;
     const reqTaskId = currentTaskId, applySeq = ++previewReqSeqRef.current;
     applyingRef.current = true; setBusy(true); setError(null);
     try {
@@ -106,8 +109,8 @@ export function MergePreviewCard({
 
   const boundPreview = preview && currentTaskId && preview.taskId === currentTaskId ? preview : null;
   const dirtyOverlap = boundPreview?.mainDirtyOverlap ?? [];
-  const isEmptyCandidate = Boolean(boundPreview && !boundPreview.diffStat.trim());
-  const verification = boundPreview?.verification;
+  const isEmptyCandidate = Boolean(boundPreview && 'diffStats' in boundPreview && !hasCandidate(boundPreview));
+  const verification = boundPreview ? verificationOf(boundPreview) : undefined;
   const checksBlockMerge = verification !== undefined && verification.status !== 'passed';
 
   if (hideWhenEmpty && status !== 'merged' && ((!boundPreview && (busy || softNote)) || isEmptyCandidate)) return null;
@@ -194,7 +197,7 @@ export function MergePreviewCard({
             <CheckCircle2 className="size-4" />已合入 {boundPreview?.targetBranch}（{mergedSha ?? '完成'}）
           </span>
         ) : (
-          <Button type="button" size="sm" disabled={!boundPreview || busy || dirtyOverlap.length > 0 || isEmptyCandidate || checksBlockMerge} data-testid="merge-apply-btn" onClick={() => void applyMerge()}>
+          <Button type="button" size="sm" disabled={!boundPreview || !hasCandidate(boundPreview) || busy || dirtyOverlap.length > 0 || checksBlockMerge} data-testid="merge-apply-btn" onClick={() => void applyMerge()}>
             <GitMerge className="size-3.5" />{busy ? '合入中…' : isEmptyCandidate ? '暂无可合入提交' : `合入到 ${boundPreview?.targetBranch ?? 'main'}`}
           </Button>
         )}

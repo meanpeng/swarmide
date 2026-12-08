@@ -13,7 +13,6 @@ import path from 'node:path';
 import test from 'node:test';
 import type { BackendKind, EngineSessionId, RpcEvents, SessionHandle, SessionOpenOptions, TaskId } from '@swarmide/shared';
 import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
-import { RosterSync } from '../src/roster/roster';
 import { WorktreeManager } from '../src/worktree/manager';
 import { Store } from '../src/db/store';
 import { FlowAdapter } from './helpers/flow';
@@ -49,8 +48,7 @@ function makeRig() {
   /** A fresh orchestrator on the same database: what the kernel looks like after the app process restarts. */
   const boot = () => {
     const worktrees = new WorktreeManager(store, { worktreeRoot: path.join(tmpDir, 'wt') });
-    const roster = new RosterSync(store, { rosterPath: path.join(tmpDir, 'roster.md') });
-    const orch = new Orchestrator(store, adapters, worktrees, roster, null, { maxGlobalConcurrent: 3, maxPerBackendConcurrent: 2, pingpongLimit: 12 });
+    const orch = new Orchestrator(store, adapters, worktrees, null, { maxGlobalConcurrent: 3, maxPerBackendConcurrent: 2, pingpongLimit: 12 });
     orch.onEvent((event, payload) => {
       if (event === 'kernel/notice') notices.push((payload as RpcEvents['kernel/notice']).message);
     });

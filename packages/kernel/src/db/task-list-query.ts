@@ -1,4 +1,6 @@
-import { DECISION_GATE_KINDS, type AbsPath, type TaskId, type TaskStatus, type TaskSummary } from '@swarmide/shared';
+import { type AbsPath, type TaskId, type TaskStatus, type TaskSummary } from '@swarmide/shared';
+import { normalizeProjectDir } from '../util/paths';
+import { gateTodoCondition, gateTodoKinds } from './gate-todo';
 import { placeholders, type KernelDatabase, type Row } from './database';
 
 const SQLITE_IN_CHUNK = 400;
@@ -7,6 +9,36 @@ function chunks<T>(items: readonly T[], size = SQLITE_IN_CHUNK): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/**
+ * Avatar slots of every project's members (`members.avatar_slot`, allocated at join and never reused within the
+ * project). Retired members keep theirs so old messages keep their look; an active member wins a reused handle.
+ */
+function projectAvatarSlots(db: KernelDatabase, projectDirs: readonly string[]): Map<string, Map<string, number>> {
+  const out = new Map<string, Map<string, number>>();
+  for (const batch of chunks(projectDirs)) {
+    const rows = db.all(
+      `SELECT project_dir, handle, avatar_slot FROM members WHERE project_dir IN (${placeholders(batch.length)})
+       ORDER BY status = 'active', avatar_slot`,
+      ...batch,
+    );
+    for (const m of rows) {
+      const dir = String(m.project_dir);
+      const slots = out.get(dir) ?? new Map<string, number>();
+      out.set(dir, slots);
+      slots.set(String(m.handle), Number(m.avatar_slot));
+    }
+  }
+  return out;
+}
+
+/** A task's slots: its project's numbering, then any member seat the project roster does not know, in seat order. */
+function taskAvatarSlots(projectSlots: ReadonlyMap<string, number> | undefined, memberHandles: readonly string[]): Record<string, number> {
+  const slots: Record<string, number> = Object.fromEntries(projectSlots ?? []);
+  let next = projectSlots ? Math.max(-1, ...projectSlots.values()) + 1 : 0;
+  for (const h of memberHandles) if (!(h in slots)) slots[h] = next++;
+  return slots;
 }
 
 function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): TaskSummary[] {
@@ -58,34 +90,29 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
     }
 
     // 3. Pending user-owned decision gates per task (hits `idx_gates_pending` partial index)
-    if (DECISION_GATE_KINDS.length > 0) {
-      const gateRows = db.all(
-        `SELECT task_id, COUNT(*) AS cnt
-         FROM gates
-         WHERE task_id IN (${ph})
-           AND status = 'pending'
-           AND kind IN (${placeholders(DECISION_GATE_KINDS.length)})
-           AND owner = 'user'
-         GROUP BY task_id`,
-        ...batch,
-        ...DECISION_GATE_KINDS,
-      );
-      for (const g of gateRows) {
-        pendingDecisionGatesByTask.set(g.task_id as TaskId, Number(g.cnt ?? 0));
-      }
-    }
+    const gateRows = db.all(
+      `SELECT task_id, COUNT(*) AS cnt FROM gates g
+       WHERE task_id IN (${ph}) AND status = 'pending' AND ${gateTodoCondition}
+       GROUP BY task_id`,
+      ...batch, ...gateTodoKinds,
+    );
+    for (const g of gateRows) pendingDecisionGatesByTask.set(g.task_id as TaskId, Number(g.cnt ?? 0));
   }
 
+  // Members are keyed by the normalized project dir (see TaskSeatRepo.upsertWorkspaceMember).
+  const memberDir = (r: Row) => (r.project_dir ? normalizeProjectDir(r.project_dir as AbsPath) : null);
+  const slotsByProject = projectAvatarSlots(db, [...new Set(taskRows.flatMap((r) => memberDir(r) ?? []))]);
   return taskRows.map((r) => {
     const id = r.id as TaskId;
+    const memberHandles = memberHandlesByTask.get(id) ?? [];
     return {
       id,
       title: String(r.title),
       status: r.status as TaskStatus,
       projectDir: (r.project_dir ?? null) as AbsPath | null,
-      memberHandles: memberHandlesByTask.get(id) ?? [],
+      memberHandles,
+      avatarSlots: taskAvatarSlots(slotsByProject.get(memberDir(r) ?? ''), memberHandles),
       anyRunning: anyRunningByTask.get(id) ?? false,
-      // Same rule as AttentionItem.countsAsTodo: pending approvals + user-owned decision gates.
       todoCount: (pendingApprovalsByTask.get(id) ?? 0) + (pendingDecisionGatesByTask.get(id) ?? 0),
       failedSeatCount: failedCountByTask.get(id) ?? 0,
       updatedAt: Number(r.updated_at),

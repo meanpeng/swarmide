@@ -23,7 +23,6 @@ const staffingRowSchema = z.object({
   permission: PERMISSION_SCHEMA,
   access: ACCESS_SCHEMA,
   checks: strArr().optional(),
-  candidateId: str().nullable().optional(),
   ephemeral: z.boolean().describe('Task-only temporary seat.').optional(),
 });
 
@@ -38,7 +37,6 @@ const staffingRowRuntimeSchema = z.object({
   permission: PERMISSION_SCHEMA,
   access: ACCESS_SCHEMA,
   checks: strArr().optional(),
-  candidateId: str().nullable().optional(),
   ephemeral: z.boolean().optional(),
 });
 

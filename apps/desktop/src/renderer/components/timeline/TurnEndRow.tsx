@@ -1,14 +1,14 @@
 import type { ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
-import type { AgentMessagePayload } from '@swarmide/shared';
+import type { TurnMessagePayload } from '@swarmide/shared';
 import { formatClockTime } from '../../lib/metricsFormat';
 import { useCopyFeedback } from '../shared';
 
-export type TurnEnd = NonNullable<AgentMessagePayload['turnEnd']>;
+export type TurnEnd = NonNullable<TurnMessagePayload['turnEnd']>;
 
 export function readTurnEnd(payload: unknown): TurnEnd | null {
   if (!payload || typeof payload !== 'object') return null;
-  const t = (payload as AgentMessagePayload).turnEnd;
+  const t = (payload as TurnMessagePayload).turnEnd;
   return t && typeof t.stopReason === 'string' ? t : null;
 }
 

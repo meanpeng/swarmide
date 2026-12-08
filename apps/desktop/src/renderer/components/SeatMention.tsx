@@ -40,7 +40,7 @@ export const SeatMention = memo(function SeatMention({
 
   const label = (
     <>
-      <SeatAvatar handle={seat.handle} size={15} runtime={seat.runtime} />
+      <SeatAvatar handle={seat.handle} size={15} />
       <span>{token}</span>
     </>
   );

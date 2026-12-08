@@ -1,21 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookCheck, BookMarked, ChevronRight, Clock3, ExternalLink, Loader2, Sparkles, Undo2 } from 'lucide-react';
+import { BookMarked, ChevronRight, Clock3, ExternalLink, Loader2, Sparkles, Undo2 } from 'lucide-react';
 import {
   EXPERIENCE_CATEGORY_LABEL,
-  ROLE_CATEGORY_LABEL,
   type BoardEvent,
   type ExperienceEntry,
   type ExperienceId,
   type ExperienceRecalledEventPayload,
   type ExperienceRecalledItem,
   type ExperienceSystemEventPayload,
-  type FieldRecordAutoConfirmedPayload,
   type SeatId,
 } from '@swarmide/shared';
 import { Badge, Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
-import { formatEffortLabel } from '../../lib/avatars';
 import { errorMessage } from '../shared';
 import { useShallowSwarm } from '../useShallowSelector';
 import { EXPERIENCE_ACTION_LABEL, EXPERIENCE_CATEGORY_BADGE_VARIANT } from '../experience/experienceHelpers';
@@ -108,7 +105,7 @@ export function ExperienceRecordedRow({ ev, payload, isHighlighted, onOpenDrawer
     async () => { const res = await undoExperience(ev.taskId, ev.seq); return Boolean(res.undone || res.action === 'already_undone'); },
     '撤销失败，该条目可能已被后续修改。',
   );
-  const actionLabel = EXPERIENCE_ACTION_LABEL[payload.action];
+  const actionLabel = payload.pendingApproval ? '提交' : EXPERIENCE_ACTION_LABEL[payload.action];
   const categoryLabel = EXPERIENCE_CATEGORY_LABEL[payload.category];
   const scopeLabel = payload.scope === 'shared' ? '工作区公共' : payload.seatHandle ? `成员 @${payload.seatHandle}` : '成员';
   const matchedEntry = experienceEntries.find((e) => e.id === payload.entryId) ?? null;
@@ -122,7 +119,7 @@ export function ExperienceRecordedRow({ ev, payload, isHighlighted, onOpenDrawer
       open={open} onToggle={() => setOpen((v) => !v)} error={undo.error} errorTestId={`exp-notice-error-${ev.seq}`}
       label={
         <span className={cn('min-w-0 truncate text-muted-foreground group-hover/activity:text-foreground', undo.isDone && 'line-through decoration-muted-foreground/60 opacity-75')}>
-          @{payload.actorHandle} {actionLabel}了{scopeLabel}{categoryLabel}「{payload.title}」
+          @{payload.actorHandle} {actionLabel}了{scopeLabel}{categoryLabel}「{payload.title}」{matchedEntry?.status === 'pending' && ' · 待确认'}
         </span>
       }
       action={<UndoButton testId={`exp-notice-undo-${ev.seq}`} disabled={undo.isDone || undo.undoing} isDone={undo.isDone} undoing={undo.undoing} onClick={() => void undo.trigger()} />}
@@ -149,48 +146,6 @@ export function ExperienceRecordedRow({ ev, payload, isHighlighted, onOpenDrawer
           </Button>
         </div>
       )}
-    </FoldableNoticeRow>
-  );
-}
-
-export function FieldRecordRecordedRow({ ev, payload, isHighlighted }: {
-  ev: BoardEvent; payload: FieldRecordAutoConfirmedPayload; isHighlighted: boolean;
-}) {
-  const { revokeFieldRecords } = useSwarmActions();
-  const [open, setOpen] = useState(false);
-  const undo = useUndoAction(
-    Boolean(payload.revokedAt),
-    async () => { await revokeFieldRecords({ recordIds: payload.recordIds, reason: '用户在时间线一键撤销自动记录' }); return true; },
-    '',
-  );
-  const handles = [...new Set(payload.records.map((r) => `@${r.seatHandle}`))];
-  const count = payload.recordIds.length;
-
-  return (
-    <FoldableNoticeRow
-      seq={ev.seq} testId="field-record-recorded-row" dataAttr={{ 'data-revoked': undo.isDone ? 'true' : 'false' }}
-      isHighlighted={isHighlighted} icon={<BookCheck className="size-3.5" />}
-      toggleTestId={`field-record-notice-toggle-${ev.seq}`} detailsTestId={`field-record-notice-details-${ev.seq}`}
-      open={open} onToggle={() => setOpen((v) => !v)} error={undo.error} errorTestId={`field-record-notice-error-${ev.seq}`}
-      label={
-        <span className={cn('min-w-0 truncate text-muted-foreground group-hover/activity:text-foreground', undo.isDone && 'line-through decoration-muted-foreground/60 opacity-75')}>
-          已自动记录 {count} 条模型实测{handles.length ? `：${handles.join('、')}` : ''}
-        </span>
-      }
-      action={<UndoButton testId={`field-record-notice-undo-${ev.seq}`} disabled={undo.isDone || undo.undoing || count === 0} isDone={undo.isDone} undoing={undo.undoing} onClick={() => void undo.trigger()} />}
-    >
-      <p className="text-muted-foreground">完全放行模式下主控提交的实测记录已直接写入人才库；如不认可，可整批撤销，撤销后不再计入模型简历指标。</p>
-      {payload.records.map((r) => (
-        <div key={r.id} className="space-y-0.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-            <span className="font-semibold text-foreground">@{r.seatHandle}</span>
-            {r.roleCategory && <Badge variant="muted">{ROLE_CATEGORY_LABEL[r.roleCategory]}</Badge>}
-            {r.profileKey && <span className="font-mono">{r.profileKey}</span>}
-            {r.effort && formatEffortLabel(r.effort) && <span>· {formatEffortLabel(r.effort)}</span>}
-          </div>
-          <p className={cn('whitespace-pre-wrap leading-relaxed text-foreground', undo.isDone && 'text-muted-foreground line-through decoration-muted-foreground/50')}>{r.summary}</p>
-        </div>
-      ))}
     </FoldableNoticeRow>
   );
 }

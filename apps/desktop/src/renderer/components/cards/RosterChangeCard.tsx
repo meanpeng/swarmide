@@ -12,7 +12,7 @@ import { ActivityDisclosure } from '../timeline/ActivityRow';
 import { payloadRecord } from '../timeline/mainline';
 import { errorMessage, useMountedRef } from '../shared';
 import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
-import { isRpcConflict } from './talentShared';
+import { isRpcConflict } from '../shared';
 
 type Decision = 'approve' | 'reject';
 type ChangeItem = Pick<RosterChangePlanItem, 'kind' | 'scope'> & { promoted: boolean; mergeIntoHandle?: string };

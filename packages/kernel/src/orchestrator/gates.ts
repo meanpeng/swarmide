@@ -3,12 +3,20 @@ import {
   BACKEND_LABEL, DECISION_GATE_KINDS, askUserTitle, defaultAskUserAnswers, formatAskUserAnswer, formatLocalDateTime, mapRecommendedIndex, normalizeAskUserQuestions,
   type AnswerAskUserParams, type AnswerAskUserResult, type AskUserAnswerPayload, type AskUserGatePayload, type AskUserQuestion, type AskUserQuestionAnswer,
   type AskUserResolvedBy, type BackendKind, type CancelAskUserResult, type PauseAskUserTimeoutResult,
-  type BoardRecord, type BoardSeq, type DecisionGateKind, type DecisionOwner, type KernelAskUserGatePayload, type ModelRef,
-  type PendingDecisionGate, type QuotaBlockedGatePayload, type Seat, type SeatId, type TaskId,
+  type BoardRecord, type BoardSeq, type DecisionGateKind, type DecisionOwner, type ModelRef,
+  type QuotaBlockedGatePayload, type Seat, type SeatId, type TaskId,
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { emitTask, fromSnapshotOf, isLeadFullAccess, notifyLeadSystem, requireTask, supersededGatePayload, type OrchestratorContext, type SeatWorktreeSummary } from './context';
-import type { TurnStream } from './turn-stream';
+import type { TurnStream } from './turns/turn-stream';
+
+export interface PendingDecisionGate {
+  seq: BoardSeq;
+  kind: DecisionGateKind;
+  title: string;
+  createdAt: BoardRecord['createdAt'];
+  event: BoardRecord;
+}
 
 export class DecisionGates {
   private readonly quotaRetries = new Map<SeatId, ReturnType<typeof setTimeout>>();
@@ -308,7 +316,7 @@ export class DecisionGates {
     const now = this.ctx.now();
     this.turns.flushSegment(taskId, fromSeat.id);
     const first = questions[0]!;
-    const payload: KernelAskUserGatePayload = {
+    const payload: AskUserGatePayload & { askerSeatId: SeatId; askerHandle: string } = {
       type: 'ask_user', status: 'pending', ...(toLead ? { decisionOwner: 'lead' } : {}),
       question: title, options: first.options, questions, ...(first.multiSelect ? { multiSelect: true } : {}),
       ...(timed ? { autoResolveAt: now + timeoutSeconds * 1000, timeoutSeconds } : {}),

@@ -47,3 +47,21 @@ test('board facts without a declared payload type are rejected', async (t) => {
   assert.ok(forAgent);
   assert.equal('anchor' in forAgent || 'links' in forAgent || 'severity' in forAgent, false, 'UI-only placement never reaches agents');
 });
+
+test('board payloads over their presentation budget are rejected at write time', async (t) => {
+  const k = await memoryKernel(t, makeFakeAdapters(false));
+  const { task } = await k.orchestrator.createTask({
+    title: 'Budgeted board', projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'auto_edit',
+  });
+  const from = { kind: 'kernel' } as const;
+  const notice = (detail: string) => ({ type: 'context_compact_requested', seatId: task.leadSeatId, mode: 'native', hadSession: true, detail });
+  // A process-row notice is budgeted at 8 KiB; evidence-carrying types at 64 KiB.
+  assert.ok(k.store.board.appendEvent({ taskId: task.id, kind: 'system', from, body: 'ok', payload: notice('x'.repeat(7_000)), createdAt: 1 }));
+  assert.throws(
+    () => k.store.board.appendEvent({ taskId: task.id, kind: 'system', from, body: 'too big', payload: notice('x'.repeat(9_000)), createdAt: 2 }),
+    /system:context_compact_requested payload is \d+ bytes, over its 8192-byte budget/,
+  );
+  const evidence = { type: 'review_check_result', assignmentId: 'asg_1', checkerSeatId: task.leadSeatId, output: 'y'.repeat(20_000) };
+  assert.ok(k.store.board.appendEvent({ taskId: task.id, kind: 'system', from, body: 'evidence', payload: evidence, createdAt: 3 }));
+  assert.equal(k.store.board.page(task.id, undefined, 10).some((e) => e.body === 'too big'), false, 'a rejected write leaves no event behind');
+});

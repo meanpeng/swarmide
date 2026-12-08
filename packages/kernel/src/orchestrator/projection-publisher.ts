@@ -1,15 +1,14 @@
 import type {
-  BoardRecord, EngineSession, EventName, RpcEvents, Seat,
-  SeatId, SeatSessionHint, TaskId, TaskSummary, UserMessagePayload,
+  AssignmentView, AttentionItem, BoardRecord, EngineSession, EventName, RpcEvents, Seat, SeatId,
+  SeatSessionHint, TaskId, TaskSummary, UserMessagePayload,
 } from '@swarmide/shared';
 import type { KernelEvents } from '../util/kernel-events';
 import type { ContextResetRow } from '../db/board-queue-repo';
 import type { Store } from '../db/store';
 import { isSessionInvalidatedByResets } from './context';
-import type { AssignmentView, AttentionItem } from '@swarmide/shared/v5';
-import { buildAssignmentViews } from './assignment-views';
+import { buildAssignmentViews } from './assignments/assignment-views';
 import { buildAttention } from './attention';
-import type { RosterService } from './roster-service';
+import type { RosterService } from './roster/roster-service';
 
 export type ProjectionEventName =
   | 'taskSummary/updated'
@@ -260,7 +259,7 @@ export class ProjectionPublisher {
       }
       default:
         // High-frequency streams (`turn/item`, `engine/event`, `terminal/*`) and task-independent events
-        // (`quota/updated`, `kernel/notice`, `experience/updated`, `talent/updated`, `merge/checkUpdated`)
+        // (`quota/updated`, `kernel/notice`, `experience/updated`, `merge/checkUpdated`)
         // do not mutate the 4 task projection channels.
         return;
     }
