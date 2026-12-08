@@ -10,6 +10,7 @@ import {
 import type { KernelEvents } from '../src/util/kernel-events';
 import { Store } from '../src/db/store';
 import { Coordinator } from '../src/orchestrator/coordinator';
+import { SeatPlans } from '../src/orchestrator/seat-plans';
 import { newId } from '../src/util/ids';
 import { WorktreeManager } from '../src/worktree/manager';
 import { FlowAdapter, hireSeats } from './helpers/flow';
@@ -454,4 +455,20 @@ test('SeatPlans explicit clear survives restart and 15+ seat_plan events do not 
     await env2.cleanup();
     fs.rmSync(dbDir, { recursive: true, force: true });
   }
+});
+
+test('rollback clears plan subscribers even when the projection cache is cold', async (t) => {
+  const env = makeTimedEnv();
+  t.after(() => env.cleanup());
+  const { task } = await env.orch.createTask({
+    projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask',
+  });
+  const seatId = task.leadSeatId;
+  env.orch.seatPlans.onPlanEvent(task.id, seatId, [{ content: '计划', status: 'in_progress' }]);
+  const coldProjection = new SeatPlans(env.orch['ctx']);
+  const cleared = env.store.tx(() => env.store.seatPlans.deleteTask(task.id));
+  assert.deepEqual(cleared, [seatId]);
+  coldProjection.clearTask(task.id, cleared);
+  assert.deepEqual(coldProjection.forTask(task.id), []);
+  assert.deepEqual(seatPlanEvents(env.emitted, seatId).at(-1), { taskId: task.id, seatId, plan: null });
 });

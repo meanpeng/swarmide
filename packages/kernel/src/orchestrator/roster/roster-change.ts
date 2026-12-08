@@ -34,6 +34,16 @@ export function charterHash(charter: SeatCharter): string {
   })).slice(0, 24);
 }
 
+const sameStringList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+export function charterPromptChanged(before: SeatCharter, after: SeatCharter): boolean {
+  return before.responsibility !== after.responsibility
+    || !sameStringList(before.deliverables, after.deliverables)
+    || !sameStringList(before.ownedPaths, after.ownedPaths)
+    || !sameStringList(before.forbidden, after.forbidden);
+}
+
 export function modelsEqual(a: ModelRef, b: ModelRef): boolean {
   return a.backend === b.backend && a.modelId === b.modelId && (a.effort ?? null) === (b.effort ?? null);
 }

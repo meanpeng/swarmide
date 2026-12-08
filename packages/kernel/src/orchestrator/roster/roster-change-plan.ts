@@ -305,7 +305,6 @@ export class RosterChangeService {
       return { gateSeq, status: 'rejected', receiptSeq: gp.receiptSeq };
     }
     if (gp.status === 'superseded') throw new KernelError('conflict', gp.resolution ?? `成员变更提议 #${gateSeq} 已失效，请重新发起`);
-    if (gp.status === 'applying') throw new KernelError('conflict', `成员变更提议 #${gateSeq} 正在应用中，请稍候`);
     if (gp.status !== 'pending') throw new KernelError('conflict', `成员变更提议 #${gateSeq} 已处理（${gp.status}），不可更改`);
 
     const now = this.ctx.now();

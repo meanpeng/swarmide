@@ -68,10 +68,10 @@ function CollapsedRow({ model, offPlan, onToggle, onOpenSeat, toggleRef }: {
   const stage = model.collapsed!;
   const allDone = model.totalCount > 0 && model.doneCount === model.totalCount;
   return (
-    <div data-testid="plan-drawer-collapsed" className="flex h-9 min-w-0 items-center gap-2 text-xs" onClick={onToggle}>
+    <div data-testid="plan-drawer-collapsed" className="group flex h-9 min-w-0 items-center gap-2 text-xs" onClick={onToggle}>
       <button
         ref={toggleRef} type="button" data-testid="plan-drawer-toggle" aria-expanded={false} title={`展开任务计划：${stage.title}`}
-        className="flex min-w-0 max-w-[45%] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
+        className="flex min-w-0 max-w-[45%] shrink-0 cursor-pointer items-center gap-1.5 rounded-md py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
       >
         <ProgressBadge done={model.doneCount} total={model.totalCount} allDone={allDone} />
         <span data-testid="plan-drawer-title" className="min-w-0 truncate font-medium text-foreground">{stage.shortTitle}</span>
@@ -81,7 +81,9 @@ function CollapsedRow({ model, offPlan, onToggle, onOpenSeat, toggleRef }: {
         {offPlan.length > 0 && stage.members.length > 0 && <span aria-hidden="true" className="mx-0.5 h-3 w-px shrink-0 bg-border" />}
         {offPlan.map((m) => <MemberPill key={m.seatId} member={m} onOpenSeat={onOpenSeat} testId={`plan-off-plan-${m.seatId}`} />)}
       </div>
-      <ChevronUp aria-hidden="true" data-testid="plan-drawer-expand" className="ml-auto size-3.5 shrink-0 cursor-pointer text-muted-foreground" />
+      <span aria-hidden="true" data-testid="plan-drawer-expand" className="ml-auto flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors group-hover:bg-accent group-hover:text-foreground">
+        <ChevronUp className="size-3.5" />
+      </span>
     </div>
   );
 }

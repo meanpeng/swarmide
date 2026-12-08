@@ -264,3 +264,26 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('retirement notice in a task with a busy roster copy links to that copy', async (t) => {
+  const { repo, wtRoot, cleanup } = mkRepo('swarmide-roster-copy-id-');
+  const k = await createKernel({ dbPath: ':memory:', worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
+  t.after(async () => { await k.close(); cleanup(); });
+  const createTask = (title: string) => k.orchestrator.createTask({
+    title, projectDir: repo, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask',
+  });
+  const source = await createTask('Source');
+  const [original] = await hireSeats(k.orchestrator, source.task.id, source.task.leadSeatId, [
+    { handle: '审查', access: 'read', backend: 'codex', modelId: 'm' },
+  ]);
+  const target = await createTask('Target');
+  const copy = k.store.tasks.seatByHandle(target.task.id, '审查')!;
+  assert.notEqual(copy.id, original!.id);
+  k.store.tasks.updateSeat(target.task.id, copy.id, { runtime: 'running' });
+  await k.orchestrator.dismissSeat(source.task.id, original!.id, false);
+  const event = k.store.board.lastSystemEvent(target.task.id, 'workspace_member_dismissed')!;
+  const payload = event.payload as { seatId: SeatId; links: { seat: SeatId } };
+  assert.equal(payload.seatId, copy.id);
+  assert.equal(payload.links.seat, copy.id);
+  assert.equal(k.store.tasks.getSeat(target.task.id, copy.id)?.lifecycle, 'active');
+});

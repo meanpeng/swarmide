@@ -85,21 +85,18 @@ export function TimelineView() {
 
   const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({ resize: 'instant', initial: 'instant' });
 
-  const { staffingProposalBySeq, decidedProposalWithDecisionSeq, escalationGateSeqs } = useMemo(() => {
+  const { staffingProposalBySeq, decidedProposalWithDecisionSeq } = useMemo(() => {
     const bySeq = new Map<number, { ev: BoardEvent; payload: StaffingProposalPayload }>();
     const hasDecision = new Set<number>();
-    const escalationSeqs = new Set<number>();
     for (const ev of boardEvents) {
       const gate = parseGatePayload(ev.payload);
       if (gate?.type === 'staffing_proposal') bySeq.set(ev.seq, { ev, payload: gate });
-      else if (gate?.type === 'review_escalation') escalationSeqs.add(ev.seq);
       if (ev.kind === 'system' && ev.payload && typeof ev.payload === 'object' && (ev.payload as { type?: unknown }).type === 'staffing_decision') {
         const pSeq = Number((ev.payload as { proposalSeq?: unknown }).proposalSeq);
         if (Number.isFinite(pSeq)) hasDecision.add(pSeq);
       }
-
     }
-    return { staffingProposalBySeq: bySeq, decidedProposalWithDecisionSeq: hasDecision, escalationGateSeqs: escalationSeqs };
+    return { staffingProposalBySeq: bySeq, decidedProposalWithDecisionSeq: hasDecision };
   }, [boardEvents]);
 
   const turnTriggers = useMemo(() => computeTurnTriggers(boardEvents), [boardEvents]);
@@ -141,6 +138,18 @@ export function TimelineView() {
     askUserGateCacheRef.current = { key: askUserGateKey, seqs, receiptToGate };
   }
   const { seqs: askUserGateSeqs, receiptToGate: askUserReceiptToGate } = askUserGateCacheRef.current;
+  // 仅当升级裁决卡在当前视图可见时才静默其回执；在成员聚焦视图等无升级卡场景保留主控裁决过程行。
+  const escalationGateSeqs = useMemo(() => {
+    const seqs = new Set<number>();
+    for (const ev of visibleEvents) {
+      if (ev.kind !== 'gate') continue;
+      const gate = parseGatePayload(ev.payload);
+      if (gate?.type === 'review_escalation' && !(gate.status === 'pending' && !gate.resolution)) {
+        seqs.add(ev.seq);
+      }
+    }
+    return seqs;
+  }, [visibleEvents]);
   // 仅当已裁决的成员变更卡在当前视图可见时才静默其决策回执，并把回执序号映射到卡片，保证搜索/跳转仍能定位。
   const { rosterGateSeqs, rosterReceiptToGate } = useMemo(() => {
     const seqs = new Set<number>();

@@ -20,6 +20,11 @@ export const REVIEW_RPC_SCHEMAS = {
     expectedTargetHead: z.string(),
     expectedCandidateSha: z.string(),
   }),
+  'merge/resolveReconcile': z.object({
+    taskId: taskIdSchema,
+    intentId: z.string().trim().min(1).max(128),
+    note: z.string().trim().min(1).max(2000).optional(),
+  }),
   'delivery/list': z.object({
     taskId: taskIdSchema,
   }),

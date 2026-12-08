@@ -73,7 +73,9 @@ test('policy errors stop the original turn after a single attempt and suggest sw
   await flush();
   assert.equal(env.codex.sent.length, 1);
   assert.match(env.store.tasks.getSeat(taskId, reviewer!.id)!.statusReason!, /switch_model.*cybersecurity risk/);
-  assert.match(env.store.board.lastSystemEvent(taskId, 'member_failure')!.body, /switch_model/);
+  const failure = env.store.board.lastSystemEvent(taskId, 'member_failure')!;
+  assert.match(failure.body, /switch_model/);
+  assert.equal((failure.payload as { reason: string }).reason, env.store.tasks.getSeat(taskId, reviewer!.id)?.statusReason);
   assert.equal(env.store.board.deliveriesFor(taskId, reviewer!.id, ['failed']).length, 1);
 });
 

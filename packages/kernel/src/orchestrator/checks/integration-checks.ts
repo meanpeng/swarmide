@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MergePreviewResult, MergeVerification, ReviewCheckResult, Task, TaskId } from '@swarmide/shared';
+import { clipPayloadText, payloadBudgetFor, payloadBytes, type MergePreviewResult, type MergeVerification, type ReviewCheckResult, type Task, type TaskId } from '@swarmide/shared';
 import type { BackgroundChecks } from './background-checks';
 import { KernelError } from '../../errors';
+import { withPlacement } from '../../util/placement';
 import { gitExec } from '../../worktree/git';
 import { parseIntegrationCheckNames, SHA_RE, type OrchestratorContext } from '../context';
 import { findNpm, runReviewCheck, spawnCapturedProcess } from './review-check-runner';
@@ -22,6 +23,19 @@ export interface WorktreeIntegrationCheckReport {
 interface Candidate { targetHead: string; candidateSha: string; }
 interface VerificationRun extends Candidate { scripts: string[]; }
 interface VerificationReceipt extends VerificationRun { type: 'integration_check_result'; results: ReviewCheckResult[]; }
+
+function verificationReceipt(run: VerificationRun, results: ReviewCheckResult[]): VerificationReceipt {
+  const receipt: VerificationReceipt = {
+    type: 'integration_check_result', ...run, results: results.map((result) => ({ ...result, output: '' })),
+  };
+  let available = payloadBudgetFor('system:integration_check_result') - payloadBytes(withPlacement('system', receipt, null, []));
+  for (const [i, result] of results.entries()) {
+    const output = clipPayloadText(result.output, Math.floor(available / (results.length - i)) + 2, true);
+    receipt.results[i]!.output = output;
+    available -= payloadBytes(output) - 2;
+  }
+  return receipt;
+}
 
 const isTaskClosed = (task: Task | null | undefined): boolean => !task || task.status === 'archived' || task.status === 'completed';
 const hasDefinedScript = (scripts: Record<string, unknown> | null, name: string): boolean =>
@@ -89,7 +103,7 @@ export class IntegrationChecks {
     const event = this.ctx.store.board.appendEvent({
       taskId, kind: 'system', from: { kind: 'kernel' }, refs: [], createdAt: this.ctx.now(),
       body: `集成候选 ${run.candidateSha.slice(0, 8)} 的检查${passed ? '全部通过' : '未全部通过'}。`,
-      payload: { type: 'integration_check_result', ...run, results } satisfies VerificationReceipt,
+      payload: verificationReceipt(run, results),
     });
     this.ctx.emit('board/appended', { event });
   }

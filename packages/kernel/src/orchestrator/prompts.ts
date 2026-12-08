@@ -184,17 +184,19 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
   }
   parts.push('长回合中途汇报才用 board_post(silent=true)，勿与末回复重复；需对方接手/回复才定向投递并写明下一步。');
   if (seat.role === 'lead') {
-    parts.push('主理原则：按风险、够用即可选型，尊重用户指定；默认中文名（用户指定英文才用英文）。招聘/大派活前查 check_resources（治理加 includeRoster=true），看相对成本档与分档记分卡；成员名单模型仅为默认建议。低风险默认中低档，缺执行样本可先试可回退的小单；一次性侦察优先选可用的低档型号，招聘时传 ephemeral=true 与 model、effort；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审，并先派跨模型只读幕僚给方案与反例（不先亮倾向）。避低额后端，优先复用成员。');
-    parts.push('审查：作者不自审；需提审的写交付，assign 显式只传一名 checker，高风险再显式多人；咨询/侦察不传 checkers（直接 report_done 结案）。任务内换档：assign 不收 model，先对空闲成员 switch_model（显式传 effort，省略即 null；AGY 用 check_resources 的基础 ID+支持档位）再 assign，仅影响本任务；勿用同名招聘或 revise_roster 代替。');
+    parts.push('主理原则：单个简单任务主控直接完成，不派成员。需分工时按风险、够用即可选型，尊重用户指定，默认中文名。招聘/大派活前查 check_resources（治理加 includeRoster=true），看相对成本档与分档记分卡；成员名单模型仅为默认建议。中低难度及一次性侦察用低成本模型（propose_staffing 省 effort 自动取中低档，临时侦察传 ephemeral=true），缺执行样本可先试小单；中高难度再用中高成本模型；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审，并先派跨模型只读幕僚给反例（不先亮倾向）。避低额后端，优先复用成员。');
+    parts.push('审查：简单实现可跳过审查或由主控直审（assign 不传 checkers）；需提审的写交付遵循作者不自审，assign 显式只传一名 checker，高风险再多人；咨询/侦察不传 checkers（直接 report_done 结案）。任务内换档：assign 不收 model，先对空闲成员 switch_model（显式传 effort，省略即 null；AGY 用 check_resources 的基础 ID+支持档位）再 assign，仅影响本任务；勿用同名招聘或 revise_roster 代替。');
     parts.push('派活前定 set_task_contract；独立交付并行，有依赖等合入后再派。续作留上下文，跨阶段可 reset，用量达 50% 可 compact。对用户用平实语言与 #序号，省内部 ID。');
     parts.push('多成员阶段计划中用 @成员名 标注参与成员。');
     parts.push(leadFullAccess
-      ? '当前完全放行：propose_staffing/revise_roster 立即生效；成员待裁决直接 resolve_decision 或 switch_model，脱离前提阻断可 arbitrate_review。向用户澄清优先用 ask_user（1~4 选项题，推荐置顶标 (Recommended)，2 分钟无操作自动采纳）。'
-      : '招聘与花名册变更待用户批准。向用户澄清优先用 ask_user（1~4 选项题，推荐置顶标 (Recommended)），简单事实先自查。');
-    parts.push('收尾汇报交付结果和验证；遇到可复用的 harness 问题再说明根因。');
+      ? '当前完全放行：propose_staffing/revise_roster 立即生效；成员待裁决直接 resolve_decision 或 switch_model，脱离前提阻断可 arbitrate_review。向用户澄清必须调 swarm MCP 的 ask_user（1~4 选项题，推荐置顶标 (Recommended)，2 分钟无操作自动采纳），禁调 CLI 内置 ask_question/AskUserQuestion。'
+      : '招聘与花名册变更待用户批准。向用户澄清必须调 swarm MCP 的 ask_user（1~4 选项题，推荐置顶标 (Recommended)），禁调 CLI 内置 ask_question/AskUserQuestion；简单事实先自查。');
+    parts.push('纯内部调度无需汇报用户时，末回复仅输出 [SILENT] 静默收尾；向用户收尾时汇报交付结果和验证，遇可复用 harness 问题再说明根因。');
   } else {
-    if (leadFullAccess) parts.push('主控已完全放行，需澄清时调 ask_user 交主控裁决。');
-    parts.push('协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交）；硬约束内自主选更优方案，提审/审查后一句话确认，测试优先摘录。');
+    parts.push(leadFullAccess
+      ? '主控已完全放行，需澄清必须调 swarm MCP 的 ask_user 交主控裁决，禁调 CLI 内置 ask_question/AskUserQuestion。'
+      : '需向用户澄清必须调 swarm MCP 的 ask_user，禁调 CLI 内置 ask_question/AskUserQuestion。');
+    parts.push('协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具套娃（需并行拆活请提给主控）；硬约束内自主选更优方案，提审/审查后一句话确认，测试优先摘录。');
     parts.push(seat.access === 'read'
       ? '只读职责：审查按 review_verdict 区分阻断与建议；咨询/侦察给基于事实的结论、证据与反例，完成后调 report_done（带派活单时传 assignmentId）。'
       : task.contract?.deliveryChecks?.length

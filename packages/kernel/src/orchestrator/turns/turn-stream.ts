@@ -11,7 +11,12 @@ import { sanitizeStepsForStorage } from './step-payload';
 
 const MAX_TOOL_OUTPUT = 8000;
 const MAX_ENDED_TURNS_PER_SESSION = 32;
+const SILENT_LEAD_MARKER_RE = /^\s*\[SILENT\]\s*$/;
 type ToolStep = Extract<TurnStep, { kind: 'tool' }>;
+
+export function isSilentLeadFinalText(text: string): boolean {
+  return SILENT_LEAD_MARKER_RE.test(text);
+}
 
 const clip = (s: string | undefined) =>
   s === undefined || s.length <= MAX_TOOL_OUTPUT ? s : `${s.slice(0, MAX_TOOL_OUTPUT)}\n…（已截断，共 ${s.length} 字符）`;
@@ -438,9 +443,15 @@ export class TurnStream {
   appendFinalRecords(turn: ActiveTurnState, seat: Seat, ev: Extract<NormEvent, { type: 'turn_end' }>): BoardRecord[] {
     const checkpoint = turn.checkpoint?.before || turn.checkpoint?.after ? turn.checkpoint : undefined;
     const steps = finalizeToolSteps(cleanSteps(turn.steps));
-    if (!turn.textChunks.join('').trim() && !steps.length && !checkpoint) return [];
+    const texts = textOf(steps);
+    const finalText = texts.length ? texts.join('\n\n') : turn.textChunks.join('').trim();
+    const silentLead = seat.role === 'lead' && ev.stopReason === 'end_turn' && isSilentLeadFinalText(finalText);
+    const persistedSteps = silentLead ? steps.filter((s) => s.kind !== 'text') : steps;
+    const hasPriorTurnEvents = silentLead && this.ctx.store.board.eventsOfKernelTurn(turn.taskId, turn.kernelTurnId).length > 0;
+    if (silentLead) turn.textChunks = [];
+    if (!turn.textChunks.join('').trim() && !persistedSteps.length && !checkpoint && !hasPriorTurnEvents) return [];
     const durationMs = typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) ? ev.durationMs : Number.isFinite(turn.startedAt) ? Math.max(0, ev.at - turn.startedAt) : null;
-    return this.persistTurnMessages(turn, seat, steps, ev.at, {
+    return this.persistTurnMessages(turn, seat, persistedSteps, ev.at, {
       ...(checkpoint ? { checkpoint } : {}),
       turnEnd: { stopReason: ev.stopReason, durationMs },
     }, ev.turnId);

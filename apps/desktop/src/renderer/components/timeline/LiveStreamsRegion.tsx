@@ -49,7 +49,7 @@ export const LiveStreamsRegion = memo(function LiveStreamsRegion({
             <TurnBlock
               parts={[]}
               final={null}
-              live={{ steps: streamToSteps(stream), startedAt: stream.startedAt, toolTimings: stream.toolTimings }}
+              live={{ steps: streamToSteps(stream), startedAt: stream.startedAt, toolTimings: stream.toolTimings, hideSilentMarker: seatId === leadSeatId }}
               renderEvent={() => null}
               onInspectTool={(tool, timing) => onInspectTool({ tool, timing, seatHandle: seat?.handle })}
             />

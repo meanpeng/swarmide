@@ -88,13 +88,15 @@ describe('lead messages addressed to members', () => {
 });
 
 describe('TurnEndActions', () => {
-  it('keeps the clock, copy and rollback/fork actions hidden until hover', async () => {
+  it('shows the clock, copy and rollback/fork actions permanently at muted contrast and brightens on hover', async () => {
     const { TurnEndActions } = await import('./TurnEndRow');
     render(<TurnEndActions finishedAt={1} copyText="x" actions={<button type="button">回退</button>} />);
-    const hidden = screen.getByTestId('turn-end-actions');
-    expect(hidden.className).toContain('opacity-0');
-    expect(hidden).toContainElement(screen.getByRole('button', { name: '回退' }));
-    expect(hidden).toContainElement(screen.getByTestId('turn-end-copy'));
+    const actions = screen.getByTestId('turn-end-actions');
+    expect(actions.className).not.toContain('opacity-0');
+    expect(actions.className).toContain('text-faint-foreground');
+    expect(actions).toContainElement(screen.getByRole('button', { name: '回退' }));
+    expect(actions).toContainElement(screen.getByTestId('turn-end-copy'));
+    expect(screen.getByTestId('turn-end-copy').className).toContain('hover:text-foreground');
   });
 });
 

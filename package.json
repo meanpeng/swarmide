@@ -45,8 +45,7 @@
     "workspaces": {
       ".": {
         "entry": [
-          "scripts/*.mjs",
-          "scripts/migrate/*.mjs"
+          "scripts/*.mjs"
         ]
       },
       "packages/kernel": {

@@ -1,4 +1,4 @@
--- SwarmIDE kernel SQLite schema v5 (single unified schema; owner: kernel-eng).
+-- SwarmIDE kernel SQLite schema v7.
 -- Single writer: the kernel. Opened with: PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 -- Hard rule: every seat reference inside a task is the composite (task_id, seat_id),
 -- so a message / assignment / approval can never point at another task's seat.
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   stall_stage            INTEGER NOT NULL DEFAULT 0,  -- 0 none, 1 lead pinged, 2 user notified
   mcp_calls              INTEGER NOT NULL DEFAULT 0,  -- authorized, parsed swarm MCP tool calls
   mcp_knowledge_reads    INTEGER NOT NULL DEFAULT 0,  -- experience_get / experience_search / model_scorecard_get
-  mcp_knowledge_writes   INTEGER NOT NULL DEFAULT 0,  -- experience and profile writes
+  mcp_knowledge_writes   INTEGER NOT NULL DEFAULT 0,  -- experience writes
   pause_reason           TEXT,
   created_at             INTEGER NOT NULL,
   updated_at             INTEGER NOT NULL,
@@ -477,7 +477,7 @@ CREATE TABLE IF NOT EXISTS experience_mirror_state (
   synced_gen  INTEGER NOT NULL DEFAULT 0
 );
 
--- Model and effort actually used by a seat between switches.
+-- Model, effort and role category captured for each seat segment.
 CREATE TABLE IF NOT EXISTS seat_model_segments (
   id            TEXT PRIMARY KEY,
   task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -486,6 +486,7 @@ CREATE TABLE IF NOT EXISTS seat_model_segments (
   model_id      TEXT NOT NULL,
   effort        TEXT,
   profile_key   TEXT NOT NULL,
+  role_category TEXT NOT NULL CHECK (role_category IN ('impl','review','design','verify','debug','lead')),
   reason        TEXT NOT NULL CHECK (reason IN ('hire','switch')),
   output_tokens INTEGER NOT NULL DEFAULT 0,
   output_turns  INTEGER NOT NULL DEFAULT 0,
@@ -542,4 +543,4 @@ CREATE TABLE IF NOT EXISTS seat_plans (
   FOREIGN KEY (task_id, seat_id) REFERENCES seats(task_id, id) ON DELETE CASCADE
 );
 
-INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '6');
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '7');

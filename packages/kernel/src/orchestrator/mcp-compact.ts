@@ -3,10 +3,10 @@ import type { PendingDecisionGate } from './gates';
 /** Compact MCP payload projections for board_read, pending_decisions, resolve_decision, check_resources and mailbox notices. */
 import crypto from 'node:crypto';
 import {
-  normalizeAskUserQuestions, subscriptionTierKey, type Assignment, type BackendKind, type BackendModelList,
+  subscriptionTierKey, type AskUserQuestion, type Assignment, type BackendKind, type BackendModelList,
   type BoardRecord, type BoardSeq, type EngineSession, type PermissionProfile,
   type QuotaSnapshot, type ReviewBlocker, type ReviewCheckResultPayload, type ReviewVerdict, type Seat, } from '@swarmide/shared';
-import { costTierOf } from '../util/model-cost';
+import { costTierOf, defaultEffortFor } from '../util/model-cost';
 import { withoutPlacement } from '../util/placement';
 
 const NOISE_SYSTEM_TYPES = new Set(['experience_recalled', 'delivery_check_prepared', 'auto_approval_summary']);
@@ -82,36 +82,28 @@ export function filterBoardEventForSeat(
   return event;
 }
 
-/**
- * Project a BoardRecord for `board_read`:
- * - Strips redundant outer `taskId`, `turnId`, `fromSnapshot`; compacts `from`.
- * - Eliminates body/payload duplication on `review_request`, `review_verdict`, `review_check_result`,
- *   `review_round_feedback`, and `report_done`.
- */
+/** Project a BoardRecord for `board_read`: strips outer wrappers and body/payload duplication. */
 export function compactBoardEvent(event: BoardRecord, includeSteps: boolean): Record<string, unknown> {
   const base: Record<string, unknown> = {
-    seq: event.seq,
-    kind: event.kind,
-    from: compactFrom(event),
-    ...(event.to.length ? { to: event.to } : {}),
-    ...(event.refs.length ? { refs: event.refs } : {}),
-    createdAt: event.createdAt,
+    seq: event.seq, kind: event.kind, from: compactFrom(event),
+    ...(event.to.length ? { to: event.to } : {}), ...(event.refs.length ? { refs: event.refs } : {}), createdAt: event.createdAt,
   };
   const p = event.payload && typeof event.payload === 'object' ? (event.payload as Record<string, unknown>) : null;
+  const firstLine = () => event.body.split('\n')[0] ?? event.body;
 
   if (event.kind === 'agent_message') {
     if (p?.type === 'report_done') {
-      const compactPayload: Record<string, unknown> = {
-        type: 'report_done',
-        ...(typeof p.assignmentId === 'string' ? { assignmentId: p.assignmentId } : {}),
-        ...(p.committedSha !== undefined ? { committedSha: p.committedSha } : {}),
-        ...(includeSteps && Array.isArray(p.steps) ? { steps: p.steps } : {}),
+      return {
+        ...base, body: event.body,
+        payload: {
+          type: 'report_done',
+          ...(typeof p.assignmentId === 'string' ? { assignmentId: p.assignmentId } : {}),
+          ...(p.committedSha !== undefined ? { committedSha: p.committedSha } : {}),
+          ...(includeSteps && Array.isArray(p.steps) ? { steps: p.steps } : {}),
+        },
       };
-      return { ...base, body: event.body, payload: compactPayload };
     }
-    return includeSteps && p
-      ? { ...base, body: event.body, payload: p }
-      : { ...base, body: event.body };
+    return includeSteps && p ? { ...base, body: event.body, payload: p } : { ...base, body: event.body };
   }
 
   if (event.kind === 'review_request' && p) {
@@ -125,7 +117,7 @@ export function compactBoardEvent(event: BoardRecord, includeSteps: boolean): Re
       ...(typeof p.diffStat === 'string' && p.diffStat ? { diffStat: p.diffStat } : {}),
       ...(p.verification !== undefined ? { verification: p.verification } : {}),
       ...(Array.isArray(p.preflight) ? { preflight: p.preflight } : {}),
-      ...(Array.isArray(p.checkers) ? { checkers: p.checkers } : {}),
+      ...(Array.isArray(p.checkerHandles) ? { checkers: p.checkerHandles } : Array.isArray(p.checkers) ? { checkers: p.checkers } : {}),
     };
     const body = p.verification !== undefined
       ? stripInlineVerificationText(event.body, p.verification as { checks?: ReadonlyArray<{ command: string; exitCode: number }> })
@@ -134,53 +126,50 @@ export function compactBoardEvent(event: BoardRecord, includeSteps: boolean): Re
   }
 
   if (event.kind === 'review_verdict' && p) {
-    const header = event.body.split('\n')[0] ?? event.body;
     const v = p as Partial<ReviewVerdict>;
     return {
-      ...base,
-      body: header,
+      ...base, body: firstLine(),
       payload: {
-        assignmentId: v.assignmentId,
-        round: v.round,
-        reviewedSha: v.reviewedSha,
-        verdict: v.verdict,
-        blockers: (v.blockers ?? []).map((b) => ({ id: blockerShortId(b), ...b })),
-        suggestions: v.suggestions ?? [],
+        assignmentId: v.assignmentId, round: v.round, reviewedSha: v.reviewedSha, verdict: v.verdict,
+        blockers: (v.blockers ?? []).map((b) => ({ id: blockerShortId(b), ...b })), suggestions: v.suggestions ?? [],
       },
     };
   }
 
   if (event.kind === 'handoff' && p?.type === 'review_round_feedback') {
-    const header = event.body.split('\n')[0] ?? event.body;
     const bs = Array.isArray(p.blockers) ? (p.blockers as ReviewBlocker[]) : [];
     return {
-      ...base,
-      body: header,
+      ...base, body: firstLine(),
       payload: {
-        type: 'review_round_feedback',
-        assignmentId: p.assignmentId,
-        round: p.round,
-        deliverySha: p.deliverySha,
-        blockers: bs.map((b) => ({ id: blockerShortId(b), ...b })),
-        suggestions: p.suggestions ?? [],
+        type: 'review_round_feedback', assignmentId: p.assignmentId, round: p.round, deliverySha: p.deliverySha,
+        blockers: bs.map((b) => ({ id: blockerShortId(b), ...b })), suggestions: p.suggestions ?? [],
       },
     };
   }
 
+  if (event.kind === 'handoff' && p?.type === 'delivery_check_failed') {
+    return { ...base, body: firstLine(), payload: { type: p.type, assignmentId: p.assignmentId, round: p.round, deliverySha: p.deliverySha, verification: p.verification } };
+  }
+
+  if (event.kind === 'handoff' && p?.type === 'delivery_preflight_failed') {
+    return { ...base, body: firstLine(), payload: { type: p.type, assignmentId: p.assignmentId, deliverySha: p.deliverySha, reason: p.reason, preflight: p.preflight } };
+  }
+
+  if (event.kind === 'gate' && p?.type === 'dispute') {
+    const { item: _item, reason: _reason, ...rest } = withoutPlacement(p);
+    return { ...base, body: event.body, payload: rest };
+  }
+
   if (event.kind === 'system' && p?.type === 'review_check_result') {
-    const header = event.body.split('\n\n')[0] ?? event.body;
     const rc = p as Partial<ReviewCheckResultPayload>;
-    return {
-      ...base,
-      body: header,
-      payload: {
-        type: 'review_check_result',
-        assignmentId: rc.assignmentId,
-        round: rc.round,
-        deliverySha: rc.deliverySha,
-        result: rc.result,
-      },
-    };
+    return { ...base, body: event.body.split('\n\n')[0] ?? event.body, payload: { type: 'review_check_result', assignmentId: rc.assignmentId, round: rc.round, deliverySha: rc.deliverySha, result: rc.result } };
+  }
+
+  if (event.kind === 'system' && p?.type === 'integration_check_result') {
+    const results = Array.isArray(p.results)
+      ? (p.results as Array<Record<string, unknown>>).map(({ output, ...r }) => (r.status === 'passed' ? r : { ...r, ...(output ? { output } : {}) }))
+      : p.results;
+    return { ...base, body: firstLine(), payload: { type: p.type, targetHead: p.targetHead, candidateSha: p.candidateSha, scripts: p.scripts, results } };
   }
 
   return p ? { ...base, body: event.body, payload: withoutPlacement(withoutRosterFingerprints(p)) } : { ...base, body: event.body };
@@ -224,7 +213,7 @@ export function compactPendingDecisions(gates: PendingDecisionGate[]): CompactPe
       }
     } else if (g.kind === 'ask_user') {
       if (typeof p.askerHandle === 'string') out.seatHandle = p.askerHandle;
-      const qs = normalizeAskUserQuestions(p as { questions?: unknown; question?: unknown; options?: unknown; multiSelect?: unknown });
+      const qs = (p.questions as AskUserQuestion[] | undefined) ?? [];
       if (qs.length > 1) {
         out.questions = qs.map((q) => ({
           question: q.question,
@@ -299,7 +288,7 @@ export function formatInlineBlockers(
 }
 
 export function formatInlineQuestions(payload: Record<string, unknown>, gateSeq: number, maxTotalChars = 900): { text: string; truncated: boolean } {
-  const qs = normalizeAskUserQuestions(payload as { questions?: unknown; question?: unknown; options?: unknown; multiSelect?: unknown });
+  const qs = (payload.questions as AskUserQuestion[] | undefined) ?? [];
   if (qs.length === 0) return { text: '', truncated: false };
   if (qs.length === 1) {
     const q = qs[0]!;
@@ -384,7 +373,10 @@ export function compactCheckResourcesBackend(params: {
   return {
     backend, available, poolCount: quotas.length, availablePoolCount, recentlyQuotaBlocked,
     pools: quotas.map((q) => compactQuotaPool(q, tiers[subscriptionTierKey(backend, q.group)] ?? null, !isAvail(q))),
-    models: models.map(({ modelId, label, efforts, isDefault }) => ({ modelId, label, efforts, costTier: costTierOf(backend, modelId), ...(isDefault ? { isDefault: true } : {}) })),
+    models: models.map(({ modelId, label, efforts, isDefault }) => {
+      const def = defaultEffortFor(efforts);
+      return { modelId, label, efforts, ...(def ? { defaultEffort: def } : {}), costTier: costTierOf(backend, modelId), ...(isDefault ? { isDefault: true } : {}) };
+    }),
   };
 }
 

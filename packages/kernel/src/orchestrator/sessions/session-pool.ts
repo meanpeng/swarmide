@@ -124,13 +124,31 @@ export class SessionPool {
     const handle = turn.sessionId ? this.sessions.getHandle(turn.sessionId) : undefined;
     if (!handle || adapter.capabilities.steer !== 'native' || !adapter.isTurnActive(handle)) return null;
     const seat = this.ctx.store.tasks.getSeat(turn.taskId, turn.seatId);
-    return seat && !this.sessions.sessionToolsCover(seat, handle.sessionId) ? null : { adapter, handle };
+    return seat && (!this.sessions.sessionToolsCover(seat, handle.sessionId) || !this.sessions.sessionCharterMatches(seat, handle.sessionId))
+      ? null : { adapter, handle };
   }
 
   reconcileDeadSessions(now: number): void {
     const { store } = this.ctx;
-    for (const a of store.workflow.pendingApprovals()) if (!this.sessions.hasHandle(a.sessionId)) store.workflow.decideApproval(a.id, 'expired', null, now);
-    for (const s of store.runtime.openSessions()) if (!this.sessions.hasHandle(s.id)) store.runtime.updateSession(s.id, { state: s.state === 'starting' ? 'crashed' : 'closed', closedAt: now });
+    store.tx(() => {
+      for (const approval of store.workflow.pendingApprovals()) {
+        if (!this.sessions.hasHandle(approval.sessionId)) store.workflow.decideApproval(approval.id, 'expired', null, now);
+      }
+      for (const session of store.runtime.openSessions()) {
+        if (!this.sessions.hasHandle(session.id)) store.runtime.updateSession(session.id, { state: session.state === 'starting' ? 'crashed' : 'closed', closedAt: now });
+      }
+      for (const seat of store.tasks.seatsWithInFlightState()) {
+        if (seat.currentSessionId && this.sessions.hasHandle(seat.currentSessionId)) continue;
+        const interrupted = seat.runtime === 'running' || seat.runtime === 'queued' || seat.runtime === 'awaiting_approval';
+        const provisioning = seat.lifecycle === 'provisioning';
+        if (interrupted || provisioning) store.tasks.updateSeat(seat.taskId, seat.id, {
+          ...(interrupted ? { runtime: 'idle' } : {}),
+          ...(provisioning ? { lifecycle: 'failed_provisioning' } : {}),
+          statusReason: 'host_crash',
+        });
+        store.board.markDeliveredUnknown(seat.taskId, seat.id);
+      }
+    });
   }
 
   async setSeatModel(taskId: TaskId, seatId: SeatId, model: ModelRef, resumeReviews = false): Promise<Seat> {
@@ -154,7 +172,7 @@ export class SessionPool {
     const latest = store.tasks.getSeat(taskId, seatId)!;
     store.tx(() => {
       if (wasBlocked) requeueStuckMail(store, taskId, seatId, this.ctx.now());
-      store.tasks.switchModelSegment(taskId, seatId, model, this.ctx.now());
+      store.tasks.switchModelSegment({ ...latest, model }, this.ctx.now());
       store.tasks.updateSeat(taskId, seatId, { model, runtime: wasBlocked || sessionClosed ? 'idle' : latest.runtime, statusReason: wasBlocked ? null : latest.statusReason });
     });
     const updated = store.tasks.getSeat(taskId, seatId)!;

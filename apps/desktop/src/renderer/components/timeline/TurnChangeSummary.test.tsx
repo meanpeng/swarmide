@@ -5,11 +5,12 @@ import type { TurnFiles } from '@swarmide/shared';
 import { TurnFilesList, TurnFilesStat } from './TurnChangeSummary';
 
 describe('turn file changes', () => {
-  it('says the change set is unknown, with the reason, instead of guessing from tool calls', () => {
+  it('renders nothing when file changes are unavailable instead of showing an unknown placeholder', () => {
     const files = { status: 'unavailable', reason: 'user_workdir' } as const;
-    render(<><TurnFilesStat files={files} /><TurnFilesList files={files} projectDir="/r" /></>);
-    expect(screen.getByTestId('turn-files-stat')).toHaveTextContent('改动未知');
-    expect(screen.getByTestId('turn-files-unavailable')).toHaveTextContent('分不清哪些是你自己的改动');
+    const { container } = render(<><TurnFilesStat files={files} /><TurnFilesList files={files} projectDir="/r" /></>);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByTestId('turn-files-stat')).not.toBeInTheDocument();
+    expect(screen.queryByText(/改动未知/)).not.toBeInTheDocument();
   });
 
   it('sums lines in the stat and lists every file with a link to the diff', async () => {

@@ -621,7 +621,7 @@ test('zero legacy compatibility regression and fresh DB sqlite_master matches sc
   try {
     expected.exec(schemaSql);
     assert.equal(actual.getMeta('schema_version'), SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, '6');
+    assert.equal(SCHEMA_VERSION, '7');
     assert.deepEqual(actual.all(objects).map((row) => ({ ...row })), expected.prepare(objects).all().map((row) => ({ ...row })));
   } finally {
     expected.close();

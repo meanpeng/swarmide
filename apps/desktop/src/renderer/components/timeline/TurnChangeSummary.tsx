@@ -5,18 +5,9 @@ import type { TurnFiles } from '@swarmide/shared';
 const resolvePath = (p: string, projectDir: string | null) =>
   p.startsWith('/') ? p : projectDir ? `${projectDir.replace(/\/$/, '')}/${p}` : null;
 
-const UNAVAILABLE_REASON: Record<Extract<TurnFiles, { status: 'unavailable' }>['reason'], string> = {
-  user_workdir: '主控直接在你的项目目录里工作，分不清哪些是你自己的改动',
-  non_git: '项目目录不是 Git 仓库',
-  no_checkpoint: '这个回合没有可比较的检查点',
-  timeout: '统计改动超时',
-  untracked_changed: '回合开始前已有的未跟踪文件被改动，无法对比',
-};
-
-/** Right-hand stat of a turn's process row: files changed with line totals, or that the change set is unknown. */
+/** Right-hand stat of a turn's process row: files changed with line totals when observed. */
 export function TurnFilesStat({ files }: { files: TurnFiles }) {
-  if (files.status === 'unavailable') return <span data-testid="turn-files-stat">改动未知</span>;
-  if (files.items.length === 0) return null;
+  if (files.status !== 'observed' || files.items.length === 0) return null;
   const additions = files.items.reduce((n, c) => n + c.additions, 0);
   const deletions = files.items.reduce((n, c) => n + c.deletions, 0);
   return (
@@ -29,14 +20,11 @@ export function TurnFilesStat({ files }: { files: TurnFiles }) {
 }
 
 export const hasTurnFileDetails = (files: TurnFiles | undefined): boolean =>
-  Boolean(files && (files.status === 'unavailable' || files.items.length > 0));
+  Boolean(files && files.status === 'observed' && files.items.length > 0);
 
 /** Changed files of a turn, shown inside the expanded process row. */
 export function TurnFilesList({ files, projectDir, onOpenDiff }: { files: TurnFiles; projectDir: string | null; onOpenDiff?: () => void }) {
-  if (files.status === 'unavailable') {
-    return <p data-testid="turn-files-unavailable" className="text-xs text-muted-foreground">改动未知：{UNAVAILABLE_REASON[files.reason]}</p>;
-  }
-  if (files.items.length === 0) return null;
+  if (files.status !== 'observed' || files.items.length === 0) return null;
   return (
     <div data-testid="turn-change-summary" className="text-xs">
       <div className="flex items-center gap-2 text-muted-foreground">

@@ -1,7 +1,6 @@
 import type { RoleCategory, Seat } from '@swarmide/shared';
-export { canonicalModelId, extractEffortSuffix, parseProfileKey, profileKeyOf } from '../util/model-keys';
 
-/** Default role category from the seat's charter; the lead may override it per record. */
+/** Classifies the seat configuration when an execution segment starts. */
 export function roleCategoryOf(seat: Pick<Seat, 'role' | 'access' | 'handle' | 'charter'>): RoleCategory {
   if (seat.role === 'lead') return 'lead';
   const text = `${seat.handle} ${seat.charter.responsibility}`.toLowerCase();

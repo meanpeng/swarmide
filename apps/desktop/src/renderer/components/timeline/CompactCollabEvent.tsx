@@ -8,7 +8,7 @@ import { ActivityButton, ActivityDetails, type ActivityTone } from './ActivityRo
 import { MarkdownContent } from '../MarkdownContent';
 import { truncateText } from '../shared';
 import {
-  assignmentRunStatus, describeCollabChain, handoffTitle, isAutoApprovalSummary, readReviewRequest, readReviewVerdict,
+  assignmentRunStatus, describeCollabChain, handoffLabelOf, handoffTitle, isAutoApprovalSummary, readReviewRequest, readReviewVerdict,
   recipientHandles, senderHandle, summarizeCollabRun, summarizeReviewEvent, type HandleOf,
 } from './mainline';
 
@@ -31,7 +31,7 @@ export function CompactCollabEvent({ ev, handleOf, isHighlighted, incoming = fal
     icon = isHandoff ? <Send className="text-muted-foreground" /> : <MessageSquare className="text-muted-foreground" />;
     const targets = recipientHandles(ev, handleOf);
     const title = isHandoff ? handoffTitle(ev) : messageExcerpt(ev.body);
-    const handoffLabel = (ev.payload as { type?: string } | null)?.type === 'handoff' ? '交接' : '派活';
+    const handoffLabel = handoffLabelOf(ev);
     label = `${isHandoff ? handoffLabel : senderHandle(ev, handleOf)} → ${targets.length ? targets.map((t) => `@${t}`).join('、') : '成员'}${title ? `：${title}` : ''}`;
   } else if (ev.kind === 'review_request') {
     icon = <GitPullRequestArrow className="text-muted-foreground" />;
@@ -67,14 +67,47 @@ export function CompactCollabEvent({ ev, handleOf, isHighlighted, incoming = fal
   return incoming ? <div className="flex justify-end">{row}</div> : row;
 }
 
-function AssignmentPair({ view, handleOf }: { view: AssignmentView; handleOf: HandleOf }) {
+function resolveAssignmentDirection(
+  view: AssignmentView,
+  events: readonly BoardEvent[],
+  handleOf: HandleOf,
+): { from: string[]; to: string[] } {
   const author = handleOf(view.authorSeatId);
   const checkers = view.checkerSeatIds.map(handleOf).filter((h): h is string => Boolean(h));
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]!;
+    if (ev.kind === 'review_verdict') {
+      const reviewer = senderHandle(ev, handleOf);
+      return { from: reviewer ? [reviewer] : checkers, to: author ? [author] : [] };
+    }
+    if (ev.kind === 'review_request') {
+      const targets = recipientHandles(ev, handleOf);
+      return { from: author ? [author] : [], to: targets.length ? targets : checkers };
+    }
+    if (ev.kind === 'handoff') {
+      const type = (ev.payload as { type?: unknown } | null)?.type;
+      if (type === 'review_round_feedback') {
+        return { from: checkers, to: author ? [author] : [] };
+      }
+      if (type === 'delivery_check_failed' || type === 'delivery_preflight_failed') {
+        return { from: author ? [author] : [], to: [] };
+      }
+      if (ev.from.kind === 'seat') {
+        const sender = senderHandle(ev, handleOf);
+        const targets = recipientHandles(ev, handleOf);
+        if (sender && targets.length) return { from: [sender], to: targets };
+      }
+    }
+  }
+  return { from: author ? [author] : [], to: checkers };
+}
+
+function AssignmentPair({ from, to }: { from: string[]; to: string[] }) {
   return (
     <>
-      {author && <SeatAvatar handle={author} size={16} />}
-      {checkers.length > 0 && <span className="text-faint-foreground">→</span>}
-      {checkers.slice(0, 2).map((h) => <SeatAvatar key={h} handle={h} size={16} />)}
+      {from.slice(0, 2).map((h) => <SeatAvatar key={`from-${h}`} handle={h} size={16} />)}
+      {from.length > 0 && to.length > 0 && <span className="text-faint-foreground">→</span>}
+      {to.slice(0, 2).map((h) => <SeatAvatar key={`to-${h}`} handle={h} size={16} />)}
     </>
   );
 }
@@ -93,6 +126,10 @@ export function CollabRunBar({ events, handleOf, expanded, onToggle, assignment,
 }) {
   const chain = describeCollabChain(events, handleOf);
   const approvalsOnly = events.length > 0 && events.every(isAutoApprovalSummary);
+  const pair = assignment ? resolveAssignmentDirection(assignment, events, handleOf) : null;
+  const pairTitle = pair ? [...pair.from, ...pair.to].length > 0
+    ? (pair.to.length > 0 ? `${pair.from.join('、')} → ${pair.to.join('、')}` : pair.from.join('、'))
+    : undefined : undefined;
   const label = assignment
     ? <AssignmentRunLabel view={assignment} events={events} />
     : approvalsOnly ? summarizeCollabRun(events, handleOf)
@@ -101,8 +138,8 @@ export function CollabRunBar({ events, handleOf, expanded, onToggle, assignment,
     <div data-testid="collab-run" data-assignment-id={assignment?.id} data-expanded={expanded} className="min-w-0">
       <ActivityButton
         data-testid="collab-run-toggle" aria-expanded={expanded} onClick={onToggle}
-        title={[assignment && [assignment.authorSeatId, ...assignment.checkerSeatIds].map(handleOf).filter(Boolean).join(' → '), chain].filter(Boolean).join('\n') || undefined}
-        icon={assignment ? <AssignmentPair view={assignment} handleOf={handleOf} />
+        title={[pairTitle, chain].filter(Boolean).join('\n') || undefined}
+        icon={pair ? <AssignmentPair from={pair.from} to={pair.to} />
           : approvalsOnly ? <ShieldCheck className="text-muted-foreground" /> : <Users className="text-muted-foreground" />}
         wideIcon={Boolean(assignment)}
         label={label}

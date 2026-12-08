@@ -10,7 +10,7 @@ import { createKernel } from '../src/kernel';
 import { hireSeats, makeFakeAdapters } from './helpers/flow';
 import { databaseForTest, memoryKernel } from './helpers/kernel';
 
-test('v6 Store round-trips assignments, exposes session columns, and rejects newer schemas', () => {
+test('v7 Store round-trips assignments and model segments, and rejects newer schemas', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-dbv4-'));
   const file = path.join(dir, 'kernel.sqlite');
   try {
@@ -29,6 +29,7 @@ test('v6 Store round-trips assignments, exposes session columns, and rejects new
     const s2 = new Store(file);
     assert.equal(databaseForTest(s2).rebuiltFromBackup, null);
     assert.equal(s2.workflow.getAssignment(tid, aid)?.brief, 'do x');
+    assert.equal(s2.execution.openSegment(tid, sid)?.roleCategory, 'lead');
     const session = databaseForTest(s2).db.prepare('PRAGMA table_info(engine_sessions)').all().map((column) => column.name);
     assert.ok(session.includes('cache_input_tokens'));
     assert.ok(session.includes('cached_input_tokens'));
@@ -58,7 +59,7 @@ test('staffing proposals are read back from board events', async (t) => {
   assert.equal(k.store.gates.staffingProposal(snap.task.id, prop.proposalSeq)?.status, 'pending');
 });
 
-test('opening a v4 WAL database backs up all assets and starts a clean v6', () => {
+test('opening a v4 WAL database backs up all assets and starts a clean current schema', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-v4wal-'));
   const srcFile = path.join(dir, 'src.sqlite'), targetFile = path.join(dir, 'kernel.sqlite');
   const assets = ['members', 'talent_candidates', 'field_records', 'workspace_experiences', 'model_profile_claims', 'model_context_windows'] as const;
@@ -108,6 +109,39 @@ test('opening a v4 WAL database backs up all assets and starts a clean v6', () =
       } finally { bak.close(); }
     } finally { s.close(); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('opening a v6 database preserves its segments in the backup and starts a fresh v7', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-dbv6-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'kernel.sqlite');
+  const old = new DatabaseSync(file);
+  try {
+    old.exec(fs.readFileSync(path.resolve('../../scripts/migrate/schema-v6.sql'), 'utf8'));
+    assert.equal(old.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '6');
+    old.exec(`
+      INSERT INTO tasks(id, title, status, created_at, updated_at) VALUES ('tsk_1', 'v6 fixture', 'active', 1, 1);
+      INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, profile_key, reason, started_at)
+        VALUES ('seg_1', 'tsk_1', 'seat_1', 'codex', 'gpt-test', 'codex::gpt-test', 'hire', 1);
+    `);
+  } finally { old.close(); }
+
+  const store = new Store(file);
+  try {
+    assert.equal(store.getMeta('schema_version'), '7');
+    assert.deepEqual(store.execution.executionSegments({}), []);
+    const db = databaseForTest(store);
+    const roleColumn = db.all('PRAGMA table_info(seat_model_segments)').find((column) => column.name === 'role_category');
+    assert.equal(roleColumn?.type, 'TEXT');
+    assert.equal(roleColumn?.notnull, 1);
+    assert.ok(db.rebuiltFromBackup);
+    assert.match(path.basename(db.rebuiltFromBackup), /^kernel\.sqlite\.v6-.*\.bak$/);
+    const backup = new DatabaseSync(db.rebuiltFromBackup, { readOnly: true });
+    try {
+      assert.equal(backup.prepare('SELECT id FROM seat_model_segments').get()?.id, 'seg_1');
+      assert.ok(backup.prepare('PRAGMA table_info(seat_model_segments)').all().every(({ name }) => name !== 'role_category'));
+    } finally { backup.close(); }
+  } finally { store.close(); }
 });
 
 test('KernelDatabase.tx() rejects async/thenable callbacks at compile time & runtime and rolls back writes', () => {

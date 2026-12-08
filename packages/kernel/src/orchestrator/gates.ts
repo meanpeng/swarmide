@@ -18,6 +18,8 @@ export interface PendingDecisionGate {
   event: BoardRecord;
 }
 
+type StoredAskUserGate = AskUserGatePayload & { questions: AskUserQuestion[]; askerSeatId: SeatId; askerHandle: string };
+
 export class DecisionGates {
   private readonly quotaRetries = new Map<SeatId, ReturnType<typeof setTimeout>>();
   /** 主控向用户提问的自动采纳倒计时，key = `${taskId}:${gateSeq}`。 */
@@ -137,7 +139,7 @@ export class DecisionGates {
     if (ev) this.ctx.emit('board/updated', { event: ev });
   }
 
-  reconcileStale(taskId: TaskId, reconcileEscalations?: (taskId: TaskId) => BoardSeq[], reconcileApplying = false): BoardSeq[] {
+  reconcileStale(taskId: TaskId, reconcileEscalations?: (taskId: TaskId) => BoardSeq[]): BoardSeq[] {
     const { store } = this.ctx;
     const task = store.tasks.getTask(taskId);
     if (!task || task.status === 'archived') return [];
@@ -166,17 +168,6 @@ export class DecisionGates {
         store.gates.updatePayload(taskId, ev.seq, supersededGatePayload(gp, note, now));
         if (gp.type === 'ask_user') this.clearAskTimer(taskId, ev.seq);
         touched.push(ev.seq);
-      }
-      // Only for historical pre-atomic-commit gates left in `applying` before startup recovery.
-      if (reconcileApplying) {
-        for (const ev of store.gates.byStatus(taskId, 'roster_change', 'applying')) {
-          const gp = ev.payload as Record<string, unknown> & { type: string; auditSeq?: number };
-          const next = typeof gp.auditSeq === 'number'
-            ? { ...gp, status: 'approved', decidedAt: gp.decidedAt ?? now }
-            : supersededGatePayload(gp, '应用成员变更时进程中断，请核对现状后重新提议。', now);
-          store.gates.updatePayload(taskId, ev.seq, next);
-          touched.push(ev.seq);
-        }
       }
     });
     for (const seq of touched) this.emitGateUpdated(taskId, seq);
@@ -279,7 +270,7 @@ export class DecisionGates {
     this.askTimers.delete(key);
   }
 
-  /** 严格校验 ask_user 入参：优先 `questions`，否则把旧版 `{ question, options, multiSelect }` 归一为 1 题。 */
+  /** 校验 ask_user 入参，把直接传入的单题归入问题列表。 */
   private parseAskArgs(args: Record<string, unknown>): AskUserQuestion[] {
     const hasQuestions = Array.isArray(args.questions) && args.questions.length > 0;
     if (args.questions !== undefined && !Array.isArray(args.questions)) throw new KernelError('bad_request', 'questions must be an array');
@@ -316,7 +307,7 @@ export class DecisionGates {
     const now = this.ctx.now();
     this.turns.flushSegment(taskId, fromSeat.id);
     const first = questions[0]!;
-    const payload: AskUserGatePayload & { askerSeatId: SeatId; askerHandle: string } = {
+    const payload: StoredAskUserGate = {
       type: 'ask_user', status: 'pending', ...(toLead ? { decisionOwner: 'lead' } : {}),
       question: title, options: first.options, questions, ...(first.multiSelect ? { multiSelect: true } : {}),
       ...(timed ? { autoResolveAt: now + timeoutSeconds * 1000, timeoutSeconds } : {}),
@@ -344,7 +335,7 @@ export class DecisionGates {
   scheduleAskTimeout(taskId: TaskId, seq: BoardSeq): void {
     this.clearAskTimer(taskId, seq);
     const gate = this.ctx.store.gates.getGateEvent(taskId, seq);
-    const gp = gate?.payload as (Partial<AskUserGatePayload> & Record<string, unknown>) | null;
+    const gp = gate?.payload as StoredAskUserGate | null | undefined;
     if (!gate || gate.kind !== 'gate' || gp?.type !== 'ask_user' || gp.status !== 'pending' || gp.timeoutPaused || gp.decisionOwner === 'lead' || typeof gp.autoResolveAt !== 'number') return;
     const delay = Math.min(Math.max(0, gp.autoResolveAt - this.ctx.now()), 2_147_483_647);
     const timer = setTimeout(() => {
@@ -373,13 +364,12 @@ export class DecisionGates {
     const { store } = this.ctx;
     const task = store.tasks.getTask(taskId);
     const gate = store.gates.getGateEvent(taskId, seq);
-    const gp = gate?.payload as (Partial<AskUserGatePayload> & Record<string, unknown>) | null;
+    const gp = gate?.payload as StoredAskUserGate | null | undefined;
     if (!task || (task.status !== 'active' && task.status !== 'paused') || !gate || gp?.type !== 'ask_user' || gp.status !== 'pending' || gp.timeoutPaused || typeof gp.autoResolveAt !== 'number') return;
     if (!isLeadFullAccess(store, taskId)) return;
     if (this.ctx.now() < gp.autoResolveAt) { this.scheduleAskTimeout(taskId, seq); return; }
-    const questions = normalizeAskUserQuestions(gp as { questions?: unknown; question?: unknown; options?: unknown });
     try {
-      this.answerAskUser({ taskId, gateSeq: seq, answers: defaultAskUserAnswers(questions) }, 'timeout');
+      this.answerAskUser({ taskId, gateSeq: seq, answers: defaultAskUserAnswers(gp.questions) }, 'timeout');
     } catch (error) {
       // 与用户手动提交互斥：先到先得，落败方的 conflict 属预期。
       if (!(error instanceof KernelError && error.code === 'conflict')) throw error;
@@ -388,7 +378,7 @@ export class DecisionGates {
 
   pauseAskUserTimeout(params: { taskId: TaskId; gateSeq: BoardSeq }): PauseAskUserTimeoutResult {
     const { store } = this.ctx, { taskId, gateSeq } = params;
-    const { gp } = this.requireGate<Partial<AskUserGatePayload> & Record<string, unknown>>(taskId, gateSeq, 'ask_user', 'ask_user gate');
+    const { gp } = this.requireGate<StoredAskUserGate>(taskId, gateSeq, 'ask_user', 'ask_user gate');
     if (gp.status === 'resolved') return { gateSeq, status: 'resolved', timeoutPaused: gp.timeoutPaused === true };
     this.clearAskTimer(taskId, gateSeq);
     if (gp.timeoutPaused === true && gp.autoResolveAt == null) return { gateSeq, status: 'pending', timeoutPaused: true };
@@ -401,7 +391,7 @@ export class DecisionGates {
   async cancelAskUser(params: { taskId: TaskId; gateSeq: BoardSeq }): Promise<CancelAskUserResult> {
     const { store } = this.ctx, { taskId, gateSeq } = params;
     const task = requireTask(store, taskId);
-    const { gp } = this.requireGate<Partial<AskUserGatePayload> & Record<string, unknown>>(taskId, gateSeq, 'ask_user', 'ask_user gate');
+    const { gp } = this.requireGate<StoredAskUserGate>(taskId, gateSeq, 'ask_user', 'ask_user gate');
     if (gp.status === 'resolved') {
       if (gp.resolvedBy === 'cancelled' && typeof gp.receiptSeq === 'number') return { gateSeq, receiptSeq: gp.receiptSeq, taskStatus: task.status };
       throw new KernelError('conflict', `提问 #${gateSeq} 已回答，无法关闭`);
@@ -410,10 +400,9 @@ export class DecisionGates {
     const now = this.ctx.now();
     let receipt!: BoardRecord, paused = false;
     store.tx(() => {
-      const askerId = (typeof gp.askerSeatId === 'string' ? gp.askerSeatId : task.leadSeatId) as SeatId;
       receipt = store.board.appendEvent({
         taskId, kind: 'system', from: { kind: 'kernel' }, body: '用户关闭提问并暂停任务', refs: [gateSeq],
-        payload: { type: 'ask_user_cancelled', gateSeq, askerSeatId: askerId }, createdAt: now,
+        payload: { type: 'ask_user_cancelled', gateSeq, askerSeatId: gp.askerSeatId }, createdAt: now,
       });
       store.gates.updatePayload(taskId, gateSeq, {
         ...gp, status: 'resolved', resolvedBy: 'cancelled', answer: '用户关闭了提问，任务已暂停', selectedOption: null,
@@ -457,10 +446,9 @@ export class DecisionGates {
   answerAskUser(params: AnswerAskUserParams, actor: 'user' | 'lead' | 'timeout' = 'user'): AnswerAskUserResult {
     const { store } = this.ctx, { taskId, gateSeq } = params;
     const task = requireTask(store, taskId);
-    const { gate, gp } = this.requireGate<Partial<AskUserGatePayload> & Record<string, unknown>>(taskId, gateSeq, 'ask_user', 'ask_user gate');
+    const { gp } = this.requireGate<StoredAskUserGate>(taskId, gateSeq, 'ask_user', 'ask_user gate');
 
-    const questions = normalizeAskUserQuestions(gp as { questions?: unknown; question?: unknown; options?: unknown; multiSelect?: unknown });
-    if (!questions.length) throw new KernelError('not_found', `ask_user gate #${gateSeq} has no question`);
+    const { questions } = gp;
     const structured = Array.isArray(params.answers);
     let answers: AskUserQuestionAnswer[], answer: string, selectedOption: string | null;
     if (structured) {
@@ -480,19 +468,16 @@ export class DecisionGates {
     }
     if (gp.status === 'resolved') {
       if (gp.resolvedBy === 'cancelled') throw new KernelError('conflict', `提问 #${gateSeq} 已被用户关闭，任务已暂停`);
-      const same = Array.isArray(gp.answers)
-        ? JSON.stringify(gp.answers) === JSON.stringify(answers)
-        : gp.answer === answer && (gp.selectedOption ?? null) === selectedOption;
-      if (actor !== 'timeout' && same && typeof gp.receiptSeq === 'number') return { gateSeq, receiptSeq: gp.receiptSeq, answer, selectedOption, answers, ...(typeof gp.resolvedBy === 'string' ? { resolvedBy: gp.resolvedBy as AskUserResolvedBy } : {}) };
+      const same = JSON.stringify(gp.answers) === JSON.stringify(answers);
+      if (actor !== 'timeout' && same && gp.receiptSeq !== undefined) return { gateSeq, receiptSeq: gp.receiptSeq, answer, selectedOption, answers, resolvedBy: gp.resolvedBy };
       throw new KernelError('conflict', `提问 #${gateSeq} 已回答（${String(gp.answer ?? '')}），不可更改`);
     }
 
-    const askerId = (typeof gp.askerSeatId === 'string' ? gp.askerSeatId : gate.from.kind === 'seat' ? gate.from.seatId : task.leadSeatId) as SeatId;
+    const { askerSeatId: askerId, question: title } = gp;
     const asker = store.tasks.getSeat(taskId, askerId);
-    const askerHandle = asker?.handle ?? (typeof gp.askerHandle === 'string' ? gp.askerHandle : '提问成员');
+    const askerHandle = asker?.handle ?? gp.askerHandle;
     const resolvedBy: AskUserResolvedBy = actor;
     const now = this.ctx.now();
-    const title = typeof gp.question === 'string' && gp.question ? gp.question : gate.body;
     let receiptBody: string;
     if (actor === 'timeout') {
       const secs = typeof gp.timeoutSeconds === 'number' ? gp.timeoutSeconds : ASK_USER_DEFAULT_TIMEOUT_SECONDS;

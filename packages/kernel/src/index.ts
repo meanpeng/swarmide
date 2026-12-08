@@ -40,7 +40,8 @@ export { AdapterError, defaultDeps, type AdapterControl, type AdapterDeps, type 
 export { SwarmMcpServer, defaultShimPath, type McpCallerContext, type McpToolHandler } from './mcp/server';
 export { ALL_MCP_TOOLS, toolsForRole, isToolAllowedForRole } from './mcp/tools';
 export { WorktreeManager, type ProjectInspection, type AutoCommitResult, type IntegrateResult, type SyncResult } from './worktree/manager';
-export { canonicalModelId, profileKeyOf, parseProfileKey, roleCategoryOf } from './talent/keys';
+export { canonicalModelId, profileKeyOf, parseProfileKey } from './util/model-keys';
+export { roleCategoryOf } from './util/role-category';
 export { Coordinator, Coordinator as Orchestrator, type OrchestratorOptions } from './orchestrator/coordinator';
 export { resolveRoute, type RouteResolution } from './orchestrator/mailbox/router';
 export {

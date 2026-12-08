@@ -400,6 +400,21 @@ export function summarizeReviewEvent(ev: BoardEvent, handleOf: HandleOf): string
   return `${who} 给出${round}审查结论`;
 }
 
+const HANDOFF_TYPE_LABEL: Record<string, string> = {
+  assign: '派活',
+  handoff: '交接',
+  review_round_feedback: '退回修改',
+  delivery_check_failed: '交付检查退回',
+  delivery_preflight_failed: '预检退回',
+  work_resume: '恢复工作',
+  review_resume: '恢复审查',
+};
+
+export function handoffLabelOf(ev: BoardEventMeta): string {
+  const type = payloadRecord(ev.payload)?.type;
+  return typeof type === 'string' && type in HANDOFF_TYPE_LABEL ? HANDOFF_TYPE_LABEL[type]! : '派活';
+}
+
 function walkCollabRun(events: BoardEvent[], handleOf: HandleOf) {
   const segments: string[] = [];
   const push = (s: string) => { if (segments[segments.length - 1] !== s) segments.push(s); };
@@ -415,7 +430,8 @@ function walkCollabRun(events: BoardEvent[], handleOf: HandleOf) {
       else push(`${who} 给出结论`);
     } else if (ev.kind === 'handoff') {
       const t = recipientHandles(ev, handleOf);
-      push(t.length ? `派活 → ${t.map((x) => `@${x}`).join('、')}` : '派活');
+      const verb = handoffLabelOf(ev);
+      push(t.length ? `${verb} → ${t.map((x) => `@${x}`).join('、')}` : verb);
     }
   }
   return { segments, blockers };

@@ -122,6 +122,12 @@ export class SeatPlans {
     return out.sort((a, b) => (order.get(a.seatId) ?? 0) - (order.get(b.seatId) ?? 0));
   }
 
+  /** Clears the in-memory projection after a rollback transaction deletes the stored plans. */
+  clearTask(taskId: TaskId, clearedSeatIds: readonly SeatId[]): void {
+    this.cache.delete(taskId);
+    for (const seatId of clearedSeatIds) this.ctx.emit('seatPlan/updated', { taskId, seatId, plan: null });
+  }
+
   onPlanEvent(taskId: TaskId, seatId: SeatId, rawEntries: PlanEntry[], clear = false): void {
     if (this.closed || this.ctx.isClosed()) return;
     const cleaned = rawEntries

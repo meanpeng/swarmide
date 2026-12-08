@@ -7,7 +7,7 @@ export interface AskUserGatePayload extends DecisionOwner {
   status: 'pending' | 'resolved';
   question: string;
   options: string[];
-  /** 规范化后的问题列表（旧版单题归一为 1 题）；`question`/`options`/`multiSelect` 保留首题以兼容旧消费方。 */
+  /** 内核写入规范化问题列表。桌面提问卡片及其单题输入仍使用顶层字段。 */
   questions?: AskUserQuestion[];
   askerSeatId?: SeatId;
   askerHandle?: string;
@@ -23,7 +23,6 @@ export interface AskUserGatePayload extends DecisionOwner {
   selectedOptions?: string[];
   decidedAt?: EpochMs;
   receiptSeq?: BoardSeq;
-  answeredAt?: EpochMs;
   answerSeq?: BoardSeq;
   seatHandle?: string;
 }

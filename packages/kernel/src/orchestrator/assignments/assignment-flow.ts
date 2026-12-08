@@ -1,7 +1,7 @@
 import {
-  formatCommitRef,
+  clipPayloadText, formatCommitRef, payloadBudgetFor, payloadBytes,
   type Assignment, type AssignmentId, type BoardRecord, type BoardSeq,
-  type MergeApplyResult, type MergePreviewResult, type ReviewEscalationDecision,
+  type ReviewRequestPayload, type MergeApplyResult, type MergePreviewResult, type ReviewEscalationDecision,
   type DeliveryPreflightResult, type Seat, type SeatId, type TaskContract, type TaskId,
 } from '@swarmide/shared';
 import { KernelError } from '../../errors';
@@ -19,7 +19,7 @@ import {
 } from './assignment-review';
 import { forkOrigin } from '../turns/checkpoints';
 import { emitTask, fromSnapshotOf, parseIntegrationCheckNames, type OrchestratorContext } from '../context';
-import { checkDelivery, isPreflightStale, PREFLIGHT_RUNNING_NOTE, returnPreflight, type PreflightSubmission } from '../checks/delivery-preflight';
+import { assertPreflightCurrent, checkDelivery, PREFLIGHT_RUNNING_NOTE, returnPreflight, type PreflightSubmission } from '../checks/delivery-preflight';
 import type { BackgroundChecks } from '../checks/background-checks';
 import type { DeliveryReader } from './deliveries';
 import {
@@ -51,7 +51,6 @@ interface Submission extends PreflightSubmission {
   prepared: ReturnType<typeof preparationOf>;
   checkEvents: BoardRecord[];
   newTitle: string | null;
-  checkerSeats: Seat[];
   roundLimit: number;
   savedLimit: number;
   commitRes: { sha: string; diffStat: string } | null;
@@ -331,10 +330,13 @@ export class AssignmentFlow {
     const submission: Submission = {
       task, authorSeat, existing, deliverySha, summary, verification, prepared, checkEvents, newTitle, checkerSeats, roundLimit, savedLimit, commitRes,
     };
-    if (commitRes && task.contract?.deliveryChecks?.length) {
+    if ((commitRes || (authorSeat.access === 'write' && authorSeat.worktree)) && task.contract?.deliveryChecks?.length) {
       void this.deps.checks.run({ kind: 'preflight', taskId, seatId: authorSeat.id },
         (signal, release) => this.runPreflight(submission, signal, release))
-        .catch((error: unknown) => { console.error('提审检查结果记录失败', error); });
+        .catch((error: unknown) => {
+          console.error('提审检查结果记录失败', error);
+          if (!this.ctx.isClosed()) this.ctx.emit('kernel/notice', { taskId, level: 'error', message: '提审检查结果未能写盘，请重新提审。' });
+        });
       return {
         assignmentId: existing?.id ?? null, reviewRound: existing?.reviewRound ?? 0, deliverySha,
         checkers: checkerSeats.map((c) => c.handle), status: 'checking', note: PREFLIGHT_RUNNING_NOTE,
@@ -347,26 +349,31 @@ export class AssignmentFlow {
   private async runPreflight(sub: Submission, signal: AbortSignal, release: () => void): Promise<void> {
     const { task, authorSeat } = sub;
     const preflight = await checkDelivery(this.ctx, task, authorSeat.id, sub.deliverySha, signal)
-      .catch((error: Error): DeliveryPreflightResult[] => [{ command: '提审检查', status: 'unavailable', exitCode: null, output: error.message }]);
-    if (signal.aborted || this.ctx.isClosed()) return;
+      .catch((error: unknown): DeliveryPreflightResult[] => {
+        if (!signal.aborted) console.error('运行提审检查失败', error);
+        return [{ command: '提审检查', status: 'unavailable', exitCode: null, output: '内核未能执行检查，请重试。' }];
+      });
     await this.submissions.run(`${task.id}:${authorSeat.id}`, async () => {
-      release();
-      if (signal.aborted) return;
-      const reviewersGone = sub.checkerSeats.some((c) => this.ctx.store.tasks.getSeat(task.id, c.id)?.lifecycle !== 'active');
-      let reason: 'failed' | 'stale' | null = reviewersGone || await isPreflightStale(this.ctx, sub) ? 'stale'
-        : preflight.some(({ status }) => status === 'failed') ? 'failed' : null;
-      if (!reason) {
+      if (signal.aborted || this.ctx.isClosed()) return;
+      let reason: 'failed' | 'stale' = 'failed';
+      if (preflight.length === task.contract?.deliveryChecks?.length && preflight.every(({ status, sandboxLimited }) =>
+        status === 'passed' || (status === 'unavailable' && sandboxLimited === true))) {
         try {
           await this.finishSubmission(sub, preflight, false, signal);
+          release();
+          this.ctx.drainQueue();
           return;
         } catch (error) {
           if (signal.aborted || this.ctx.isClosed()) return;
-          if (!(error instanceof KernelError)) console.error('提审检查通过后记录提审失败', error);
-          reason = 'stale';
+          if (error instanceof KernelError && error.code === 'conflict') reason = 'stale';
+          else {
+            console.error('提审检查通过后记录提审失败', error);
+            preflight.push({ command: '记录提审', status: 'unavailable', exitCode: null, output: '内核未能记录提审，请重试。' });
+          }
         }
       }
-      if (signal.aborted) return;
       const event = returnPreflight(this.ctx, sub, preflight, reason);
+      release();
       if (!event) return;
       this.ctx.emit('board/appended', { event });
       this.ctx.drainQueue();
@@ -381,7 +388,11 @@ export class AssignmentFlow {
     const reviewContext = commitRes
       ? await this.deps.deliveries.candidateContext(existing ?? { taskId, seatId: authorSeat.id, createdAt: this.ctx.now() }, deliverySha, prepared)
       : {};
-    signal?.throwIfAborted();
+    if (signal) {
+      signal.throwIfAborted();
+      await assertPreflightCurrent(this.ctx, sub);
+      signal.throwIfAborted();
+    }
     const now = this.ctx.now();
     if (inline) this.deps.turns.flushSegment(taskId, authorSeat.id);
     let assignmentId!: AssignmentId, nextRound!: number, ev!: BoardRecord;
@@ -406,12 +417,13 @@ export class AssignmentFlow {
       const related = existing ? store.board.assignmentEventRefs(taskId, assignmentId, existing.reviewRound) : [];
       const inherited = existing ? store.board.eventsBySeqs(taskId, related).find((e) => e.kind === 'handoff')?.refs ?? [] : [];
       const refs = [...new Set([...related, ...inherited, ...(verification ? [verification.preparedSeq] : [])])];
-      const preflightText = preflight.length ? `\n[内核提审检查] ${preflight.map(({ command, status }) => `${command} (${status})`).join('；')}` : '';
+      const preflightText = preflight.length ? `\n[内核提审检查] ${preflight.map(({ command, status, sandboxLimited }) =>
+        `${command} (${status}${sandboxLimited ? '，隔离沙箱受限，请复核' : ''})`).join('；')}` : '';
       const checkText = verification ? `\n[作者报告的验证结果]\n${formatVerification(verification)}` : '';
       ev = store.board.appendEvent({
         taskId, kind: 'review_request', from: { kind: 'seat', seatId: authorSeat.id }, fromSnapshot: fromSnapshotOf(authorSeat),
         body: `提交第 ${nextRound} 轮审查（${formatCommitRef(deliverySha)}）：${summary}${contractText}${preflightText}${checkText}`, refs,
-        payload: { type: 'review_request', assignmentId, title: existing?.title ?? newTitle!, round: nextRound, deliverySha, previousDeliverySha: existing?.deliverySha ?? null, diffStat: commitRes?.diffStat ?? '', ...reviewContext, ...(preflight.length ? { preflight } : {}), ...(verification && prepared ? { verification, checkers: checkerSeats.map((c) => c.handle) } : {}) },
+        payload: { type: 'review_request', assignmentId, title: existing?.title ?? newTitle!, round: nextRound, deliverySha, previousDeliverySha: existing?.deliverySha ?? null, diffStat: commitRes?.diffStat ?? '', ...reviewContext, ...(preflight.length ? { preflight } : {}), checkerHandles: checkerSeats.map((c) => c.handle), ...(verification && prepared ? { verification } : {}) } satisfies Omit<ReviewRequestPayload, 'anchor' | 'links' | 'severity'>,
         createdAt: now,
       });
       if (verification) clearPendingCheckFailures(this.ctx, taskId, [authorSeat.id, task.leadSeatId], checkEvents, now);
@@ -420,7 +432,7 @@ export class AssignmentFlow {
     });
 
     this.ctx.emit('board/appended', { event: store.board.getEvent(taskId, ev.seq)! });
-    this.ctx.drainQueue();
+    if (inline) this.ctx.drainQueue();
     const experienceHint = inline && !authorSeat.ephemeral && nextRound >= 2 ? this.deps.experience.reflectionHintIfNeeded(task, authorSeat.handle, '已完成审查打回后的修复提审') : null;
     return { assignmentId, reviewRound: nextRound, deliverySha, checkers: checkerSeats.map((c) => c.handle), ...(verification ? { verificationSeq: ev.seq } : {}), ...(preflight.length ? { preflight } : {}), ...(experienceHint ? { experienceHint } : {}) };
   }
@@ -475,10 +487,12 @@ export class AssignmentFlow {
       if (linkedAssignment && fromSeat.access === 'read' && !hasAssignedCheckers && (linkedAssignment.state === 'briefed' || linkedAssignment.state === 'working')) {
         store.workflow.updateAssignment(taskId, linkedAssignment.id, { state: 'accepted' }, now);
       }
+      const payload = { type: 'report_done', summary: '', committedSha, ...(linkedAssignment ? { assignmentId: linkedAssignment.id } : {}) };
+      payload.summary = clipPayloadText(summary, payloadBudgetFor('agent_message:report_done') - payloadBytes(payload) + 2);
       const e = store.board.appendEvent({
         taskId, kind: 'agent_message', from: { kind: 'seat', seatId: fromSeat.id }, fromSnapshot: fromSnapshotOf(fromSeat),
-        body: `[完成汇报] ${summary}${committedSha ? ` (sha: ${committedSha.slice(0, 10)})` : ''}`,
-        payload: { type: 'report_done', summary, committedSha, ...(linkedAssignment ? { assignmentId: linkedAssignment.id } : {}) }, createdAt: now,
+        body: `[完成汇报] ${payload.summary}${committedSha ? ` (sha: ${committedSha.slice(0, 10)})` : ''}`,
+        payload, createdAt: now,
       });
       if (fromSeat.id !== task.leadSeatId) store.board.insertDelivery(taskId, e.seq, task.leadSeatId, 'handoff');
       return store.board.getEvent(taskId, e.seq)!;

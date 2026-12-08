@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { Assignment, MergePreviewResult } from '@swarmide/shared';
+import { payloadBudgetFor, payloadBytes, type Assignment, type MergePreviewResult, type ReviewCheckResult } from '@swarmide/shared';
 import { toolsForRole } from '../src/mcp/tools';
 import type { WorktreeIntegrationCheckReport } from '../src/orchestrator/checks/integration-checks';
 import { gitOrThrow } from '../src/worktree/git';
-import { hireSeats, makeEnv } from './helpers/flow';
+import { hireSeats, makeEnv, newTask, useEnv } from './helpers/flow';
 
 test('configured merge checks verify the combined commit and expire when the target advances', async (t) => {
   const env = makeEnv();
@@ -222,4 +222,34 @@ test('accept_and_merge returns integrationWorktree and run_integration_checks ex
   const ngMerged = await env.orch.handleMcpTool(ngLead, 'accept_and_merge', { assignmentId: ngAsg.assignmentId }) as { status: string; integrationWorktree?: string };
   assert.equal(ngMerged.status, 'accepted_no_worktree');
   assert.equal(ngMerged.integrationWorktree, undefined);
+});
+
+test('large integration check excerpts preserve every status and persist a usable receipt', async (t) => {
+  const env = useEnv(t);
+  const { taskId, leadId } = await newTask(env, 'codex');
+  const scripts = Array.from({ length: 8 }, (_, i) => `check:${i}`);
+  await env.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'set_task_contract', { doneCriteria: ['核对检查结果'], integrationChecks: scripts });
+  const targetHead = 'a'.repeat(40), candidateSha = 'b'.repeat(40);
+  const log = ('🧪' + String.fromCharCode(0, 9, 10, 34, 92)).repeat(10_000) + 'end of check output';
+  t.mock.method(env.worktrees, 'prepareMergeCheck', async () => { throw new Error(log); });
+  const task = env.store.tasks.getTask(taskId)!;
+  const events = new EventTarget();
+  const unsubscribe = env.orch.onEvent((event) => {
+    if (event === 'merge/checkUpdated') events.dispatchEvent(new Event('complete'));
+  });
+  t.after(unsubscribe);
+  const finished = once(events, 'complete', { signal: AbortSignal.timeout(4000) });
+  env.orch.mergeCheck(taskId, targetHead, candidateSha);
+  await finished;
+  const event = env.store.board.lastSystemEvent(taskId, 'integration_check_result')!;
+  assert.ok(event);
+  assert.ok(payloadBytes(event.payload) <= payloadBudgetFor('system:integration_check_result'));
+  const { results } = event.payload as { results: ReviewCheckResult[] };
+  assert.deepEqual(results.map((result) => result.command), scripts.map((script) => `npm run ${script}`));
+  for (const result of results) {
+    assert.equal(result.status, 'unavailable');
+    assert.match(result.output, /^….*end of check output$/s);
+    assert.doesNotMatch(result.output, /[\uD800-\uDFFF]/u);
+  }
+  assert.throws(() => env.orch.integrationChecks.requirePassed(task, targetHead, candidateSha), /请先通过/);
 });

@@ -13,13 +13,6 @@ type GateEventPayload = GatePayload | StoredRosterChangeGate | (Record<string, u
 type NewGate = Omit<Parameters<BoardQueueRepo['appendEvent']>[0], 'kind' | 'payload'> & { payload: GateEventPayload };
 
 const DECISION_GATE_SET: ReadonlySet<string> = new Set(DECISION_GATE_KINDS);
-const PENDING_GATE_KINDS: readonly GateKind[] = [
-  ...DECISION_GATE_KINDS, 'merge_preview',
-];
-const VIEWABLE_GATE_KINDS: readonly GateKind[] = [
-  ...DECISION_GATE_KINDS,
-];
-
 function numberField(obj: Record<string, unknown>, ...keys: string[]): number | null {
   for (const key of keys) {
     const val = obj[key];
@@ -36,7 +29,6 @@ function decisionGateStatus(kind: DecisionGateKind, p: Record<string, unknown>):
         ? st : null;
     case 'roster_change':
       if (st === 'pending' || st === 'approved' || st === 'rejected' || st === 'superseded') return st;
-      if (st === 'applying') return 'pending';
       return null;
     case 'review_escalation':
       if (st === 'pending' && !p.resolution) return 'pending';
@@ -70,8 +62,8 @@ export function projectGateView(event: BoardRecord): GateView | null {
   let lane: GateLane;
   let owner: GateOwner;
   let status: GateViewStatus | null;
-  let receiptSeq: BoardSeq | null = numberField(p, 'receiptSeq', 'answerSeq') as BoardSeq | null;
-  let updatedAt: EpochMs = (numberField(p, 'decidedAt', 'answeredAt') ?? event.createdAt) as EpochMs;
+  const receiptSeq = numberField(p, 'receiptSeq') as BoardSeq | null;
+  const updatedAt = (numberField(p, 'decidedAt') ?? event.createdAt) as EpochMs;
 
   if (DECISION_GATE_SET.has(type)) {
     owner = p.decisionOwner === 'lead' ? 'lead' : 'user';
@@ -111,7 +103,7 @@ export class GateRepo {
     return event?.kind === 'gate' ? event : null;
   }
 
-  pendingGates(taskId: TaskId, kinds: readonly GateKind[] = PENDING_GATE_KINDS): BoardRecord[] {
+  pendingGates(taskId: TaskId, kinds: readonly GateKind[] = DECISION_GATE_KINDS): BoardRecord[] {
     return this.board.pendingGates(taskId, kinds);
   }
 
@@ -120,15 +112,10 @@ export class GateRepo {
   }
 
   listPendingGateViews(taskId: TaskId): (GateView & { countsAsTodo: boolean })[] {
-    return this.board.pendingGateEntries(taskId, VIEWABLE_GATE_KINDS).flatMap(({ event, countsAsTodo }) => {
+    return this.board.pendingGateEntries(taskId, DECISION_GATE_KINDS).flatMap(({ event, countsAsTodo }) => {
       const view = projectGateView(event);
       return view?.status === 'pending' ? [{ ...view, countsAsTodo }] : [];
     });
-  }
-
-  byStatus(taskId: TaskId, kind: GateKind, status: string): BoardRecord[] {
-    const rows = this.db.all('SELECT seq FROM gates WHERE task_id = ? AND kind = ? AND status = ? ORDER BY seq', taskId, kind, status);
-    return this.board.eventsBySeqs(taskId, rows.map((row) => Number(row.seq)));
   }
 
   scheduledQuotaWaits(taskId: TaskId): BoardRecord[] {
@@ -156,7 +143,7 @@ export class GateRepo {
       `UPDATE gates SET status = ?, owner = ?, state_json = ?, version = version + 1, updated_at = MAX(updated_at + 1, ?)
        WHERE task_id = ? AND seq = ? AND version = ? AND status = ?`,
       gateStatus(state), state.decisionOwner === 'lead' ? 'lead' : 'user', j(state),
-      numberField(state, 'decidedAt', 'answeredAt', 'retryAttemptedAt') ?? Date.now(),
+      numberField(state, 'decidedAt', 'retryAttemptedAt') ?? Date.now(),
       taskId, seq, expectedVersion ?? current.version, current.status,
     );
     if (!result.changes) throw new KernelError('conflict', '决策卡状态已变化，请刷新后重试');

@@ -318,7 +318,8 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
     taskId: tB.task.id, text: '@内核开发 临时跑一轮',
     mentions: [{ seatId: devB.id, handle: '内核开发', start: 0, end: 5 }], focusSeatId: null, clientMessageId: 'busy_1',
   });
-  const busyTurn = await until(() => codex.sent.find((s) => s.input.text.includes('临时跑一轮')), 'busy devB turn');
+  // The first turn of an inherited writer provisions a worktree and captures a Git checkpoint.
+  const busyTurn = await until(() => codex.sent.find((s) => s.input.text.includes('临时跑一轮')), 'busy devB turn', 20_000);
   assert.equal(k.store.tasks.getSeat(tB.task.id, devB.id)?.runtime, 'running');
   await assert.rejects(
     rpc.call('seat/decideRosterChange', { taskId: tB.task.id, gateSeq: p2.gateSeq, decision: 'approve' }),
@@ -332,8 +333,6 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
 
   // 5. Concurrent double-click approval -> idempotent, applied once, preserves original memberId, refreshes idle devC, notifies active devA!
   const originalMemberId = k.store.tasks.workspaceMembers(repo).find((m) => m.handle === '内核开发')!.id;
-  const segsBefore = k.store.execution.segmentsOfSeat(tB.task.id, devB.id).length;
-  const idleSegmentsBefore = k.store.execution.segmentsOfSeat(tC.task.id, devC.id).length;
   const [r1, r2] = await Promise.all([
     rpc.call('seat/decideRosterChange', { taskId: tB.task.id, gateSeq: p2.gateSeq, decision: 'approve' }),
     rpc.call('seat/decideRosterChange', { taskId: tB.task.id, gateSeq: p2.gateSeq, decision: 'approve' }),
@@ -343,8 +342,10 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   assert.equal(r1.receiptSeq, r2.receiptSeq);
   assert.equal(r1.auditSeq, r2.auditSeq);
 
-  // Model segment switched properly (not raw updateSeat)
-  assert.equal(k.store.execution.segmentsOfSeat(tB.task.id, devB.id).length, segsBefore + 1);
+  // Model and responsibility revisions open one segment with the new category.
+  assert.deepEqual(k.store.execution.segmentsOfSeat(tB.task.id, devB.id).map((segment) => [segment.modelId, segment.roleCategory]), [
+    ['gpt-5', 'impl'], ['gpt-6.2-astra', 'design'],
+  ]);
   // Original memberId preserved
   const wmAfter = k.store.tasks.workspaceMembers(repo).find((m) => m.handle === '内核开发')!;
   assert.equal(wmAfter.id, originalMemberId);
@@ -358,7 +359,9 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   assert.equal(devCAfter.permission, 'ask');
   assert.equal(devCAfter.model.modelId, 'gpt-6.2-astra');
   assert.equal(devCAfter.memberId, originalMemberId);
-  assert.equal(k.store.execution.segmentsOfSeat(tC.task.id, devC.id).length, idleSegmentsBefore + 1);
+  assert.deepEqual(k.store.execution.segmentsOfSeat(tC.task.id, devC.id).map((segment) => [segment.modelId, segment.roleCategory]), [
+    ['gpt-5', 'impl'], ['gpt-6.2-astra', 'design'],
+  ]);
 
   // Active participated devA is NOT hot-modified, and Task A got a board notice
   const devAAfter = k.store.tasks.getSeat(tA.task.id, devA.id)!;
@@ -389,18 +392,10 @@ test('revise_roster approval flow: gate card, CAS conflict, busy conflict, doubl
   assert.equal(rejRes.status, 'rejected');
   assert.equal(k.store.tasks.getSeat(tB.task.id, devB.id)?.charter.responsibility, '系统架构设计');
 
-  // 8. Startup recovery reconciles stuck 'applying' roster_change gate
-  const stuckGate = k.store.gates.appendGate({
-    taskId: tB.task.id, from: { kind: 'seat', seatId: tB.task.leadSeatId },
-    body: '卡在应用中的成员变更',
-    payload: {
-      type: 'roster_change', status: 'applying', rationale: '崩溃模拟',
-      seatIds: [devB.id], items: [], fingerprints: [],
-    },
-    createdAt: Date.now(),
-  });
+  // 8. Startup recovery leaves completed roster decisions intact.
   await k.orchestrator.reconcileOnStartup();
-  assert.equal((k.store.board.getEvent(tB.task.id, stuckGate.seq)!.payload as RosterChangeGatePayload).status, 'superseded');
+  assert.equal((k.store.gates.getGateEvent(tB.task.id, p2.gateSeq)!.payload as RosterChangeGatePayload).status, 'approved');
+  assert.equal((k.store.gates.getGateEvent(tB.task.id, p4.gateSeq)!.payload as RosterChangeGatePayload).status, 'rejected');
 });
 
 test('merge pre-checks (open assignment/review even when idle), independent per-ID experience migration with dedup & mirror refresh', async (t) => {
@@ -428,7 +423,7 @@ test('merge pre-checks (open assignment/review even when idle), independent per-
   // Create open assignment in Task 2 for copy of 旧开发 -> finish its turn so runtime=idle, merge MUST STILL be blocked!
   const codex = adapters.codex as FlowAdapter;
   const asg2 = await k.orchestrator.handleMcpTool(lead2, 'assign', { title: '测试派活', seatHandle: '旧开发', brief: '任务2未结派活' }) as { assignmentId: string };
-  const turn2 = await until(() => codex.sent.find((s) => s.input.text.includes('任务2未结派活')), 'task2 assign turn');
+  const turn2 = await until(() => codex.sent.find((s) => s.input.text.includes('任务2未结派活')), 'task2 assign turn', 20_000);
   codex.finish(turn2.handle);
   await until(() => k.store.tasks.seatByHandle(t2.task.id, '旧开发')?.runtime === 'idle' ? true : null, 'task2 旧开发 idle');
   assert.equal(k.store.tasks.seatByHandle(t2.task.id, '旧开发')?.runtime, 'idle');

@@ -185,6 +185,7 @@ export class SeatOps {
   }
 
   private async retireSeat(seat: Seat, discardUnmergedWork: boolean, suppressRosterRefill = false): Promise<Seat> {
+    await this.deps.checks.cancel(seat.taskId, seat.id);
     await this.deps.terminals.closeSeat(seat.taskId, seat.id);
     if (seat.worktree) {
       await this.ctx.worktrees.removeSeatWorktree(seat.taskId, seat.id, { discardUnmergedWork });
@@ -228,6 +229,7 @@ export class SeatOps {
     const { store } = this.ctx;
     if (seat.lifecycle === 'provisioning') return '正在初始化';
     if (this.deps.assignments.isAssigning(seat.id)) return '正在被派活';
+    if (this.deps.checks.hasPreflight(seat.taskId, seat.id)) return '正在执行提审检查';
     if (this.deps.sessions.hasOpeningSession(seat.id)) return '正在启动会话';
     if (this.deps.turns.has(seat.id) || this.deps.sessions.hasActiveContextAction(seat.id) || seat.runtime !== 'idle') return '正在工作或有未恢复的回合';
     if (store.board.deliveriesFor(seat.taskId, seat.id, ['pending', 'delivered']).length > 0) return '有待投递的消息';
@@ -335,10 +337,9 @@ export class SeatOps {
 
   async reconcileOnStartup(): Promise<void> {
     const { store } = this.ctx;
-    this.deps.sessions.reconcileDeadSessions(this.ctx.now());
     await this.retryPendingWorktreeCleanups();
     for (const task of store.tasks.listTasks(false)) {
-      this.deps.gates.reconcileStale(task.id, (id) => this.deps.assignments.reconcileEscalations(id), true);
+      this.deps.gates.reconcileStale(task.id, (id) => this.deps.assignments.reconcileEscalations(id));
       if ((task.status !== 'active' && task.status !== 'paused') || !task.projectDir || !task.projectId) continue;
       if (!store.tasks.taskExt(task.id).nonGit || !store.tasks.project(task.projectId)?.repoHash) continue;
       const probe = await this.ctx.worktrees.inspectProject(task.projectDir).catch(() => null);

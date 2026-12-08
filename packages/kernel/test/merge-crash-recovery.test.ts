@@ -218,6 +218,12 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
         assert.equal(k2.store.board.lastSystemEvent(taskId, 'merge_applied'), null);
         const reconcileEv = k2.store.board.lastSystemEvent(taskId, 'merge_needs_reconcile');
         assert.ok(reconcileEv, 'must append merge_needs_reconcile system event');
+        await assert.rejects(k2.rpc.call('merge/resolveReconcile', { taskId, intentId: ' ' }), /intentId/);
+        await assert.rejects(k2.rpc.call('merge/resolveReconcile', { taskId, intentId: 'missing' }), /未找到/);
+        const note = '已核对目标分支';
+        assert.deepEqual(await k2.rpc.call('merge/resolveReconcile', { taskId, intentId: intent.id, note }), { status: 'resolved' });
+        assert.equal(k2.store.runtime.getMergeIntent(intent.id)?.state, 'aborted');
+        await assert.rejects(k2.rpc.call('merge/resolveReconcile', { taskId, intentId: intent.id }), /无需人工对账解除/);
         assert.equal((await gitOrThrow(repoDir, ['rev-parse', 'HEAD'])).trim(), divergedHead, 'must not alter git HEAD');
       } finally {
         await k2.close();

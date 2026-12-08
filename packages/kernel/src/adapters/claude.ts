@@ -22,6 +22,16 @@ export const CLAUDE_CAPABILITIES: Omit<EngineCapabilities, 'cliVersion'> = {
 
 const CLAUDE_EFFORTS: ReadonlySet<Effort> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 export const CLAUDE_READ_ONLY_TOOLS = 'Read,Glob,Grep';
+/** Built-in Claude Code tools that overlap SwarmIDE orchestration, questioning, or worktree management (never disable TodoWrite/TaskCreate/TaskUpdate). */
+export const CLAUDE_DISALLOWED_TOOLS: readonly string[] = [
+  'AskUserQuestion',
+  'Agent',
+  'Task',
+  'SendMessage',
+  'ListAgents',
+  'EnterWorktree',
+  'ExitWorktree',
+];
 
 export interface ClaudeArgsInput {
   modelId: string;
@@ -34,6 +44,7 @@ export interface ClaudeArgsInput {
   nativeId: string;
   resume: boolean;
   sandbox?: ClaudeSandboxInput | null;
+  disallowedTools?: readonly string[];
 }
 
 export function buildClaudeArgs(o: ClaudeArgsInput): string[] {
@@ -43,6 +54,8 @@ export function buildClaudeArgs(o: ClaudeArgsInput): string[] {
     '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
     '--model', o.modelId,
   ];
+  const disallowed = [...new Set([...CLAUDE_DISALLOWED_TOOLS, ...(o.disallowedTools ?? [])])];
+  if (disallowed.length > 0) args.push('--disallowedTools', disallowed.join(','));
   if (o.effort && CLAUDE_EFFORTS.has(o.effort)) args.push('--effort', o.effort);
   args.push(o.resume ? '--resume' : '--session-id', o.nativeId);
   if (o.systemAppend) args.push('--append-system-prompt', o.systemAppend);

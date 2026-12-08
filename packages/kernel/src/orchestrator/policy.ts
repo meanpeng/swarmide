@@ -166,7 +166,11 @@ export function describeSessionApproval(command: string | null, hardGate: boolea
   return { sessionPattern: patterns.map(displayPattern).join('、'), sessionPatterns: patterns, sessionDisabledReason: null };
 }
 
-export const isSandboxEscapeInput = (raw: unknown) => Boolean(raw && typeof raw === 'object' && (raw as { dangerouslyDisableSandbox?: unknown }).dangerouslyDisableSandbox === true);
+export const isSandboxEscapeInput = (raw: unknown): boolean => {
+  if (!raw || typeof raw !== 'object') return false;
+  const r = raw as { dangerouslyDisableSandbox?: unknown; BypassSandbox?: unknown };
+  return r.dangerouslyDisableSandbox === true || r.BypassSandbox === true;
+};
 export const isSandboxNetworkInput = (raw: unknown) => Boolean(raw && typeof raw === 'object' && (raw as { sandboxNetwork?: unknown }).sandboxNetwork === true);
 
 export function withSessionHints(a: ApprovalRequest): ApprovalRequest {
@@ -198,7 +202,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     if (raw?.tool === 'ExitPlanMode') return { action: 'deny', hardGate: false, kind, reason: '保持只读：不允许退出计划模式' };
     return { action: 'deny', hardGate: false, kind, reason: '只读成员：拒绝写/执行' };
   }
-  if (raw?.sandboxEscape) return { action: 'ask', hardGate: false, kind, reason: SANDBOX_ESCAPE_REASON };
+  if (raw?.sandboxEscape || isSandboxEscapeInput(raw?.input)) return { action: 'ask', hardGate: false, kind, reason: SANDBOX_ESCAPE_REASON };
   if (input.command && matchesAllowlist(input.command, input.charter.autoApproveCommands, input.cwd)) return { action: 'approve', hardGate: false, kind, reason: '命中成员命令白名单' };
 
   if (input.permission === 'full_access') return { action: 'approve', hardGate: false, kind, reason: '跳过确认档位' };

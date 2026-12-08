@@ -1,9 +1,10 @@
 import type { SteerRequests } from '../mailbox/steer-requests';
 import { recordTurnRecall } from './turn-recall';
 import {
-  formatLocalDateTime, type BoardRecord, type BoardSeq, type EngineSession, type EngineSessionId,
+  clipPayloadText, formatLocalDateTime, type AutoApprovalSummaryPayload, type BoardRecord, type BoardSeq, type EngineSession, type EngineSessionId,
   type NormEvent, type Seat, type SeatId, type TaskId, type TurnFiles, type TurnSummary,
 } from '@swarmide/shared';
+import { payloadBudgetViolation, withPlacement } from '../../util/placement';
 import { turnMetricsFor } from '../../adapters/types';
 import type { RecallTurnResult } from '../../experience/service';
 import { inputCacheUsage } from '../../metrics/context';
@@ -28,23 +29,43 @@ export interface TurnFinalizeDeps {
   checkStall(taskId: TaskId): void;
   takePendingRecall(turn: ActiveTurnState): RecallTurnResult | undefined;
   hasLiveHandle(sessionId: EngineSessionId): boolean;
-  checkForeignCommit(taskId: TaskId, seat: Seat): Promise<void>;
+  checkForeignCommit(taskId: TaskId, seat: Seat, kernelTurnId: string | null): Promise<void>;
 }
 
-/** Persists the last turn fact and its summary inside the caller's transaction. */
+/** Retains the most recent samples from both sources within the placed payload's byte budget. */
+function fitApprovalSummary(payload: AutoApprovalSummaryPayload, kernelTurnId: string): void {
+  while (payloadBudgetViolation('system', withPlacement('system', payload, kernelTurnId, []))) {
+    const samples = payload.policy.length >= payload.sandbox.length ? payload.policy : payload.sandbox;
+    if (samples.length === 0) throw new Error('审批摘要元数据超过看板载荷预算');
+    samples.shift();
+  }
+}
+
+/** Persists the turn summary inside the caller's transaction, isolating the optional audit event. */
 export function persistTurnSummary(
   ctx: OrchestratorContext, ledger: AutoApprovalLedger, turn: ActiveTurnState, seat: Seat,
   end: Extract<NormEvent, { type: 'turn_end' }>, files: TurnFiles,
-): { approvalSummary: BoardRecord | null; summary: TurnSummary } {
+): { approvalSummary: BoardRecord | null; approvalWriteFailed: boolean; summary: TurnSummary } {
   const payload = ledger.take(turn, seat.handle);
-  const approvalSummary = payload ? ctx.store.board.appendEvent({
-    taskId: seat.taskId, kind: 'system', from: { kind: 'kernel' },
-    body: AutoApprovalLedger.bodyOf(payload), payload, turnId: turn.turnId ?? end.turnId,
-    kernelTurnId: turn.kernelTurnId, createdAt: ctx.now(),
-  }) : null;
+  let approvalSummary: BoardRecord | null = null;
+  let approvalWriteFailed = false;
+  if (payload) {
+    try {
+      fitApprovalSummary(payload, turn.kernelTurnId);
+      approvalSummary = ctx.store.tx(() => ctx.store.board.appendEvent({
+        taskId: seat.taskId, kind: 'system', from: { kind: 'kernel' },
+        body: AutoApprovalLedger.bodyOf(payload), payload, turnId: turn.turnId ?? end.turnId,
+        kernelTurnId: turn.kernelTurnId, createdAt: ctx.now(),
+      }));
+    } catch (error) {
+      approvalWriteFailed = true;
+      console.error('无法写入自动审批摘要', error);
+    }
+  }
   const summary = buildTurnSummary(ctx.store, turn, end, files, ctx.now());
+  if (approvalWriteFailed && payload) summary.autoApprovals += payload.sandboxTotal + payload.policyTotal;
   ctx.store.turnSummaries.upsert(summary);
-  return { approvalSummary, summary };
+  return { approvalSummary, approvalWriteFailed, summary };
 }
 
 /**
@@ -140,7 +161,7 @@ export function finalizeTurnEndAtomic(
           const failEv = store.board.appendEvent({
             taskId, kind: 'system', from: { kind: 'kernel' },
             body: `@${seat.handle} 执行失败：${reason}。请主控检查原因，选择 retry_seat、switch_model 或改派。`,
-            payload: { type: 'member_failure', seatId: seat.id }, createdAt: ctx.now(),
+            payload: { type: 'member_failure', seatId: seat.id, reason: clipPayloadText(reason, 4096) }, createdAt: ctx.now(),
           });
           store.board.insertDelivery(taskId, failEv.seq, task.leadSeatId, 'lead');
           appendedEvents.push(store.board.getEvent(taskId, failEv.seq)!);
@@ -160,8 +181,9 @@ export function finalizeTurnEndAtomic(
     }
 
     if (turn) {
-      const { approvalSummary, summary } = persistTurnSummary(ctx, deps.ledger, turn, seat, ev, files);
+      const { approvalSummary, approvalWriteFailed, summary } = persistTurnSummary(ctx, deps.ledger, turn, seat, ev, files);
       if (approvalSummary) appendedEvents.push(approvalSummary);
+      if (approvalWriteFailed) notices.push({ level: 'warn', taskId, message: '自动审批摘要写入失败，回合结果已保存。' });
       turnSummary = summary;
     }
   });
@@ -180,7 +202,7 @@ export function finalizeTurnEndAtomic(
     });
     return;
   }
-  void deps.checkForeignCommit(taskId, seat);
+  void deps.checkForeignCommit(taskId, seat, turn?.kernelTurnId ?? null);
   ctx.drainQueue();
   deps.checkStall(taskId);
 }

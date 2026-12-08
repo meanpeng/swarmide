@@ -3,7 +3,11 @@ import type { ReviewBlocker } from './assignment';
 
 export type DeliveryStatus = 'working' | 'in_review' | 'changes_requested' | 'escalated' | 'accepted' | 'merged';
 export interface ReviewCheckResult { command: string; status: 'passed' | 'failed' | 'unavailable' | 'timed_out'; exitCode: number | null; output: string; }
-export type DeliveryPreflightResult = Omit<ReviewCheckResult, 'output'> & { output?: string };
+export type DeliveryPreflightResult = Omit<ReviewCheckResult, 'output'> & {
+  output?: string;
+  /** The check ran, but a recognized isolated sandbox limitation prevented verification. */
+  sandboxLimited?: true;
+};
 export interface ReviewCheckResultPayload { type: 'review_check_result'; assignmentId: AssignmentId; round: number; deliverySha: string; checkerSeatId: SeatId; result: ReviewCheckResult; }
 
 export interface DeliveryVerdictSummary {
@@ -25,13 +29,3 @@ export type DeliveryDiffUnavailableReason = 'not_git' | 'no_commit' | 'commit_mi
 export type DeliveryDiffResult =
   | { ok: true; assignmentId: AssignmentId; baseSha: string; headSha: string; files: DeliveryDiffFile[]; truncated: boolean }
   | { ok: false; assignmentId: AssignmentId; reason: DeliveryDiffUnavailableReason; message: string };
-
-const TITLE_MAX = 60;
-
-export function deliveryTitleFromBrief(brief: string): string {
-  const stripped = brief.replace(/^\s*\[派活\s*->\s*@[^\]]*\]\s*/, '');
-  const line = stripped.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0) ?? '';
-  const clean = line.replace(/^#+\s*/, '').replace(/^[-*]\s+/, '').replace(/[（(]\s*seq\s*#?\d+\s*[）)]/gi, '').replace(/\s{2,}/g, ' ').replace(/[：:]\s*$/, '').trim();
-  if (!clean) return '未命名交付';
-  return clean.length > TITLE_MAX ? `${clean.slice(0, TITLE_MAX - 1)}…` : clean;
-}

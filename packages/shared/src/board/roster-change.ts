@@ -42,6 +42,7 @@ export interface RosterChangePlanItem {
 
 export interface RosterChangeGatePayload extends DecisionOwner {
   type: 'roster_change';
+  /** 桌面成员变更卡片仍识别 applying。内核在事务中直接写入最终状态。 */
   status: 'pending' | 'applying' | 'approved' | 'rejected' | 'superseded';
   rationale: string;
   seatIds: SeatId[];

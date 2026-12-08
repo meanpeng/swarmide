@@ -22,7 +22,6 @@ export interface RosterServiceDeps {
     dropSeatSession(seat: Seat): Promise<void>;
     hasActiveContextAction(seatId: SeatId): boolean;
     hasOpeningSession(seatId: SeatId): boolean;
-    reconcileDeadSessions(now: number): void;
     revokeTaskMcp(taskId: TaskId): void;
     revokeSeatMcp(seatId: SeatId): void;
   };

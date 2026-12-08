@@ -66,3 +66,25 @@ test('assign requires an explicit title; a delivery without a prior assignment m
   const views = scenario.env.orch.getTaskSnapshot(task.task.id).assignments ?? [];
   assert.deepEqual(views.map((v) => [v.title, v.handoffSeq, v.rounds.length]), [['补充调研结论', null, 1]]);
 });
+
+test('multi-checker rounds require quorum and count duplicate blockers once', async (t) => {
+  const { scenario, task } = await hireTeam(t);
+  await task.hire({ handle: '复核', backend: 'codex', modelId: 'm', access: 'read' });
+  const assignment = await task.assign('作者', '核对交付', ['审查', '复核'], '多审');
+  const getRound = (round: number) => scenario.env.orch.getTaskSnapshot(task.task.id).assignments[0]!.rounds.find((r) => r.round === round)!;
+  const first = await assignment.submit('第一轮');
+  const blocker = { file: 'a.ts', line: 2, repro: '运行测试', why: '缺少边界处理' };
+  await first.verdict('审查', 'changes_requested', { blockers: [blocker] });
+  await first.verdict('复核', 'changes_requested', { blockers: [blocker] });
+  assert.equal(getRound(1).blockers, 1);
+  assert.equal(getRound(1).verdict, 'changes_requested');
+  const feedback = await task.expectEvent('handoff', (e) => (e.payload as { type?: string } | null)?.type === 'review_round_feedback');
+  assert.equal((feedback.payload as { title: string }).title, '多审');
+
+  const second = await assignment.submit('第二轮');
+  await second.verdict('审查', 'approve');
+  assert.equal(getRound(2).verdict, null);
+  await second.verdict('复核', 'approve');
+  assert.equal(getRound(2).verdict, 'approve');
+  assert.equal(getRound(1).blockers, 1);
+});

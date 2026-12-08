@@ -366,6 +366,10 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
     taskId, clientMessageId: 'queued-later', text: 'obsolete queue', mentions: [], focusSeatId: seat.id, followUpMode: 'queue',
   });
   assert.equal(kernel.store.board.listQueued(taskId).length, 1);
+  const plan = [{ content: '回退后应清除', status: 'in_progress' as const }];
+  kernel.orchestrator.seatPlans.onPlanEvent(taskId, leadId, plan);
+  kernel.orchestrator.seatPlans.onPlanEvent(taskId, seat.id, plan);
+  assert.equal(kernel.orchestrator.getTaskSnapshot(taskId).seatPlans.length, 2);
 
   const target = { taskId, turnSeq: event.seq };
   const { rollbackImpact } = await kernel.rpc.call('checkpoint/get', target);
@@ -381,6 +385,8 @@ test('task rollback rewinds managed worktrees, stops live turns, dismisses later
   assert.equal(adapters.codex.isTurnActive(running.handle), false);
   assert.equal(adapters.antigravity.isTurnActive(runningNew.handle), false);
   assert.deepEqual(kernel.orchestrator.getTaskSnapshot(taskId).activeTurns, []);
+  assert.deepEqual(kernel.store.seatPlans.list(taskId), []);
+  assert.deepEqual(kernel.orchestrator.getTaskSnapshot(taskId).seatPlans, []);
   assert.equal(await get(integration.path, 'tracked.txt'), 'integration checkpoint');
   assert.equal(await get(wt.path, 'tracked.txt'), 'member checkpoint');
   assert.equal(kernel.store.tasks.getSeat(taskId, newSeat.id)?.lifecycle, 'dismissed');

@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AskUserGatePayload, EpochMs, QuotaBlockedGatePayload, SeatId, TaskId } from '@swarmide/shared';
+import { parseGatePayload, type AskUserGatePayload, type EpochMs, type QuotaBlockedGatePayload, type SeatId, type TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
 import { makeSeat } from '../src/orchestrator/roster/roster-shared';
 import { databaseForTest } from './helpers/kernel';
@@ -24,18 +24,23 @@ test('GateRepo queries preserve task scope, kind and sequence order', async (t) 
   };
   const second = store.gates.appendGate({ taskId, from, body: quota.reason, payload: quota, createdAt: 2 });
   const ordinary = store.board.appendEvent({ taskId, from, kind: 'system', body: '看板记录', payload: { type: 'request_staff', reason: '看板记录', suggestedRole: null }, createdAt: 3 });
+  const preview = store.gates.appendGate({
+    taskId, from, body: '预览合并', createdAt: 4,
+    payload: { type: 'merge_preview', status: 'ready', targetBranch: 'main', targetHead: 'base', candidateSha: 'head', diffStat: '', checks: [] },
+  });
 
   assert.deepEqual(store.gates.pendingGates(taskId), [first, second]);
   assert.deepEqual(store.gates.pendingGates(taskId, ['ask_user']), [first]);
   assert.deepEqual(store.gates.pendingGates(taskId, []), []);
   assert.deepEqual(store.gates.pendingGates(other.taskId), []);
   assert.equal(store.gates.getGateEvent(taskId, ordinary.seq), null);
+  assert.equal(parseGatePayload(store.gates.getGateEvent(taskId, preview.seq)?.payload)?.type, 'merge_preview');
+  assert.equal(store.gates.projectGateView(preview), null);
 
   const wait = { ...quota, status: 'resolved', decision: 'wait' } satisfies QuotaBlockedGatePayload;
   store.gates.updatePayload(taskId, second.seq, wait);
   store.gates.updatePayload(taskId, ordinary.seq, wait);
   assert.deepEqual(store.gates.pendingGates(taskId), [first]);
-  assert.deepEqual(store.gates.byStatus(taskId, 'quota_blocked', 'resolved'), [{ ...second, payload: wait }]);
   assert.deepEqual(store.gates.scheduledQuotaWaits(taskId), [{ ...second, payload: wait }]);
   assert.deepEqual(store.board.getEvent(taskId, ordinary.seq), ordinary);
 
@@ -117,5 +122,5 @@ test('board audit rows are immutable and domain projections survive reopening', 
   assert.deepEqual(store.board.eventsBySeqs(taskId, [gate.seq, steer.seq]), projected);
   assert.deepEqual(store.board.getEvent(taskId, gate.seq), projected[0]);
   assert.deepEqual(store.gates.pendingGates(taskId), []);
-  assert.deepEqual(store.gates.byStatus(taskId, 'ask_user', 'resolved'), [projected[0]]);
+  assert.equal(store.gates.projectGateView(store.gates.getGateEvent(taskId, gate.seq)!)?.status, 'resolved');
 });

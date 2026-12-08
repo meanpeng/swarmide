@@ -181,6 +181,7 @@ export class Coordinator {
     await Promise.all([this.sessions.shutdown(), this.checks.cancel()]);
   }
   async reconcileOnStartup(): Promise<void> {
+    this.sessions.reconcileDeadSessions(this.ctx.now());
     await reconcileMergeIntentsOnStartup(this.ctx, (tid) => this.wtFlow.cleanupTask(tid, (seat) => this.sessions.dropSeatSession(seat)));
     await this.rosterService.reconcileOnStartup();
     await this.experience.reconcilePendingMirrors();
@@ -213,9 +214,11 @@ export class Coordinator {
   }
 
   listTasks(opts: { query?: string; includeArchived?: boolean } = {}) { return this.rosterService.listTasks(opts); }
-  async createTask(...args: Parameters<RosterService['createTask']>) {
-    const { taskId, inheritedSeatIds } = await this.rosterService.createTask(...args);
-    return { ...this.getTaskSnapshot(taskId), inheritedSeatIds };
+  async createTask(
+    params: CommandParams<'task/create'>, fork?: Parameters<RosterService['createTask']>[1], eventSeq?: () => number,
+  ) {
+    const { taskId, inheritedSeatIds } = await this.rosterService.createTask(params, fork);
+    return { ...this.getTaskSnapshot(taskId), inheritedSeatIds, asOfEventSeq: eventSeq?.() ?? 0 };
   }
   renameTask(taskId: TaskId, title: string) { return this.rosterService.renameTask(taskId, title); }
   archiveTask(taskId: TaskId) { this.assertNotRewinding(taskId); return this.rosterService.archiveTask(taskId); }
@@ -299,7 +302,7 @@ export class Coordinator {
         const worktree = await this.worktrees.ensureIntegration(taskId);
         if (!worktree) throw new KernelError('conflict', '分叉任务的独立工作树已不可用');
         this.ctx.emit('worktree/updated', { worktree });
-      });
+      }, (seatIds) => this.seatPlans.clearTask(taskId, seatIds));
       for (const seat of this.store.tasks.listSeats(taskId)) this.gates.resolveQuotaGatesOfSeat(taskId, seat.id, 'superseded');
       return result;
     } finally {
@@ -308,18 +311,17 @@ export class Coordinator {
     }
   }
 
-  async forkTurn(params: CommandParams<'checkpoint/fork'>) {
+  async forkTurn(params: CommandParams<'checkpoint/fork'>, eventSeq?: () => number) {
     const { checkpoint, origin, source, projectDir, repo } = await this.checkpoints.forkSource(params);
     const task = this.store.tasks.getTask(source.taskId)!;
     const lead = this.store.tasks.getSeat(task.id, task.leadSeatId)!;
     return this.createTask({
       title: `${task.title} · 分叉 #${source.seq}`, projectDir, lead: lead.model, permission: lead.permission,
-    }, { checkpoint, origin, repo });
+    }, { checkpoint, origin, repo }, eventSeq);
   }
 
   // ---- Cross-domain tracked mutations & task guards ----
   sendMessage(params: ComposerDraft & { clientMessageId: string }) { this.assertNotRewinding(params.taskId); return this.mailbox.sendMessage(params); }
-  listQueue(taskId: TaskId) { return this.mailbox.listQueue(taskId); }
   updateQueued(params: { taskId: TaskId; queueId: QueuedMessageId; text: string; mentions: DraftMention[]; attachments?: DraftAttachment[] }) { this.assertNotRewinding(params.taskId); return this.mailbox.updateQueued(params); }
   removeQueued(taskId: TaskId, queueId: QueuedMessageId) { this.assertNotRewinding(taskId); return this.mailbox.removeQueued(taskId, queueId); }
   sendQueuedNow(taskId: TaskId, queueId: QueuedMessageId, strategy?: 'steer' | 'interrupt') { return this.trackTaskMutation(taskId, () => this.mailbox.sendQueuedNow(taskId, queueId, strategy)); }
@@ -364,7 +366,10 @@ export class Coordinator {
   mergeCheck(taskId: TaskId, expectedTargetHead: string, expectedCandidateSha: string) { this.assertNotRewinding(taskId); return this.integrationChecks.start(taskId, expectedTargetHead, expectedCandidateSha); }
   mergeApply(taskId: TaskId, expectedTargetHead: string, expectedCandidateSha: string) { return this.trackTaskMutation(taskId, () => this.assignments.mergeApply(taskId, expectedTargetHead, expectedCandidateSha)); }
   resolveMergeReconcile(taskId: TaskId, intentId: string, note?: string) {
-    return resolveMergeReconcileIntent(this.store, taskId, intentId, this.ctx.now(), note);
+    this.assertNotRewinding(taskId);
+    const intent = resolveMergeReconcileIntent(this.store, taskId, intentId, this.ctx.now(), note);
+    this.ctx.emit('merge/checkUpdated', { taskId });
+    return intent;
   }
 
   openTerminal(p: { taskId: TaskId; seatId?: SeatId | null; cols?: number; rows?: number }) {

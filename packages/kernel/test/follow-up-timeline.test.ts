@@ -113,7 +113,7 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
   const r2 = k.orchestrator.sendMessage({ taskId, text: '排队消息 A', mentions: [], focusSeatId: null, clientMessageId: 'q2', followUpMode: 'queue' });
   assert.equal(r2.ok, true);
   if (r2.ok) assert.equal(r2.delivery, 'queued');
-  const q = k.orchestrator.listQueue(taskId);
+  const { queue: q } = await k.rpc.call('task/get', { taskId });
   assert.equal(q.length, 1);
 
   // Edit queued message
@@ -122,7 +122,7 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
   // Add second & remove it
   const r3 = k.orchestrator.sendMessage({ taskId, text: '排队消息 B', mentions: [], focusSeatId: null, clientMessageId: 'q3', followUpMode: 'queue' });
   assert.equal(r3.ok && r3.delivery === 'queued', true);
-  const q2 = k.orchestrator.listQueue(taskId);
+  const { queue: q2 } = await k.rpc.call('task/get', { taskId });
   assert.equal(q2.length, 2);
   assert.equal(k.orchestrator.removeQueued(taskId, q2[1]!.id).removed, true);
 
@@ -132,15 +132,16 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
   assert.ok(steerEvent?.kernelTurnId);
   assert.equal(steerEvent.kernelTurnId, k.orchestrator.getTaskSnapshot(taskId).activeTurns[0]?.kernelTurnId);
   await flush(40);
-  assert.equal(k.orchestrator.listQueue(taskId).length, 0);
+  assert.deepEqual((await k.rpc.call('task/get', { taskId })).queue, []);
   assert.ok(agy.steered.at(-1)!.input.text.includes('排队消息 A-改'));
   assert.equal(agy.interrupts.length, 0);
   assert.equal(agy.sent.length, 1);
 
-  // RPC dispatcher wires task/get + queue/list
   const frames: unknown[] = [];
   const conn = k.rpc.attach((f) => frames.push(f));
   await conn.handleFrame({ id: 1, kind: 'req', method: 'queue/list', params: { taskId } });
-  assert.ok(frames.length >= 1);
+  assert.deepEqual(frames, [{
+    id: 1, kind: 'res', ok: false, error: { code: 'bad_request', message: 'unknown RPC method: queue/list' },
+  }]);
   conn.detach();
 });

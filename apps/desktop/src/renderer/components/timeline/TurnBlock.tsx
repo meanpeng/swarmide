@@ -43,15 +43,24 @@ export interface LiveTurn {
   startedAt?: number;
   toolTimings?: Record<string, ToolTiming>;
   steered?: boolean;
+  /** Suppresses lead-only `[SILENT]` marker prefixes while streaming so they never flash. */
+  hideSilentMarker?: boolean;
 }
 
 /** Actions and context for a finished turn's process row. */
 export interface TurnEndContext {
   projectDir: string | null;
   onOpenDiff?: () => void;
-  /** Checkpoint actions shown on hover. */
+  /** Checkpoint actions shown on the right of the turn footer. */
   actions?: ReactNode;
 }
+
+const SILENT_MARKER = '[SILENT]';
+const isHiddenSilentLiveText = (text: string, stillStreaming: boolean): boolean => {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return stillStreaming ? SILENT_MARKER.startsWith(trimmed) : trimmed === SILENT_MARKER;
+};
 
 /**
  * 把回合拆成两部分（V1 单流三形态）：写给用户的文字和需要用户看到的事件按顺序原样显示；
@@ -85,7 +94,11 @@ function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): { flow
     stamp(process, part.ev.createdAt);
   }
   live?.steps.forEach((step, i) => {
-    if (step.kind === 'text') { addText(step.text, `live-t${i}`, i === live.steps.length - 1); return; }
+    if (step.kind === 'text') {
+      const streaming = i === live.steps.length - 1;
+      if (!live.hideSilentMarker || !isHiddenSilentLiveText(step.text, streaming)) addText(step.text, `live-t${i}`, streaming);
+      return;
+    }
     // 派活、发帖这类工具已经有对应的看板事件；计划工具由底部计划抽屉展示。
     if (isEventBackedSwarmStep(step) || (step.kind === 'tool' && isPlanToolName(step.name))) return;
     process.rows.push({ kind: 'step', step, key: `live-s${i}` });

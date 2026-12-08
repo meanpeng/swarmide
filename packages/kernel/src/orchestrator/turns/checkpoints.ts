@@ -359,6 +359,7 @@ export class TurnCheckpoints {
     stopTask: () => Promise<void>,
     dismissSeat: (seat: Seat) => Promise<Seat>,
     resumeWorktree: () => Promise<void>,
+    clearPlans: (seatIds: SeatId[]) => void,
   ) {
     this.validateRollback(params);
     const { task, marker, projectDir, seatId } = this.locate(params);
@@ -426,7 +427,8 @@ export class TurnCheckpoints {
     const dismissedIds = new Set(dismissed.map((seat) => seat.id));
     const seatIds = seats.filter((seat) => seat.lifecycle === 'active' && !dismissedIds.has(seat.id)).map((seat) => seat.id);
     const changedGates: BoardSeq[] = [];
-    const receipt = store.tx(() => {
+    const { receipt, clearedPlans } = store.tx(() => {
+      const clearedPlans = store.seatPlans.deleteTask(task.id);
       const now = this.ctx.now();
       const originalQueue = new Set(snapshot.queueIds);
       for (const item of store.board.listQueued(task.id)) {
@@ -473,7 +475,7 @@ export class TurnCheckpoints {
       }
       if (store.tasks.getTask(task.id)?.status !== 'active') store.tasks.updateTask(task.id, { status: 'active' }, now);
       store.tasks.updateTaskExt(task.id, { pingpongCount: 0, stallStage: 0, pauseReason: null });
-      return store.board.appendEvent({
+      const receipt = store.board.appendEvent({
         taskId: task.id, kind: 'system', from: { kind: 'kernel' }, refs: [params.turnSeq],
         body: `任务已回退到 #${params.turnSeq} 回合开始前，${restore ? '已还原检查点涉及的独立工作树' : '已保留继续在岗成员和集成工作树的当前改动'}。`
           + (dismissed.length ? `已解雇 ${dismissed.map((seat) => `@${seat.handle}`).join('、')}。` : '')
@@ -485,7 +487,9 @@ export class TurnCheckpoints {
         } satisfies CheckpointRollbackReceipt,
         createdAt: now,
       });
+      return { receipt, clearedPlans };
     });
+    clearPlans(clearedPlans);
     this.ctx.emit('board/appended', { event: receipt });
     for (const id of seatIds) emitSeat(this.ctx, task.id, id);
     for (const seq of changedGates) this.ctx.emit('board/updated', { event: store.gates.getGateEvent(task.id, seq)! });

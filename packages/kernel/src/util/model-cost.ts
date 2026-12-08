@@ -1,4 +1,4 @@
-import type { BackendKind } from '@swarmide/shared';
+import type { BackendKind, Effort } from '@swarmide/shared';
 import { canonicalModelId } from './model-keys';
 
 /** Relative cost band only (no prices). Unknown / aggregated routes stay `未知` on purpose. */
@@ -20,7 +20,26 @@ export const MODEL_COST_RULES: readonly CostRule[] = [
   { backends: ['codex'], match: /^gpt-6\.2-astra$/, tier: '很高' },
 ];
 
+const EFFORT_LADDER: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 export function costTierOf(backend: BackendKind, modelId: string): CostTier {
   const id = canonicalModelId(modelId);
   return MODEL_COST_RULES.find((r) => r.backends.includes(backend) && r.match.test(id))?.tier ?? '未知';
+}
+
+/** Pick a neutral lower-middle starting effort from what a model declares (zero model-name hardcoding). */
+export function defaultEffortFor(efforts: readonly Effort[]): Effort | null {
+  if (efforts.length === 0) return null;
+  if (efforts.includes('medium')) return 'medium';
+  if (efforts.includes('low')) return 'low';
+  return efforts[0] ?? null;
+}
+
+/** Return the next higher effort tier above `current`, or null when already at/above high or unsupported. */
+export function nextHigherEffort(current: Effort | null, efforts?: readonly Effort[]): Effort | null {
+  if (!current || (current !== 'low' && current !== 'medium')) return null;
+  const idx = EFFORT_LADDER.indexOf(current);
+  const candidates = EFFORT_LADDER.slice(idx + 1);
+  if (!efforts || efforts.length === 0) return candidates[0] ?? null;
+  return candidates.find((e) => efforts.includes(e)) ?? null;
 }

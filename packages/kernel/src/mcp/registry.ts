@@ -144,12 +144,13 @@ const MCP_HANDLERS: Readonly<Record<string, McpHandlerFn>> = {
     const { taskId, seatId } = caller;
     const rows = (args.rows ?? []) as StaffingRow[];
     const hiring = services.sessions.getHiringModelSettings();
-    const hasDisabled = Array.isArray(rows) && rows.some((r) =>
-      typeof r?.model?.backend === 'string' && typeof r.model.modelId === 'string'
-      && isHiringModelDisabled(hiring, r.model.backend as BackendKind, r.model.modelId.trim()));
+    const needsModels = Array.isArray(rows) && rows.some((r) =>
+      !r?.model?.effort
+      || (typeof r?.model?.backend === 'string' && typeof r.model.modelId === 'string'
+        && isHiringModelDisabled(hiring, r.model.backend as BackendKind, r.model.modelId.trim())));
     const proposal = services.rosterService.proposeStaffing(
       taskId, seatId, typeof args.rationale === 'string' ? args.rationale : undefined,
-      rows, hasDisabled ? await services.sessions.listModels() : undefined,
+      rows, needsModels ? await services.sessions.listModels() : undefined,
     );
     return isLeadFullAccess(services.store, taskId)
       ? { ...await services.rosterService.decideStaffing({ taskId, proposalSeq: proposal.proposalSeq, decision: 'approve' }, 'lead'), proposalSeq: proposal.proposalSeq }

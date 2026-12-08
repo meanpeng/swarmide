@@ -11,7 +11,7 @@ type TaskBoardCommands =
   | 'checkpoint/get' | 'checkpoint/rollback' | 'checkpoint/fork'
   | 'board/page' | 'turn/steps' | 'turn/summaries' | 'composer/mentionCandidates' | 'composer/workspaceMentionCandidates'
   | 'composer/previewRoute' | 'composer/send'
-  | 'queue/list' | 'queue/update' | 'queue/remove' | 'queue/sendNow'
+  | 'queue/update' | 'queue/remove' | 'queue/sendNow'
   | 'search/query';
 
 export function createTaskBoardHandlers(o: Coordinator, kernelVersion: string): DomainHandlers<TaskBoardCommands> {
@@ -23,14 +23,14 @@ export function createTaskBoardHandlers(o: Coordinator, kernelVersion: string): 
       return { kernelVersion, contractVersion: CONTRACT_VERSION, backends: await o.sessions.probeBackends() };
     },
     'task/list': (p) => o.listTasks(p ?? {}),
-    'task/create': (p) => o.createTask(p),
-    'task/get': (p) => o.getTaskSnapshot(p.taskId),
+    'task/create': (p, eventSeq) => o.createTask(p, undefined, eventSeq),
+    'task/get': (p, eventSeq) => ({ ...o.getTaskSnapshot(p.taskId), asOfEventSeq: eventSeq?.() ?? 0 }),
     'task/metrics': (p) => taskMetrics(o.store, requireTask(o.store, p.taskId).id),
     'task/rename': (p) => o.renameTask(p.taskId, p.title),
     'task/archive': (p) => o.archiveTask(p.taskId),
     'checkpoint/get': (p) => o.getTurnCheckpoint(p),
     'checkpoint/rollback': (p) => o.rollbackTurn(p),
-    'checkpoint/fork': (p) => o.forkTurn(p),
+    'checkpoint/fork': (p, eventSeq) => o.forkTurn(p, eventSeq),
     'board/page': (p) => o.boardPage(p.taskId, p.beforeSeq, p.limit).map(boardFeedEvent),
     'turn/steps': (p) => o.turnSteps(p.taskId, p.kernelTurnId),
     'turn/summaries': (p) => o.turnSummaries(p),
@@ -38,7 +38,6 @@ export function createTaskBoardHandlers(o: Coordinator, kernelVersion: string): 
     'composer/workspaceMentionCandidates': (p) => o.rosterService.workspaceMentionCandidates(p.projectDir),
     'composer/previewRoute': (p) => o.mailbox.previewRoute(p),
     'composer/send': (p) => o.sendMessage(p),
-    'queue/list': (p) => o.listQueue(p.taskId),
     'queue/update': (p) => o.updateQueued(p),
     'queue/remove': (p) => o.removeQueued(p.taskId, p.queueId),
     'queue/sendNow': (p) => o.sendQueuedNow(p.taskId, p.queueId, p.strategy),

@@ -35,6 +35,7 @@ interface ClosingTurnHooks {
 export class SessionLifecycle {
   private readonly handles = new Map<EngineSessionId, SessionHandle>();
   private readonly sessionPermissions = new Map<EngineSessionId, string>();
+  private readonly sessionCharters = new Map<EngineSessionId, string>();
   private readonly sessionTools = new Map<EngineSessionId, ReadonlySet<string>>();
   private readonly sessionToSeat = new Map<EngineSessionId, { taskId: TaskId; seatId: SeatId }>();
   private readonly rateMeters = new Map<EngineSessionId, TokenRateMeter>();
@@ -69,6 +70,7 @@ export class SessionLifecycle {
   private forgetHandle(id: EngineSessionId): void {
     this.handles.delete(id);
     this.sessionPermissions.delete(id);
+    this.sessionCharters.delete(id);
     this.sessionTools.delete(id);
   }
 
@@ -92,7 +94,12 @@ export class SessionLifecycle {
   clearHandles(): void {
     this.handles.clear();
     this.sessionPermissions.clear();
+    this.sessionCharters.clear();
     this.sessionTools.clear();
+  }
+
+  private charterFingerprint(seat: Seat): string {
+    return JSON.stringify([seat.charter.responsibility, seat.charter.deliverables, seat.charter.ownedPaths, seat.charter.forbidden]);
   }
 
   private configFingerprint(seat: Seat, permissions: SessionPermissions): string {
@@ -178,9 +185,15 @@ export class SessionLifecycle {
     const exposed = this.sessionTools.get(sessionId);
     return !exposed || this.expectedToolNames(seat).every((name) => exposed.has(name));
   }
+  sessionCharterMatches(seat: Seat, sessionId: EngineSessionId): boolean {
+    const actual = this.sessionCharters.get(sessionId);
+    return actual === undefined || actual === this.charterFingerprint(seat);
+  }
   sessionPermissionsMatch(seat: Seat, sessionId: EngineSessionId): boolean {
     const actual = this.sessionPermissions.get(sessionId);
-    return actual === this.configFingerprint(seat, this.permissionsFor(seat)) && this.sessionToolsCover(seat, sessionId);
+    return actual === this.configFingerprint(seat, this.permissionsFor(seat))
+      && this.sessionCharterMatches(seat, sessionId)
+      && this.sessionToolsCover(seat, sessionId);
   }
 
   async ensureHandle(seat: Seat, preparingTurn?: ActiveTurnState): Promise<{ handle: SessionHandle; relayContext: string | null }> {
@@ -334,6 +347,7 @@ export class SessionLifecycle {
 
     this.handles.set(sessionId, handle);
     this.sessionPermissions.set(sessionId, fingerprint);
+    this.sessionCharters.set(sessionId, this.charterFingerprint(seat));
     this.sessionTools.set(sessionId, exposedTools);
     this.deps.ledger.markSandboxSession(sessionId, sandbox);
     emitSession(this.ctx, sessionId);

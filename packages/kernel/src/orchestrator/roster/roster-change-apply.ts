@@ -4,9 +4,8 @@ import type {
   RosterChangePlanItem, Seat, SeatId, SeatRevisedItem, SeatRevisedPayload, Task, TaskId,
 } from '@swarmide/shared';
 import type { Store } from '../../db/store';
-import { roleCategoryOf } from '../../talent/keys';
 import { supersededGatePayload, type OrchestratorContext } from '../context';
-import { applyCharterPatch, clampRosterPermission, modelsEqual } from './roster-change';
+import { applyCharterPatch, charterPromptChanged, clampRosterPermission, modelsEqual } from './roster-change';
 import { resolveCheckTargets, type RosterServiceDeps, type RosterState } from './roster-shared';
 import type { WorkspaceRosterSyncPort } from './workspace-roster-sync';
 
@@ -108,12 +107,14 @@ export function applyRosterChangeInTx(
     dismissItems: readonly RosterChangePlanItem[];
     copiesBySourceSeat: ReadonlyMap<SeatId, Seat[]>;
     preResolvedRepoKey: string | null;
+    actor: 'user' | 'lead';
     actorLabel: string;
+    runningSeatIds: ReadonlySet<SeatId>;
     now: number;
   },
 ): AppliedExecution {
   const { store } = exec.ctx;
-  const { taskId, liveTask, gateSeq, gp, plan, patchItems, dismissItems, copiesBySourceSeat, preResolvedRepoKey, actorLabel, now } = params;
+  const { taskId, liveTask, gateSeq, gp, plan, patchItems, dismissItems, copiesBySourceSeat, preResolvedRepoKey, actor, actorLabel, runningSeatIds, now } = params;
   const applied: RosterChangeAppliedItem[] = [];
   const revisedItems: SeatRevisedItem[] = [];
   const emittedSeats = new Map<string, { taskId: TaskId; seatId: SeatId }>();
@@ -152,17 +153,16 @@ export function applyRosterChangeInTx(
       const nextPermission = patch.permission !== undefined ? clampRosterPermission(patch.permission, cur.access) : cur.permission;
       const nextModel = patch.model ?? cur.model;
       const modelChanged = Boolean(patch.model && !modelsEqual(cur.model, nextModel));
-      const roleCatChanged = patch.charter?.responsibility !== undefined
-        && roleCategoryOf(cur) !== roleCategoryOf({ ...cur, charter: nextCharter });
-
+      if (modelChanged || patch.charter?.responsibility !== undefined)
+        store.tasks.switchModelSegment({ ...cur, model: nextModel, charter: nextCharter }, now);
       if (modelChanged) {
-        store.tasks.switchModelSegment(taskId, cur.id, nextModel, now);
         modelChangedSeats.push({ seatId: cur.id, model: nextModel });
-      } else if (roleCatChanged) {
-        store.tasks.splitModelSegment(taskId, cur.id, cur.model, now);
       }
 
-      const invalidateSession = Boolean((patch.charter || patch.permission || patch.model) && cur.currentSessionId);
+      const isRunning = runningSeatIds.has(cur.id);
+      const charterChanged = Boolean(patch.charter && charterPromptChanged(cur.charter, nextCharter));
+      const hadSessionHistory = Boolean(cur.currentSessionId || store.runtime.sessionsOfSeat(taskId, cur.id).length > 0);
+      const invalidateSession = Boolean(!isRunning && (patch.charter || patch.permission || patch.model) && cur.currentSessionId);
       store.tasks.updateSeat(taskId, cur.id, {
         charter: nextCharter,
         permission: nextPermission,
@@ -172,6 +172,17 @@ export function applyRosterChangeInTx(
       });
       if (invalidateSession) {
         sessionsToClosePostCommit.push({ taskId: cur.taskId, seatId: cur.id, sessionId: cur.currentSessionId! });
+      }
+      if (charterChanged && hadSessionHistory) {
+        const resetEv = store.board.appendEvent({
+          taskId, kind: 'system', from: { kind: 'kernel' },
+          body: isRunning
+            ? `成员 @${cur.handle} 的职责范围已修订；当前回合结束后，下次唤醒将重建会话以生效新系统提示。`
+            : `成员 @${cur.handle} 的职责范围已修订，已重置其会话上下文以便下次唤醒立即生效新系统提示。`,
+          payload: { type: 'context_reset', seatId: cur.id, requestedBy: actor, previousSessionId: cur.currentSessionId },
+          createdAt: now,
+        });
+        appendedEvents.push({ taskId, seq: resetEv.seq });
       }
       touchSeat(taskId, cur.id);
 

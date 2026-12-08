@@ -209,6 +209,24 @@ function renderSystemEvent({ ev, isHighlighted, ctx }: TimelineEventRenderArgs):
       </SystemDetailsRow>
     );
   }
+  if (sysPayload?.type === 'review_escalation_decision') {
+    const reasonIdx = ev.body.indexOf('理由：');
+    const summary = (reasonIdx > 0 ? ev.body.slice(0, reasonIdx) : ev.body.split('\n')[0] ?? ev.body).trim() || '主控裁决';
+    const rawResolution = (sysPayload as { resolution?: unknown }).resolution;
+    const resolution = typeof rawResolution === 'string' && rawResolution.trim()
+      ? rawResolution.trim()
+      : reasonIdx > 0 ? ev.body.slice(reasonIdx).trim() : '';
+    return (
+      <SystemDetailsRow
+        seq={ev.seq} testId="review-escalation-decision-row" isHighlighted={isHighlighted}
+        icon={<Scale className="text-muted-foreground" />} summary={summary} hasDetails={Boolean(resolution)}
+      >
+        <div className="ml-[13px] mt-0.5 mb-1.5 border-l border-border pl-[17px] py-1 text-ui text-muted-foreground">
+          <MarkdownContent content={resolution} compact preserveLineBreaks />
+        </div>
+      </SystemDetailsRow>
+    );
+  }
   if (askUserReceiptGateSeq(ev) !== null) return wrapSeq(ev, isHighlighted, <AskUserReceiptNotice ev={ev} />, 'seq-highlight rounded-md');
   const seatRevised = parseSeatRevisedEvent(ev);
   if (seatRevised) return wrapSeq(ev, isHighlighted, <SeatRevisedRow payload={seatRevised} />, 'seq-highlight rounded-md');

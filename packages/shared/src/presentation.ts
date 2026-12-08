@@ -35,21 +35,22 @@ const p = (form: Form, anchor: AnchorKind, severity: Severity = 'info', extra: P
   ({ form, anchor, severity, ...extra });
 const LEAD_PROCESS = { leadOwnedForm: 'process' } as const;
 const EVIDENCE_BUDGET = 64 * 1024;
+const EVIDENCE = { budgetBytes: EVIDENCE_BUDGET };
 
 export const PRESENTATION = {
   user_message: p('message', 'task'),
   agent_message: p('message', 'task'),
   'agent_message:turn_message': p('message', 'turn'),
-  'agent_message:report_done': p('process', 'assignment'),
+  'agent_message:report_done': p('process', 'assignment', 'info', EVIDENCE),
   'handoff:handoff': p('process', 'turn'),
   'handoff:assign': p('process', 'assignment'),
-  'handoff:review_round_feedback': p('process', 'assignment'),
+  'handoff:review_round_feedback': p('process', 'assignment', 'info', EVIDENCE),
   'handoff:work_resume': p('process', 'assignment'),
   'handoff:review_resume': p('process', 'assignment'),
-  'handoff:delivery_check_failed': p('process', 'assignment', 'warn', { budgetBytes: EVIDENCE_BUDGET }),
-  'handoff:delivery_preflight_failed': p('process', 'assignment', 'warn', { budgetBytes: EVIDENCE_BUDGET }),
-  review_request: p('process', 'assignment', 'info', { budgetBytes: EVIDENCE_BUDGET }),
-  review_verdict: p('process', 'assignment'),
+  'handoff:delivery_check_failed': p('process', 'assignment', 'warn', EVIDENCE),
+  'handoff:delivery_preflight_failed': p('process', 'assignment', 'warn', EVIDENCE),
+  review_request: p('process', 'assignment', 'info', EVIDENCE),
+  review_verdict: p('process', 'assignment', 'info', EVIDENCE),
 
   'gate:staffing_proposal': p('decision', 'gate', 'info', LEAD_PROCESS),
   'gate:roster_change': p('decision', 'gate', 'info', LEAD_PROCESS),
@@ -57,28 +58,28 @@ export const PRESENTATION = {
   'gate:ask_user': p('decision', 'gate', 'info', LEAD_PROCESS),
   'gate:quota_blocked': p('decision', 'gate', 'error', LEAD_PROCESS),
   'gate:merge_preview': p('decision', 'gate'),
-  'gate:dispute': p('process', 'assignment'),
+  'gate:dispute': p('process', 'assignment', 'info', EVIDENCE),
   'gate:pingpong_paused': p('process', 'task', 'warn'),
 
   'system:experience_recalled': p('process', 'turn'),
   'system:experience_recorded': p('process', 'turn'),
-  'system:auto_approval_summary': p('process', 'turn'),
+  'system:auto_approval_summary': p('process', 'turn', 'info', EVIDENCE),
   'system:delivery_check_prepared': p('hidden', 'assignment'),
-  'system:review_check_result': p('process', 'assignment', 'info', { budgetBytes: EVIDENCE_BUDGET }),
+  'system:review_check_result': p('process', 'assignment', 'info', EVIDENCE),
   'system:review_arbitration': p('process', 'assignment'),
   'system:integration_conflict': p('process', 'assignment', 'error'),
   'system:review_escalation_decision': p('process', 'gate'),
   'system:staffing_decision': p('process', 'gate'),
   'system:roster_change_decision': p('process', 'gate'),
   'system:quota_blocked_decision': p('process', 'gate'),
-  'system:ask_user_answer': p('process', 'gate'),
+  'system:ask_user_answer': p('process', 'gate', 'info', EVIDENCE),
   'system:ask_user_cancelled': p('process', 'gate'),
-  'system:integration_check_result': p('process', 'task', 'info', { budgetBytes: EVIDENCE_BUDGET }),
+  'system:integration_check_result': p('process', 'task', 'info', EVIDENCE),
   'system:merge_applied': p('process', 'task'),
   'system:merge_needs_reconcile': p('process', 'task', 'error'),
   'system:checkpoint_rollback': p('process', 'task'),
   'system:checkpoint_fork': p('process', 'task'),
-  'system:seat_revised': p('process', 'task'),
+  'system:seat_revised': p('process', 'task', 'info', EVIDENCE),
   'system:seat_renamed': p('process', 'task'),
   'system:request_staff': p('process', 'task', 'warn'),
   'system:context_reset': p('process', 'task'),
@@ -135,4 +136,26 @@ export function payloadBytes(payload: unknown): number {
     else bytes += 3;
   }
   return bytes;
+}
+
+/** Clips a JSON string to a serialized byte budget, including quotes and escape sequences. */
+export function clipPayloadText(value: string, bytes: number, tail = false): string {
+  if (payloadBytes(value) <= bytes) return value;
+  const mark = '…';
+  if (bytes < payloadBytes(mark)) return '';
+  const bound = Math.min(value.length, bytes);
+  let start = tail ? value.length - bound : 0;
+  let end = tail ? value.length : bound;
+  if (start > 0 && /[\uD800-\uDBFF]/.test(value[start - 1]!) && /[\uDC00-\uDFFF]/.test(value[start]!)) start++;
+  if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1]!) && /[\uDC00-\uDFFF]/.test(value[end]!)) end--;
+  const edge = value.slice(start, end);
+  const points = Array.from(edge);
+  const clip = (count: number) => tail ? mark + points.slice(points.length - count).join('') : points.slice(0, count).join('') + mark;
+  let low = 0, high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (payloadBytes(clip(mid)) <= bytes) low = mid;
+    else high = mid - 1;
+  }
+  return clip(low);
 }

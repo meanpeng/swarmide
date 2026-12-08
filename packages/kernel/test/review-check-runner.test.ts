@@ -395,3 +395,13 @@ test('sandboxed review check honors kernel test filter on macOS', {
   assert.equal(unfilteredFail.status, 'failed', unfilteredFail.output);
   assert.equal(unfilteredFail.sandboxLimited, true);
 });
+
+test('spawn failure settles captured process without waiting for its timeout', { timeout: 1000 }, async () => {
+  const { spawnCapturedProcess } = await import('../src/orchestrator/checks/review-check-runner');
+  const result = await spawnCapturedProcess('/missing-swarmide-check-executable', [], {
+    cwd: os.tmpdir(), env: process.env, timeoutMs: 60_000, outputBytes: 1024, signal: new AbortController().signal,
+  });
+  assert.match(result.startupError ?? '', /ENOENT/);
+  assert.equal(result.exitCode, null);
+  assert.equal(result.timedOut, false);
+});

@@ -186,15 +186,15 @@ export class WorkspaceRosterSync implements WorkspaceRosterSyncPort {
     store.tx(() => store.tasks.retireWorkspaceMember(member.id, this.ctx.now()));
     if (!cascade) return;
     const targets = store.tasks.activeSeatsForMember(member.id).filter((copy) => copy.taskId !== seat.taskId);
-    const kept: { taskId: TaskId; reason: string }[] = [];
-    for (const copy of targets) { const r = await this.retireRosterCopy(copy.taskId, copy.id); if (r) kept.push({ taskId: copy.taskId, reason: r }); }
+    const kept: { copy: Seat; reason: string }[] = [];
+    for (const copy of targets) { const r = await this.retireRosterCopy(copy.taskId, copy.id); if (r) kept.push({ copy, reason: r }); }
     const titled: string[] = [];
     for (const k of kept) {
-      const t = store.tasks.getTask(k.taskId);
+      const t = store.tasks.getTask(k.copy.taskId);
       if (!t) continue;
       titled.push(`「${t.title}」（${k.reason}）`);
       if (t.status === 'archived') continue;
-      this.ctx.emit('board/appended', { event: store.board.appendEvent({ taskId: k.taskId, kind: 'system', from: { kind: 'kernel' }, body: `@${seat.handle} 已在会话「${task.title}」中被解雇并移出工作区成员名单；本会话的 @${seat.handle} ${k.reason}，暂未同步解雇，收尾后可手动解雇。`, payload: { type: 'workspace_member_dismissed', seatId: seat.id, handle: seat.handle, sourceTaskId: task.id, reason: k.reason }, createdAt: this.ctx.now() }) });
+      this.ctx.emit('board/appended', { event: store.board.appendEvent({ taskId: k.copy.taskId, kind: 'system', from: { kind: 'kernel' }, body: `@${seat.handle} 已在会话「${task.title}」中被解雇并移出工作区成员名单；本会话的 @${seat.handle} ${k.reason}，暂未同步解雇，收尾后可手动解雇。`, payload: { type: 'workspace_member_dismissed', seatId: k.copy.id, handle: k.copy.handle, sourceTaskId: task.id, reason: k.reason }, createdAt: this.ctx.now() }) });
     }
     if (titled.length) this.ctx.emit('kernel/notice', { level: 'warn', message: `@${seat.handle} 已移出工作区成员名单，以下会话中的 @${seat.handle} 未同步解雇：${titled.join('；')}。`, taskId: seat.taskId });
   }
@@ -293,9 +293,11 @@ export class WorkspaceRosterSync implements WorkspaceRosterSyncPort {
       const notIdleReason = this.seatOps.idleRosterSeatReason(other, copy);
       if (notIdleReason === null) {
         const copyModelChanged = !modelsEqual(copy.model, wmModel);
-        if (copyModelChanged) store.tasks.switchModelSegment(other.id, copy.id, wmModel, now);
+        const charter = { ...wmCharter, deliverables: [] };
+        if (copyModelChanged || copy.charter.responsibility !== charter.responsibility)
+          store.tasks.switchModelSegment({ ...copy, model: wmModel, charter }, now);
         store.tasks.updateSeat(other.id, copy.id, {
-          charter: { ...wmCharter, deliverables: [] },
+          charter,
           permission: wmPermission,
           ...(copyModelChanged ? { model: wmModel } : {}),
         });

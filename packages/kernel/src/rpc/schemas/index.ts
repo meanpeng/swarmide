@@ -26,8 +26,7 @@ const RAW_RPC_SCHEMAS = {
 export const RPC_COMMAND_SCHEMAS: ExactRpcSchemaMap<typeof RAW_RPC_SCHEMAS> = RAW_RPC_SCHEMAS;
 
 /**
- * Synchronous boundary validation using Zod `safeParse` (NEVER async — preserves
- * `dispatcher.ts` synchronous first-turn `asOfEventSeq` sampling atomicity).
+ * Synchronous validation lets snapshot handlers sample `asOfEventSeq` with the read.
  */
 export function parseRpcParams<M extends CommandName>(method: M, rawParams: unknown): CommandParams<M> {
   const schema = RPC_COMMAND_SCHEMAS[method] as z.ZodType | undefined;

@@ -62,7 +62,7 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
   const matchesTurn = stream && (stream.kernelTurnId && item.kernelTurnId
     ? stream.kernelTurnId === item.kernelTurnId : stream.turnId !== null && stream.turnId === item.turnId);
   const live = stream && matchesTurn
-    ? { steps: streamToSteps(stream), startedAt: stream.startedAt, toolTimings: stream.toolTimings, steered: Boolean(stream.steered) }
+    ? { steps: streamToSteps(stream), startedAt: stream.startedAt, toolTimings: stream.toolTimings, steered: Boolean(stream.steered), hideSilentMarker: item.seatId === ctx.leadSeatId }
     : null;
   const seqs = useMemo(() => new Set(turnItemSeqs(item)), [item]);
   const forceOpenSeqs = useMemo(

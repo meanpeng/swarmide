@@ -1,6 +1,6 @@
 /**
  * ask_user 结构化提问协议：1~N 个问题（单选/多选/推荐项）与结构化批量回答。
- * 旧版单题 `{ question, options, multiSelect }` 入参与历史 BoardEvent 仍由 `normalizeAskUserQuestions` 归一为 1 题。
+ * MCP 单题入参与桌面提问卡片可用 `normalizeAskUserQuestions` 转成同一份问题列表。
  */
 
 export interface AskUserQuestion {

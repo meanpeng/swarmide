@@ -158,6 +158,43 @@ describe('TurnBlock', () => {
     expect(screen.getByTestId('turn-text')).toHaveTextContent('构建通过');
     expect(screen.getByTestId('turn-text').compareDocumentPosition(screen.getByTestId('turn-process')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it('hides streaming [SILENT] marker prefixes for lead turns while still rendering member literal [SILENT] and normal bracketed replies', () => {
+    const { rerender } = render(
+      <TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[' }], hideSilentMarker: true }} renderEvent={() => null} />,
+    );
+    expect(screen.queryByTestId('turn-text')).not.toBeInTheDocument();
+
+    rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '  [SILENT' }], hideSilentMarker: true }} renderEvent={() => null} />);
+    expect(screen.queryByTestId('turn-text')).not.toBeInTheDocument();
+
+    rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[SILENT]' }], hideSilentMarker: true }} renderEvent={() => null} />);
+    expect(screen.queryByTestId('turn-text')).not.toBeInTheDocument();
+
+    rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[SILENT] 补充说明' }], hideSilentMarker: true }} renderEvent={() => null} />);
+    expect(screen.getByTestId('turn-text')).toHaveTextContent('[SILENT] 补充说明');
+
+    // Member stream (hideSilentMarker omitted/false) renders literal [SILENT] without suppression
+    rerender(<TurnBlock loadSteps={loadSteps} parts={[]} final={null} live={{ steps: [{ kind: 'text', text: '[SILENT]' }], hideSilentMarker: false }} renderEvent={() => null} />);
+    expect(screen.getByTestId('turn-text')).toHaveTextContent('[SILENT]');
+  });
+
+  it('renders a finished silent lead turn without prose while preserving its process row and checkpoint actions', () => {
+    const final = leadFinal(6, [shell('a', 'git status', 'completed', 1000)], 2000);
+    render(
+      <TurnBlock
+        loadSteps={loadSteps}
+        parts={[{ kind: 'steps', ev: final }]}
+        final={final}
+        end={{ projectDir: null, actions: <><button type="button">回退</button><button type="button">分叉</button></> }}
+        renderEvent={() => null}
+      />,
+    );
+    expect(screen.queryByTestId('turn-text')).not.toBeInTheDocument();
+    expect(screen.getByTestId('turn-process-toggle')).toHaveTextContent('2 秒 · 运行 1 条命令');
+    expect(screen.getByRole('button', { name: '回退' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '分叉' })).toBeInTheDocument();
+  });
 });
 
 describe('turn process row from the turn summary', () => {
@@ -180,13 +217,35 @@ describe('turn process row from the turn summary', () => {
     expect(await screen.findByTestId('turn-change-summary-files')).toHaveTextContent('src/a.ts');
   });
 
-  it('says the change set is unknown rather than showing zero, and names a turn that did not end normally', () => {
+  it('omits unavailable file change placeholders rather than showing unknown text, and names a turn that did not end normally', () => {
     const final = { ...ev(3, { kind: 'agent_message', from: { kind: 'seat', seatId: LEAD }, turnId: TURN, payload: { steps: [{ kind: 'text', text: '停了' }], turnEnd: { stopReason: 'interrupted', durationMs: 5000 } } }), kernelTurnId: kt('kt_1') };
     render(<TurnBlock loadSteps={loadSteps} parts={[{ kind: 'steps', ev: final }]} final={final} summary={summary({ files: { status: 'unavailable', reason: 'user_workdir' }, thoughtMs: 0, recalledExperienceIds: [], durationMs: 5000 })} renderEvent={() => null} />);
     const toggle = screen.getByTestId('turn-process-toggle');
-    expect(toggle).toHaveTextContent(/^已中断 · 5 秒/);
-    expect(within(toggle).getByTestId('turn-files-stat')).toHaveTextContent('改动未知');
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent(/^已中断 · 5 秒$/);
+    expect(within(toggle).queryByTestId('turn-files-stat')).not.toBeInTheDocument();
+    expect(toggle).not.toHaveTextContent('改动未知');
+    expect(toggle).not.toHaveAttribute('aria-expanded');
+  });
+
+  it('keeps the bottom-right footer actions always visible at muted contrast without hover opacity-0', () => {
+    const final = { ...leadFinal(4, [{ kind: 'text', text: '完成答复' }], 2000), kernelTurnId: kt('kt_2') };
+    render(
+      <TurnBlock
+        loadSteps={loadSteps}
+        parts={[{ kind: 'steps', ev: final }]}
+        final={final}
+        summary={summary({ files: { status: 'observed', items: [] }, thoughtMs: 0, recalledExperienceIds: [], durationMs: 2000 })}
+        end={{ projectDir: null, actions: <><button type="button">回退</button><button type="button">分叉</button></> }}
+        renderEvent={() => null}
+      />,
+    );
+    const actions = screen.getByTestId('turn-end-actions');
+    expect(actions.className).not.toContain('opacity-0');
+    expect(actions.className).toContain('text-faint-foreground');
+    expect(within(actions).getByTestId('turn-end-copy').className).toContain('hover:text-foreground');
+    expect(within(actions).getByRole('button', { name: '回退' })).toBeInTheDocument();
+    expect(within(actions).getByRole('button', { name: '分叉' })).toBeInTheDocument();
+    expect(screen.queryByTestId('turn-files-stat')).not.toBeInTheDocument();
   });
 });
 

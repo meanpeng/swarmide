@@ -122,6 +122,14 @@ describe('MemberPlanChecklist (member view)', () => {
     expect(screen.getByTestId('member-plan-toggle')).toHaveFocus();
   });
 
+  it('keeps long step titles untruncated by shortTitle in collapsed member checklist and restricts hover highlight to icon', () => {
+    const longTitle = 'Run full verification and submit review for bootstrap optimizations';
+    const longPlan = plan('ui' as SeatId, [step('a', 'in_progress', longTitle)]);
+    render(<MemberPlanChecklist model={buildMemberChecklist(longPlan)} handle="界面视图" />);
+    expect(screen.getByTestId('member-plan-title')).toHaveTextContent(longTitle);
+    expect(screen.getByTestId('member-plan-toggle').className).not.toContain('hover:bg-accent');
+  });
+
   it('renders nothing for a stale plan or no plan', () => {
     const { container, rerender } = render(<MemberPlanChecklist model={buildMemberChecklist({ ...memberPlan, stale: true })} handle="x" />);
     expect(container).toBeEmptyDOMElement();

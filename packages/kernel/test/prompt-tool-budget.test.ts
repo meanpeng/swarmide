@@ -78,11 +78,11 @@ test('P0.5 budget guard: lead, write-member, and read-member prompt + tool schem
 
 test('lead prompt carries risk-based, sufficient-tier model selection principles', () => {
   const lead = buildSystemPrompt(sampleTask, { ...sampleSeat, role: 'lead' }, null, true);
-  for (const s of ['按风险、够用即可', '相对成本档', '仅为默认建议', '低风险默认中低档', '缺执行样本可先试可回退的小单', '高风险才点名高档', 'switch_model（显式传 effort', '勿用同名招聘或 revise_roster']) {
+  for (const s of ['单个简单任务主控直接完成，不派成员', '按风险、够用即可', '相对成本档', '仅为默认建议', '中低难度及一次性侦察用低成本模型', '中高难度再用中高成本模型', '高风险才点名高档', '简单实现可跳过审查或由主控直审', 'switch_model（显式传 effort', '勿用同名招聘或 revise_roster']) {
     assert.ok(lead.includes(s), `missing: ${s}`);
   }
   assert.ok(!lead.includes('按岗择优'));
-  assert.match(lead, /需提审的写交付，assign 显式只传一名 checker/);
+  assert.match(lead, /需提审的写交付遵循作者不自审，assign 显式只传一名 checker/);
   assert.match(lead, /咨询\/侦察不传 checkers/);
 });
 

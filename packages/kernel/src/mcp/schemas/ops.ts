@@ -33,7 +33,7 @@ export const OPS_TOOL_SPECS: readonly McpToolSchemaSpec[] = [
   },
   {
     name: 'check_resources',
-    description: 'Check backend quotas, available models with empirical profiles, subscription tiers, and active seats (set includeRoster=true before governance).',
+    description: 'Check backend quotas, models with execution scorecards, subscription tiers, and active seats (set includeRoster=true before governance).',
     auth: 'lead',
     schema: z.object({
       refresh: z.boolean().optional(),

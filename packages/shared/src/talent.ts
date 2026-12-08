@@ -2,7 +2,6 @@ import type { BackendKind, Effort } from './core';
 import type { ReviewPanelStats } from './metrics';
 
 export type RoleCategory = 'impl' | 'review' | 'design' | 'verify' | 'debug' | 'lead';
-export const ROLE_CATEGORIES: readonly RoleCategory[] = ['impl', 'review', 'design', 'verify', 'debug', 'lead'];
 export const ROLE_CATEGORY_LABEL: Readonly<Record<RoleCategory, string>> = {
   impl: '实现', review: '审查', design: '设计', verify: '验证', debug: '排障', lead: '主控',
 };
@@ -16,7 +15,7 @@ export interface ModelExecutionSlice {
   firstReviewByPanel: ReviewPanelStats[];
   qualityReworkRounds: number;
   activeWorkMinutes: number | null;
-  output: { tokens: number; reportedTurns: number; finishedTurns: number } | null;
+  output: { tokens: number | null; reportedTurns: number; finishedTurns: number } | null;
 }
 
 export interface ModelScorecard {

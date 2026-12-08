@@ -50,16 +50,14 @@ export class RpcDispatcher {
   private async invokeTracked<M extends CommandName>(
     method: M,
     params: CommandParams<M>,
-    afterSyncInvoke?: () => void,
+    currentEventSeq?: () => number,
   ): Promise<CommandResult<M>> {
     if (!this.accepting) throw new KernelError('conflict', '内核正在关闭，不再接收新的 RPC 请求');
     const fn = this.handlers[method];
     if (!fn) throw new KernelError('bad_request', `unknown RPC method: ${String(method)}`);
-    // Validate synchronously (`safeParse`) and execute handler body synchronously up to its first await
-    // so callers (e.g. task/get) sample connection eventSeq in the exact same turn that reads SQLite.
+    // Validate before executing the handler. Snapshot handlers sample the connection seq synchronously with the read.
     const validated = parseRpcParams(method, params);
-    const p = Promise.resolve(fn(validated));
-    afterSyncInvoke?.();
+    const p = Promise.resolve(fn(validated, currentEventSeq));
     this.inflight.add(p);
     try { return await p; }
     finally { this.inflight.delete(p); }
@@ -88,13 +86,7 @@ export class RpcDispatcher {
       if (req.kind !== 'req' || typeof req.id !== 'number' || typeof req.method !== 'string') return;
       let res: RpcResponseFrame;
       try {
-        let asOfEventSeq = eventSeq;
-        const result = await this.invokeTracked(req.method as CommandName, req.params as never, () => {
-          asOfEventSeq = eventSeq;
-        });
-        if (req.method === 'task/get' && result && typeof result === 'object') {
-          (result as CommandResult<'task/get'>).asOfEventSeq = asOfEventSeq;
-        }
+        const result = await this.invokeTracked(req.method as CommandName, req.params as never, () => eventSeq);
         res = { kind: 'res', id: req.id, ok: true, result } as RpcResponseFrame;
       } catch (err) {
         res = { kind: 'res', id: req.id, ok: false, error: toRpcError(err) };

@@ -3,6 +3,7 @@ import type {
   BackendModelList, BoardRecord, BoardSeq, Seat, SeatId, StaffingRow, Task, TaskId,
 } from '@swarmide/shared';
 import { KernelError } from '../../errors';
+import { defaultEffortFor } from '../../util/model-cost';
 import {
   emitSeat, fromSnapshotOf, isLeadFullAccess, notifyLeadSystem, type OrchestratorContext, requireSeat, requireTask,
 } from '../context';
@@ -33,7 +34,15 @@ export class StaffingService {
     if (!caller || caller.role !== 'lead') throw new KernelError('bad_request', 'only the lead seat may propose staffing');
     if (!Array.isArray(rows) || rows.length === 0) throw new KernelError('bad_request', 'staffing proposal must include at least one row');
 
-    const normalized = rows.map(normalizeStaffingRow);
+    const normalized = rows.map((row) => {
+      const r = normalizeStaffingRow(row);
+      if (r.model.effort === null && availableModels) {
+        const listed = availableModels.find((l) => l.backend === r.model.backend)?.models.find((m) => m.modelId === r.model.modelId);
+        const def = listed ? defaultEffortFor(listed.efforts) : null;
+        if (def) return { ...r, model: { ...r.model, effort: def } };
+      }
+      return r;
+    });
     const hiring = readStoredHiringModelSettings(store);
     const toLead = isLeadFullAccess(store, taskId);
     const onRoster = new Set(task.projectDir ? store.tasks.workspaceMembers(task.projectDir).map((m) => m.handle) : []);

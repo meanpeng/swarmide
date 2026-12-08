@@ -4,6 +4,15 @@ import type { OrchestratorContext } from '../context';
 
 interface ReportedCheck { command: string; exitCode: number; output: string; }
 export interface DeliveryVerification { preparedSeq: BoardSeq; source: 'author_reported'; checks: ReportedCheck[]; }
+interface VerificationReceipt {
+  type?: string;
+  assignmentId: AssignmentId;
+  round: number;
+  deliverySha: string;
+  verification: DeliveryVerification;
+  checkerHandles?: string[];
+  checkers?: string[];
+}
 interface PreparedCheck { type: 'delivery_check_prepared'; assignmentId: AssignmentId; round: number; baseSha: string; deliverySha: string; worktree: string; }
 export interface CheckedDelivery { assignmentId: AssignmentId | null; reviewRound: number; deliverySha: string | null; checkers: string[]; status?: 'verification_failed' | 'checking'; note?: string; verificationSeq?: BoardSeq; preflight?: DeliveryPreflightResult[]; }
 
@@ -29,8 +38,8 @@ export function preparationOf(event: BoardRecord | null | undefined): PreparedCh
   return event?.kind === 'system' && event.from.kind === 'kernel' && payload?.type === 'delivery_check_prepared' ? payload : null;
 }
 
-function receiptOf(event: BoardRecord): { assignmentId: AssignmentId; round: number; deliverySha: string; verification: DeliveryVerification; checkers?: string[] } | null {
-  const p = event.payload as { type?: string; assignmentId: AssignmentId; round: number; deliverySha: string; verification: DeliveryVerification; checkers?: string[] } | null;
+function receiptOf(event: BoardRecord): VerificationReceipt | null {
+  const p = event.payload as VerificationReceipt | null;
   return p?.verification?.source === 'author_reported' && (event.kind === 'review_request' || (event.kind === 'handoff' && event.from.kind === 'kernel' && p.type === 'delivery_check_failed')) ? p : null;
 }
 
@@ -41,7 +50,7 @@ export function replayVerification(events: BoardRecord[], verification: Delivery
     if (JSON.stringify(receipt.verification.checks) !== JSON.stringify(verification.checks)) throw new KernelError('conflict', '这次验证已记录，请重新准备后再提交新的验证结果');
     return {
       assignmentId: receipt.assignmentId, reviewRound: event.kind === 'handoff' ? receipt.round - 1 : receipt.round,
-      deliverySha: receipt.deliverySha, checkers: receipt.checkers ?? [],
+      deliverySha: receipt.deliverySha, checkers: receipt.checkerHandles ?? receipt.checkers ?? [],
       ...(event.kind === 'handoff' ? { status: 'verification_failed' as const } : {}), verificationSeq: event.seq,
     };
   }

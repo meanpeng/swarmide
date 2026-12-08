@@ -190,11 +190,6 @@ export class MailboxScheduler {
     return null;
   }
 
-  listQueue(taskId: TaskId): QueuedMessage[] {
-    requireTask(this.ctx.store, taskId);
-    return this.ctx.store.board.listQueued(taskId);
-  }
-
   updateQueued(params: { taskId: TaskId; queueId: QueuedMessageId; text: string; mentions: DraftMention[]; attachments?: DraftAttachment[] }): { ok: true; item: QueuedMessage } | { ok: false; rejections: MentionRejection[] } {
     const { store } = this.ctx;
     const item = store.board.getQueued(params.taskId, params.queueId);

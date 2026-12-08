@@ -26,10 +26,16 @@ export function buildTurnSummary(
   store: Store, turn: ActiveTurnState, end: Extract<NormEvent, { type: 'turn_end' }> | null, files: TurnFiles, now: number,
 ): TurnSummary {
   const events = store.board.eventsOfKernelTurn(turn.taskId, turn.kernelTurnId);
+  const persistedSteps = turnSteps(events);
+  const hasFinalRecord = events.some((ev) => Boolean(storedTurnMessage(ev)?.turnEnd));
+  const persistedIds = new Set(persistedSteps.map((s) => s.itemId).filter((id): id is string => Boolean(id)));
+  const allSteps = hasFinalRecord
+    ? persistedSteps
+    : [...persistedSteps, ...turn.steps.filter((s) => !s.itemId || !persistedIds.has(s.itemId))];
   const tools: Partial<Record<ToolKind, number>> = {};
   let failedTools = 0;
   let thoughtMs = 0;
-  for (const step of turnSteps(events)) {
+  for (const step of allSteps) {
     if (step.kind === 'tool') {
       const kind = (TOOL_KINDS.has(step.toolKind as ToolKind) ? step.toolKind : 'other') as ToolKind;
       tools[kind] = (tools[kind] ?? 0) + 1;

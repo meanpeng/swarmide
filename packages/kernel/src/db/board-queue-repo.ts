@@ -312,6 +312,10 @@ export class BoardQueueRepo {
     }
     return out;
   }
+  markDeliveredUnknown(taskId: TaskId, seatId: SeatId): void {
+    this.db.run("UPDATE deliveries SET state = 'unknown_outcome' WHERE task_id = ? AND seat_id = ? AND state = 'delivered'", taskId, seatId);
+  }
+
   setDeliveryState(taskId: TaskId, seatId: SeatId, seqs: number[], state: 'pending' | 'delivered' | 'consumed' | 'failed' | 'unknown_outcome', now: number): void {
     for (const seq of seqs) this.db.run('UPDATE deliveries SET state = ?, delivered_at = COALESCE(delivered_at, ?) WHERE task_id = ? AND seq = ? AND seat_id = ?', state, now, taskId, seq, seatId);
   }

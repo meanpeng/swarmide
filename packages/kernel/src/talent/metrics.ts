@@ -54,7 +54,6 @@ export function computeSegmentMetrics(
   return {
     reviewedAssignments,
     substantive: reviewedAssignments.length > 0 || mixedDeliveries > 0 || reviewed || reportsDone > 0,
-    reviewOnly: reviewed && reviewedAssignments.length === 0 && reportsDone === 0,
     qualityReworkRounds,
     activeWorkMinutes: activeMs === null ? null : round1(activeMs / 60_000),
     quotaBlocked,

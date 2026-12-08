@@ -5,6 +5,7 @@ import { j, pj, placeholders, type KernelDatabase, type Row } from './database';
 import { toWorktree } from './runtime-repo';
 import { getTaskSummary, listTaskSummaries } from './task-list-query';
 import { extractEffortSuffix, profileKeyOf } from '../util/model-keys';
+import { roleCategoryOf } from '../util/role-category';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
 import { normalizeProjectDir } from '../util/paths';
@@ -117,11 +118,12 @@ export class TaskSeatRepo {
     return this.db.all("SELECT * FROM tasks WHERE project_dir = ? AND status IN ('active','paused') ORDER BY created_at", projectDir).map(toTask);
   }
 
-  private insertModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, reason: 'hire' | 'switch', startedAt: number, endedAt: number | null = null): void {
+  private insertModelSegment(seat: Seat, reason: 'hire' | 'switch', startedAt: number): void {
+    const { model } = seat;
     const eff = model.effort ?? extractEffortSuffix(model.modelId);
     this.db.run(
-      'INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, reason, started_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      newId('seg'), taskId, seatId, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), reason, startedAt, endedAt,
+      'INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, effort, profile_key, role_category, reason, started_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      newId('seg'), seat.taskId, seat.id, model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), roleCategoryOf(seat), reason, startedAt,
     );
   }
 
@@ -134,27 +136,30 @@ export class TaskSeatRepo {
       s.id, s.taskId, s.handle, s.role, j(s.charter), s.model.backend, s.model.modelId, s.model.effort, s.permission, s.access, eph, s.memberId ?? null, ext.inheritedFromRoster ? 1 : 0,
       s.lifecycle, s.runtime, s.currentSessionId, s.lastReadSeq, s.statusReason, ext.proposalSeq ?? null, s.createdAt, s.dismissedAt,
     );
-    this.insertModelSegment(s.taskId, s.id, s.model, 'hire', s.createdAt);
+    this.insertModelSegment(s, 'hire', s.createdAt);
   }
 
-  /** Force-split the seat's open model segment (e.g. when charter responsibility changes role category). */
-  splitModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, at: number): void {
-    const open = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
-    if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', Math.max(at, Number(open.started_at)), open.id);
-    this.insertModelSegment(taskId, seatId, model, 'switch', at);
-  }
-
-  /** Close the seat's open model segment and open a new one (explicit switch_model / quota switch). No-op if the model is unchanged. */
-  switchModelSegment(taskId: TaskId, seatId: SeatId, model: ModelRef, at: number): void {
+  /** Open a segment only when the model, effort or role category changes. */
+  switchModelSegment(seat: Seat, at: number): void {
+    const { taskId, id: seatId, model } = seat;
     const eff = model.effort ?? extractEffortSuffix(model.modelId);
     const open = this.db.get('SELECT * FROM seat_model_segments WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1', taskId, seatId);
-    if (open && open.backend === model.backend && open.model_id === model.modelId && (open.effort ?? null) === (eff ?? null)) return;
-    if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', Math.max(at, Number(open.started_at)), open.id);
-    this.insertModelSegment(taskId, seatId, model, 'switch', at);
+    if (open && open.backend === model.backend && open.model_id === model.modelId && open.effort === eff && open.role_category === roleCategoryOf(seat)) return;
+    const boundary = open ? Math.max(at, Number(open.started_at)) : at;
+    if (open) this.db.run('UPDATE seat_model_segments SET ended_at = ? WHERE id = ?', boundary, open.id);
+    this.insertModelSegment(seat, 'switch', boundary);
   }
 
   getSeat(taskId: TaskId, seatId: SeatId): Seat | null { const r = this.db.get('SELECT * FROM seats WHERE task_id = ? AND id = ?', taskId, seatId); return r ? this.toSeat(r) : null; }
   findSeatAnyTask(seatId: SeatId): Seat | null { const r = this.db.get('SELECT * FROM seats WHERE id = ?', seatId); return r ? this.toSeat(r) : null; }
+  seatsWithInFlightState(): Pick<Seat, 'id' | 'taskId' | 'currentSessionId' | 'runtime' | 'lifecycle'>[] {
+    return this.db.all(
+      `SELECT id, task_id, current_session_id, runtime, lifecycle FROM seats s
+       WHERE runtime IN ('running', 'queued', 'awaiting_approval') OR lifecycle = 'provisioning'
+         OR EXISTS (SELECT 1 FROM deliveries d WHERE d.task_id = s.task_id AND d.seat_id = s.id AND d.state = 'delivered')`,
+    ).map((r) => ({ id: r.id, taskId: r.task_id, currentSessionId: r.current_session_id, runtime: r.runtime, lifecycle: r.lifecycle }));
+  }
+
   listSeats(taskId: TaskId): Seat[] { return this.db.all('SELECT * FROM seats WHERE task_id = ? ORDER BY created_at, id', taskId).map((r) => this.toSeat(r)); }
   allActiveSeats(): Seat[] { return this.db.all("SELECT s.* FROM seats s JOIN tasks t ON t.id = s.task_id WHERE s.lifecycle = 'active' AND t.status IN ('active','paused')").map((r) => this.toSeat(r)); }
   drainCandidateSeats(): Array<{ seat: Seat; firstPendingAt: number | null }> {
@@ -197,11 +202,15 @@ export class TaskSeatRepo {
     };
     if (patch.model !== undefined) {
       cols.backend = patch.model.backend; cols.model_id = patch.model.modelId; cols.effort = patch.model.effort;
-      const lifecycle = this.db.get('SELECT lifecycle FROM seats WHERE task_id = ? AND id = ?', taskId, seatId)?.lifecycle;
-      if (lifecycle && PRE_ACTIVE.has(String(lifecycle))) {
-        const eff = patch.model.effort ?? extractEffortSuffix(patch.model.modelId);
-        this.db.run('UPDATE seat_model_segments SET backend = ?, model_id = ?, effort = ?, profile_key = ? WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL',
-          patch.model.backend, patch.model.modelId, eff, profileKeyOf(patch.model.backend, patch.model.modelId), taskId, seatId);
+    }
+    if (patch.model || patch.charter || patch.access || patch.handle) {
+      const seat = this.getSeat(taskId, seatId);
+      if (seat && PRE_ACTIVE.has(seat.lifecycle)) {
+        const model = patch.model ?? seat.model;
+        const eff = model.effort ?? extractEffortSuffix(model.modelId);
+        const role = roleCategoryOf({ ...seat, charter: patch.charter ?? seat.charter, access: patch.access ?? seat.access, handle: patch.handle ?? seat.handle });
+        this.db.run('UPDATE seat_model_segments SET backend = ?, model_id = ?, effort = ?, profile_key = ?, role_category = ? WHERE task_id = ? AND seat_id = ? AND ended_at IS NULL',
+          model.backend, model.modelId, eff, profileKeyOf(model.backend, model.modelId), role, taskId, seatId);
       }
     }
     this.db.patch('seats', cols, 'task_id = ? AND id = ?', taskId, seatId);

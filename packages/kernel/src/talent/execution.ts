@@ -1,7 +1,7 @@
 import { ROLE_CATEGORY_LABEL } from '@swarmide/shared';
 import type { AssignmentId, ModelRef, ModelScorecard, ModelExecutionSlice, ReviewPanelStats, Seat, SeatId, Task, TaskId, TaskMetrics } from '@swarmide/shared';
 import type { Store } from '../db/store';
-import { canonicalModelId, extractEffortSuffix, parseProfileKey, roleCategoryOf } from './keys';
+import { canonicalModelId, extractEffortSuffix, parseProfileKey } from '../util/model-keys';
 import { computeSegmentMetrics } from './metrics';
 
 type ReviewSample = { reviewers: Array<ModelRef | null>; missingVerdicts: number; passed: boolean };
@@ -74,7 +74,7 @@ export function executionByProfile(store: Store, keys: readonly string[] | undef
     }
     const observed = computeSegmentMetrics(store, task.id, entry.seat, segment, entry.segments, now);
     if (!observed.substantive && finishedTurns === 0) continue;
-    const roleCategory = observed.reviewOnly ? 'review' : roleCategoryOf(entry.seat);
+    const { roleCategory } = segment;
     let group = profiles.get(segment.profileKey);
     if (!group) {
       group = new Map();
@@ -92,8 +92,8 @@ export function executionByProfile(store: Store, keys: readonly string[] | undef
     slice.segments++;
     if (observed.activeWorkMinutes != null) slice.activeWorkMinutes = (slice.activeWorkMinutes ?? 0) + observed.activeWorkMinutes;
     if (finishedTurns || reportedTurns) {
-      const output = slice.output ??= { tokens: 0, reportedTurns: 0, finishedTurns: 0 };
-      output.tokens += outputTokens;
+      const output = slice.output ??= { tokens: null, reportedTurns: 0, finishedTurns: 0 };
+      if (reportedTurns) output.tokens = (output.tokens ?? 0) + outputTokens;
       output.reportedTurns += reportedTurns;
       output.finishedTurns += finishedTurns;
     }

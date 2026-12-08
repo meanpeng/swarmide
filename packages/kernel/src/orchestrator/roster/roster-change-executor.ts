@@ -15,7 +15,7 @@ import {
 export type { RosterChangeExecutorDeps, RosterChangeOpsPort, RosterChangePlan };
 
 type ValidationOutcome =
-  | { kind: 'ok'; task: Task; gp: StoredRosterChangeGate | null; copiesBySourceSeat: Map<SeatId, Seat[]> }
+  | { kind: 'ok'; task: Task; gp: StoredRosterChangeGate | null; copiesBySourceSeat: Map<SeatId, Seat[]>; runningSeatIds: Set<SeatId> }
   | { kind: 'stale'; reason: string }
   | { kind: 'idempotent'; result: RosterChangeDecisionResult };
 
@@ -68,11 +68,23 @@ function validateRosterChangeExecution(
   if (drift) return { kind: 'stale', reason: drift };
 
   const copiesBySourceSeat = new Map<SeatId, Seat[]>();
+  const runningSeatIds = new Set<SeatId>();
   for (const item of patchItems) {
     const cur = store.tasks.getSeat(taskId, item.seatId)!;
     if (item.patch?.charter || item.patch?.permission || item.patch?.model) {
       const busy = exec.seatOps.seatBusyReason(cur);
-      if (busy) throw new KernelError('conflict', `成员 @${cur.handle} 当前${busy}，请待其空闲后再批准`);
+      if (busy) {
+        const charterOnly = Boolean(item.patch.charter && !item.patch.permission && !item.patch.model);
+        const canApplyWhileActive = charterOnly && cur.lifecycle === 'active'
+          && !exec.deps.assignments.isAssigning(cur.id)
+          && !exec.deps.checks.hasPreflight(cur.taskId, cur.id)
+          && !exec.deps.sessions.hasOpeningSession(cur.id)
+          && !exec.deps.sessions.hasActiveContextAction(cur.id);
+        if (!canApplyWhileActive) throw new KernelError('conflict', `成员 @${cur.handle} 当前${busy}，请待其空闲后再批准`);
+        if (cur.runtime === 'running' || cur.runtime === 'awaiting_approval' || exec.deps.turns.has(cur.id)) {
+          runningSeatIds.add(cur.id);
+        }
+      }
     }
   }
   for (const item of dismissItems) {
@@ -97,7 +109,7 @@ function validateRosterChangeExecution(
       }
     }
   }
-  return { kind: 'ok', task, gp, copiesBySourceSeat };
+  return { kind: 'ok', task, gp, copiesBySourceSeat, runningSeatIds };
 }
 
 /** Step 2 (plan): Collect hold sets, acquire retiring locks, and run non-destructive worktree & repoKey pre-checks. */
@@ -107,6 +119,7 @@ function collectExecutionHolds(
   patchItems: readonly RosterChangePlanItem[],
   dismissItems: readonly RosterChangePlanItem[],
   copiesBySourceSeat: ReadonlyMap<SeatId, Seat[]>,
+  runningSeatIds: ReadonlySet<SeatId>,
 ): ExecutionHolds {
   const { store } = exec.ctx;
   const seatsToRetire: Array<{ seat: Seat; discardUnmergedWork: boolean }> = [];
@@ -119,7 +132,7 @@ function collectExecutionHolds(
   }
   const patchedHoldSeatIds = new Set<SeatId>();
   for (const item of patchItems) {
-    if (item.patch?.charter || item.patch?.permission || item.patch?.model) {
+    if ((item.patch?.charter || item.patch?.permission || item.patch?.model) && !runningSeatIds.has(item.seatId)) {
       patchedHoldSeatIds.add(item.seatId);
     }
   }
@@ -259,7 +272,7 @@ export async function executeRosterChangePlan(
     if (initial.kind === 'stale') return failStale(initial.reason);
 
     // 2. Non-destructive worktree pre-check across ALL seats to retire BEFORE any mutation or destructive teardown.
-    const { seatsToRetire, patchedHoldSeatIds } = collectExecutionHolds(exec, taskId, patchItems, dismissItems, initial.copiesBySourceSeat);
+    const { seatsToRetire, patchedHoldSeatIds } = collectExecutionHolds(exec, taskId, patchItems, dismissItems, initial.copiesBySourceSeat, initial.runningSeatIds);
     let committed = false;
     const now = exec.ctx.now();
     let applied!: AppliedExecution;
@@ -275,7 +288,8 @@ export async function executeRosterChangePlan(
       // 4. Single atomic SQLite transaction committing all DB mutations, audit event & gate resolution.
       applied = applyRosterChangeInTx(exec, {
         taskId, liveTask: finalCheck.task, gateSeq, gp: finalCheck.gp, plan, patchItems, dismissItems,
-        copiesBySourceSeat: finalCheck.copiesBySourceSeat, preResolvedRepoKey, actorLabel, now,
+        copiesBySourceSeat: finalCheck.copiesBySourceSeat, preResolvedRepoKey, actor, actorLabel,
+        runningSeatIds: finalCheck.runningSeatIds, now,
       });
       committed = true;
 

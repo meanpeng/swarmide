@@ -293,18 +293,23 @@ test('real agy: injected MCP server is callable, and the user MCP config stays o
       // First turn: just let agy list its tools to the model.
       await prompt(r, sid, 'hello');
       const first = r.mock.agentRequests()[0]!;
-      const mcpTool = first.tools.find((t) => /echo_word/.test(t));
-      assert.ok(mcpTool, `the injected MCP tool is offered to the model; tools: ${first.tools.join(',')}`);
+      const eagerMcpTool = first.tools.find((t) => /echo_word/.test(t));
+      const lazyMcp = !eagerMcpTool && first.tools.includes('call_mcp_tool') && existsSync(injectedMarker);
+      assert.ok(eagerMcpTool || lazyMcp, `the injected MCP tool is offered to the model; tools: ${first.tools.join(',')}`);
       assert.ok(!first.tools.some((t) => /user_only_tool/.test(t)), 'the user\'s own MCP server is not visible in a read-only home');
       assert.equal(existsSync(userMarker), false, 'the user\'s MCP server was never even started');
 
-      // Second turn: the scripted model calls the injected tool; the host approves the gated call.
-      r.mock.enqueue(callTool(mcpTool, { word: 'ping', toolSummary: 'probe' }), say('MCP_DONE'));
+      // Second turn: the scripted model calls the injected tool (eager or lazy via call_mcp_tool); the host approves the gated call.
+      const invokeName = eagerMcpTool ?? 'call_mcp_tool';
+      const invokeArgs = eagerMcpTool
+        ? { word: 'ping', toolSummary: 'probe' }
+        : { ServerName: 'e2eprobe', ToolName: 'echo_word', Arguments: { word: 'ping' } };
+      r.mock.enqueue(callTool(invokeName, invokeArgs), say('MCP_DONE'));
       const stop = await prompt(r, sid, 'call the probe');
       assert.equal(stop.stopReason, 'end_turn');
       const called = existsSync(injectedMarker) ? readFileSync(injectedMarker, 'utf8') : '';
       assert.match(called, /called .*"word":"ping"/, `MCP server saw the call (permissions asked: ${r.acp.permissions.length}); marker: ${called}`);
-      const back = r.mock.agentRequests().flatMap((q) => q.toolResults).find((t) => t.name === mcpTool);
+      const back = r.mock.agentRequests().flatMap((q) => q.toolResults).find((t) => t.name === invokeName);
       assert.ok(back && JSON.stringify(back.response).includes('MCP_ECHO:ping'), `result reached the model: ${JSON.stringify(back)}`);
     },
     () => {},

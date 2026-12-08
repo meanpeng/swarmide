@@ -6,6 +6,7 @@ import type {
 import { KernelError } from '../../errors';
 import type { ExperienceService } from '../../experience/service';
 import { newId } from '../../util/ids';
+import { nextHigherEffort } from '../../util/model-cost';
 import { fromSnapshotOf, isLeadFullAccess, requireTask, type OrchestratorContext } from '../context';
 import type { DecisionGates } from '../gates';
 import { blockerIdentityKey, blockerShortId, resolveArbitrationTargets, selectDisputedBlockers } from '../mcp-compact';
@@ -138,13 +139,15 @@ export async function reviewVerdict(
           taskId, kind: 'handoff', from: { kind: 'kernel' },
           body: [`第 ${a.reviewRound} 轮审查退回。请一次处理以下阻断项再重新提审。`, ...formatFindings(blockers, suggestions)].join('\n'),
           refs: store.board.assignmentEventRefs(taskId, a.id, a.reviewRound),
-          payload: { type: 'review_round_feedback', assignmentId: a.id, round: a.reviewRound, deliverySha: reviewedSha, blockers, suggestions }, createdAt: now,
+          payload: { type: 'review_round_feedback', assignmentId: a.id, title: a.title, round: a.reviewRound, deliverySha: reviewedSha, blockers, suggestions }, createdAt: now,
         });
       }
       if (author.lifecycle === 'active') store.board.insertDelivery(taskId, feedbackEv?.seq ?? verdictEv.seq, author.id, 'handoff');
     } else if (nextState === 'escalated') {
+      const nextEffort = nextHigherEffort(author.model.effort);
+      const escalateHint = nextEffort ? `当前作者为 ${author.model.effort} 档，如需深修可 switch_model 升至 ${nextEffort}。` : '';
       escalationEv = store.gates.appendGate({
-        taskId, from: { kind: 'kernel' }, body: `审查已达第 ${a.reviewRound} 轮仍有 ${blockers.length} 条阻断项，已交给${toLead ? '主控' : '用户'}裁决。`,
+        taskId, from: { kind: 'kernel' }, body: `审查已达第 ${a.reviewRound} 轮仍有 ${blockers.length} 条阻断项，已交给${toLead ? '主控' : '用户'}裁决。${escalateHint}`,
         refs: store.board.assignmentEventRefs(taskId, a.id, a.reviewRound),
         payload: {
           type: 'review_escalation', status: 'pending', ...(toLead ? { decisionOwner: 'lead' } : {}), assignmentId: a.id, authorHandle: author.handle,

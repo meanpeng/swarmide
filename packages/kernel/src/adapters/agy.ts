@@ -59,7 +59,7 @@ interface AgyTurn {
   text: string[]; totals: TokenTotals | null; pendingSteer: PendingSteer | null;
 }
 interface AgySession {
-  handle: SessionHandle; opts: SessionOpenOptions; acpId: string; modelId: string; front: Front;
+  handle: SessionHandle; opts: SessionOpenOptions; acpId: string; modelId: string; configuredModelId: string; front: Front;
   turn: AgyTurn | null; turnSeq: number; lastUsed: number | null; commands: Set<string> | null;
   compactPre: number | null; approvals: Map<string, { rpcId: RpcId; options: ApprovalOption[] }>;
   expected: { model: string; tier: string | null } | null; replaying: boolean; closing: boolean; lastPlan: string | null;
@@ -174,7 +174,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const meta = opts.systemAppend ? { antigravity: { systemPrompt: { append: opts.systemAppend } } } : undefined;
     const handle: SessionHandle = { sessionId: opts.sessionId, backend: this.backend, nativeId: '', pid: f.proc.pid };
     const s: AgySession = {
-      handle, opts, front: f, acpId: opts.resumeNativeId ?? '', modelId: composeAgyModelId(opts.modelId, opts.effort), turn: null, turnSeq: 0,
+      handle, opts, front: f, acpId: opts.resumeNativeId ?? '', modelId: composeAgyModelId(opts.modelId, opts.effort), configuredModelId: opts.modelId, turn: null, turnSeq: 0,
       lastUsed: null, commands: null, compactPre: null, approvals: new Map(), expected: null, replaying: false, closing: false, lastPlan: null,
     };
     const params = { cwd: opts.cwd, mcpServers, ...(meta ? { _meta: meta } : {}) };
@@ -203,7 +203,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
       if (typeof rawTier === 'string' && rawTier) this.plan = rawTier;
       else if (rawTier && typeof rawTier === 'object' && typeof (rawTier as { name?: unknown }).name === 'string') this.plan = (rawTier as { name: string }).name;
       if (Array.isArray(res?.models?.availableModels) && res.models.availableModels.length > 0) this.modelCache = this.modelList(res.models.availableModels, res.models.currentModelId);
-      await this.applyModel(f, s, s.modelId);
+      await this.applyModel(f, s, s.modelId, opts.modelId);
       await f.peer.request('session/set_mode', { sessionId: s.acpId, modeId: agyMode(opts.permission) }, 30000);
       if (this.fronts.get(f.key) !== f || this.stopping) throw new AdapterError('not_running', 'agy process closed during session setup');
     } catch (err) {
@@ -221,11 +221,12 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     return handle;
   }
 
-  private async applyModel(f: Front, s: AgySession, full: string): Promise<void> {
+  private async applyModel(f: Front, s: AgySession, full: string, configuredModelId: string): Promise<void> {
     s.expected = splitAgyModelId(full);
     try { await f.peer.request('session/set_model', { sessionId: s.acpId, modelId: full }, 30000); }
     catch (err) { s.expected = null; throw new AdapterError('unsupported', `agy rejected model ${full}: ${(err as Error).message}`); }
     s.modelId = full;
+    s.configuredModelId = configuredModelId;
   }
 
   private modelList(list: AgyModel[], currentModelId?: string): BackendModelList {
@@ -249,7 +250,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
   private async prompt(s: AgySession, input: UserTurnInput, compact: boolean): Promise<TurnId> {
     if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
     const id = this.nextTurnId(s.acpId, ++s.turnSeq);
-    const turn: AgyTurn = { id, modelId: splitAgyModelId(s.modelId).model, startedAt: this.deps.now(), interrupted: false, compact, text: [], totals: null, pendingSteer: null };
+    const turn: AgyTurn = { id, modelId: s.configuredModelId, startedAt: this.deps.now(), interrupted: false, compact, text: [], totals: null, pendingSteer: null };
     s.turn = turn; s.lastPlan = null;
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
     this.requestPrompt(s, input, (reply) => this.settlePrompt(s, turn, reply));
@@ -373,7 +374,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
 
   async setModel(handle: SessionHandle, modelId: string, effort: Effort | null): Promise<void> {
     const s = this.get(handle);
-    await this.applyModel(s.front, s, composeAgyModelId(modelId, effort));
+    await this.applyModel(s.front, s, composeAgyModelId(modelId, effort), modelId);
   }
 
   async close(handle: SessionHandle): Promise<void> {
@@ -446,6 +447,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
     const paths = [...new Set([...pathsFromInput(input), ...(Array.isArray(tc.locations) ? tc.locations.map((l: any) => String(l.path ?? '')).filter(Boolean) : [])])];
     let auto: ApprovalRaw['autoDecision'];
     if (swarmTool) auto = { decision: 'allow', reason: '本地 swarm-mcp 工具，宿主自动批准' };
+    else if (s.opts.trimUserExtensions && (name === 'invoke_subagent' || name === 'define_subagent')) auto = { decision: 'deny', reason: '成员禁止派生内置子代理' };
     else if (s.opts.permission === 'read_only' && !READ_LIKE.has(kind)) auto = { decision: 'deny', reason: '只读成员：宿主拒绝写/执行' };
     if (auto || options.length === 0) {
       const { optionId, refusedAllow } = pickOption(options, auto?.decision === 'allow' ? { decision: 'allow', scope: 'once' } : { decision: 'deny', message: auto?.reason ?? '' });
@@ -504,7 +506,7 @@ export class AgyAdapter extends AdapterBase implements KernelAdapter {
       case 'plan': return this.emitPlan(s, turnId, u.entries);
       case 'usage_update': {
         const used = num(u.used), size = num(u.size);
-        this.emitEv(sid, turnId, { type: 'usage', modelId: s.turn?.modelId ?? splitAgyModelId(s.modelId).model, context: contextUsage(used, size, 'reported', 'reported', this.deps.now()), turnTotals: null });
+        this.emitEv(sid, turnId, { type: 'usage', modelId: s.turn?.modelId ?? s.configuredModelId, context: contextUsage(used, size, 'reported', 'reported', this.deps.now()), turnTotals: null });
         if (used !== null && s.compactPre !== null && !s.turn?.compact && used !== 0) {
           const pre = s.compactPre;
           s.compactPre = null;

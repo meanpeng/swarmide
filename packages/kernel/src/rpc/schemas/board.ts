@@ -40,9 +40,6 @@ export const BOARD_RPC_SCHEMAS = {
     ...composerDraftFields,
     clientMessageId: z.string(),
   }),
-  'queue/list': z.object({
-    taskId: taskIdSchema,
-  }),
   'queue/update': z.object({
     taskId: taskIdSchema,
     queueId: queuedMessageIdSchema,

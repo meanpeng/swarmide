@@ -19,6 +19,10 @@ export class SeatPlanRepo {
     this.db.run('DELETE FROM seat_plans WHERE task_id = ? AND seat_id = ?', taskId, seatId);
   }
 
+  deleteTask(taskId: TaskId): SeatId[] {
+    return this.db.all('DELETE FROM seat_plans WHERE task_id = ? RETURNING seat_id', taskId).map((row) => row.seat_id as SeatId);
+  }
+
   list<Step>(taskId: TaskId): SeatPlanRow<Step>[] {
     return this.db.all('SELECT seat_id, steps_json, first_seen_at, updated_at FROM seat_plans WHERE task_id = ? ORDER BY updated_at DESC', taskId)
       .map((r) => ({ seatId: r.seat_id as SeatId, steps: pj<Step[]>(r.steps_json, []), firstSeenAt: r.first_seen_at, updatedAt: r.updated_at }));

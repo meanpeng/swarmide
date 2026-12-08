@@ -1,4 +1,4 @@
-import type { BackendKind, BackendModelList, BoardSeq, ModelScorecard } from '@swarmide/shared';
+import type { BackendKind, BackendModelList, BoardSeq, ModelRef, ModelScorecard } from '@swarmide/shared';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -177,4 +177,78 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
   assert.ok(health.mcpCalls.total > 1);
   assert.deepEqual((await env.rpc.call('task/metrics', { taskId })).mcpCalls, health.mcpCalls);
 
+});
+
+test('Scorecards preserve the role at each segment and distinguish missing tokens from a reported zero', async (t) => {
+  const env = makeRealEnv(t);
+  const repoDir = path.join(env.tmpDir, 'role-history');
+  await initGitRepo(repoDir);
+  const { task, leadCtx } = await createTalentTask(env.orch, '职责变更', repoDir);
+  const model: ModelRef = { backend: 'codex', modelId: 'gpt-role-history', effort: null };
+  const { seats: [developer] } = await proposeTalentStaffing(env.orch, leadCtx, [seatSpec('成员', '实现功能', model, 'write')]);
+  assert.ok(developer);
+  const copyTask = await createTalentTask(env.orch, '同工作区的任务', repoDir);
+  const copy = copyTask.seats.find((seat) => seat.handle === developer.handle);
+  assert.ok(copy);
+  const { id: taskId } = task;
+  const { id: seatId } = developer;
+
+  const recordFinishedTurn = (id: string, outputTokens: number | null) => {
+    const segment = env.store.execution.openSegment(taskId, seatId);
+    assert.ok(segment);
+    env.store.execution.openTurnSpan(id, taskId, seatId, segment.id, env.now());
+    env.store.execution.closeTurnSpan(id, env.advance(1_000));
+    env.store.execution.addSegmentOutputTokens(taskId, seatId, segment.id, outputTokens);
+  };
+  recordFinishedTurn('impl-turn', null);
+
+  const revisionAt = env.advance(1_000);
+  await env.orch.handleMcpTool(leadCtx, 'revise_roster', {
+    rationale: '改为验收职责',
+    changes: [{ seat: developer.handle, patch: { charter: { responsibility: '验收功能' } } }],
+  });
+  recordFinishedTurn('verify-reported-turn', 0);
+  recordFinishedTurn('verify-unreported-turn', null);
+
+  const switchedModel = { ...model, modelId: 'gpt-role-switched' };
+  await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: developer.handle, ...switchedModel });
+  recordFinishedTurn('after-switch-turn', null);
+
+  const segments = env.store.execution.segmentsOfSeat(taskId, seatId);
+  assert.deepEqual(segments.map(({ modelId, roleCategory }) => [modelId, roleCategory]), [
+    [model.modelId, 'impl'], [model.modelId, 'verify'], [switchedModel.modelId, 'verify'],
+  ]);
+  assert.equal(segments[0]!.endedAt, revisionAt);
+  assert.equal(segments[1]!.startedAt, revisionAt);
+  assert.deepEqual(env.store.execution.segmentsOfSeat(copyTask.task.id, copy.id).map(({ modelId, roleCategory }) => [modelId, roleCategory]), [
+    [model.modelId, 'impl'], [model.modelId, 'verify'],
+  ]);
+  const cards = await env.rpc.call('model/scorecards', {});
+  const slices = cards.find((card) => card.modelId === model.modelId)?.slices;
+  assert.deepEqual(slices?.map(({ roleCategory, output }) => [roleCategory, output]), [
+    ['impl', { tokens: null, reportedTurns: 0, finishedTurns: 1 }],
+    ['verify', { tokens: 0, reportedTurns: 1, finishedTurns: 2 }],
+  ]);
+  const switched = cards.find((card) => card.modelId === switchedModel.modelId)?.slices[0];
+  assert.equal(switched?.roleCategory, 'verify');
+  assert.deepEqual(switched?.output, { tokens: null, reportedTurns: 0, finishedTurns: 1 });
+});
+
+test('Staffing approval edits update the initial segment before the seat starts', async (t) => {
+  const env = makeRealEnv(t);
+  const { task, leadCtx } = await createTalentTask(env.orch, '招聘审批', null, 'ask');
+  const model: ModelRef = { backend: 'codex', modelId: 'gpt-proposed', effort: null };
+  const original = seatSpec('成员', '设计方案', model);
+  const { proposalSeq } = await proposeTalentStaffing<{ proposalSeq: BoardSeq }>(env.orch, leadCtx, [original]);
+  const proposed = env.store.tasks.seatByHandle(task.id, original.handle);
+  assert.ok(proposed);
+  const initial = env.store.execution.openSegment(task.id, proposed.id);
+  assert.equal(initial?.roleCategory, 'design');
+
+  const revised = seatSpec(original.handle, '验收功能', { ...model, modelId: 'gpt-approved' });
+  await env.orch.decideStaffing({ taskId: task.id, proposalSeq, decision: 'approve', rows: [revised] });
+  const segments = env.store.execution.segmentsOfSeat(task.id, proposed.id);
+  assert.deepEqual(segments.map(({ id, modelId, roleCategory }) => [id, modelId, roleCategory]), [
+    [initial?.id, 'gpt-approved', 'verify'],
+  ]);
 });

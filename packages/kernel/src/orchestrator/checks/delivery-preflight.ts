@@ -1,9 +1,10 @@
 import { formatCommitRef, type Assignment, type BoardRecord, type DeliveryPreflightResult, type Seat, type SeatId, type Task } from '@swarmide/shared';
+import { KernelError } from '../../errors';
 import type { OrchestratorContext } from '../context';
 import { CHECK_TIMEOUT_MS, reviewCheckCommand, runReviewCheck } from './review-check-runner';
 import { readCheckManifest, REVIEW_CHECK_STATUS_LABEL } from './review-checks';
 
-export const PREFLIGHT_RUNNING_NOTE = '内核正在后台运行提审检查：通过后直接发给审查人，未通过会把结果发回给你。等待期间不要重复提交。';
+export const PREFLIGHT_RUNNING_NOTE = '内核正在后台运行提审检查。通过或仅有隔离沙箱限制时会发给审查人，其余失败会退回。等待期间不要重复提交。';
 
 function scriptDefinitions(manifest: Record<string, unknown> | undefined): Record<string, unknown> {
   const scripts = manifest?.scripts;
@@ -16,7 +17,9 @@ export async function checkDelivery(
   const scripts = task.contract?.deliveryChecks;
   if (!scripts?.length) return [];
   const tree = ctx.store.runtime.worktree(task.id, seatId);
-  if (!tree) return [];
+  if (!tree) return scripts.map((script) => ({
+    command: reviewCheckCommand(script, {}), status: 'unavailable', exitCode: null, output: '成员工作树已不可用。',
+  }));
   const baseSha = task.baseSha ?? tree.baseSha;
   const integration = ctx.store.runtime.worktree(task.id, null);
   const depSources = [tree.repoRoot, tree.path, ...(integration ? [integration.path] : [])];
@@ -35,7 +38,7 @@ export async function checkDelivery(
       results.push({ command, status: 'timed_out', exitCode: null, output: '提审检查已到时间上限。' });
       continue;
     }
-    if (typeof baselineScripts[script] !== 'string') {
+    if (typeof baselineScripts[script] !== 'string' || !baselineScripts[script].trim()) {
       results.push({ command, status: 'unavailable', exitCode: null, output: `仓库基线的 package.json 没有 ${script} 脚本，无法按约定检查。` });
       continue;
     }
@@ -45,9 +48,15 @@ export async function checkDelivery(
     }
     const result = await runReviewCheck(tree.repoRoot, sha, script, signal,
       (source, target) => ctx.worktrees.cloneDependencies(source, target), { depSources });
-    const status = signal.aborted ? 'timed_out' : result.sandboxLimited ? 'unavailable' : result.status;
+    const timedOut = signal.aborted || result.status === 'timed_out';
+    const sandboxLimited = !timedOut && result.sandboxLimited;
+    const status = timedOut ? 'timed_out' : sandboxLimited ? 'unavailable' : result.status;
+    const excerpt = result.output.slice(-600);
+    const notice = sandboxLimited ? result.sandboxNotice : undefined;
+    const output = notice && !excerpt.includes(notice) ? [excerpt, notice].filter(Boolean).join('\n') : excerpt;
     results.push({ command, status, exitCode: result.exitCode,
-      ...(status !== 'passed' && result.output ? { output: result.output.slice(-600) } : {}),
+      ...(sandboxLimited ? { sandboxLimited } : {}),
+      ...(status !== 'passed' && output ? { output } : {}),
     });
     if (status === 'failed') break;
   }
@@ -60,6 +69,7 @@ export interface PreflightSubmission {
   authorSeat: Seat;
   existing: Assignment | null;
   deliverySha: string;
+  checkerSeats: Seat[];
 }
 
 const isOpen = (ctx: OrchestratorContext, { task, authorSeat }: PreflightSubmission): boolean => {
@@ -68,18 +78,24 @@ const isOpen = (ctx: OrchestratorContext, { task, authorSeat }: PreflightSubmiss
     && ctx.store.tasks.getSeat(task.id, authorSeat.id)?.lifecycle === 'active';
 };
 
-/** True when the candidate, its assignment or the configured checks changed while the checks ran. */
-export async function isPreflightStale(ctx: OrchestratorContext, sub: PreflightSubmission): Promise<boolean> {
+function preflightStateChanged(ctx: OrchestratorContext, sub: PreflightSubmission): boolean {
   const { store } = ctx;
-  const { task, authorSeat, existing, deliverySha } = sub;
-  if (!isOpen(ctx, sub)) return true;
+  const { task, authorSeat, existing, checkerSeats } = sub;
+  if (!isOpen(ctx, sub) || store.tasks.seatExt(task.id, authorSeat.id).frozenReason) return true;
+  if (checkerSeats.some((c) => store.tasks.getSeat(task.id, c.id)?.lifecycle !== 'active')) return true;
   if (JSON.stringify(store.tasks.getTask(task.id)?.contract?.deliveryChecks) !== JSON.stringify(task.contract?.deliveryChecks)) return true;
-  if (existing) {
-    const cur = store.workflow.getAssignment(task.id, existing.id);
-    if (!cur || cur.state !== existing.state || cur.reviewRound !== existing.reviewRound || cur.deliverySha !== existing.deliverySha) return true;
-  }
-  const current = await ctx.worktrees.inspectSeatDelivery(task.id, authorSeat.id).catch(() => null);
-  return current?.sha !== deliverySha;
+  if (!existing) return false;
+  const cur = store.workflow.getAssignment(task.id, existing.id);
+  return !cur || cur.state !== existing.state || cur.reviewRound !== existing.reviewRound || cur.deliverySha !== existing.deliverySha
+    || JSON.stringify(cur.checkerSeatIds) !== JSON.stringify(existing.checkerSeatIds);
+}
+
+/** Validates the candidate and its review inputs immediately before the board transaction. */
+export async function assertPreflightCurrent(ctx: OrchestratorContext, sub: PreflightSubmission): Promise<void> {
+  const stale = () => new KernelError('conflict', '提审候选或审查条件已变化');
+  if (preflightStateChanged(ctx, sub)) throw stale();
+  const current = await ctx.worktrees.inspectSeatDelivery(sub.task.id, sub.authorSeat.id);
+  if (current.sha !== sub.deliverySha || preflightStateChanged(ctx, sub)) throw stale();
 }
 
 /** Hands checks that did not clear the candidate back to its author. Nothing is sent to reviewers. */

@@ -53,10 +53,10 @@ export class BackgroundChecks {
     return false;
   }
 
-  async cancel(taskId?: TaskId, reviewer?: SeatId): Promise<void> {
+  async cancel(taskId?: TaskId, seatId?: SeatId): Promise<void> {
     const entries = [...this.entries].filter(({ check }) =>
       (taskId === undefined || check.taskId === taskId) &&
-      (reviewer === undefined || (check.kind === 'review' && check.seatId === reviewer)));
+      (seatId === undefined || ((check.kind === 'review' || check.kind === 'preflight') && check.seatId === seatId)));
     for (const { abort } of entries) abort.abort();
     await Promise.allSettled(entries.map(({ done }) => done));
   }

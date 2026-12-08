@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { Assignment, BoardRecord, BoardSeq, ReviewCheckResultPayload, RpcEvents, StaffingRow } from '@swarmide/shared';
+import type { Assignment, BoardRecord, BoardSeq, DeliveryPreflightResult, ReviewCheckResultPayload, RpcEvents, StaffingRow } from '@swarmide/shared';
 import { emptyCharter } from '../src/db/store';
 import type { CheckedDelivery } from '../src/orchestrator/assignments/delivery-verification';
 import { formatMailboxBatch } from '../src/orchestrator/prompts';
@@ -166,6 +166,8 @@ test('verified candidates preserve exact SHA and log, return failures, and open 
   assert.deepEqual(await submit(fixed.preparedSeq), passed);
   const review = env.store.board.getEvent(taskId, passed.verificationSeq!)!;
   assert.equal(review.kind, 'review_request');
+  assert.deepEqual((review.payload as { checkerHandles: string[] }).checkerHandles, ['审查']);
+  assert.equal(Object.hasOwn(review.payload as object, 'checkers'), false);
   assert.deepEqual(review.to, [reviewer.seatId]);
   const reviewText = formatMailboxBatch(env.store, taskId, [review.seq]).text;
   assert.ok(reviewText.includes(`diffBaseSha=${baseSha}`));
@@ -375,10 +377,12 @@ test('configured delivery checks run in the background and only clear a passing 
   const followupId = await assign('修改检查入口');
   fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({ scripts: { test: 'exit 0' } }));
   assert.equal((await submit(followupId)).status, 'checking');
-  await waitFor(() => env.store.board.reviewRoundEvents(taskId, followupId, 1).length > 0, 'review request with an unavailable check', 60_000);
-  const unverified = env.store.board.reviewRoundEvents(taskId, followupId, 1)[0]!.payload as { preflight: Array<{ status: string }> };
+  await waitFor(() => returned().length === 2, 'unavailable check handed back', 60_000);
+  const unverified = returned().at(-1)!.payload as { reason: string; preflight: Array<{ status: string; output: string }> };
+  assert.equal(unverified.reason, 'failed');
   assert.equal(unverified.preflight[0]?.status, 'unavailable');
-  assert.equal(returned().length, 1);
+  assert.match(unverified.preflight[0]!.output, /改写了检查入口/);
+  assert.equal(env.store.board.reviewRoundEvents(taskId, followupId, 1).length, 0);
 });
 
 test('archiving a task cancels its running delivery checks without sending anything', {
@@ -394,4 +398,91 @@ test('archiving a task cancels its running delivery checks without sending anyth
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(returned().length, 0);
   assert.equal(env.store.board.reviewRoundEvents(taskId, assignmentId, 1).length, 0);
+});
+
+test('missing and timed-out delivery checks return to the author without opening review', async (t) => {
+  const { env, taskId, assign, submit, returned } = await preflightTask(t, 'node check.cjs');
+  const assignmentId = await assign('无法运行的检查');
+  const task = env.store.tasks.getTask(taskId)!;
+  env.store.tasks.updateTask(taskId, { contract: { ...task.contract!, deliveryChecks: ['missing'] } }, Date.now());
+  assert.equal((await submit(assignmentId)).status, 'checking');
+  await waitFor(() => returned().length === 1, 'missing check handed back');
+  const status = () => (returned().at(-1)?.payload as { preflight: Array<{ status: string }> })?.preflight[0]?.status;
+  assert.equal(status(), 'unavailable');
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 120_000 ? AbortSignal.abort() : timeout(ms));
+  env.store.tasks.updateTask(taskId, { contract: task.contract }, Date.now());
+  assert.equal((await submit(assignmentId)).status, 'checking');
+  await waitFor(() => returned().length === 2, 'timed-out check handed back');
+  assert.equal(status(), 'timed_out');
+  assert.equal(env.store.workflow.getAssignment(taskId, assignmentId)?.reviewRound, 0);
+});
+
+test('preflight remains busy through candidateContext and reports recording errors as failures', {
+  skip: process.platform !== 'darwin',
+}, async (t) => {
+  const { env, taskId, assign, tree, submit, returned, author } = await preflightTask(t, 'node check.cjs');
+  const assignmentId = await assign('写盘错误恢复');
+  fs.writeFileSync(path.join(tree, 'feature.txt'), 'fixed');
+  let rejectContext!: (error: Error) => void;
+  t.mock.method(console, 'error', () => {});
+  const candidate = t.mock.method(env.orch.deliveries, 'candidateContext', () => new Promise((_resolve, reject) => {
+    rejectContext = reject;
+  }));
+  assert.equal((await submit(assignmentId)).status, 'checking');
+  await waitFor(() => Boolean(rejectContext), 'waiting for candidate context', 60_000);
+  assert.equal(env.orch.assignments.hasPreflight(taskId), true);
+  assert.equal(env.orch.rosterService.outstandingWorkReason(taskId, author.seatId), '正在执行提审检查');
+  rejectContext(new Error('candidateContext fault'));
+  await waitFor(() => returned().length === 1, 'internal recording fault handed back');
+  const payload = returned()[0]!.payload as { reason: string; preflight: Array<{ command: string; status: string }> };
+  assert.equal(payload.reason, 'failed');
+  assert.deepEqual(payload.preflight.map((result) => [result.command, result.status]), [['npm run test', 'passed'], ['记录提审', 'unavailable']]);
+
+  candidate.mock.restore();
+  const append = env.store.board.appendEvent.bind(env.store.board);
+  env.store.tasks.updateTask(taskId, { contract: { ...env.store.tasks.getTask(taskId)!.contract!, deliveryChecks: ['missing'] } }, Date.now());
+  t.mock.method(env.store.board, 'appendEvent', (entry: Parameters<typeof append>[0]) => {
+    if ((entry.payload as { type?: string })?.type === 'delivery_preflight_failed') throw new Error('returnPreflight fault');
+    return append(entry);
+  });
+  assert.equal((await submit(assignmentId)).status, 'checking');
+  await waitFor(() => env.emitted.some(({ event, payload }) => event === 'kernel/notice' && 'message' in payload && /提审检查结果未能写盘/.test(payload.message)), 'failed return surfaced');
+  assert.equal(env.orch.assignments.hasPreflight(taskId), false);
+  assert.equal(env.store.board.reviewRoundEvents(taskId, assignmentId, 1).length, 0);
+});
+
+test('only a recognized sandbox limitation permits an unavailable preflight to enter review', {
+  skip: process.platform !== 'darwin',
+}, async (t) => {
+  const { env, taskId, assign, tree, submit, returned, reviewer } = await preflightTask(t, 'node check.cjs');
+  const checkFile = path.join(tree, 'check.cjs');
+  const loopbackCheck = [
+    "const server = require('node:net').createServer();",
+    "server.on('error', (error) => { console.error(error); process.exitCode = 1; });",
+    "server.listen(0, 'localhost', () => server.close());",
+  ];
+  const missingDependency = await assign('缺失依赖仍须阻断');
+  fs.writeFileSync(checkFile, loopbackCheck.join('\n').replace('process.exitCode = 1;', "require('missing-swarmide-test-dependency');"));
+  assert.equal((await submit(missingDependency)).status, 'checking');
+  await waitFor(() => returned().length === 1, 'missing dependency handed back', 60_000);
+  const blocked = (returned()[0]!.payload as { preflight: DeliveryPreflightResult[] }).preflight[0]!;
+  assert.equal(blocked.status, 'unavailable');
+  assert.equal(blocked.sandboxLimited, undefined);
+  assert.match(blocked.output ?? '', /MODULE_NOT_FOUND/);
+  assert.equal(env.store.workflow.getAssignment(taskId, missingDependency)?.reviewRound, 0);
+
+  const sandboxLimited = await assign('隔离沙箱无法验证 loopback');
+  fs.writeFileSync(checkFile, loopbackCheck.join('\n'));
+  assert.equal((await submit(sandboxLimited)).status, 'checking');
+  const reviewEvents = () => env.store.board.reviewRoundEvents(taskId, sandboxLimited, 1);
+  await waitFor(() => reviewEvents().length > 0, 'sandbox-limited check handed to reviewer', 60_000);
+  const request = reviewEvents()[0]!;
+  const partial = (request.payload as { preflight: DeliveryPreflightResult[] }).preflight[0]!;
+  assert.equal(partial.status, 'unavailable');
+  assert.equal(partial.sandboxLimited, true);
+  assert.match(partial.output ?? '', /沙箱环境限制.*localhost/);
+  assert.match(request.body, /隔离沙箱受限，请复核/);
+  assert.deepEqual(request.to, [reviewer.id]);
+  assert.equal(returned().length, 1);
 });

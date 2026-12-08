@@ -43,16 +43,18 @@ export function MemberPlanChecklist({ model, handle }: { model: MemberChecklistM
           <button
             type="button" data-testid="member-plan-toggle" aria-expanded={false} aria-label={`展开 @${handle} 的执行计划`}
             ref={focus.target} onClick={() => setOpen(true)}
-            className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
+            className="group flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             <span data-testid="member-plan-progress" className={cn('flex shrink-0 items-center gap-1 tabular-nums', allDone ? 'text-success-subtle-foreground' : 'text-muted-foreground')}>
               {allDone ? <Check className="size-3" aria-hidden="true" /> : <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-info" />}
               {model.doneCount}/{model.totalCount}
             </span>
-            <span data-testid="member-plan-title" className="min-w-0 truncate font-medium text-foreground" title={model.currentStep.title}>
-              {model.shortTitle || model.currentStep.title}
+            <span data-testid="member-plan-title" className="min-w-0 flex-1 truncate font-medium text-foreground" title={model.currentStep.title}>
+              {model.currentStep.title}
             </span>
-            <ChevronUp aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+            <span aria-hidden="true" className="ml-auto flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors group-hover:bg-accent group-hover:text-foreground">
+              <ChevronUp className="size-3.5" />
+            </span>
           </button>
         )}
       </div>

@@ -1,4 +1,4 @@
-import type { BackendKind, Effort, EpochMs, SeatId, TaskId } from '@swarmide/shared';
+import type { BackendKind, Effort, EpochMs, RoleCategory, SeatId, TaskId } from '@swarmide/shared';
 import { pj, placeholders, type KernelDatabase, type Row } from './database';
 
 export interface ModelSegment {
@@ -9,6 +9,7 @@ export interface ModelSegment {
   modelId: string;
   effort: Effort | null;
   profileKey: string;
+  roleCategory: RoleCategory;
   reason: 'hire' | 'switch';
   startedAt: EpochMs;
   endedAt: EpochMs | null;
@@ -16,7 +17,7 @@ export interface ModelSegment {
 
 const toSegment = (r: Row): ModelSegment => ({
   id: r.id, taskId: r.task_id, seatId: r.seat_id, backend: r.backend, modelId: r.model_id, effort: (r.effort ?? null) as Effort | null,
-  profileKey: r.profile_key, reason: r.reason, startedAt: r.started_at, endedAt: r.ended_at ?? null,
+  profileKey: r.profile_key, roleCategory: r.role_category, reason: r.reason, startedAt: r.started_at, endedAt: r.ended_at ?? null,
 });
 
 export class ExecutionRepo {

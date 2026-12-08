@@ -5,7 +5,7 @@ export * from './rpc/commands';
 export * from './rpc/events';
 export type { TaskSnapshot, TaskSummary } from './views/task';
 
-export const CONTRACT_VERSION = '0.6.0' as const;
+export const CONTRACT_VERSION = '0.7.0' as const;
 
 export type CommandName = keyof RpcCommands;
 export type EventName = keyof RpcEvents;

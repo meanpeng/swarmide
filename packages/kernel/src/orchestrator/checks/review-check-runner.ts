@@ -9,10 +9,14 @@ import type { ReviewCheckResult } from '@swarmide/shared';
 import { augmentedPath, resolveNodeBin } from '../../adapters/bins';
 import { killGroup } from '../../util/transport';
 import { execCmd, gitOrThrow } from '../../worktree/git';
+import { detectSandboxLimitation } from './sandbox-limitation';
+
+export { detectSandboxLimitation };
 
 const SANDBOX = '/usr/bin/sandbox-exec';
 export const CHECK_TIMEOUT_MS = 120_000;
 const OUTPUT_BYTES = 8_000;
+const CLASSIFY_OUTPUT_BYTES = 256_000;
 const READY = 'swarmide-review-check-ready\n';
 const TOOL_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const RUNTIME_READS = [
@@ -48,23 +52,6 @@ export function isSafeReviewCheckFilter(filter: string): boolean {
   return tokens.every((tok) =>
     !tok.startsWith('-') && !tok.startsWith('/') && !tok.startsWith('~') &&
     !tok.split(/[\\/]/).includes('..') && SAFE_FILTER_TOKEN.test(tok));
-}
-
-const XCRUN_SANDBOX_RE = /(?:libxcrun\.dylib.*(?:not permitted|sandbox|blocked|failed|cannot)|xcrun:\s*error:.*(?:sandbox|not permitted|dlopen|CommandLineTools|unable to find utility)|dlopen\([^)]*(?:libxcrun|CommandLineTools)[^)]*\))/i;
-const LOCALHOST_SANDBOX_RE = /(?:getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)\s+localhost\b|\bENOTFOUND\s+localhost\b|\b(?:EACCES|EPERM)\b.*\b(?:127\.0\.0\.1|::1|localhost)\b|\blisten\s+(?:EACCES|EPERM)\b)/i;
-const PTY_SANDBOX_RE = /\bposix_spawnp failed\b[^\n]*(?:\n[ \t]*at\b[^\n]*){0,8}?(?:\bnode-pty\b|\bUnixTerminal\b)/i;
-
-export function detectSandboxLimitation(logs: string): { sandboxLimited: true; sandboxNotice: string } | null {
-  if (!logs) return null;
-  const reasons: string[] = [];
-  if (XCRUN_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱屏蔽了 macOS CommandLineTools / libxcrun（例如用例调用了 git）');
-  if (LOCALHOST_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱禁用了网络与 localhost 解析（例如 vitest 或本地端口用例）');
-  if (PTY_SANDBOX_RE.test(logs)) reasons.push('隔离沙箱限制了 node-pty 创建伪终端（PTY）');
-  if (reasons.length === 0) return null;
-  return {
-    sandboxLimited: true,
-    sandboxNotice: `检测到隔离沙箱环境限制（${reasons.join('；')}），此类失败通常属沙箱限制而非代码回归；可用 filter 参数定向复跑无沙箱依赖的用例，或结合源码与作者验证日志综合判断。`,
-  };
 }
 
 export function findNpm(): { node: string; cli: string } {
@@ -255,16 +242,19 @@ async function copyDependencyRoots(
   }
 }
 
+const cleanOutput = (output: string): string =>
+  stripVTControlCharacters(output).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+
 export function excerpt(output: string): string {
-  const clean = stripVTControlCharacters(output).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+  const clean = cleanOutput(output);
   return clean.length > 4_000 ? '…（仅保留末尾 4000 字符）\n' + clean.slice(-4_000) : clean;
 }
 
 const missingTool = (logs: string) => /(?:^|\n)(?:sh: .*: (?:command )?not found|Error: Cannot find (?:module|package) ['"](?:@?[\w][\w./-]*)['"])/m.test(logs);
 
-function withSandboxNotice(result: ExtendedReviewCheckResult, logs: string): ExtendedReviewCheckResult {
-  if (result.status === 'passed') return result;
-  const limit = detectSandboxLimitation(logs);
+function withSandboxNotice(result: ExtendedReviewCheckResult, classifyLogs: string, truncated: boolean): ExtendedReviewCheckResult {
+  if (result.status === 'passed' || truncated) return result;
+  const limit = detectSandboxLimitation(classifyLogs);
   if (!limit) return result;
   const output = result.output.includes(limit.sandboxNotice)
     ? result.output
@@ -275,6 +265,10 @@ function withSandboxNotice(result: ExtendedReviewCheckResult, logs: string): Ext
 export interface CapturedProcessResult {
   exitCode: number | null;
   logs: string;
+  /** Full cleaned output kept separately for classification (not subject to the 4000-char display excerpt). */
+  fullLogs: string;
+  /** True when output exceeded the full classification buffer, so earlier failures may be missing. */
+  fullLogsTruncated: boolean;
   timedOut: boolean;
   ready: boolean;
   startupError: string | null;
@@ -283,14 +277,25 @@ export interface CapturedProcessResult {
 export function spawnCapturedProcess(
   bin: string,
   args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; outputBytes: number; signal: AbortSignal; readyMarker?: string },
+  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; outputBytes: number; classifyBytes?: number; signal: AbortSignal; readyMarker?: string },
 ): Promise<CapturedProcessResult> {
   return new Promise((resolve) => {
     const child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const marker = opts.readyMarker;
+    const classifyLimit = Math.max(opts.outputBytes, opts.classifyBytes ?? opts.outputBytes);
     let output: Buffer<ArrayBufferLike> = Buffer.alloc(0), prefix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-    let ready = !marker, timedOut = false, startupError: string | null = null;
-    const capture = (data: Buffer) => { output = Buffer.concat([output, data]).subarray(-opts.outputBytes); };
+    let classifyBuf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    let fullLogsTruncated = false;
+    let ready = !marker, timedOut = false, settled = false;
+    const capture = (data: Buffer) => {
+      output = Buffer.concat([output, data]).subarray(-opts.outputBytes);
+      if (classifyBuf.length + data.length > classifyLimit) {
+        fullLogsTruncated = true;
+        classifyBuf = Buffer.concat([classifyBuf, data]).subarray(-classifyLimit);
+      } else {
+        classifyBuf = Buffer.concat([classifyBuf, data]);
+      }
+    };
     child.stdout.on('data', (data: Buffer) => {
       if (!marker || ready || prefix.length >= marker.length) return capture(data);
       prefix = Buffer.concat([prefix, data]);
@@ -303,34 +308,44 @@ export function spawnCapturedProcess(
     const timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
     opts.signal.addEventListener('abort', stop, { once: true });
     if (opts.signal.aborted) stop();
-    child.on('error', (error) => { startupError = error.message; });
-    child.on('exit', stop);
-    child.on('close', (exitCode) => {
+    const settle = (exitCode: number | null, startupError: string | null) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       opts.signal.removeEventListener('abort', stop);
-      resolve({ exitCode, logs: excerpt(output.toString('utf8')), timedOut, ready, startupError });
-    });
+      resolve({
+        exitCode,
+        logs: excerpt(output.toString('utf8')),
+        fullLogs: cleanOutput(classifyBuf.toString('utf8')),
+        fullLogsTruncated,
+        timedOut,
+        ready,
+        startupError,
+      });
+    };
+    child.once('error', (error) => { stop(); settle(null, error.message); });
+    child.once('exit', stop);
+    child.once('close', (exitCode) => settle(exitCode, null));
   });
 }
 
 async function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, npmArgs: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
   const command = ['npm', ...npmArgs].join(' ');
-  const { exitCode, logs, timedOut, ready, startupError } = await spawnCapturedProcess(
+  const { exitCode, logs, fullLogs, fullLogsTruncated, timedOut, ready, startupError } = await spawnCapturedProcess(
     SANDBOX,
     ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, ...npmArgs],
-    { cwd, env, timeoutMs: CHECK_TIMEOUT_MS, outputBytes: OUTPUT_BYTES, signal, readyMarker: READY },
+    { cwd, env, timeoutMs: CHECK_TIMEOUT_MS, outputBytes: OUTPUT_BYTES, classifyBytes: CLASSIFY_OUTPUT_BYTES, signal, readyMarker: READY },
   );
   if (timedOut) return { command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') };
   const dependencyOrCommandMissing = exitCode === 127 || (exitCode !== 0 && missingTool(logs));
   if (!ready || signal.aborted || exitCode === null || exitCode === 126 || dependencyOrCommandMissing) {
     const reason = dependencyOrCommandMissing && ready ? '检查所需的命令或模块不可用。' : '沙箱或检查命令未能正常运行。';
-    const base: ExtendedReviewCheckResult = {
+    return {
       command, status: 'unavailable', exitCode: ready ? exitCode : null,
       output: [signal.aborted ? '检查已取消。' : startupError ?? reason, logs].filter(Boolean).join('\n'),
     };
-    return signal.aborted ? base : withSandboxNotice(base, logs);
   }
-  return withSandboxNotice({ command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs }, logs);
+  return withSandboxNotice({ command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs }, fullLogs, fullLogsTruncated);
 }
 
 /** Remove a temp tree bypassing Electron's ASAR fs interceptor (which can deadlock on node_modules/.../*.asar). */

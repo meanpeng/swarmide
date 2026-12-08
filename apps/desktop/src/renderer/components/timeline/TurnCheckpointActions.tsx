@@ -161,11 +161,11 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
   return (
     <div className="flex flex-wrap items-center gap-1">
       {checkpoint.before && (
-        <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs text-muted-foreground" onClick={() => open('rollback')}>
+        <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground" onClick={() => open('rollback')}>
           <RotateCcw aria-hidden="true" className="size-3" />回退
         </Button>
       )}
-      <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs text-muted-foreground" onClick={() => open('fork')}>
+      <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground" onClick={() => open('fork')}>
         <GitFork aria-hidden="true" className="size-3" />分叉
       </Button>
 

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { deliveryTitleFromBrief, type AssignmentId, type Seat, type SeatId, type StaffingRow, type TaskId } from '@swarmide/shared';
+import type { AssignmentId, Seat, SeatId, StaffingRow, TaskId } from '@swarmide/shared';
 import { emptyCharter, Store } from '../src/db/store';
 import { DeliveryReader, splitUnifiedDiff } from '../src/orchestrator/assignments/deliveries';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
@@ -28,18 +28,6 @@ function row(handle: string): StaffingRow {
     permission: 'read_only', access: 'read', checks: [],
   };
 }
-
-test('deliveryTitleFromBrief strips the dispatch prefix, takes the first line and caps length', () => {
-  assert.equal(deliveryTitleFromBrief('[派活 -> @后端] 实现登录接口\n细节在下面'), '实现登录接口');
-  assert.equal(deliveryTitleFromBrief('\n\n## 重构 store\nx'), '重构 store');
-  assert.equal(deliveryTitleFromBrief('   '), '未命名交付');
-  assert.equal(
-    deliveryTitleFromBrief('请修复第 2 轮审查的最后 2 条阻断项（seq 71）及 1 条测试建议，完成后提交审查：\n1. ...'),
-    '请修复第 2 轮审查的最后 2 条阻断项及 1 条测试建议，完成后提交审查',
-  );
-  const long = deliveryTitleFromBrief('字'.repeat(200));
-  assert.ok(long.length <= 60 && long.endsWith('…'));
-});
 
 test('splitUnifiedDiff: per-file status and counts, binary has no patch body', () => {
   const raw = [

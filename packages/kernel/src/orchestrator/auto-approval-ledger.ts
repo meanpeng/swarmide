@@ -35,8 +35,8 @@ export class AutoApprovalLedger {
     if (sandbox.length === 0 && l.policy.length === 0) return null;
     return {
       type: 'auto_approval_summary', seatId: turn.seatId, handle, sandboxTotal: sandbox.length, policyTotal: l.policy.length,
-      sandbox: sandbox.slice(0, MAX_LISTED).map((command) => ({ command: clip(command) })),
-      policy: l.policy.slice(0, MAX_LISTED).map((p) => ({ command: p.command ? clip(p.command) : null, title: clip(p.title, 120), reason: p.reason })),
+      sandbox: sandbox.slice(-MAX_LISTED).map((command) => ({ command: clip(command) })),
+      policy: l.policy.slice(-MAX_LISTED).map((p) => ({ command: p.command ? clip(p.command) : null, title: clip(p.title, 120), reason: clip(p.reason) })),
     };
   }
 

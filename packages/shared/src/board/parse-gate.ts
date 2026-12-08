@@ -73,7 +73,7 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
       const topOptions = Array.isArray(payload.options) ? payload.options.filter((i): i is string => str(i) && i.trim().length > 0) : [];
       const answer = str(payload.answer) && payload.answer.trim() ? payload.answer : undefined;
       const selectedOption = str(payload.selectedOption) ? payload.selectedOption : payload.selectedOption === null ? null : undefined;
-      const decidedAt = typeof payload.decidedAt === 'number' ? payload.decidedAt : typeof payload.answeredAt === 'number' ? payload.answeredAt : undefined;
+      const decidedAt = finNum(payload.decidedAt) ? payload.decidedAt : undefined;
       const receiptSeq = (typeof payload.receiptSeq === 'number' ? payload.receiptSeq : typeof payload.answerSeq === 'number' ? payload.answerSeq : undefined) as BoardSeq | undefined;
       const seatHandle = str(payload.askerHandle) ? payload.askerHandle : str(payload.seatHandle) ? payload.seatHandle : undefined;
       const resolvedBy = (ASK_USER_RESOLVED_BY as readonly unknown[]).includes(payload.resolvedBy) ? (payload.resolvedBy as AskUserResolvedBy) : undefined;
@@ -86,7 +86,6 @@ export function parseGatePayload(payload: unknown): GatePayload | null {
         multiSelect: Boolean(payload.multiSelect) || questions[0]!.multiSelect === true,
         answer,
         selectedOptions: str(payload.selectedOption) ? [payload.selectedOption] : Array.isArray(payload.selectedOptions) ? payload.selectedOptions.filter(str) : undefined,
-        answeredAt: decidedAt,
         answerSeq: receiptSeq,
         seatHandle,
       };

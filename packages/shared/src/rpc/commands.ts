@@ -42,7 +42,7 @@ export interface MergeApplyResult {
 export interface AnswerAskUserParams {
   taskId: TaskId;
   gateSeq: BoardSeq;
-  /** 旧版单题回答文本；传 `answers` 时可省略。 */
+  /** 单题调用方可提交回答文本；传 `answers` 时可省略。 */
   answer?: string;
   selectedOption?: string | null;
   /** 结构化批量回答（每题一项，未列出的题视为跳过）。 */
@@ -158,7 +158,6 @@ export interface RpcCommands {
   'composer/workspaceMentionCandidates': { params: { projectDir: AbsPath }; result: MentionCandidate[] };
   'composer/previewRoute': { params: ComposerDraft; result: { route: ComposerRoute | null; rejections: MentionRejection[] } };
   'composer/send': { params: ComposerDraft & { clientMessageId: string }; result: ComposerSendResult };
-  'queue/list': { params: { taskId: TaskId }; result: QueuedMessage[] };
   'queue/update': {
     params: { taskId: TaskId; queueId: QueuedMessageId; text: string; mentions: DraftMention[]; attachments?: DraftAttachment[] };
     result: { ok: true; item: QueuedMessage } | { ok: false; rejections: MentionRejection[] };
@@ -189,6 +188,7 @@ export interface RpcCommands {
   'merge/preview': { params: { taskId: TaskId }; result: MergePreviewResult };
   'merge/check': { params: { taskId: TaskId; expectedTargetHead: string; expectedCandidateSha: string }; result: { status: 'running' } };
   'merge/apply': { params: { taskId: TaskId; expectedTargetHead: string; expectedCandidateSha: string }; result: MergeApplyResult };
+  'merge/resolveReconcile': { params: { taskId: TaskId; intentId: string; note?: string }; result: { status: 'resolved' } };
   'delivery/list': { params: { taskId: TaskId }; result: DeliverySummary[] };
   'delivery/diff': { params: { taskId: TaskId; assignmentId: AssignmentId }; result: DeliveryDiffResult };
   'workspace/files': { params: { projectDir: AbsPath; limit?: number }; result: WorkspaceFileEntry[] };
