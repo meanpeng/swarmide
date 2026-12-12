@@ -463,12 +463,12 @@ test('P0/P1 review visibility: read-only checker gets author worktree path and r
     summary: '返回 42',
   })) as { deliverySha: string; reviewRound: number };
 
-  // 1) The reviewer receives one candidate instruction, the worktree reference, and the exact SHA.
+  // 1) The reviewer receives only pinned read parameters and the exact SHA.
   const reviewEv = k.store.board.reviewRoundEvents(task.id, asg.assignmentId, sub.reviewRound).find((e) => e.kind === 'review_request')!;
   const batch = formatMailboxBatch(k.store, task.id, [reviewEv.seq], false);
-  assert.match(batch.text, /作者工作树（只读核验）/);
-  assert.ok(batch.text.includes(authorWt.path));
-  assert.match(batch.text, /diffPath/);
+  assert.doesNotMatch(batch.text, /作者工作树|diffBaseSha|previousDeliverySha/);
+  assert.ok(!batch.text.includes(authorWt.path));
+  assert.match(batch.text, /diffPath="\*"/);
   assert.equal(batch.text.match(/read_review_candidate/g)?.length, 1);
   assert.ok(batch.text.includes(`reviewedSha=${sub.deliverySha}`));
 

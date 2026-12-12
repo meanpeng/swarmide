@@ -25,8 +25,8 @@ const NOISE_SYSTEM_TYPES = new Set(['experience_recalled', 'delivery_verificatio
 const isBoardNoiseEvent = (event: BoardRecord): boolean =>
   event.kind === 'system' && NOISE_SYSTEM_TYPES.has(String((event.payload as { type?: unknown } | null)?.type ?? ''));
 
-const isEmptySegmentEvent = (event: BoardRecord): boolean =>
-  event.kind === 'agent_message' && !event.body.trim() && (event.payload as { segment?: unknown } | null)?.segment === true;
+const isEmptyMessage = (event: BoardRecord): boolean =>
+  event.kind === 'agent_message' && !event.body.trim() && (event.payload as { type?: unknown } | null)?.type !== 'report_done';
 
 export function clipText(text: string, maxChars: number): string {
   const trimmed = text.trim();
@@ -48,9 +48,9 @@ export function filterBoardEventForSeat(
   event: BoardRecord,
   callerSeat: Seat,
   skipNoise: boolean,
-  skipEmptySegments = false,
+  skipEmptyMessages = false,
 ): BoardRecord | null {
-  if ((skipNoise && isBoardNoiseEvent(event)) || (skipEmptySegments && isEmptySegmentEvent(event))) return null;
+  if ((skipNoise && isBoardNoiseEvent(event)) || (skipEmptyMessages && isEmptyMessage(event))) return null;
   if (event.kind !== 'system' || !event.payload || typeof event.payload !== 'object') return event;
   const p = event.payload as Record<string, unknown>;
   if (typeof p.type === 'string' && p.type.startsWith('command_'))
@@ -478,13 +478,13 @@ export function paginateVisibleBoardEvents(params: {
   callerSeat: Seat;
   limit: number;
   skipNoise: boolean;
-  skipEmptySegments?: boolean;
+  skipEmptyMessages?: boolean;
   since?: number;
   seatId?: Seat['id'];
   fetchAfter: (afterSeq: number, batchSize: number) => BoardRecord[];
   fetchPage: (beforeSeq: BoardSeq | undefined, batchSize: number) => BoardRecord[];
 }): { events: BoardRecord[]; nextSince?: BoardSeq } {
-  const { callerSeat, limit, skipNoise, skipEmptySegments = false, since, seatId, fetchAfter, fetchPage } = params;
+  const { callerSeat, limit, skipNoise, skipEmptyMessages = false, since, seatId, fetchAfter, fetchPage } = params;
   const matchesSeat = (e: BoardRecord) => !seatId || (e.from.kind === 'seat' && e.from.seatId === seatId);
   const batchSize = Math.max(limit, 50);
   if (since !== undefined) {
@@ -496,7 +496,7 @@ export function paginateVisibleBoardEvents(params: {
       for (const e of batch) {
         cursor = e.seq;
         if (!matchesSeat(e)) continue;
-        const vis = filterBoardEventForSeat(e, callerSeat, skipNoise, skipEmptySegments);
+        const vis = filterBoardEventForSeat(e, callerSeat, skipNoise, skipEmptyMessages);
         if (vis) {
           events.push(vis);
           if (events.length >= limit) break;
@@ -513,7 +513,7 @@ export function paginateVisibleBoardEvents(params: {
     if (!batch.length) break;
     const visible: BoardRecord[] = [];
     for (const e of batch) {
-      const vis = matchesSeat(e) ? filterBoardEventForSeat(e, callerSeat, skipNoise, skipEmptySegments) : null;
+      const vis = matchesSeat(e) ? filterBoardEventForSeat(e, callerSeat, skipNoise, skipEmptyMessages) : null;
       if (vis) visible.push(vis);
     }
     events = [...visible, ...events];

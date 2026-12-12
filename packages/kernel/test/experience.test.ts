@@ -1334,10 +1334,13 @@ test('experience: summary relay and cross-seat board_read tool steps never leak 
     }
     return origOpen(opts);
   };
+  await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'board_post', { silent: true, text: '其他岗位的无关流水' });
   await k.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'board_post', { to: ['成员乙'], text: '第二轮继续推进' });
   await new Promise((r) => setTimeout(r, 120));
   const relayPrompt = claude.sent.at(-1)?.input.text ?? '';
+  assert.equal(relayPrompt.split('第二轮继续推进').length, 2);
   assert.match(relayPrompt, /摘要接力包/);
   assert.match(relayPrompt, /第一轮任务进展/);
+  assert.doesNotMatch(relayPrompt, /其他岗位的无关流水/);
   assert.doesNotMatch(relayPrompt, /绝密私有标题不可经接力或步骤泄露/);
 });

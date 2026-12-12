@@ -53,6 +53,7 @@ export interface ActiveTurnState {
   segmentId: string | null;
   model: ModelRef;
   deliveredSeqs: number[];
+  contractUpdate?: { version: string; commit: () => void };
   /** Snapshot of deliveredSeqs at turn start: the messages that woke the seat. */
   readonly triggerSeqs: readonly number[];
   textChunks: string[];

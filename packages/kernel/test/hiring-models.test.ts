@@ -120,6 +120,19 @@ test('check_resources filters disabled models while models/list stays unfiltered
       ['gemini-3-pro', 'gemini-3-flash'],
     );
 
+    const query = async (args: Record<string, string>) =>
+      (await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false, ...args })) as typeof filtered;
+    const targeted = await query({ backend: 'claude-code', modelId: 'claude-opus-5' });
+    assert.deepEqual(
+      targeted.backends.map((b) => [b.backend, b.models.map((m) => m.modelId)]),
+      [['claude-code', ['claude-opus-5']]],
+    );
+    assert.ok(JSON.stringify(targeted).length < JSON.stringify(filtered).length);
+    assert.deepEqual(
+      (await query({ modelId: 'gemini-3-pro' })).backends.map((b) => b.backend),
+      ['antigravity'],
+    );
+    assert.deepEqual((await query({ backend: 'claude-code', modelId: 'claude-sonnet-4' })).backends[0]!.models, []);
     // models/list RPC for UI must still return all models unfiltered
     const uiModels = await rpc.call('models/list', {});
     assert.deepEqual(

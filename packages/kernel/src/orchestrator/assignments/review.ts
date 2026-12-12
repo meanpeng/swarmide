@@ -1,4 +1,5 @@
 import type { Assignment, AssignmentState, ReviewBlocker, ReviewVerdict } from '@swarmide/shared';
+import { KernelError } from '../../errors';
 
 export interface RawBlockerInput {
   file?: unknown;
@@ -51,8 +52,12 @@ export function evaluateVerdictTransition(
   validBlockers: ReviewBlocker[],
   maxRounds = 3,
 ): VerdictTransition {
-  if (requestedVerdict === 'approve' || validBlockers.length === 0)
-    return { effectiveVerdict: 'approve', nextState: 'accepted', escalated: false };
+  if (requestedVerdict === 'changes_requested' && !validBlockers.length)
+    throw new KernelError(
+      'bad_request',
+      '退回须提供至少一项有效 blockers（file、正整数 line、repro、why）。请补齐后重试；仅有建议时用 approve 和 suggestions。',
+    );
+  if (requestedVerdict === 'approve') return { effectiveVerdict: 'approve', nextState: 'accepted', escalated: false };
   return reviewRound >= maxRounds
     ? { effectiveVerdict: 'changes_requested', nextState: 'arbitrating', escalated: true }
     : { effectiveVerdict: 'changes_requested', nextState: 'changes_requested', escalated: false };

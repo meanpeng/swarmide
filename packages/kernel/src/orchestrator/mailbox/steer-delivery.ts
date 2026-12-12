@@ -2,7 +2,7 @@ import type { BoardSeq, Seat, SeatId, SessionHandle, Task, TaskId, UserMessagePa
 import type { KernelAdapter } from '../../adapters/types';
 import type { DeliveryRow } from '../../db/board-queue-repo';
 import type { ActiveTurnState, OrchestratorContext } from '../context';
-import { formatMailboxBatch } from '../prompts';
+import { contractUpdate, formatMailboxBatch } from '../prompts';
 import type { TurnStream } from '../turns/turn-stream';
 import type { SteerRequests } from './steer-requests';
 
@@ -51,10 +51,14 @@ export function steerIntoActiveTurn(
   if (seqs.length && target && !deps.steer.get(seat.id)) {
     const batch = formatMailboxBatch(store, seat.taskId, seqs, seat.role === 'lead');
     store.board.setDeliveryState(seat.taskId, seat.id, seqs, 'delivered', ctx.now());
+    const update = contractUpdate(target.handle, task.contract, activeTurn.contractUpdate?.version);
     const sent = Promise.resolve()
       .then(() => {
         if (deps.rewinding.has(seat.taskId) || !deps.turns.isCurrent(seat.id, activeTurn)) throw new Error('steer target turn ended');
-        return target.adapter.steer(target.handle, { text: batch.text, images: batch.images.length ? batch.images : undefined });
+        return target.adapter.steer(target.handle, {
+          text: [update?.text, batch.text].filter(Boolean).join('\n\n'),
+          images: batch.images.length ? batch.images : undefined,
+        });
       })
       .then<SteerOutcome, SteerOutcome>(
         () => 'sent',
@@ -75,6 +79,7 @@ export function steerIntoActiveTurn(
           if (current) for (const q of seqs) activeTurn.deferredSeqs.add(q);
           markSteerFallback(ctx, seat.taskId, seat.id, seqs);
         } else if (current) {
+          if (update) activeTurn.contractUpdate = update;
           activeTurn.deliveredSeqs.push(...seqs);
         } else {
           store.board.setDeliveryState(seat.taskId, seat.id, seqs, 'consumed', ctx.now());

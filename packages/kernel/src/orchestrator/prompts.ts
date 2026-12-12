@@ -6,6 +6,7 @@ import type {
   ReviewBlocker,
   Seat,
   SeatId,
+  SessionHandle,
   Task,
   TaskId,
   UserMessagePayload,
@@ -102,10 +103,7 @@ export function formatMailboxBatch(
     }
     const deliverySha = typeof rawPayload?.deliverySha === 'string' ? rawPayload.deliverySha : null;
     if (e.kind === 'review_request' && ref && deliverySha && deliverySha !== 'no-git-commit') {
-      const authorSeatId = e.from.kind === 'seat' ? e.from.seatId : null;
-      const authorWt = authorSeatId ? store.runtime.worktree(taskId, authorSeatId) : null;
-      const pathHint = authorWt?.path ? ` 作者工作树（只读核验）：${authorWt.path}。` : '';
-      line += `\n[待审代码] 用上述工具参数调用 read_review_candidate。diffPath 读差异，readPath 读固定提交的源码；主工作区仍是旧版。${pathHint}`;
+      line += '\n[待审代码] 用上述参数加 diffPath="*" 调 read_review_candidate 查看差异；读固定提交源码时改用 readPath（仓库相对路径）。';
     }
     const isRejectedForAuthor =
       !includeMentionMeta &&
@@ -170,16 +168,36 @@ function toolReferenceLine(kind: string, payload: unknown, seq?: number): string
   const parts = [`assignmentId=${p.assignmentId}`];
   if (typeof p.round === 'number') parts.push(`round=${p.round}`);
   if (kind === 'gate' && p.type === 'dispute' && typeof seq === 'number') parts.push(`disputeSeq=${seq}`);
-  if (typeof p.deliverySha === 'string') parts.push(`reviewedSha=${p.deliverySha}`);
-  else if (typeof p.reviewedSha === 'string') parts.push(`reviewedSha=${p.reviewedSha}`);
-  if (typeof p.previousDeliverySha === 'string') parts.push(`previousDeliverySha=${p.previousDeliverySha}`);
-  if (typeof p.baseSha === 'string') parts.push(`${p.type === 'assign' ? 'worktreeStartSha' : 'diffBaseSha'}=${p.baseSha}`);
+  if (kind === 'review_request' && typeof p.deliverySha === 'string') parts.push(`reviewedSha=${p.deliverySha}`);
   return `[工具参数，仅供调用工具，勿向用户复述] ${parts.join('；')}`;
 }
 
 /** Model-selection guidance for the lead, returned by check_resources at hiring time instead of living in the resident prompt. */
 export const STAFFING_GUIDE =
   '按风险、够用即可选型；成员名单里的模型仅为默认建议，参考相对成本档与分档记分卡。中低难度及一次性侦察用低成本模型，缺执行样本可先试小单；中高难度再用中高成本模型；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审；结论只靠单一模型判断且出错代价高时，跨模型的只读独立意见通常值得，请它找反例时先别亮出你的倾向。避开额度低的后端，优先复用已有成员。';
+
+function contractText(contract: Task['contract']): string {
+  if (!contract) return '';
+  return [
+    '任务完成标准：' + contract.doneCriteria.join('；'),
+    contract.constraints.length && '硬约束：' + contract.constraints.join('；'),
+    contract.outOfScope.length && '明确不做：' + contract.outOfScope.join('；'),
+    contract.deliveryChecks?.length && '交付检查：' + contract.deliveryChecks.join('、'),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+// Native resumes may keep the old system prompt. Confirm the current version once on an unknown handle.
+const knownContracts = new WeakMap<SessionHandle, string>();
+export function rememberInitialContract(handle: SessionHandle, task: Task) {
+  knownContracts.set(handle, contractText(task.contract));
+}
+export function contractUpdate(handle: SessionHandle, contract: Task['contract'], pending?: string) {
+  const version = contractText(contract);
+  if (version === (pending ?? knownContracts.get(handle) ?? '')) return;
+  return { version, text: '[任务约定更新，以此为准]\n' + (version || '原约定已清除'), commit: () => knownContracts.set(handle, version) };
+}
 
 export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: string | null): string {
   const parts: string[] = [];
@@ -188,15 +206,11 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
   if (seat.charter.deliverables.length) parts.push(`交付物：${seat.charter.deliverables.join('、')}`);
   if (seat.charter.ownedPaths.length) parts.push(`负责目录/文件：${seat.charter.ownedPaths.join('、')}`);
   if (seat.charter.forbidden.length) parts.push(`禁止修改：${seat.charter.forbidden.join('、')}`);
-  if (task.contract) {
-    parts.push(`任务完成标准：${task.contract.doneCriteria.join('；')}`);
-    if (task.contract.constraints.length) parts.push(`硬约束：${task.contract.constraints.join('；')}`);
-    if (task.contract.outOfScope.length) parts.push(`明确不做：${task.contract.outOfScope.join('；')}`);
-  }
+  if (task.contract) parts.push(contractText(task.contract));
   parts.push('长回合中途汇报才用 board_post(silent=true)，勿与末回复重复；需对方接手/回复才定向投递并写明下一步。');
   if (seat.role === 'lead') {
     parts.push(
-      '主理原则：单个简单任务主控直接完成，不派成员。需分工时先查 check_resources，按其返回的 staffingGuide 选型（按风险、够用即可，尊重用户指定）；招聘、换模型、管理上下文的具体用法见各工具说明。',
+      '主理原则：单个简单任务主控直接完成，不派成员。需分工时先查 check_resources，用户指定模型时按 backend/modelId 查询，否则按 staffingGuide 选型（按风险、够用即可）。',
     );
     parts.push(
       '派活：成员看不到你和用户的对话，assign.brief 就是它拿到的全部信息，写清目标、范围、不做什么和怎么验收。派活前定 set_task_contract；独立交付并行，有依赖等合入后再派；多成员阶段计划中用 @成员名 标注参与成员。',
@@ -215,7 +229,7 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
       '需澄清必须调 swarm MCP 的 ask_user 交主控裁决，禁调 CLI 内置 ask_question/AskUserQuestion（它们绕过看板，主控和用户都收不到）。',
     );
     parts.push(
-      '协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具（其开销和过程主控与看板都看不到；需并行拆活请提给主控）；硬约束内自主选更优方案，提审/审查后一句话确认，汇报测试结果摘关键输出、不贴全文。',
+      '协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具（其开销和过程主控与看板都看不到；需并行拆活请提给主控）；硬约束内自主选更优方案，测试只摘关键输出；提审、审查或汇报后末回复只确认，不重复内容。',
     );
     parts.push(
       seat.access === 'read'

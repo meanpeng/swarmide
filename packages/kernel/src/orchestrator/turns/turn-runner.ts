@@ -25,7 +25,7 @@ import {
 } from '../context';
 import { classifyFailure, contentPolicyReason, transientReason } from './failures';
 import type { DecisionGates } from '../gates';
-import { formatMailboxBatch } from '../prompts';
+import { contractUpdate, formatMailboxBatch } from '../prompts';
 import type { SessionLifecycle } from '../sessions/session-lifecycle';
 import { finalizeTurnEndAtomic, persistTurnSummary, type TurnEnd } from './turn-finalizer';
 import { TurnFileObserver } from './turn-files';
@@ -189,7 +189,9 @@ export class TurnRunner {
       const batch = formatMailboxBatch(store, seat.taskId, turnState.deliveredSeqs, seat.role === 'lead');
       const recall = await this.buildTurnExperienceRecall(ready, handle.sessionId, turnState.deliveredSeqs);
       if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState)) return;
-      const turnText = [relayContext, batch.text, recall?.text].filter(Boolean).join('\n\n');
+      const update = contractUpdate(handle, store.tasks.getTask(seat.taskId)?.contract ?? null);
+      if (update) turnState.contractUpdate = update;
+      const turnText = [relayContext, update?.text, batch.text, recall?.text].filter(Boolean).join('\n\n');
       if (recall) this.pendingRecalls.set(turnState, recall);
       turnState.launchState = 'sending';
       const turnId = await this.ctx.adapters[seat.model.backend].send(handle, {

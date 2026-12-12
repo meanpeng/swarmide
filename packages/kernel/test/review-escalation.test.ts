@@ -215,15 +215,24 @@ test('review verdict demotes blockers lacking each evidence field before decidin
     delete incomplete[field];
     return incomplete;
   });
+  const reject = { assignmentId, round: reviewRound, reviewedSha: deliverySha, verdict: 'changes_requested' };
+  await assert.rejects(
+    call(reviewer!.id, 'review_verdict', { ...reject, findings: [{ blocking: true, summary: 'draft' }], summary: 'reject' }),
+    /未识别的参数：findings.*blockers/,
+  );
+  for (const invalid of [[], blockers]) {
+    await assert.rejects(call(reviewer!.id, 'review_verdict', { ...reject, blockers: invalid }), /blockers.*file.*line.*repro.*why/);
+  }
+  assert.equal(
+    k.store.board.page(task.id, undefined, 100).some((e) => e.kind === 'review_verdict'),
+    false,
+  );
   const result = (await call(reviewer!.id, 'review_verdict', {
-    assignmentId,
-    round: reviewRound,
-    reviewedSha: deliverySha,
-    verdict: 'changes_requested',
-    blockers,
+    ...reject,
+    blockers: [...blockers, evidence],
   })) as { state: string; validBlockers: number; demotedBlockers: number };
-  assert.equal(result.state, 'accepted');
-  assert.equal(result.validBlockers, 0);
+  assert.equal(result.state, 'changes_requested');
+  assert.equal(result.validBlockers, 1);
   assert.equal(result.demotedBlockers, fields.length);
   const verdict = k.store.board.page(task.id, undefined, 100).find((event) => event.kind === 'review_verdict');
   const { suggestions } = verdict?.payload as { suggestions: string[] };

@@ -653,6 +653,8 @@ test('experience_recalled: emits once on committed recall (never on early error)
   });
   await waitFor(() => agy.sent.length === 2, 'reviewer reopened with summary relay');
   assert.match(agy.sent[1]!.input.text, /摘要接力包/);
+  assert.match(agy.sent[1]!.input.text, /working 测试派活 #/);
+  assert.equal(agy.sent[1]!.input.text.split('继续检查').length, 2);
   assert.doesNotMatch(agy.sent[1]!.input.text, /纯私有口令提示/);
   assert.doesNotMatch(agy.sent[1]!.input.text, /内核私有排查口诀/);
   agy.finish(agy.sent[1]!.handle, 'end_turn');

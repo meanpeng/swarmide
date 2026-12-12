@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { defineMcpTool, str } from './shared';
+import { BACKEND_SCHEMA, defineMcpTool, str } from './shared';
 
 export const OPS_TOOL_SPECS = [
   defineMcpTool({
@@ -25,9 +25,11 @@ export const OPS_TOOL_SPECS = [
   defineMcpTool({
     name: 'check_resources',
     description:
-      'Check backend quotas, models with execution scorecards, subscription tiers, active seats, and the staffingGuide for model choice. Call before hiring; set includeRoster=true before governance.',
+      'Before hiring check quotas, models, execution scorecards and staffingGuide. Filter by backend/modelId when known. includeRoster=true for governance.',
     auth: 'lead',
     schema: z.object({
+      backend: BACKEND_SCHEMA.optional(),
+      modelId: str().trim().min(1).optional(),
       refresh: z.boolean().optional(),
       includeScorecards: z.boolean().optional(),
       includeRoster: z.boolean().optional(),

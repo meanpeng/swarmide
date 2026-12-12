@@ -42,7 +42,9 @@ test('report and dispute feeds fit the evidence budget and keep their assignment
   t.after(connection.detach);
   const dispute = { type: 'dispute', item: '范围', reason: '', assignmentId };
   dispute.reason = 'x'.repeat(payloadBudgetFor('gate:dispute') - payloadBytes(dispute));
-  const { seq: disputeSeq } = (await task.call('作者', 'dispute', dispute)) as { seq: number };
+  const { seq: disputeSeq } = (await task.call('作者', 'dispute', { item: dispute.item, reason: dispute.reason, assignmentId })) as {
+    seq: number;
+  };
   const storedDispute = await task.expectEvent('gate', (event) => event.seq === disputeSeq);
   assert.equal(payloadBytes(storedDispute.payload), payloadBudgetFor('gate:dispute'));
   assert.deepEqual(storedDispute.payload, dispute, 'the complete dispute stays in its durable board record');

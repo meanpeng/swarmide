@@ -40,6 +40,8 @@ test('a schema rejection names unknown arguments and shows the signature', async
     call(leadId, 'board_post', { message: 'hi', to: ['实现'] }),
     (e: Error) => /未识别的参数：message/.test(e.message) && /参数签名：\{ to\?: array, text: string/.test(e.message),
   );
+  await assert.rejects(call(leadId, 'board_read', { sinceSeq: 13, limit: 15 }), /未识别的参数：sinceSeq.*since\?: integer/);
+  await assert.rejects(call(leadId, 'board_read', { fromSeq: 13 }), /未识别的参数：fromSeq/);
   assert.equal(describeToolArgs({ type: 'object', properties: {} }, { a: 1 }), '', 'no signature, no hint');
 });
 
