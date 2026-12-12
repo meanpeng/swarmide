@@ -111,7 +111,7 @@ describe('Orchestration UI regressions (P0 / P1 / P2)', () => {
     });
   }, 15_000);
 
-  it('P2-A: anchors delivery_preflight_failed under its typed assignment row and expands structured failure details without body parsing', async () => {
+  it('P2-A: surfaces delivery_preflight_failed with its assignment id and expands structured failure details without body parsing', async () => {
     const user = userEvent.setup();
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
@@ -139,14 +139,9 @@ describe('Orchestration UI regressions (P0 / P1 / P2)', () => {
     render(<App injectedClient={h.client} />);
     await screen.findByTestId('context-headline', {}, { timeout: 5000 });
 
-    // Anchored under the assignment's collab run in mainline view
-    const collabRuns = screen.getAllByTestId('collab-run');
-    const targetRun = collabRuns.find((el) => el.getAttribute('data-assignment-id') === 'asg-ui-2');
-    expect(targetRun).toBeDefined();
-
-    // Expand the assignment collab run -> single expandable preflight failure row
-    await user.click(within(targetRun!).getByTestId('collab-run-toggle'));
-    const preflightRow = await within(targetRun!).findByTestId('preflight-failed-row');
+    const preflightRow = await screen.findByTestId('preflight-failed-row');
+    expect(preflightRow).toBeVisible();
+    expect(preflightRow.closest('[data-testid="collab-run"]')).toBeNull();
     expect(preflightRow).toHaveAttribute('data-assignment-id', 'asg-ui-2');
     expect(preflightRow).toHaveTextContent('提审检查未通过');
     expect(preflightRow).toHaveTextContent('1/2 项未通过');

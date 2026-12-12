@@ -108,7 +108,7 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
   const header = seatHandle ? (
     <TurnHeader
       handle={seatHandle}
-      at={item.parts[0]?.ev.createdAt ?? null}
+      at={item.final ? null : (item.parts[0]?.ev.createdAt ?? null)}
       running={Boolean(live)}
       trigger={trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
     />

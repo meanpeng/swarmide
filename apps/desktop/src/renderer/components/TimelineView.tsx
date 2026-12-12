@@ -1,3 +1,5 @@
+import { requestActivity } from './timeline/requestActivity';
+import { RequestProgress } from './timeline/RequestProgress';
 import { attentionGates } from '../store/taskState';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStickToBottom } from 'use-stick-to-bottom';
@@ -12,7 +14,7 @@ import { useShallowSwarm } from './useShallowSelector';
 import { SeatAvatar } from '../lib/avatars';
 import { SeatRecoveryBanner, isRecoverableSeatFailure } from './cards/SeatRecoveryBanner';
 import { TeamStatusBar, useBottomBarMode } from './timeline/TeamStatusBar';
-import { TurnMinimap, previewText, type TurnMinimapItem } from './timeline/TurnMinimap';
+import { TurnMinimap, minimapEntries, currentRequest, type TurnMinimapItem } from './timeline/TurnMinimap';
 import { CollabRunBar } from './timeline/CompactCollabEvent';
 import { buildCommandRequestIndex, groupWithCommandResults, latestCommandResult } from './timeline/commandRequests';
 import { CommandResultJump } from './timeline/CommandRequestRow';
@@ -60,6 +62,7 @@ export function TimelineView() {
     task,
     seats,
     assignments,
+    turnSummaries,
     attention,
     activeTaskId,
     tasks,
@@ -73,6 +76,7 @@ export function TimelineView() {
     task: s.snapshot?.task,
     seats: s.snapshot?.seats,
     assignments: s.snapshot?.assignments,
+    turnSummaries: s.snapshot?.turnSummaries,
     attention: s.snapshot?.attention,
     activeTaskId: s.activeTaskId,
     tasks: s.snapshot ? null : s.tasks,
@@ -133,7 +137,7 @@ export function TimelineView() {
       : timelineEvents.filter((ev) => matchesSource(ev, sourceFilter));
   }, [hasTask, timelineEvents, focusSeatId, sourceFilter]);
 
-  const { staffingProposalByReceipt, decidedProposalWithDecisionSeq, escalationGateSeqs, askUserGateSeqs, askUserReceiptToGate } = useMemo(
+  const { staffingProposalByReceipt, decidedProposalWithDecisionSeq, escalationGateSeqs, askUserGateSeqs, gateRedirects } = useMemo(
     () => timelineGateRows(boardEvents, visibleEvents),
     [boardEvents, visibleEvents],
   );
@@ -164,8 +168,8 @@ export function TimelineView() {
   const timelineItems = grouped?.items ?? null;
   const lateCommandBundleBySeq = grouped?.late ?? null;
   const mergedGateOf = useCallback(
-    (seq: number | null) => (seq === null ? null : (askUserReceiptToGate.get(seq) ?? commandIndex.secondarySeqToPrimary.get(seq) ?? null)),
-    [askUserReceiptToGate, commandIndex.secondarySeqToPrimary],
+    (seq: number | null) => (seq === null ? null : (gateRedirects.get(seq) ?? commandIndex.secondarySeqToPrimary.get(seq) ?? null)),
+    [gateRedirects, commandIndex.secondarySeqToPrimary],
   );
 
   const loadTurnSteps = useSwarmControllers().history.turnSteps;
@@ -212,13 +216,27 @@ export function TimelineView() {
   );
 
   useEffect(() => {
+    setExpandedRuns(new Set());
+    setDirtyRowKeys(new Set());
+    setAnchorRequest(null);
+  }, [task?.id]);
+
+  const shownTimelineItems = useMemo(() => {
+    if (groupedMainline && timelineItems) return requestActivity(timelineItems, turnSummaries ?? [], leadSeatId);
+    return timelineItems?.filter((item) => item.type !== 'event' || !isSilent(item.ev)) ?? null;
+  }, [timelineItems, isSilent, groupedMainline, turnSummaries, leadSeatId]);
+  useEffect(() => {
     if (highlightedSeq === null || !task || !groupedMainline || !timelineItems) return;
     const targetSeq = mergedGateOf(highlightedSeq) ?? highlightedSeq;
     const hit = timelineItems.find(
       (item) => item.type === 'collab' && item.events.some((e) => e.seq === highlightedSeq || e.seq === targetSeq),
     );
-    if (hit?.type === 'collab') setExpandedRuns((prev) => (prev.has(hit.key) ? prev : new Set(prev).add(hit.key)));
-  }, [highlightedSeq, task, groupedMainline, timelineItems, mergedGateOf]);
+    const parent = shownTimelineItems?.find((item) => item.type === 'activity' && item.seqs.includes(targetSeq));
+    const keys = [parent?.type === 'activity' ? parent.key : null, hit?.type === 'collab' ? hit.key : null].filter(
+      (k): k is number => k !== null,
+    );
+    if (keys.length) setExpandedRuns((prev) => (keys.every((k) => prev.has(k)) ? prev : new Set([...prev, ...keys])));
+  }, [highlightedSeq, task, groupedMainline, timelineItems, mergedGateOf, shownTimelineItems]);
 
   useEffect(() => {
     if (highlightedSeq === null || !task) return;
@@ -233,10 +251,6 @@ export function TimelineView() {
 
   const bottomBarShown = groupedMainline || Boolean(task && focusSeatId);
   const bottomBarMode = useBottomBarMode({ allSeats: seats ?? [], focusSeatId, leadSeatId, enabled: bottomBarShown });
-  const shownTimelineItems = useMemo(
-    () => (timelineItems ? timelineItems.filter((item) => !(item.type === 'event' && isSilent(item.ev))) : null),
-    [timelineItems, isSilent],
-  );
   const flatRows = useMemo(
     () => buildFlatTimelineRows(shownTimelineItems, displayEvents, expandedRuns),
     [shownTimelineItems, displayEvents, expandedRuns],
@@ -265,11 +279,6 @@ export function TimelineView() {
     isAtBottom,
   });
 
-  useEffect(() => {
-    setDirtyRowKeys(new Set());
-    setAnchorRequest(null);
-  }, [task?.id]);
-
   const markRowDirty = useCallback((target: EventTarget | null) => {
     const el = target instanceof Element ? target.closest('[data-virtual-key]') : null;
     const key = el?.getAttribute('data-virtual-key');
@@ -278,9 +287,9 @@ export function TimelineView() {
   }, []);
 
   useEffect(() => {
-    if (highlightedSeq !== null)
-      document.getElementById(`board-seq-${highlightedSeq}`)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-  }, [highlightedSeq, expandedRuns, focusSeatId, sourceFilterState]);
+    if (effectiveHighlightedSeq !== null)
+      document.getElementById(`board-seq-${effectiveHighlightedSeq}`)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [effectiveHighlightedSeq, expandedRuns, focusSeatId, sourceFilterState]);
 
   const handlePickDraftDir = async () => {
     const chosen = await window.swarmDesktop?.selectDirectory(draftConfig.projectDir ?? undefined);
@@ -353,38 +362,13 @@ export function TimelineView() {
   const focusedSeat = focusSeatId ? (seatById.get(focusSeatId) ?? null) : null;
   const focusedBrief = focusedSeat ? currentAssignmentOf(assignments, focusedSeat.id) : null;
 
-  const replySeatId = focusSeatId ?? leadSeatId;
-  const minimapItems: TurnMinimapItem[] = [];
-  for (const ev of visibleEvents) {
-    if (ev.kind === 'user_message')
-      minimapItems.push({ anchorId: `board-seq-${ev.seq}`, seq: ev.seq, userText: previewText(ev.body, 120), assistantText: null });
-    else if (
-      minimapItems.length > 0 &&
-      ev.kind === 'agent_message' &&
-      ev.from.kind === 'seat' &&
-      ev.from.seatId === replySeatId &&
-      ev.body.trim()
-    ) {
-      minimapItems[minimapItems.length - 1]!.assistantText = previewText(ev.body);
-    }
-  }
-  const minimapCurrentHint = (() => {
-    if (!virtual.slice.virtualized || minimapItems.length === 0) return null;
-    const midIdx = Math.min(flatRows.length - 1, Math.max(0, Math.floor((virtual.slice.startIndex + virtual.slice.endIndex) / 2)));
-    const midSeq = flatRows[midIdx]?.seqs[0];
-    if (midSeq === undefined) return minimapItems.length - 1;
-    let best = 0;
-    for (let i = 0; i < minimapItems.length; i++) {
-      if ((minimapItems[i]!.seq ?? 0) <= midSeq) best = i;
-      else break;
-    }
-    return best;
-  })();
+  const minimapItems = minimapEntries(visibleEvents, focusSeatId ?? leadSeatId);
+  const minimapCurrentHint = virtual.slice.virtualized ? currentRequest(minimapItems, flatRows, virtual.readingIndex) : null;
   const handleMinimapJump = (item: TurnMinimapItem) => {
     if (virtual.slice.virtualized && item.seq !== undefined) {
       const idx = findFlatRowIndexBySeq(flatRows, item.seq);
       if (idx !== null) {
-        virtual.scrollToIndex(idx);
+        virtual.scrollToIndex(idx, 'start');
         return;
       }
     }
@@ -415,6 +399,16 @@ export function TimelineView() {
   };
 
   const renderFlatRow = (row: FlatTimelineRow) => {
+    if (row.kind === 'activity')
+      return (
+        <RequestProgress
+          activity={row.item}
+          handleOf={handleOf}
+          assignments={assignmentById}
+          open={row.expanded}
+          toggle={() => toggleRun(row.item.key)}
+        />
+      );
     if (row.kind === 'event') return renderRow(row.ev);
     if (row.kind === 'turn') {
       return (

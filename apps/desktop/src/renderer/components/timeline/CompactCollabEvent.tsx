@@ -253,12 +253,12 @@ export function TurnTrigger({ ev, handleOf, onJump }: { ev: BoardEvent; handleOf
       type="button"
       data-testid="turn-trigger"
       onClick={() => onJump(ev.seq)}
-      title={`回应 ${desc}`}
+      title={`回应 #${ev.seq} · ${desc}`}
       aria-label={`回应 ${desc}，跳到 #${ev.seq}`}
       className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
     >
       <CornerDownRight aria-hidden="true" className="size-3 shrink-0" />
-      <span className="font-mono tabular-nums">#{ev.seq}</span>
+      <span>查看来源</span>
     </button>
   );
 }

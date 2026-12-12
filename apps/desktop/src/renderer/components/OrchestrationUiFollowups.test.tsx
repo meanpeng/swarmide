@@ -312,7 +312,7 @@ describe('Orchestration UI follow-ups', () => {
     expect(decideSpy).toHaveBeenCalledTimes(1);
   }, 25_000);
 
-  it('4: check/command records join their assignment while a lead turn runs; a late response leaves a pointer back to the single card', async () => {
+  it('4: failures remain visible between assignment command records; a late response leaves a pointer back to the single card', async () => {
     const user = userEvent.setup();
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
@@ -351,13 +351,14 @@ describe('Orchestration UI follow-ups', () => {
     );
     const turn = items.find((i) => i.type === 'turn');
     expect(turn && turn.type === 'turn' && turn.parts.some((part) => part.ev.seq === req.seq)).toBe(false);
-    const asgRun = items.find((i) => i.type === 'collab' && i.assignmentId === 'asg-ui-2');
-    expect(asgRun && asgRun.type === 'collab' && asgRun.events.map((e) => e.seq)).toEqual(expect.arrayContaining([req.seq, claim.seq]));
+    const commandSeqs = items.flatMap((i) => (i.type === 'collab' && i.assignmentId === 'asg-ui-2' ? i.events.map((e) => e.seq) : []));
+    expect(commandSeqs).toEqual(expect.arrayContaining([req.seq, claim.seq]));
+    expect(screen.getByTestId('preflight-failed-row')).toBeVisible();
 
     await waitFor(() => expect(run()).toBeDefined(), { timeout: 5000 });
     await user.click(within(run()).getByTestId('collab-run-toggle'));
     expect(within(run()).getByTestId('command-request-summary-cmd_turn')).toHaveTextContent('代执行中');
-    expect(within(run()).getByTestId('preflight-failed-row')).toBeInTheDocument();
+    expect(within(run()).queryByTestId('preflight-failed-row')).not.toBeInTheDocument();
 
     // The turn ends and the user speaks before the result arrives: the response is late.
     for (const ev of [

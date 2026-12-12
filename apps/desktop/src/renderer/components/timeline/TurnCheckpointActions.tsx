@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GitFork, RotateCcw } from 'lucide-react';
+import { Ellipsis, GitFork, RotateCcw } from 'lucide-react';
 import type {
   BoardEvent,
   CheckpointPhase,
@@ -10,7 +10,19 @@ import type {
   TurnCheckpointInfo,
   TurnCheckpointMarker,
 } from '@swarmide/shared';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+  DropdownMenuItem,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../../store/SwarmContext';
 import { errorMessage, isRpcConflict } from '../shared';
 
@@ -182,29 +194,32 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
 
   return (
     <div className="flex flex-wrap items-center gap-1">
-      {checkpoint.before && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground"
-          onClick={() => open('rollback')}
-        >
-          <RotateCcw aria-hidden="true" className="size-3" />
-          回退
-        </Button>
-      )}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground"
-        onClick={() => open('fork')}
-      >
-        <GitFork aria-hidden="true" className="size-3" />
-        分叉
-      </Button>
-
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="size-6 p-0 text-current"
+            aria-label="更多回合操作"
+            title="更多回合操作"
+          >
+            <Ellipsis className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {checkpoint.before && (
+            <DropdownMenuItem onSelect={() => open('rollback')}>
+              <RotateCcw aria-hidden className="size-3.5" />
+              回退
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => open('fork')}>
+            <GitFork aria-hidden className="size-3.5" />
+            分叉
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Dialog
         open={dialog !== null}
         onOpenChange={(next) => {

@@ -148,7 +148,7 @@ describe('TimelineView information flow (review-replay scenario)', () => {
   }
 
   it('defaults to mainline, hides handoff / review raw events and shows folded team progress bars', async () => {
-    await openReplay();
+    const user = await openReplay();
     expect(screen.getByTestId('timeline-mode-main')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('把权限白名单的问题修一下，需要的话分工协作')).toBeInTheDocument();
     expect(screen.getByText(/白名单修复已经过两轮独立审查/)).toBeInTheDocument();
@@ -156,6 +156,10 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     expect(screen.queryByTestId('compact-handoff')).not.toBeInTheDocument();
     expect(screen.getByTestId('timeline-activity-mode-switcher')).not.toHaveTextContent('已收起');
 
+    expect(screen.queryByTestId('collab-run')).not.toBeInTheDocument();
+    const progress = screen.getByTestId('request-progress');
+    expect(progress).toHaveAttribute('aria-expanded', 'false');
+    await user.click(progress);
     const bars = screen.getAllByTestId('collab-run');
     expect(bars.length).toBeGreaterThanOrEqual(1);
     const text = bars.map((b) => b.textContent).join('\n');
@@ -172,6 +176,7 @@ describe('TimelineView information flow (review-replay scenario)', () => {
 
   it('expands a team progress bar in place with the compact all-activity components', async () => {
     const user = await openReplay();
+    await user.click(screen.getByTestId('request-progress'));
     const toggle = screen.getAllByTestId('collab-run-toggle')[0]!;
     await user.click(toggle);
     const run = toggle.closest('[data-testid="collab-run"]') as HTMLElement;
@@ -405,21 +410,19 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     );
 
     expect(await screen.findByText('主控任务级检查点回复')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: '分叉' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '更多回合操作' })).toHaveLength(1);
 
     await user.click(screen.getByTestId('timeline-mode-all'));
     expect(await screen.findByText('成员带检查点的汇报')).toBeInTheDocument();
     const memberCard = screen.getByText('成员带检查点的汇报').closest('[data-testid^="member-work-card-"]') as HTMLElement;
     expect(within(memberCard).queryByRole('button', { name: '回退' })).not.toBeInTheDocument();
     expect(within(memberCard).queryByRole('button', { name: '分叉' })).not.toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: '分叉' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '更多回合操作' })).toHaveLength(1);
 
     await user.click(within(document.querySelector('aside')!).getByText('后端大师'));
     expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@后端大师 的会话');
     expect(screen.getByText('成员带检查点的汇报')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '回退' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '更多回合操作' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '分叉' })).not.toBeInTheDocument();
   });
 });

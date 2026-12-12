@@ -31,6 +31,10 @@ vi.mock('../../store/SwarmContext', () => ({
   useSwarmControllers: () => mocks.controllers,
 }));
 
+async function chooseAction(name: '回退' | '分叉') {
+  await userEvent.click(screen.getByRole('button', { name: '更多回合操作' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name }));
+}
 const event = { taskId: 'task-a' as TaskId, seq: 42 } as BoardEvent;
 const checkpoint: TurnCheckpointMarker = { key: 'kt_test', scope: 'task', contextBeforeSeq: 40 as never, before: true, after: true };
 
@@ -91,7 +95,7 @@ describe('TurnCheckpointActions', () => {
     mocks.call.mockImplementation((method: string) => (method === 'checkpoint/get' ? pendingInfo : Promise.resolve({ receiptSeq: 99 })));
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await chooseAction('回退');
 
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent('回退任务到本回合开始前');
@@ -125,7 +129,7 @@ describe('TurnCheckpointActions', () => {
       ['回退并还原文件', 'restore_files'],
     ] as const) {
       mocks.pushNotice.mockClear();
-      await userEvent.click(screen.getByRole('button', { name: '回退' }));
+      await chooseAction('回退');
       await screen.findByTestId('rollback-impact');
       await userEvent.click(screen.getByRole('button', { name: btnName }));
       expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', {
@@ -154,7 +158,7 @@ describe('TurnCheckpointActions', () => {
     );
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await chooseAction('回退');
     expect(await screen.findByTestId('rollback-impact')).toHaveTextContent(reason);
     expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeEnabled();
@@ -172,7 +176,7 @@ describe('TurnCheckpointActions', () => {
     ];
     for (const [setupMock, msg] of cases) {
       setupMock();
-      await userEvent.click(screen.getByRole('button', { name: '回退' }));
+      await chooseAction('回退');
       expect(await screen.findByRole('alert')).toHaveTextContent(msg);
       expect(screen.getByRole('button', { name: '回退并保留改动' })).toBeDisabled();
       expect(screen.getByRole('button', { name: '回退并还原文件' })).toBeDisabled();
@@ -194,7 +198,7 @@ describe('TurnCheckpointActions', () => {
     );
 
     const { rerender } = render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await chooseAction('回退');
     expect(await screen.findByTestId('rollback-impact')).not.toHaveTextContent('@后招B');
 
     currentImpact = makeInfo({ rollbackImpact: { ...baseImpact, dismissMembers: [{ id: 'seat-b' as SeatId, handle: '后招B' }] } });
@@ -234,7 +238,7 @@ describe('TurnCheckpointActions', () => {
   it('opens the new task after forking from the selected phase', async () => {
     mocks.call.mockResolvedValue({ task: { id: 'fork-task' } });
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '分叉' }));
+    await chooseAction('分叉');
     expect(screen.getByRole('dialog')).toHaveTextContent('基于主控本回合开始前或结束后的任务快照创建新任务');
     await userEvent.click(screen.getByRole('button', { name: '从结束后分叉' }));
     expect(mocks.call).toHaveBeenCalledWith('checkpoint/fork', { taskId: 'task-a', turnSeq: 42, phase: 'after' });
@@ -258,7 +262,7 @@ describe('TurnCheckpointActions', () => {
     });
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await chooseAction('回退');
     await screen.findByTestId('rollback-impact');
     await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
 
@@ -282,7 +286,7 @@ describe('TurnCheckpointActions', () => {
       method === 'checkpoint/get' ? Promise.resolve(makeInfo({ stateToken: token })) : Promise.resolve({ receiptSeq: 99 }),
     );
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await chooseAction('回退');
     await screen.findByTestId('rollback-impact');
     token = 'tok-2';
     await userEvent.click(screen.getByRole('button', { name: '回退并还原文件' }));
@@ -308,7 +312,7 @@ describe('TurnCheckpointActions', () => {
         : Promise.resolve({ receiptSeq: 99 }),
     );
     const view = render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
-    await userEvent.click(screen.getByRole('button', { name: '回退' }));
+    await chooseAction('回退');
     gets.shift()!(infoA);
     await screen.findByTestId('rollback-impact');
 

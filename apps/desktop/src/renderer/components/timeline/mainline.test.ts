@@ -177,7 +177,7 @@ describe('parseExperienceRecordedEvent & mainline placement', () => {
     expect(grouped[0]).toMatchObject({ type: 'collab', key: 1 });
   });
 
-  it('folds internal collab system receipts (arbitration, review check, delivery check) off mainline', () => {
+  it('surfaces failed delivery checks while keeping internal receipts folded', () => {
     const types = ['arbitration_decision', 'delivery_verification_started', 'delivery_preflight_failed'] as const;
     const events = types.map((type, i) =>
       makeEvent({
@@ -187,10 +187,11 @@ describe('parseExperienceRecordedEvent & mainline placement', () => {
         payload: { type, anchor: { assignment: 'asg_1' }, links: {}, severity: 'info' },
       }),
     );
-    for (const ev of events) expect(isMainlineTimelineEvent(ev, LEAD_ID)).toBe(false);
+    expect(events.map((ev) => isMainlineTimelineEvent(ev, LEAD_ID))).toEqual([false, false, true]);
     const grouped = groupTimelineItems(events, LEAD_ID);
-    expect(grouped).toHaveLength(1);
-    expect(grouped[0]).toMatchObject({ type: 'collab', key: 10, events: [events[0], events[2]] });
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]).toMatchObject({ type: 'collab', key: 10, events: [events[0]] });
+    expect(grouped[1]).toEqual({ type: 'event', ev: events[2] });
   });
 });
 

@@ -7,21 +7,24 @@ export function timelineGateRows(events: readonly BoardEvent[], visibleEvents: r
   const decidedProposalWithDecisionSeq = new Set<number>();
   const escalationGateSeqs = new Set<number>();
   const askUserGateSeqs = new Set<number>();
-  const askUserReceiptToGate = new Map<number, number>();
+  const gateRedirects = new Map<number, number>();
 
   for (const ev of events) {
     if (ev.kind !== 'gate') continue;
     const gate = ev.payload;
     if (gate?.type === 'staffing_proposal' && gate.status !== 'pending' && gate.receiptSeq !== undefined) {
       staffingProposalByReceipt.set(gate.receiptSeq, { ev, payload: gate });
-      if (visible.has(gate.receiptSeq)) decidedProposalWithDecisionSeq.add(ev.seq);
+      if (visible.has(gate.receiptSeq)) {
+        decidedProposalWithDecisionSeq.add(ev.seq);
+        gateRedirects.set(ev.seq, gate.receiptSeq);
+      }
     }
     if (!visible.has(ev.seq)) continue;
     if (gate?.type === 'review_escalation' && gate.status === 'resolved') escalationGateSeqs.add(ev.seq);
     if (gate?.type === 'ask_user' && gate.status === 'resolved') {
       askUserGateSeqs.add(ev.seq);
-      if (gate.receiptSeq !== undefined) askUserReceiptToGate.set(gate.receiptSeq, ev.seq);
+      if (gate.receiptSeq !== undefined) gateRedirects.set(gate.receiptSeq, ev.seq);
     }
   }
-  return { staffingProposalByReceipt, decidedProposalWithDecisionSeq, escalationGateSeqs, askUserGateSeqs, askUserReceiptToGate };
+  return { staffingProposalByReceipt, decidedProposalWithDecisionSeq, escalationGateSeqs, askUserGateSeqs, gateRedirects };
 }

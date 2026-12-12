@@ -1,3 +1,6 @@
+import type { FlatTimelineRow } from './virtualRows';
+import type { BoardEvent, SeatId } from '@swarmide/shared';
+import { isDirectedSeatMessage } from './mainline';
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -32,8 +35,9 @@ function useVisibleTurns(items: TurnMinimapItem[], scrollRef: RefObject<HTMLElem
         if (top === null) return;
         const nextTop = tops.slice(i + 1).find((t) => t !== null) ?? Infinity;
         if (top < box.bottom && nextTop > box.top) visible.add(i);
-        if (top <= box.top + box.height * 0.35) current = i;
+        if (top <= box.top + 1) current = i;
       });
+      if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) current = items.length - 1;
       if (current === null && visible.size > 0) current = Math.min(...visible);
       setView({ visible, current });
     };
@@ -201,3 +205,34 @@ export const previewText = (markdown: string, max = 220): string =>
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max);
+
+export function minimapEntries(visibleEvents: BoardEvent[], replySeatId: SeatId) {
+  const minimapItems: TurnMinimapItem[] = [];
+  for (const ev of visibleEvents) {
+    if (ev.kind === 'user_message')
+      minimapItems.push({ anchorId: `board-seq-${ev.seq}`, seq: ev.seq, userText: previewText(ev.body, 120), assistantText: null });
+    else if (
+      minimapItems.length > 0 &&
+      ev.kind === 'agent_message' &&
+      ev.from.kind === 'seat' &&
+      ev.from.seatId === replySeatId &&
+      !isDirectedSeatMessage(ev) &&
+      ev.body.trim()
+    ) {
+      minimapItems[minimapItems.length - 1]!.assistantText = previewText(ev.body);
+    }
+  }
+  return minimapItems;
+}
+
+// Expanded disclosure headers have no jump targets. Read the first child at that position.
+export function currentRequest(items: TurnMinimapItem[], rows: FlatTimelineRow[], index: number) {
+  let seq = rows[index]?.seqs[0];
+  while (seq === undefined && ++index < rows.length) seq = rows[index]?.seqs[0];
+  if (seq === undefined || !items.length) return null;
+  const at = seq;
+  return Math.max(
+    0,
+    items.findLastIndex((item) => (item.seq ?? 0) <= at),
+  );
+}
