@@ -245,6 +245,24 @@ export class WorkflowRepo {
           )
     ).map(toVerdict);
   }
+  verdictDemotions(taskId: TaskId, ids: ReadonlySet<AssignmentId>) {
+    return this.db
+      .all(
+        `SELECT assignment_id, round, checker_seat_id, reviewed_sha, created_at, auto_demoted_count
+      FROM review_verdicts WHERE task_id = ? AND auto_demoted_count > 0
+      AND assignment_id IN (SELECT value FROM json_each(?))`,
+        taskId,
+        JSON.stringify([...ids]),
+      )
+      .map((r) => ({
+        assignmentId: r.assignment_id,
+        round: r.round,
+        checkerSeatId: r.checker_seat_id,
+        reviewedSha: r.reviewed_sha,
+        createdAt: r.created_at,
+        count: r.auto_demoted_count,
+      }));
+  }
   verdictsOfTask(taskId: TaskId, ids?: ReadonlySet<AssignmentId>): ReviewVerdict[] {
     return this.db
       .all(

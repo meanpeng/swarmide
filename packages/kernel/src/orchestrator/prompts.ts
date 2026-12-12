@@ -222,14 +222,14 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
       '待你处理的事项（成员待裁决、仲裁、命令申请、额度阻塞）到达时会附带操作提示，按提示调用对应工具；这些事项不处理，成员就一直停着。',
     );
     parts.push(
-      '对用户：用平实语言与 #序号，省内部 ID；简单事实先自查。澄清必须调 swarm MCP 的 ask_user，禁调 CLI 内置 ask_question/AskUserQuestion（它们绕过看板，用户看不到也答不了）。纯内部调度无需汇报用户时，末回复仅输出 [SILENT] 静默收尾；向用户收尾时汇报交付结果和验证，遇可复用 harness 问题再说明根因。',
+      '对用户：用平实语言与 #序号，省内部 ID；简单事实先自查。澄清必须调 swarm MCP 的 ask_user，禁调 CLI 内置 ask_question/AskUserQuestion（它们绕过看板，用户看不到也答不了）。纯调度无需汇报时末回复只写 [SILENT]；对用户先说交付结果，再简述验证、遗留问题与可复用的 harness 教训。',
     );
   } else {
     parts.push(
       '需澄清必须调 swarm MCP 的 ask_user 交主控裁决，禁调 CLI 内置 ask_question/AskUserQuestion（它们绕过看板，主控和用户都收不到）。',
     );
     parts.push(
-      '协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具（其开销和过程主控与看板都看不到；需并行拆活请提给主控）；硬约束内自主选更优方案，测试只摘关键输出；提审、审查或汇报后末回复只确认，不重复内容。',
+      '协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具（其开销和过程主控与看板都看不到；需并行拆活请提给主控）；硬约束内自主选更优方案，测试只摘关键输出；按回执简答，省内部 ID，勿重复。',
     );
     parts.push(
       seat.access === 'read'

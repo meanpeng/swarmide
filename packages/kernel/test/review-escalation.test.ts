@@ -1,3 +1,4 @@
+import { projectBoardFeed } from '../src/rpc/board-feed';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AssignmentId, BoardSeq, SeatId, StaffingRow } from '@swarmide/shared';
@@ -234,6 +235,17 @@ test('review verdict demotes blockers lacking each evidence field before decidin
   assert.equal(result.state, 'changes_requested');
   assert.equal(result.validBlockers, 1);
   assert.equal(result.demotedBlockers, fields.length);
+  const row = k.store.board.feedPage(task.id, undefined, 100).find((e) => e.kind === 'review_verdict');
+  assert.ok(row?.kind === 'review_verdict');
+  assert.equal(row.payload.autoDemotedCount, fields.length);
+  const stripped = { ...row, payload: { ...row.payload, autoDemotedCount: undefined } };
+  const [historical, unrelated] = projectBoardFeed(k.store, task.id, [
+    stripped,
+    { ...stripped, payload: { ...stripped.payload, round: 2 } },
+  ]);
+  assert.ok(historical?.kind === 'review_verdict' && unrelated?.kind === 'review_verdict');
+  assert.equal(historical.payload.autoDemotedCount, fields.length);
+  assert.equal(unrelated.payload.autoDemotedCount, undefined);
   const verdict = k.store.board.page(task.id, undefined, 100).find((event) => event.kind === 'review_verdict');
   const { suggestions } = verdict?.payload as { suggestions: string[] };
   assert.equal(suggestions.length, fields.length);

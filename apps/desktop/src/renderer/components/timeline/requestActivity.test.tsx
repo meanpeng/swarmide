@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { BoardEvent, BoardSeq, KernelTurnId, SeatId, TurnSummary } from '@swarmide/shared';
 import { makeBoardEvent } from '../../test/componentTestHelpers';
 import { fixtureTurnSummaries, fixtureAssignments } from '../../test/fixtures/contractV5';
-import { groupTimelineItems, isImportantNotice, isEmptyAgentMessage } from './mainline';
-import { requestActivity } from './requestActivity';
+import { eventInvolvesSeat, groupTimelineItems, isImportantNotice, isEmptyAgentMessage } from './mainline';
+import { requestActivity, resolvedArbitrations } from './requestActivity';
 import { RequestProgress } from './RequestProgress';
 import { buildFlatTimelineRows, findFlatRowIndexBySeq } from './virtualRows';
 import { minimapEntries, currentRequest } from './TurnMinimap';
@@ -95,4 +95,69 @@ describe('request activity', () => {
     expect(button).not.toHaveTextContent('审查中');
     expect(button).toHaveTextContent('1 次交付检查通过');
   });
+});
+
+it('archives the referenced dispute and alert only after a matching final decision', () => {
+  const assignmentId = fixtureAssignments[0]!.id;
+  const shared = { assignmentId, round: 1, reviewedSha: 'sha', anchor: { assignment: assignmentId } };
+  const dispute = makeBoardEvent({ seq: 47, kind: 'gate', payload: { type: 'dispute', ...shared } });
+  const alert = makeBoardEvent({
+    seq: 48,
+    kind: 'system',
+    refs: [dispute.seq],
+    payload: { type: 'arbitration_pending', cause: 'dispute', ...shared },
+  });
+  const decide = (extra = {}) =>
+    makeBoardEvent({
+      seq: 51,
+      kind: 'system',
+      payload: { type: 'arbitration_decision', decision: 'reopen', nextState: 'changes_requested', ...shared, ...extra },
+    });
+  for (const change of [
+    { round: 2 },
+    { reviewedSha: 'other' },
+    { assignmentId: 'other' },
+    { decision: 'demote', nextState: 'arbitrating' },
+    { decision: 'escalate', nextState: 'needs_user' },
+  ]) {
+    expect(resolvedArbitrations([dispute, alert, decide(change)]).size).toBe(0);
+  }
+  const events = [dispute, alert, decide(), makeBoardEvent({ seq: 61, kind: 'system', payload: { type: 'context_compact_requested' } })];
+  const closed = resolvedArbitrations(events);
+  expect(closed).toEqual(new Set([47, 48]));
+  expect(group(events.slice(0, 2)).some((i) => i.type === 'event' && i.ev.seq === 48)).toBe(true);
+  const items = requestActivity(groupTimelineItems(events, lead), [], lead, closed);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ type: 'activity', assignments: [assignmentId], seqs: [47, 48, 51, 61] });
+  expect(buildFlatTimelineRows(items, events, new Set([-47, 47]), 0).flatMap((r) => r.seqs)).toEqual([47, 48, 51, 61]);
+});
+it('shows only linked verdicts and integrated checks to the assignment author', () => {
+  const a = { ...fixtureAssignments[0]!, authorSeatId: dev };
+  const assignments = new Map([[a.id, a]]);
+  const linked = (ev: BoardEvent) => eventInvolvesSeat(ev, dev, assignments);
+  expect(linked(makeBoardEvent({ kind: 'review_verdict', payload: { assignmentId: a.id } }))).toBe(true);
+  expect(linked(makeBoardEvent({ kind: 'review_verdict', payload: { assignmentId: 'other' } }))).toBe(false);
+  expect(linked(check(3))).toBe(false);
+  expect(linked(makeBoardEvent({ kind: 'system', payload: { type: 'integration_check_result', assignmentId: a.id } }))).toBe(true);
+  expect(linked(makeBoardEvent({ kind: 'agent_message', payload: { assignmentId: a.id } }))).toBe(false);
+});
+
+it('groups member replies by unambiguous triggers and preserves every sequence on expansion', () => {
+  const id = fixtureAssignments[0]!.id;
+  const dispatch = makeBoardEvent({ seq: 1, kind: 'handoff', to: [dev], payload: { type: 'assign', anchor: { assignment: id } } });
+  const reply = (seq: number, triggerSeqs: number[]) =>
+    makeBoardEvent({
+      seq,
+      kind: 'agent_message',
+      from: { kind: 'seat', seatId: dev },
+      kernelTurnId: ('reply' + seq) as KernelTurnId,
+      payload: { type: 'turn_message', triggerSeqs, hasSteps: true, parts: [] },
+    });
+  const events = [dispatch, reply(2, [1]), reply(3, [1, 99]), check(4)];
+  const items = group(events);
+  const activity = items[0];
+  if (activity?.type !== 'activity') throw Error('expected activity');
+  const run = activity.items.find((i) => i.type === 'collab' && i.assignmentId === id);
+  expect(run).toMatchObject({ events: [dispatch, events[1]] });
+  expect(buildFlatTimelineRows(items, events, new Set([-1, 1]), 0).flatMap((r) => r.seqs)).toEqual([1, 2, 3, 4]);
 });

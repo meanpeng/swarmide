@@ -109,7 +109,9 @@ export async function acceptAndMerge(
       ? `已合入集成分支（${integrationWorktree} @ ${res.integrationHead.slice(0, 10)}），主工作区 ${task.projectDir}${targetBranch ? `（${targetBranch}）` : ''} 尚未更新；全部交付验收后由用户在界面预览、检查并确认合入主分支。`
       : undefined;
   const checks =
-    res.status === 'merged' || res.status === 'up_to_date' ? await deps.integrationChecks.checkIntegrated(taskId, res.integrationHead) : [];
+    res.status === 'merged' || res.status === 'up_to_date'
+      ? await deps.integrationChecks.checkIntegrated(taskId, res.integrationHead, accepted.id)
+      : [];
   return {
     ...res,
     ...(checks.length ? { checks } : {}),

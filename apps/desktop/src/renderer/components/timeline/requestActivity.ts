@@ -1,5 +1,5 @@
 import { presentationOf, type AssignmentId, type BoardEventMeta, type SeatId, type TurnSummary } from '@swarmide/shared';
-import { isDirectedSeatMessage, type TimelineItem } from './mainline';
+import { assignmentOf, isDirectedSeatMessage, type TimelineItem } from './mainline';
 
 export interface RequestActivity {
   type: 'activity';
@@ -36,6 +36,31 @@ function processOnly(item: Extract<TimelineItem, { type: 'turn' }>, summary: Tur
   );
 }
 
+// A decision closes only the preceding arbitration for that exact delivery.
+// The kernel puts the initiating dispute first in pending.refs.
+export function resolvedArbitrations(events: readonly BoardEventMeta[]) {
+  const closed = new Set<number>();
+  const pending = new Map<string, { seq: number; dispute?: number }>();
+  for (const ev of events) {
+    if (ev.kind !== 'system') continue;
+    const p = ev.payload;
+    if (p?.type !== 'arbitration_pending' && p?.type !== 'arbitration_decision') continue;
+    const key = JSON.stringify([p.assignmentId, p.round, p.reviewedSha]);
+    if (p.type === 'arbitration_pending') {
+      pending.set(key, { seq: ev.seq, dispute: p.cause === 'dispute' ? ev.refs[0] : undefined });
+    } else {
+      const match = pending.get(key);
+      if (!match || match.seq >= ev.seq) continue;
+      if (p.nextState === 'arbitrating') continue;
+      pending.delete(key);
+      if (p.decision === 'escalate') continue;
+      closed.add(match.seq);
+      if (match.dispute !== undefined) closed.add(match.dispute);
+    }
+  }
+  return closed;
+}
+
 function ordinary(ev: BoardEventMeta) {
   if (
     ev.kind === 'gate' ||
@@ -57,13 +82,19 @@ function receipt(ev: BoardEventMeta) {
   if (ev.kind !== 'system') return false;
   const p = ev.payload;
   return (
+    p?.type === 'context_compact_requested' ||
     (p?.type === 'staffing_decision' && p.decision === 'approve') ||
     (p?.type === 'integration_check_result' && p.results.length > 0 && p.results.every((r) => r.status === 'passed'))
   );
 }
 
 /** Bound each fold by the next visible message, decision or problem. Never infer intent from prose. */
-export function requestActivity(items: TimelineItem[], summaries: readonly TurnSummary[], lead: SeatId) {
+export function requestActivity(
+  items: TimelineItem[],
+  summaries: readonly TurnSummary[],
+  lead: SeatId,
+  closed: ReadonlySet<number> = new Set(),
+) {
   const byTurn = new Map<string, TurnSummary>(summaries.map((s) => [s.kernelTurnId, s]));
   const out: (TimelineItem | RequestActivity)[] = [];
   let pending: TimelineItem[] = [];
@@ -80,9 +111,46 @@ export function requestActivity(items: TimelineItem[], summaries: readonly TurnS
     const seqs: number[] = [];
     let checks = 0,
       turns = 0;
+    // Only associate a member reply when every trigger points into the same visible assignment.
+    const sources = new Map<number, AssignmentId>();
     for (const item of pending) {
+      if (item.type === 'collab' && item.assignmentId) for (const event of item.events) sources.set(event.seq, item.assignmentId);
+    }
+    function sourceOf(events: readonly BoardEventMeta[]) {
+      let source: AssignmentId | undefined;
+      for (const ev of events) {
+        if (ev.kind !== 'agent_message' || ev.payload?.type !== 'turn_message' || !ev.payload.triggerSeqs?.length) return null;
+        for (const seq of ev.payload.triggerSeqs) {
+          const id = sources.get(seq);
+          if (!id || (source && source !== id)) return null;
+          source = id;
+        }
+      }
+      return source;
+    }
+    function groupId(item: TimelineItem) {
+      if (item.type === 'turn') return null;
+      if (item.type === 'collab') return item.assignmentId ?? sourceOf(item.events);
+      if (closed.has(item.ev.seq)) return assignmentOf(item.ev);
+      const payload = item.ev.kind === 'system' ? item.ev.payload : null;
+      return payload?.type === 'integration_check_result' ? payload.assignmentId : null;
+    }
+    const grouped: TimelineItem[] = [];
+    const runs = new Map<AssignmentId, Extract<TimelineItem, { type: 'collab' }>>();
+    for (const item of pending) {
+      const id = groupId(item);
+      if (id && item.type !== 'turn') {
+        const events = item.type === 'collab' ? item.events : [item.ev];
+        const run = runs.get(id);
+        if (run) run.events.push(...events);
+        else {
+          const group = { type: 'collab' as const, assignmentId: id, key: events[0]!.seq, events: [...events] };
+          runs.set(id, group);
+          grouped.push(group);
+        }
+      } else grouped.push(item);
       if (item.type === 'turn') turns++;
-      if (item.type === 'collab' && item.assignmentId) assignments.add(item.assignmentId);
+      if (id) assignments.add(id);
       const events = item.type === 'event' ? [item.ev] : item.type === 'turn' ? item.parts.map((p) => p.ev) : item.events;
       for (const ev of events) {
         seqs.push(ev.seq);
@@ -92,10 +160,11 @@ export function requestActivity(items: TimelineItem[], summaries: readonly TurnS
         if (ev.kind === 'system' && ev.payload?.type === 'staffing_decision') for (const id of ev.payload.seatIds ?? []) members.add(id);
       }
     }
+    for (const run of runs.values()) run.events.sort((a, b) => a.seq - b.seq);
     members.delete(lead);
     // Positive board sequences are used by the individual assignment disclosures.
     const key = -seqs[0]!;
-    out.push({ type: 'activity', key, seqs, items: pending, members: [...members], assignments: [...assignments], checks, turns });
+    out.push({ type: 'activity', key, seqs, items: grouped, members: [...members], assignments: [...assignments], checks, turns });
 
     pending = [];
   }
@@ -104,8 +173,8 @@ export function requestActivity(items: TimelineItem[], summaries: readonly TurnS
       item.type === 'turn'
         ? processOnly(item, byTurn.get(item.kernelTurnId ?? ''))
         : item.type === 'collab'
-          ? item.events.every(ordinary)
-          : receipt(item.ev);
+          ? item.events.every((ev) => ordinary(ev) || (ev.kind === 'gate' && ev.payload?.type === 'dispute' && closed.has(ev.seq)))
+          : receipt(item.ev) || (item.ev.kind === 'system' && item.ev.payload?.type === 'arbitration_pending' && closed.has(item.ev.seq));
     if (fold) pending.push(item);
     else {
       flush();

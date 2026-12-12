@@ -49,6 +49,7 @@ type ExtendedUserPayload = UserMessagePayload & { deliveryMode?: string; steered
 
 export interface TimelineRowContext extends TurnRowContext {
   focusSeatId: SeatId | null;
+  closedArbitrations?: ReadonlySet<number>;
   attentionBySeq?: ReadonlyMap<number, AttentionGate>;
   commandBundleBySeq?: ReadonlyMap<number, CommandRequestBundle>;
   /** Responses that arrived after their card was no longer the latest stretch, keyed by the response seq. */
@@ -251,6 +252,30 @@ function renderSystemEvent({ ev, isHighlighted, ctx }: TimelineEventRenderArgs):
   if (notice !== undefined) return notice;
 
   const sysPayload = ev.kind === 'system' ? ev.payload : null;
+  if (sysPayload?.type === 'arbitration_pending') {
+    const closed = ctx.closedArbitrations?.has(ev.seq);
+    const author = ctx.handleOf(sysPayload.authorSeatId);
+    const label = [
+      author && '@' + author,
+      '第 ' + sysPayload.round + ' 轮',
+      closed ? '主控已仲裁' : '等待主控仲裁',
+      sysPayload.blockers.length > 0 && sysPayload.blockers.length + ' 条阻断',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return (
+      <SystemDetailsRow
+        seq={ev.seq}
+        testId="arbitration-pending"
+        isHighlighted={isHighlighted}
+        icon={<Scale />}
+        summary={label}
+        summaryClass={closed ? undefined : 'text-warning-subtle-foreground'}
+      >
+        <div className="ml-6 whitespace-pre-wrap break-words text-ui text-muted-foreground">{ev.body}</div>
+      </SystemDetailsRow>
+    );
+  }
   if (sysPayload?.type === 'arbitration_decision') {
     const [firstLine = ev.body, ...restLines] = ev.body.split('\n');
     const detailsBody = restLines.join('\n').trim();

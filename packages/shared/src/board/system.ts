@@ -71,7 +71,11 @@ export type SystemPayload =
   | Sys<'ask_user_answer', GateA, From<AskUserAnswerPayload>>
   | Sys<'ask_user_cancelled', GateA, { gateSeq: BoardSeq; askerSeatId: SeatId }>
   // ── task-level facts ──
-  | Sys<'integration_check_result', TaskA, { targetHead: string; candidateSha: string; scripts: string[]; results: ReviewCheckResult[] }>
+  | Sys<
+      'integration_check_result',
+      TaskA,
+      { assignmentId?: AssignmentId; targetHead: string; candidateSha: string; scripts: string[]; results: ReviewCheckResult[] }
+    >
   | Sys<'merge_applied', TaskA, { mergedSha: string; candidateSha: string }>
   | Sys<
       'merge_needs_reconcile',

@@ -62,8 +62,15 @@ export const isDirectedSeatMessage = (ev: BoardEventMeta): boolean =>
 
 export const isAutoApprovalSummary = (ev: BoardEventMeta): boolean => systemPayloadType(ev) === 'auto_approval_summary';
 
-export function eventInvolvesSeat(ev: BoardEventMeta, seatId: SeatId): boolean {
+export function eventInvolvesSeat(ev: BoardEventMeta, seatId: SeatId, assignments?: ReadonlyMap<AssignmentId, AssignmentView>): boolean {
   if ((ev.from.kind === 'seat' && ev.from.seatId === seatId) || ev.to.includes(seatId)) return true;
+  if (
+    ev.kind === 'review_verdict' ||
+    (ev.kind === 'system' && (ev.payload?.type === 'arbitration_decision' || ev.payload?.type === 'integration_check_result'))
+  ) {
+    const id = ev.payload && 'assignmentId' in ev.payload ? ev.payload.assignmentId : undefined;
+    if (id && assignments?.get(id)?.authorSeatId === seatId) return true;
+  }
   if (ev.payload && typeof ev.payload === 'object') {
     const p = ev.payload as Record<string, unknown>;
     return p.checkerSeatId === seatId || p.authorSeatId === seatId || p.seatId === seatId || p.actorSeatId === seatId;

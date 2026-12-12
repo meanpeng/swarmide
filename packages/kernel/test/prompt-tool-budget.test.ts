@@ -18,9 +18,9 @@ import { memoryKernel } from './helpers/kernel';
 // Keep both baselines shrink-only. Each gets 3% headroom, preserving the previous combined ceiling.
 const BUDGET_HEADROOM = 0.03;
 const ROLE_BUDGET = {
-  lead: { prompt: { chars: 730, bytes: 1670 }, catalog: { chars: 14831, bytes: 14869 } },
-  write: { prompt: { chars: 417, bytes: 887 }, catalog: { chars: 4812, bytes: 4812 } },
-  read: { prompt: { chars: 442, bytes: 924 }, catalog: { chars: 5756, bytes: 5756 } },
+  lead: { prompt: { chars: 719, bytes: 1639 }, catalog: { chars: 14831, bytes: 14869 } },
+  write: { prompt: { chars: 412, bytes: 866 }, catalog: { chars: 4812, bytes: 4812 } },
+  read: { prompt: { chars: 437, bytes: 903 }, catalog: { chars: 5756, bytes: 5756 } },
 } as const;
 const DESCRIPTION_BUDGET = { ask_user: 170, review_verdict: 342 } as const;
 const ceilingOf = (measured: number) => Math.floor(measured * (1 + BUDGET_HEADROOM));

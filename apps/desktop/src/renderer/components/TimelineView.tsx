@@ -1,4 +1,4 @@
-import { requestActivity } from './timeline/requestActivity';
+import { requestActivity, resolvedArbitrations } from './timeline/requestActivity';
 import { RequestProgress } from './timeline/RequestProgress';
 import { attentionGates } from '../store/taskState';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -127,15 +127,16 @@ export function TimelineView() {
   const leadSeatId = task?.leadSeatId ?? ('' as SeatId);
   const projectDir = task?.projectDir ?? null;
   const timelineEvents = useMemo(() => boardEvents.filter((ev) => !isEmptyAgentMessage(ev)), [boardEvents]);
+  const closedArbitrations = useMemo(() => resolvedArbitrations(timelineEvents), [timelineEvents]);
   const sourceFilter: SourceFilter =
     task && !focusSeatId && timelineActivityMode === 'all' && sourceFilterState.taskId === task.id ? sourceFilterState.value : 'all';
   const hasTask = Boolean(task);
   const visibleEvents = useMemo(() => {
     if (!hasTask) return [];
     return focusSeatId
-      ? timelineEvents.filter((ev) => eventInvolvesSeat(ev, focusSeatId))
+      ? timelineEvents.filter((ev) => eventInvolvesSeat(ev, focusSeatId, assignmentById))
       : timelineEvents.filter((ev) => matchesSource(ev, sourceFilter));
-  }, [hasTask, timelineEvents, focusSeatId, sourceFilter]);
+  }, [hasTask, timelineEvents, focusSeatId, sourceFilter, assignmentById]);
 
   const { staffingProposalByReceipt, decidedProposalWithDecisionSeq, escalationGateSeqs, askUserGateSeqs, gateRedirects } = useMemo(
     () => timelineGateRows(boardEvents, visibleEvents),
@@ -176,6 +177,7 @@ export function TimelineView() {
   const attentionBySeq = useMemo(() => new Map(attentionGates(attention).map((item) => [item.id, item])), [attention]);
   const rowCtx = useMemo<TimelineRowContext>(
     () => ({
+      closedArbitrations,
       attentionBySeq,
       commandBundleBySeq: commandIndex.bundleByPrimarySeq,
       lateCommandBundleBySeq: lateCommandBundleBySeq ?? undefined,
@@ -195,6 +197,7 @@ export function TimelineView() {
       loadTurnSteps,
     }),
     [
+      closedArbitrations,
       attentionBySeq,
       commandIndex.bundleByPrimarySeq,
       lateCommandBundleBySeq,
@@ -222,16 +225,16 @@ export function TimelineView() {
   }, [task?.id]);
 
   const shownTimelineItems = useMemo(() => {
-    if (groupedMainline && timelineItems) return requestActivity(timelineItems, turnSummaries ?? [], leadSeatId);
+    if (groupedMainline && timelineItems) return requestActivity(timelineItems, turnSummaries ?? [], leadSeatId, closedArbitrations);
     return timelineItems?.filter((item) => item.type !== 'event' || !isSilent(item.ev)) ?? null;
-  }, [timelineItems, isSilent, groupedMainline, turnSummaries, leadSeatId]);
+  }, [timelineItems, isSilent, groupedMainline, turnSummaries, leadSeatId, closedArbitrations]);
   useEffect(() => {
     if (highlightedSeq === null || !task || !groupedMainline || !timelineItems) return;
     const targetSeq = mergedGateOf(highlightedSeq) ?? highlightedSeq;
-    const hit = timelineItems.find(
+    const parent = shownTimelineItems?.find((item) => item.type === 'activity' && item.seqs.includes(targetSeq));
+    const hit = (parent?.type === 'activity' ? parent.items : timelineItems).find(
       (item) => item.type === 'collab' && item.events.some((e) => e.seq === highlightedSeq || e.seq === targetSeq),
     );
-    const parent = shownTimelineItems?.find((item) => item.type === 'activity' && item.seqs.includes(targetSeq));
     const keys = [parent?.type === 'activity' ? parent.key : null, hit?.type === 'collab' ? hit.key : null].filter(
       (k): k is number => k !== null,
     );
@@ -243,11 +246,11 @@ export function TimelineView() {
     const target = boardEvents.find((ev) => ev.seq === highlightedSeq);
     if (!target) return;
     if (focusSeatId) {
-      if (!eventInvolvesSeat(target, focusSeatId)) setFocusSeatId(null);
+      if (!eventInvolvesSeat(target, focusSeatId, assignmentById)) setFocusSeatId(null);
     } else if (timelineActivityMode === 'all' && sourceFilterState.taskId === task.id && !matchesSource(target, sourceFilterState.value)) {
       setSourceFilterState({ taskId: null, value: 'all' });
     }
-  }, [highlightedSeq, task, boardEvents, focusSeatId, timelineActivityMode, sourceFilterState, setFocusSeatId]);
+  }, [highlightedSeq, task, boardEvents, focusSeatId, timelineActivityMode, sourceFilterState, setFocusSeatId, assignmentById]);
 
   const bottomBarShown = groupedMainline || Boolean(task && focusSeatId);
   const bottomBarMode = useBottomBarMode({ allSeats: seats ?? [], focusSeatId, leadSeatId, enabled: bottomBarShown });
@@ -418,6 +421,7 @@ export function TimelineView() {
           highlightedSeq={effectiveHighlightedSeq}
           renderRow={renderRow}
           seatHandle={seatById.get(row.item.seatId)?.handle}
+          review={turnTriggers.get(row.item.parts.find((p) => p.kind === 'steps')?.ev.seq ?? -1)?.kind === 'review_request'}
           trigger={shownTriggers.get(row.item.parts.find((p) => p.kind === 'steps')?.ev.seq ?? -1)}
         />
       );

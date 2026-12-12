@@ -133,6 +133,11 @@ test(
     };
     assert.equal(result.status, 'merged');
     assert.equal(result.checks[0]?.status, 'passed');
+    const receipt = env.store.board
+      .feedPage(taskId, undefined, 100)
+      .find((e) => e.kind === 'system' && e.payload.type === 'integration_check_result');
+    assert.ok(receipt?.kind === 'system' && receipt.payload.type === 'integration_check_result');
+    assert.equal(receipt.payload.assignmentId, assignmentId);
     assert.equal(fs.readFileSync(path.join(result.integrationWorktree, 'feature.txt'), 'utf8'), 'fixed');
     assert.equal(fs.readFileSync(path.join(repo, 'feature.txt'), 'utf8'), 'base');
 

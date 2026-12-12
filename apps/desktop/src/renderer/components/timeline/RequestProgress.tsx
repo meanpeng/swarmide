@@ -21,11 +21,13 @@ export function RequestProgress({
     const a = assignments.get(id);
     return a && a.state !== 'accepted' && a.state !== 'cancelled' ? [a] : [];
   });
+  const accepted = activity.assignments.filter((id) => assignments.get(id)?.state === 'accepted').length;
   const team = activity.members.length > 0 || activity.assignments.length > 0;
   const Icon = team ? Users : Activity;
   const label = [
     team ? '团队协作' : '执行详情',
     activity.members.length && `${activity.members.length} 位成员`,
+    accepted && `${accepted} 项已验收`,
     active.length && `${active.length} 项进行中`,
     activity.checks && `${activity.checks} 次交付检查通过`,
     !team && activity.turns && `${activity.turns} 次调度`,
