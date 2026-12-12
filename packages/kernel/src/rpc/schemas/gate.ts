@@ -10,9 +10,7 @@ export const GATE_RPC_SCHEMAS = {
   'gate/answerAskUser': z.object({
     taskId: taskIdSchema,
     gateSeq: boardSeqSchema,
-    answer: z.string().optional(),
-    selectedOption: z.string().nullable().optional(),
-    answers: z.array(askUserQuestionAnswerSchema).optional(),
+    answers: z.array(askUserQuestionAnswerSchema),
   }),
   'gate/pauseAskUserTimeout': z.object({
     taskId: taskIdSchema,

@@ -11,7 +11,7 @@ import {
   type VirtualWindowSlice,
 } from './virtualWindow';
 
-export interface AnchorRequest {
+interface AnchorRequest {
   key: string;
   nonce: number;
 }
@@ -232,16 +232,19 @@ export function useTimelineVirtualWindow({
     }
   }, [keys, offsets, totalHeight, isVirtual, defaultHeight, scrollRef, anchorRequest]);
 
-  const scrollToIndex = useCallback((index: number) => {
-    const el = scrollRef.current;
-    const vh = readViewportHeight(el);
-    const targetTop = computeScrollTopForIndex(offsets, index, vh);
-    hasUserScrollRef.current = true;
-    pinnedToBottomRef.current = targetTop >= Math.max(0, totalHeight - vh) - 80;
-    if (el) el.scrollTop = targetTop;
-    scrollTopRef.current = targetTop;
-    setScrollTop(targetTop);
-  }, [offsets, totalHeight, scrollRef]);
+  const scrollToIndex = useCallback(
+    (index: number) => {
+      const el = scrollRef.current;
+      const vh = readViewportHeight(el);
+      const targetTop = computeScrollTopForIndex(offsets, index, vh);
+      hasUserScrollRef.current = true;
+      pinnedToBottomRef.current = targetTop >= Math.max(0, totalHeight - vh) - 80;
+      if (el) el.scrollTop = targetTop;
+      scrollTopRef.current = targetTop;
+      setScrollTop(targetTop);
+    },
+    [offsets, totalHeight, scrollRef],
+  );
 
   // When a new highlighted seq is requested in virtualized mode, jump the virtual window directly to it.
   // Track the stable `highlightedKey` (seq) rather than `highlightedIndex` so prepending older history
@@ -265,37 +268,43 @@ export function useTimelineVirtualWindow({
     });
   }, []);
 
-  const measureRowRef = useCallback((key: string) => (el: HTMLElement | null) => {
-    const existing = observersRef.current.get(key);
-    if (existing) {
-      existing.disconnect();
-      observersRef.current.delete(key);
-    }
-    if (!el || !isVirtual) return;
+  const measureRowRef = useCallback(
+    (key: string) => (el: HTMLElement | null) => {
+      const existing = observersRef.current.get(key);
+      if (existing) {
+        existing.disconnect();
+        observersRef.current.delete(key);
+      }
+      if (!el || !isVirtual) return;
 
-    const record = (height: number) => {
-      if (height <= 0) return;
-      const prev = measuredRef.current.get(key);
-      if (prev !== undefined && Math.abs(prev - height) < 1) return;
-      measuredRef.current.set(key, height);
-      scheduleHeightTick();
-    };
+      const record = (height: number) => {
+        if (height <= 0) return;
+        const prev = measuredRef.current.get(key);
+        if (prev !== undefined && Math.abs(prev - height) < 1) return;
+        measuredRef.current.set(key, height);
+        scheduleHeightTick();
+      };
 
-    record(el.offsetHeight);
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver((entries) => {
-        const h = entries[0]?.contentRect.height ?? el.offsetHeight;
-        record(h);
-      });
-      ro.observe(el);
-      observersRef.current.set(key, ro);
-    }
-  }, [isVirtual, scheduleHeightTick]);
+      record(el.offsetHeight);
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver((entries) => {
+          const h = entries[0]?.contentRect.height ?? el.offsetHeight;
+          record(h);
+        });
+        ro.observe(el);
+        observersRef.current.set(key, ro);
+      }
+    },
+    [isVirtual, scheduleHeightTick],
+  );
 
-  useEffect(() => () => {
-    for (const ro of observersRef.current.values()) ro.disconnect();
-    observersRef.current.clear();
-  }, []);
+  useEffect(
+    () => () => {
+      for (const ro of observersRef.current.values()) ro.disconnect();
+      observersRef.current.clear();
+    },
+    [],
+  );
 
   const pendingAnchorTop = (() => {
     if (!isVirtual || !anchorRequest || anchorRequest.nonce === lastHandledAnchorNonceRef.current) return null;
@@ -303,23 +312,25 @@ export function useTimelineVirtualWindow({
     return idx >= 0 ? Math.max(0, Math.min(Math.max(0, totalHeight - viewportHeight), offsets[idx]!)) : null;
   })();
 
-  const effectiveScrollTop = pendingAnchorTop !== null
-    ? pendingAnchorTop
-    : isVirtual && pinnedToBottomRef.current && !hasUserScrollRef.current && highlightedIndex === null
-      ? Math.max(0, totalHeight - viewportHeight)
-      : scrollTop;
+  const effectiveScrollTop =
+    pendingAnchorTop !== null
+      ? pendingAnchorTop
+      : isVirtual && pinnedToBottomRef.current && !hasUserScrollRef.current && highlightedIndex === null
+        ? Math.max(0, totalHeight - viewportHeight)
+        : scrollTop;
 
   const slice = useMemo(
-    () => computeVirtualWindow({
-      count: keys.length,
-      offsets,
-      scrollTop: effectiveScrollTop,
-      viewportHeight,
-      overscan,
-      threshold,
-      pinnedIndex: highlightedIndex,
-      pinnedIndices,
-    }),
+    () =>
+      computeVirtualWindow({
+        count: keys.length,
+        offsets,
+        scrollTop: effectiveScrollTop,
+        viewportHeight,
+        overscan,
+        threshold,
+        pinnedIndex: highlightedIndex,
+        pinnedIndices,
+      }),
     [keys.length, offsets, effectiveScrollTop, viewportHeight, overscan, threshold, highlightedIndex, pinnedIndices],
   );
 

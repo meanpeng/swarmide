@@ -52,8 +52,6 @@ const askUserItem = (taskId: TaskId, seq: number, owner: 'user' | 'lead' = 'user
   detail: {
     type: 'ask_user',
     status: 'pending',
-    question: '目标环境是预发还是生产？',
-    options: ['预发', '生产'],
     askerSeatId: S1,
     askerHandle: '前端',
     questions: [{ question: '目标环境是预发还是生产？', options: ['预发', '生产'] }],
@@ -109,11 +107,13 @@ const integrationWt = (taskId: TaskId, overrides: Partial<WorktreeInfo> = {}): W
   ...overrides,
 });
 
-function createSlice(opts: {
-  focused?: boolean;
-  activeTaskId?: TaskId | null;
-  settings?: NotificationSettings;
-} = {}) {
+function createSlice(
+  opts: {
+    focused?: boolean;
+    activeTaskId?: TaskId | null;
+    settings?: NotificationSettings;
+  } = {},
+) {
   const ctx = new SyncContext(undefined, 'sync');
   ctx.setState({
     primaryNav: 'task',
@@ -126,14 +126,21 @@ function createSlice(opts: {
   const slice = new SystemNotificationSlice(ctx, {
     getSettings: () => settings,
     isFocused: () => focused,
-    dispatch: (o) => { sent.push(o); return true; },
+    dispatch: (o) => {
+      sent.push(o);
+      return true;
+    },
   });
   return {
     ctx,
     slice,
     sent,
-    setFocused: (v: boolean) => { focused = v; },
-    setSettings: (s: NotificationSettings) => { settings = s; },
+    setFocused: (v: boolean) => {
+      focused = v;
+    },
+    setSettings: (s: NotificationSettings) => {
+      settings = s;
+    },
   };
 }
 
@@ -155,11 +162,7 @@ describe('SystemNotificationSlice', () => {
     const { slice, sent } = createSlice({ focused: false });
     slice.markHydrated();
 
-    slice.onAttentionUpdated(T1, [
-      askUserItem(T1, 11, 'user'),
-      askUserItem(T1, 12, 'lead'),
-      approvalItem(T1, 'ap-2'),
-    ]);
+    slice.onAttentionUpdated(T1, [askUserItem(T1, 11, 'user'), askUserItem(T1, 12, 'lead'), approvalItem(T1, 'ap-2')]);
     // Duplicate push should not re-notify
     slice.onAttentionUpdated(T1, [askUserItem(T1, 11, 'user'), approvalItem(T1, 'ap-2')]);
 
@@ -198,10 +201,7 @@ describe('SystemNotificationSlice', () => {
 
   it('suppresses historical replay for unseeded background tasks with pre-existing todos', () => {
     const { slice, sent } = createSlice({ focused: false });
-    slice.seedInitialTasks([
-      summary(T1, { anyRunning: false, todoCount: 0 }),
-      summary(T2, { anyRunning: false, todoCount: 1 }),
-    ]);
+    slice.seedInitialTasks([summary(T1, { anyRunning: false, todoCount: 0 }), summary(T2, { anyRunning: false, todoCount: 1 })]);
     slice.markHydrated();
 
     // Background T2 receives attention/updated before hydrateBackground finished: first snapshot seeds without storm
@@ -380,7 +380,9 @@ describe('SwarmStore notification click navigation', () => {
       notify: vi.fn().mockResolvedValue(undefined),
       onNotificationClick: (cb: (target: DesktopNotificationClick) => void) => {
         clickCb = cb;
-        return () => { clickCb = null; };
+        return () => {
+          clickCb = null;
+        };
       },
     } as unknown as typeof window.swarmDesktop;
 

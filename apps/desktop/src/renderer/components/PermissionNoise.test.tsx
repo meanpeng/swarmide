@@ -22,13 +22,23 @@ describe('ApprovalCard wording and reasons', () => {
   });
 
   it('a disabled session button always states why (interpreter / variable / multi-line / non-command)', async () => {
-    wrap(<ApprovalCard approval={approval('a2', { sessionPattern: null, sessionDisabledReason: 'python3 可执行任意代码，不可按任务记住' })} />);
+    wrap(
+      <ApprovalCard approval={approval('a2', { sessionPattern: null, sessionDisabledReason: 'python3 可执行任意代码，不可按任务记住' })} />,
+    );
     expect(await screen.findByTestId('allow-session-disabled')).toBeDisabled();
     expect(screen.getByTestId('session-disabled-reason')).toHaveTextContent('python3 可执行任意代码');
   });
 
   it('sandbox escape: red badge + explanation, no way to remember it', async () => {
-    wrap(<ApprovalCard approval={approval('e1', { sandboxEscape: true, sessionPattern: null, sessionDisabledReason: '沙箱外执行每次都要单独确认，不可按任务记住' })} />);
+    wrap(
+      <ApprovalCard
+        approval={approval('e1', {
+          sandboxEscape: true,
+          sessionPattern: null,
+          sessionDisabledReason: '沙箱外执行每次都要单独确认，不可按任务记住',
+        })}
+      />,
+    );
     expect(await screen.findByTestId('badge-sandbox-escape')).toHaveTextContent('沙箱外执行');
     expect(screen.getByTestId('sandbox-escape-note')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /本任务内同类都允许：/ })).not.toBeInTheDocument();
@@ -36,7 +46,18 @@ describe('ApprovalCard wording and reasons', () => {
   });
 
   it('network request: red 网络外发 badge', async () => {
-    wrap(<ApprovalCard approval={approval('n1', { kind: 'permission_escalation', hardGate: true, networkEgress: true, command: null, sessionPattern: null, title: '沙箱请求联网：example.com' })} />);
+    wrap(
+      <ApprovalCard
+        approval={approval('n1', {
+          kind: 'permission_escalation',
+          hardGate: true,
+          networkEgress: true,
+          command: null,
+          sessionPattern: null,
+          title: '沙箱请求联网：example.com',
+        })}
+      />,
+    );
     expect(await screen.findByTestId('badge-network-egress')).toBeInTheDocument();
     expect(screen.getByTestId('network-egress-note')).toBeInTheDocument();
   });
@@ -62,7 +83,8 @@ describe('ApprovalGroups: batch allow', () => {
     fireEvent.click(screen.getByRole('button', { name: /全部允许一次（2）/ }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'approval/respondBatch')).toHaveLength(1));
     expect(calls.find((c) => c.method === 'approval/respondBatch')?.params).toEqual({
-      approvalIds: ['b1', 'b2'], decision: { decision: 'allow', scope: 'once' },
+      approvalIds: ['b1', 'b2'],
+      decision: { decision: 'allow', scope: 'once' },
     });
   });
 
@@ -91,10 +113,19 @@ describe('PermissionNoiseSettings', () => {
 describe('auto-approval summary on the timeline', () => {
   const ev = (over: Partial<Parameters<typeof makeBoardEvent>[0]> = {}) =>
     makeBoardEvent({
-      taskId: TASK, seq: 7, kind: 'system', body: '@后端 本轮自动放行 3 条：沙箱内 2 / 策略 1', createdAt: 1,
+      taskId: TASK,
+      seq: 7,
+      kind: 'system',
+      body: '@后端 本轮自动放行 3 条：沙箱内 2 / 策略 1',
+      createdAt: 1,
       payload: {
-        type: 'auto_approval_summary', seatId: 'seat-1', handle: '后端', sandboxTotal: 2, policyTotal: 1,
-        sandbox: [{ command: 'python3 - <<EOF' }, { command: 'npm test' }], policy: [{ command: 'git status', title: 'Bash', reason: '自动编辑：只读排查命令' }],
+        type: 'auto_approval_summary',
+        seatId: 'seat-1',
+        handle: '后端',
+        sandboxTotal: 2,
+        policyTotal: 1,
+        sandbox: [{ command: 'python3 - <<EOF' }, { command: 'npm test' }],
+        policy: [{ command: 'git status', title: 'Bash', reason: '自动编辑：只读排查命令' }],
       },
       ...over,
     });

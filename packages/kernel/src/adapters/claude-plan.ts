@@ -18,7 +18,10 @@ function extractIdFromObject(obj: Record<string, unknown>): string | null {
 function rawContentText(raw: unknown): string {
   if (typeof raw === 'string') return raw;
   if (Array.isArray(raw)) {
-    const joined = raw.map((x) => (typeof x === 'string' ? x : typeof x?.text === 'string' ? x.text : '')).filter(Boolean).join('\n');
+    const joined = raw
+      .map((x) => (typeof x === 'string' ? x : typeof x?.text === 'string' ? x.text : ''))
+      .filter(Boolean)
+      .join('\n');
     if (joined) return joined;
   }
   return raw == null ? '' : JSON.stringify(raw);
@@ -29,8 +32,14 @@ export class ClaudePlanReducer {
   private readonly pending = new Map<string, PendingPlanOp>();
   private seq = 0;
 
-  reset(): void { this.tasks.clear(); this.pending.clear(); this.seq = 0; }
-  clearPending(): void { this.pending.clear(); }
+  reset(): void {
+    this.tasks.clear();
+    this.pending.clear();
+    this.seq = 0;
+  }
+  clearPending(): void {
+    this.pending.clear();
+  }
 
   onToolUse(toolUseId: string, name: string, rawInput: unknown): PlanEntry[] | null {
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : null;
@@ -49,7 +58,9 @@ export class ClaudePlanReducer {
       if (!toolUseId || !taskId) return null;
       const hasSubject = typeof input?.subject === 'string' || typeof input?.content === 'string';
       this.pending.set(toolUseId, {
-        kind: 'update', taskId, status: parseUpdateStatus(input?.status),
+        kind: 'update',
+        taskId,
+        status: parseUpdateStatus(input?.status),
         ...(hasSubject ? { content: String(input?.subject ?? input?.content) } : {}),
       });
     }
@@ -84,11 +95,15 @@ export class ClaudePlanReducer {
         const parsed = JSON.parse(text);
         const fromJson = parsed && typeof parsed === 'object' ? extractIdFromObject(parsed as Record<string, unknown>) : null;
         if (fromJson) return fromJson;
-      } catch { /* fall through */ }
+      } catch {
+        /* fall through */
+      }
     }
     const matched = /#(\d+)/.exec(text)?.[1] ?? /^\s*(\d+)\s*$/.exec(text)?.[1] ?? /Task\s+#([^\s:.,;]+)/i.exec(text)?.[1];
     if (matched) return matched;
-    do { this.seq += 1; } while (this.tasks.has(String(this.seq)));
+    do {
+      this.seq += 1;
+    } while (this.tasks.has(String(this.seq)));
     return String(this.seq);
   }
 }

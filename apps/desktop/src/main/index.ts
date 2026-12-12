@@ -9,7 +9,7 @@ import type { AbsPath, DraftAttachment } from '@swarmide/shared';
 import type { DesktopNotificationClick, DesktopNotificationOptions, DesktopRuntimeInfo } from '../shared/desktopApi';
 import { isTrustedDevOrigin } from '../shared/originTrust';
 import { KernelProcessController, type ManagedChildProcess } from './kernelProcessController';
-import { openFileAtLine } from './openFileAt';
+import { openFileAtLine, validateFolderPath } from './openFileAt';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_VERSION = '0.1.0';
@@ -59,7 +59,8 @@ function retainNotification(n: Notification): void {
 }
 
 function focusOrCreateWindowForNotification(clickTarget: DesktopNotificationClick | null): void {
-  const existing = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null;
+  const existing =
+    mainWindow && !mainWindow.isDestroyed() ? mainWindow : (BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null);
   if (existing) {
     if (existing.isMinimized()) existing.restore();
     existing.show();
@@ -158,7 +159,9 @@ const kernelController = new KernelProcessController({
       proc: child,
       requestShutdown: () => child.postMessage({ type: 'shutdown' }),
       kill: () => child.kill(),
-      onExit: (l) => { child.once('exit', l); },
+      onExit: (l) => {
+        child.once('exit', l);
+      },
     };
   },
 });
@@ -232,12 +235,13 @@ function registerIpcHandlers(): void {
       defaultPath: defaultPath || undefined,
       properties: ['openDirectory', 'createDirectory'],
     });
-    return res.canceled ? null : res.filePaths[0] ?? null;
+    return res.canceled ? null : (res.filePaths[0] ?? null);
   });
 
-  handleTrusted('desktop:openInFinder', async (_win, targetPath: string) => {
-    if (!targetPath || typeof targetPath !== 'string') return INVALID_PATH;
-    const err = await shell.openPath(targetPath);
+  handleTrusted('desktop:openInFinder', async (_win, targetPath: unknown) => {
+    const v = validateFolderPath(targetPath);
+    if (!v.ok) return v;
+    const err = await shell.openPath(v.path);
     return err ? { ok: false, error: err } : { ok: true };
   });
 
@@ -250,12 +254,11 @@ function registerIpcHandlers(): void {
 
   handleTrusted('desktop:openFileAt', (_win, targetPath: unknown, line?: unknown) => openFileAtLine(targetPath, line));
 
-  handleTrusted('desktop:openInTerminal', async (_win, targetPath: string) => {
-    if (!targetPath || typeof targetPath !== 'string') return INVALID_PATH;
+  handleTrusted('desktop:openInTerminal', async (_win, targetPath: unknown) => {
+    const v = validateFolderPath(targetPath);
+    if (!v.ok) return v;
     return new Promise<{ ok: boolean; error?: string }>((resolve) => {
-      execFile('open', ['-a', 'Terminal', targetPath], (error) =>
-        resolve(error ? { ok: false, error: error.message } : { ok: true }),
-      );
+      execFile('open', ['-a', 'Terminal', v.path], (error) => resolve(error ? { ok: false, error: error.message } : { ok: true }));
     });
   });
 
@@ -272,12 +275,13 @@ function registerIpcHandlers(): void {
     const body = opts.body.trim();
     if (!title && !body) return false;
 
-    const clickTarget: DesktopNotificationClick | null = opts.click && typeof opts.click === 'object'
-      ? {
-          ...(typeof opts.click.taskId === 'string' && opts.click.taskId ? { taskId: opts.click.taskId } : {}),
-          ...(opts.click.tab === 'chat' || opts.click.tab === 'diff' ? { tab: opts.click.tab } : {}),
-        }
-      : null;
+    const clickTarget: DesktopNotificationClick | null =
+      opts.click && typeof opts.click === 'object'
+        ? {
+            ...(typeof opts.click.taskId === 'string' && opts.click.taskId ? { taskId: opts.click.taskId } : {}),
+            ...(opts.click.tab === 'chat' || opts.click.tab === 'diff' ? { tab: opts.click.tab } : {}),
+          }
+        : null;
 
     const notification = new Notification({ title, body, silent: Boolean(opts.silent) });
     retainNotification(notification);
@@ -308,7 +312,11 @@ function registerIpcHandlers(): void {
     return res.filePaths.map((filePath) => {
       const mimeType = IMAGE_MIME_BY_EXT.get(path.extname(filePath).toLowerCase());
       let sizeBytes: number | undefined;
-      try { sizeBytes = fs.statSync(filePath).size; } catch { /* ignore */ }
+      try {
+        sizeBytes = fs.statSync(filePath).size;
+      } catch {
+        /* ignore */
+      }
       return {
         id: makeAttId(),
         kind: mimeType ? 'image' : 'file',
@@ -320,25 +328,28 @@ function registerIpcHandlers(): void {
     });
   });
 
-  handleTrusted('desktop:saveClipboardImage', async (_win, opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null> => {
-    if (!opts?.base64 || typeof opts.base64 !== 'string') return null;
-    const ext = EXT_BY_IMAGE_MIME.get(opts.mimeType) ?? '.png';
-    const attDir = path.join(getSwarmDataDir(), 'attachments');
-    fs.mkdirSync(attDir, { recursive: true });
-    const id = makeAttId();
-    const diskPath = path.join(attDir, `${id}${ext}`) as AbsPath;
-    const buf = Buffer.from(opts.base64, 'base64');
-    if (buf.length === 0 || buf.length > 20 * 1024 * 1024) return null;
-    fs.writeFileSync(diskPath, buf);
-    return {
-      id,
-      kind: 'image',
-      name: opts.name?.trim() || `paste-${Date.now()}${ext}`,
-      path: diskPath,
-      mimeType: opts.mimeType || 'image/png',
-      sizeBytes: buf.length,
-    };
-  });
+  handleTrusted(
+    'desktop:saveClipboardImage',
+    async (_win, opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null> => {
+      if (!opts?.base64 || typeof opts.base64 !== 'string') return null;
+      const ext = EXT_BY_IMAGE_MIME.get(opts.mimeType) ?? '.png';
+      const attDir = path.join(getSwarmDataDir(), 'attachments');
+      fs.mkdirSync(attDir, { recursive: true });
+      const id = makeAttId();
+      const diskPath = path.join(attDir, `${id}${ext}`) as AbsPath;
+      const buf = Buffer.from(opts.base64, 'base64');
+      if (buf.length === 0 || buf.length > 20 * 1024 * 1024) return null;
+      fs.writeFileSync(diskPath, buf);
+      return {
+        id,
+        kind: 'image',
+        name: opts.name?.trim() || `paste-${Date.now()}${ext}`,
+        path: diskPath,
+        mimeType: opts.mimeType || 'image/png',
+        sizeBytes: buf.length,
+      };
+    },
+  );
 
   handleTrusted('desktop:readImageDataUrl', async (_win, filePath: string): Promise<string | null> => {
     if (!filePath || typeof filePath !== 'string') return null;
@@ -356,7 +367,9 @@ function registerIpcHandlers(): void {
 
 declare global {
   namespace Electron {
-    interface App { isQuitting?: boolean; }
+    interface App {
+      isQuitting?: boolean;
+    }
   }
 }
 

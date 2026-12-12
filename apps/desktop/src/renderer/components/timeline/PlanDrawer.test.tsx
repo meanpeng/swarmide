@@ -14,7 +14,7 @@ import { isSilentTimelineEvent } from './mainline';
 
 const store = vi.hoisted(() => ({ plans: {} as Record<string, SeatPlanView>, streams: {} as Record<string, LiveSeatStream> }));
 vi.mock('../../store/SwarmContext', () => ({
-  useSeatPlan: (id: string | null | undefined) => (id ? store.plans[id] ?? null : null),
+  useSeatPlan: (id: string | null | undefined) => (id ? (store.plans[id] ?? null) : null),
   useActiveLiveStreams: () => store.streams,
 }));
 
@@ -22,11 +22,26 @@ const TASK = 'tsk' as TaskId;
 const LEAD = 'lead' as SeatId;
 const seat = (id: string, handle: string, runtime: Seat['runtime'], over: Partial<Seat> = {}) =>
   makeSeat({ id: id as SeatId, taskId: TASK, handle, runtime, ...over });
-const member = (seatId: string, label: string, state: PlanStepMember['state']): PlanStepMember => ({ seatId: seatId as SeatId, label, state });
-const step = (key: string, status: PlanStatus, title: string, members?: PlanStepMember[]): PlanStepView =>
-  ({ key, title, status, startedAt: null, completedAt: null, ...(members ? { members } : {}) });
-const plan = (seatId: SeatId, steps: PlanStepView[], stale = false): SeatPlanView =>
-  ({ seatId, backend: 'claude-code', steps, updatedAt: 1, stale });
+const member = (seatId: string, label: string, state: PlanStepMember['state']): PlanStepMember => ({
+  seatId: seatId as SeatId,
+  label,
+  state,
+});
+const step = (key: string, status: PlanStatus, title: string, members?: PlanStepMember[]): PlanStepView => ({
+  key,
+  title,
+  status,
+  startedAt: null,
+  completedAt: null,
+  ...(members ? { members } : {}),
+});
+const plan = (seatId: SeatId, steps: PlanStepView[], stale = false): SeatPlanView => ({
+  seatId,
+  backend: 'claude-code',
+  steps,
+  updatedAt: 1,
+  stale,
+});
 
 const seats = [
   seat('lead', '主控', 'running', { role: 'lead' }),
@@ -38,12 +53,22 @@ const seats = [
 ];
 const leadPlan = plan(LEAD, [
   step('s1', 'completed', '梳理三端计划契约', [member('core', '内核开发', 'done')]),
-  step('s2', 'in_progress', '实现计划抽屉：收起态与展开态时间轴', [member('ui', '界面视图', 'running'), member('core', '内核开发', 'done'), member('qa', '测试', 'pending'), member('gone', '旧成员', 'pending')]),
+  step('s2', 'in_progress', '实现计划抽屉：收起态与展开态时间轴', [
+    member('ui', '界面视图', 'running'),
+    member('core', '内核开发', 'done'),
+    member('qa', '测试', 'pending'),
+    member('gone', '旧成员', 'pending'),
+  ]),
   step('s3', 'pending', '全仓验证', [member('qa', '测试', 'pending')]),
   step('s4', 'pending', '交付'),
 ]);
 const leadModel = (activity: Record<string, string> = {}) =>
-  buildLeadBarModel({ plan: leadPlan, seats, activeMemberSeats: seats.filter((s) => s.role === 'member' && s.runtime === 'running'), activityBySeatId: activity });
+  buildLeadBarModel({
+    plan: leadPlan,
+    seats,
+    activeMemberSeats: seats.filter((s) => s.role === 'member' && s.runtime === 'running'),
+    activityBySeatId: activity,
+  });
 
 describe('PlanDrawer (lead view)', () => {
   it('collapsed: shows only the current stage short title and its members with distinct states', () => {
@@ -80,8 +105,12 @@ describe('PlanDrawer (lead view)', () => {
     await user.keyboard('{Enter}');
     const panel = screen.getByTestId('plan-drawer-panel');
     expect(panel).toHaveTextContent('任务计划· 1/4 阶段');
-    expect(['0', '1', '2', '3'].map((i) => screen.getByTestId(`plan-stage-${i}`).getAttribute('data-status')))
-      .toEqual(['completed', 'in_progress', 'pending', 'pending']);
+    expect(['0', '1', '2', '3'].map((i) => screen.getByTestId(`plan-stage-${i}`).getAttribute('data-status'))).toEqual([
+      'completed',
+      'in_progress',
+      'pending',
+      'pending',
+    ]);
     expect(screen.getByTestId('plan-stage-3')).toHaveTextContent('4. 交付');
     expect(within(screen.getByTestId('plan-stage-3')).queryByRole('button')).toBeNull();
     expect(screen.getByTestId('plan-off-plan')).toHaveTextContent('@运维');
@@ -103,7 +132,11 @@ describe('PlanDrawer (lead view)', () => {
 });
 
 describe('MemberPlanChecklist (member view)', () => {
-  const memberPlan = plan('ui' as SeatId, [step('a', 'completed', '读代码'), step('b', 'in_progress', '写抽屉组件'), step('c', 'pending', '补测试')]);
+  const memberPlan = plan('ui' as SeatId, [
+    step('a', 'completed', '读代码'),
+    step('b', 'in_progress', '写抽屉组件'),
+    step('c', 'pending', '补测试'),
+  ]);
 
   it('shows a one-line checklist without a member column and toggles open', async () => {
     const user = userEvent.setup();
@@ -139,15 +172,34 @@ describe('MemberPlanChecklist (member view)', () => {
 });
 
 describe('TeamStatusBar container', () => {
-  beforeEach(() => { store.plans = {}; store.streams = {}; });
+  beforeEach(() => {
+    store.plans = {};
+    store.streams = {};
+  });
   const props = { taskId: TASK, allSeats: seats, leadSeatId: LEAD, onOpenSeat: vi.fn() };
 
   it('uses the lead plan drawer on the mainline and fills live activity from streams', () => {
     store.plans = { lead: leadPlan };
-    store.streams = { ui: { taskId: TASK, text: '', thought: '', lastLine: '', updatedAt: 1, activeTools: [], steps: [
-      makeToolStep({ toolCallId: 'p', name: 'TodoWrite', status: 'in_progress' }),
-      makeToolStep({ toolCallId: 'e', name: 'Edit', toolKind: 'edit', status: 'in_progress', input: { file_path: '/r/api.ts', old_string: 'a', new_string: 'b' } }),
-    ] } };
+    store.streams = {
+      ui: {
+        taskId: TASK,
+        text: '',
+        thought: '',
+        lastLine: '',
+        updatedAt: 1,
+        activeTools: [],
+        steps: [
+          makeToolStep({ toolCallId: 'p', name: 'TodoWrite', status: 'in_progress' }),
+          makeToolStep({
+            toolCallId: 'e',
+            name: 'Edit',
+            toolKind: 'edit',
+            status: 'in_progress',
+            input: { file_path: '/r/api.ts', old_string: 'a', new_string: 'b' },
+          }),
+        ],
+      },
+    };
     render(<TeamStatusBar {...props} focusSeatId={null} />);
     expect(screen.queryByTestId('team-status-bar')).toBeNull();
     expect(screen.getByTestId('plan-member-ui')).toHaveTextContent('正在编辑 api.ts');
@@ -174,8 +226,17 @@ describe('TeamStatusBar container', () => {
 
 describe('plan tool calls stay out of the operation stream', () => {
   it.each([
-    ['update_steps', true], ['TodoWrite', true], ['todowrite', true], ['TaskCreate', true], ['TaskUpdate', true],
-    ['TaskList', true], ['TaskGet', true], ['mcp__x__TodoWrite', true], ['update_plan', true], ['Edit', false], ['manage_task', false],
+    ['update_steps', true],
+    ['TodoWrite', true],
+    ['todowrite', true],
+    ['TaskCreate', true],
+    ['TaskUpdate', true],
+    ['TaskList', true],
+    ['TaskGet', true],
+    ['mcp__x__TodoWrite', true],
+    ['update_plan', true],
+    ['Edit', false],
+    ['manage_task', false],
   ])('isPlanToolName(%s) = %s', (name, expected) => {
     expect(isPlanToolName(name)).toBe(expected);
   });
@@ -195,7 +256,14 @@ describe('plan tool calls stay out of the operation stream', () => {
 
   it('silences facts declared hidden without checking the body', () => {
     const ctx = { decidedProposalSeqs: new Set<number>(), escalationGateSeqs: new Set<number>() };
-    const ev: BoardEvent = makeBoardEvent({ taskId: TASK, seq: 3, kind: 'system', body: '', payload: { type: 'delivery_check_prepared' }, createdAt: 1 });
+    const ev: BoardEvent = makeBoardEvent({
+      taskId: TASK,
+      seq: 3,
+      kind: 'system',
+      body: '',
+      payload: { type: 'delivery_verification_started' },
+      createdAt: 1,
+    });
     expect(isSilentTimelineEvent(ev, ctx)).toBe(true);
     expect(isSilentTimelineEvent(makeBoardEvent({ ...ev, payload: { type: 'other' } }), ctx)).toBe(false);
   });

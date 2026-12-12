@@ -1,8 +1,8 @@
 import type { BoardActor, BoardRecord } from './record';
 import type { BoardSeq, EpochMs, TaskId } from '../core';
 
-export type DecisionGateKind = 'staffing_proposal' | 'roster_change' | 'review_escalation' | 'ask_user' | 'quota_blocked';
-export const DECISION_GATE_KINDS: readonly DecisionGateKind[] = ['staffing_proposal', 'roster_change', 'review_escalation', 'ask_user', 'quota_blocked'];
+export type DecisionGateKind = 'staffing_proposal' | 'review_escalation' | 'ask_user' | 'quota_blocked';
+export const DECISION_GATE_KINDS: readonly DecisionGateKind[] = ['staffing_proposal', 'review_escalation', 'ask_user', 'quota_blocked'];
 
 export type GateKind = DecisionGateKind | 'merge_preview';
 export type GateLane = 'decision' | 'lead';

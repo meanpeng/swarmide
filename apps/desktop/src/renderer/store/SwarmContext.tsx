@@ -10,13 +10,15 @@ export * from './streamState';
 export type * from './swarmTypes';
 export { SwarmStore, type StreamBatchMode } from './SwarmStore';
 export * from './experienceHelper';
-export type { EventSubscriber, RpcMethod, SwarmControllers } from './controllers';
+export type { SwarmControllers } from './controllers';
 
 const SwarmStoreContext = createContext<SwarmStore | null>(null);
 const noopSubscribe = () => () => {};
 
 export function SwarmProvider({
-  children, injectedClient, batchMode,
+  children,
+  injectedClient,
+  batchMode,
 }: {
   children: React.ReactNode;
   injectedClient?: KernelClient;
@@ -30,7 +32,9 @@ export function SwarmProvider({
 
   useEffect(() => {
     store.start();
-    return () => { store.dispose(); };
+    return () => {
+      store.dispose();
+    };
   }, [store]);
 
   return <SwarmStoreContext.Provider value={store}>{children}</SwarmStoreContext.Provider>;
@@ -91,23 +95,31 @@ export const useSwarmControllers = (): SwarmControllers => useSwarmStore().contr
 export const useSwarmStoreState = (): (() => SwarmState) => useSwarmStore().getState;
 export const useSeatLiveStream = (seatId: SeatId | string | null | undefined): LiveSeatStream | undefined =>
   useSwarmSelector((s) => (seatId ? s.liveStreams[seatId] : undefined));
-export const useSeatPlans = (): Record<string, SeatPlanView> => useSwarmSelector((s) => s.seatPlans);
 export const useSeatPlan = (seatId: SeatId | string | null | undefined): SeatPlanView | null =>
-  useSwarmSelector((s) => (seatId ? s.seatPlans[seatId] ?? null : null));
+  useSwarmSelector((s) => (seatId ? (s.seatPlans[seatId] ?? null) : null));
 export const useActiveLiveStreams = (): Record<string, LiveSeatStream> => useSwarmSelector((s) => s.liveStreams);
 
 const EXP_KEYS: readonly (keyof ExperienceSlice)[] = [
-  'activeProjectDir', 'experienceEntries', 'experienceMirrorDir',
-  'experienceSeatHandles', 'experienceOverThreshold', 'experienceLoading', 'experienceError',
+  'activeProjectDir',
+  'experienceEntries',
+  'experienceMirrorDir',
+  'experienceSeatHandles',
+  'experienceOverThreshold',
+  'experienceLoading',
+  'experienceError',
 ];
 const isExperienceSliceEqual = (a: ExperienceSlice, b: ExperienceSlice): boolean => EXP_KEYS.every((k) => a[k] === b[k]);
 
 export const useExperienceSlice = (): ExperienceSlice =>
   useSwarmSelector(
     (s) => ({
-      activeProjectDir: s.activeProjectDir, experienceEntries: s.experienceEntries, experienceMirrorDir: s.experienceMirrorDir,
-      experienceSeatHandles: s.experienceSeatHandles, experienceOverThreshold: s.experienceOverThreshold,
-      experienceLoading: s.experienceLoading, experienceError: s.experienceError,
+      activeProjectDir: s.activeProjectDir,
+      experienceEntries: s.experienceEntries,
+      experienceMirrorDir: s.experienceMirrorDir,
+      experienceSeatHandles: s.experienceSeatHandles,
+      experienceOverThreshold: s.experienceOverThreshold,
+      experienceLoading: s.experienceLoading,
+      experienceError: s.experienceError,
     }),
     isExperienceSliceEqual,
   );

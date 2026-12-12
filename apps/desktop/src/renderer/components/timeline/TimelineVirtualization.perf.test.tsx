@@ -1,12 +1,26 @@
 import { Profiler, type ProfilerOnRenderCallback } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
-  CONTRACT_VERSION, PRESENTATION, type BoardEvent, type BoardSeq, type CommandName, type CommandParams,
-  type CommandResult, type MergeGatePayload, type EventName, type KernelClient, type RpcEvents,
-  type SeatId, type TaskId, type TaskSnapshot, type TaskSummary,
+  CONTRACT_VERSION,
+  PRESENTATION,
+  type BoardEvent,
+  type BoardSeq,
+  type CommandName,
+  type CommandParams,
+  type CommandResult,
+  type MergeGatePayload,
+  type EventName,
+  type KernelClient,
+  type RpcEvents,
+  type SeatId,
+  type TaskId,
+  type TaskSnapshot,
+  type TaskSummary,
 } from '@swarmide/shared';
+import { projectLiveBoardEvent } from '../../../../../../packages/kernel/src/rpc/board-feed';
+import { withPlacement } from '../../../../../../packages/kernel/src/util/placement';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { makeBoardEvent, makeSeat, makeTaskSummary, renderWithSwarm } from '../../test/componentTestHelpers';
 import { TimelineView } from '../TimelineView';
@@ -28,6 +42,21 @@ vi.mock('../cards/MergePreviewCard', () => ({
 
 const TASK_ID = 'task-perf' as TaskId;
 const LEAD_ID = 'seat-perf-lead' as SeatId;
+const commandEvent = (seq: number, payload: Record<string, unknown>): BoardEvent =>
+  projectLiveBoardEvent({
+    taskId: TASK_ID,
+    seq: seq as BoardSeq,
+    kind: 'system',
+    from: { kind: 'kernel' },
+    to: [],
+    body: `raw #${seq}`,
+    refs: [],
+    fromSnapshot: null,
+    payload: withPlacement('system', payload, null, []),
+    kernelTurnId: null,
+    turnId: null,
+    createdAt: 1_700_000_000_000 + seq * 1000,
+  });
 
 function generateEvents(count: number, startSeq = 1): BoardEvent[] {
   const out = new Array<BoardEvent>(count);
@@ -69,7 +98,15 @@ function createPerfClient(initialEvents: BoardEvent[]) {
     },
     seats: [lead],
     sessions: [],
-    assignments: [], attention: [], asOfEventSeq: 0, activeTurns: [], queue: [], turnSummaries: [], seatPlans: [], seatSessionHints: {}, idleRosterSeatIds: [],
+    assignments: [],
+    attention: [],
+    asOfEventSeq: 0,
+    activeTurns: [],
+    queue: [],
+    turnSummaries: [],
+    seatPlans: [],
+    seatSessionHints: {},
+    idleRosterSeatIds: [],
     worktrees: [],
     headSeq: (events.at(-1)?.seq ?? null) as BoardSeq | null,
   };
@@ -77,24 +114,39 @@ function createPerfClient(initialEvents: BoardEvent[]) {
   const client: KernelClient = {
     call: (async <M extends CommandName>(method: M, _params: CommandParams<M>): Promise<CommandResult<M>> => {
       switch (method as string) {
-        case 'kernel/hello': return { contractVersion: CONTRACT_VERSION, backends: [] } as unknown as CommandResult<M>;
-        case 'task/list': return [summary] as unknown as CommandResult<M>;
-        case 'task/get': return { ...snapshot, headSeq: (events.at(-1)?.seq ?? null) as BoardSeq | null } as unknown as CommandResult<M>;
-        case 'board/page': return events as unknown as CommandResult<M>;
-        case 'composer/mentionCandidates': return [] as unknown as CommandResult<M>;
-        case 'models/list': return [] as unknown as CommandResult<M>;
-        case 'capabilities/list': return [] as unknown as CommandResult<M>;
-        case 'quota/refresh': return [] as unknown as CommandResult<M>;
-        case 'experience/list': return { entries: [], mirrorDir: null, seatHandles: [], overThreshold: false } as unknown as CommandResult<M>;
-        default: return undefined as unknown as CommandResult<M>;
+        case 'kernel/hello':
+          return { contractVersion: CONTRACT_VERSION, backends: [] } as unknown as CommandResult<M>;
+        case 'task/list':
+          return [summary] as unknown as CommandResult<M>;
+        case 'task/get':
+          return { ...snapshot, headSeq: (events.at(-1)?.seq ?? null) as BoardSeq | null } as unknown as CommandResult<M>;
+        case 'board/page':
+          return events as unknown as CommandResult<M>;
+        case 'composer/mentionCandidates':
+          return [] as unknown as CommandResult<M>;
+        case 'models/list':
+          return [] as unknown as CommandResult<M>;
+        case 'capabilities/list':
+          return [] as unknown as CommandResult<M>;
+        case 'quota/refresh':
+          return [] as unknown as CommandResult<M>;
+        case 'experience/list':
+          return { entries: [], mirrorDir: null, seatHandles: [], overThreshold: false } as unknown as CommandResult<M>;
+        default:
+          return undefined as unknown as CommandResult<M>;
       }
     }) as KernelClient['call'],
     on: <E extends EventName>(event: E, listener: (payload: RpcEvents[E], seq: number) => void) => {
       let set = listeners.get(event);
-      if (!set) { set = new Set(); listeners.set(event, set); }
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
       const wrapped = listener as (payload: unknown, seq: number) => void;
       set.add(wrapped);
-      return () => { set?.delete(wrapped); };
+      return () => {
+        set?.delete(wrapped);
+      };
     },
   };
 
@@ -105,7 +157,9 @@ function createPerfClient(initialEvents: BoardEvent[]) {
 
   const appendEvent = (ev: BoardEvent) => {
     events = [...events, ev];
-    act(() => { emit('board/appended', { event: ev }); });
+    act(() => {
+      emit('board/appended', { event: ev });
+    });
   };
 
   const prependEvents = (older: BoardEvent[]) => {
@@ -115,12 +169,14 @@ function createPerfClient(initialEvents: BoardEvent[]) {
     });
   };
 
-  return { client, appendEvent, prependEvents };
+  return { client, appendEvent, prependEvents, emit };
 }
 
 function JumpHarness({ onReady }: { onReady: (jump: (seq: number) => void) => void }) {
   const { jumpToSeq } = useSwarmActions();
-  onReady((seq) => { void jumpToSeq(TASK_ID, seq as BoardSeq, 'chat'); });
+  onReady((seq) => {
+    void jumpToSeq(TASK_ID, seq as BoardSeq, 'chat');
+  });
   return null;
 }
 
@@ -135,7 +191,11 @@ describe('TimelineEventRow registry & adaptive virtual window unit invariants', 
 
   it('computes variable-height offsets, binary search, scroll-to-index, and prepend anchor deltas accurately', () => {
     const keys = Array.from({ length: 1000 }, (_, i) => `ev-${i + 1}`);
-    const measured = new Map<string, number>([['ev-1', 120], ['ev-2', 60], ['ev-500', 240]]);
+    const measured = new Map<string, number>([
+      ['ev-1', 120],
+      ['ev-2', 60],
+      ['ev-500', 240],
+    ]);
     const offsets = buildHeightOffsets(keys, measured, DEFAULT_ROW_HEIGHT);
 
     expect(offsets[0]).toBe(0);
@@ -167,7 +227,7 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
 
     for (const scale of [200, 2000, 10000] as const) {
       const initial = generateEvents(scale, scale === 10000 ? 51 : 1);
-      const { client, appendEvent, prependEvents } = createPerfClient(initial);
+      const { client, appendEvent, prependEvents, emit } = createPerfClient(initial);
       const commits: Array<{ phase: string; actualDuration: number }> = [];
       const onRender: ProfilerOnRenderCallback = (_id, phase, actualDuration) => {
         commits.push({ phase, actualDuration });
@@ -177,7 +237,11 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
       const { unmount } = renderWithSwarm(
         client,
         <Profiler id={`timeline-${scale}`} onRender={onRender}>
-          <JumpHarness onReady={(fn) => { triggerJump = fn; }} />
+          <JumpHarness
+            onReady={(fn) => {
+              triggerJump = fn;
+            }}
+          />
           <TimelineView />
         </Profiler>,
       );
@@ -208,18 +272,30 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
 
       const mountMs = commits.reduce((sum, c) => sum + c.actualDuration, 0);
 
+      const beforeHint = commits.length;
+      act(() =>
+        emit('sessionHint/updated', {
+          taskId: TASK_ID,
+          seatId: LEAD_ID,
+          hint: { resumableSession: null, lastContextResetSeq: null, lastContextResetAt: null },
+        }),
+      );
+      expect(commits.length, 'session hints do not re-render the timeline').toBe(beforeHint);
+
       // Append 1 new event and measure incremental commit duration.
       const beforeAppendCount = commits.length;
       const nextSeq = (initial.at(-1)?.seq ?? 0) + 1;
-      appendEvent(makeBoardEvent({
-        taskId: TASK_ID,
-        seq: nextSeq,
-        kind: 'agent_message',
-        from: { kind: 'seat', seatId: LEAD_ID },
-        body: `增量追加消息 #${nextSeq}`,
-        fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-        createdAt: 1_700_000_000_000 + nextSeq * 1000,
-      }));
+      appendEvent(
+        makeBoardEvent({
+          taskId: TASK_ID,
+          seq: nextSeq,
+          kind: 'agent_message',
+          from: { kind: 'seat', seatId: LEAD_ID },
+          body: `增量追加消息 #${nextSeq}`,
+          fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+          createdAt: 1_700_000_000_000 + nextSeq * 1000,
+        }),
+      );
       await waitFor(() => expect(document.getElementById(`board-seq-${nextSeq}`)).not.toBeNull());
       const appendMs = commits.slice(beforeAppendCount).reduce((sum, c) => sum + c.actualDuration, 0);
 
@@ -233,7 +309,9 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
 
       if (scale === 10000) {
         // 1) Jump to middle seq #5000 and verify target row is mounted, highlighted, and window stays <=60 rows.
-        act(() => { triggerJump?.(5000); });
+        act(() => {
+          triggerJump?.(5000);
+        });
         await waitFor(() => {
           const midEl = document.getElementById('board-seq-5000');
           expect(midEl).not.toBeNull();
@@ -242,7 +320,9 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
         expect(itemsEl.querySelectorAll('[data-virtual-row="true"]').length).toBeLessThanOrEqual(60);
 
         // 2) Jump to near-top historical seq #80 (index 29) and verify target row is mounted and highlighted.
-        act(() => { triggerJump?.(80); });
+        act(() => {
+          triggerJump?.(80);
+        });
         await waitFor(() => {
           const farEl = document.getElementById('board-seq-80');
           expect(farEl).not.toBeNull();
@@ -264,7 +344,9 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
         expect(itemsEl.querySelectorAll('[data-virtual-row="true"]').length).toBeLessThanOrEqual(60);
 
         // 4) Jump to prepended early seq #20 to confirm newly prepended history is also reachable.
-        act(() => { triggerJump?.(20); });
+        act(() => {
+          triggerJump?.(20);
+        });
         await waitFor(() => {
           const earlyEl = document.getElementById('board-seq-20');
           expect(earlyEl).not.toBeNull();
@@ -297,7 +379,15 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
 
     const railBtn = screen.getByRole('button', { name: '按回合跳转' });
     railBtn.getBoundingClientRect = () => ({
-      top: 100, bottom: 300, left: 0, right: 28, width: 28, height: 200, x: 0, y: 100, toJSON: () => ({}),
+      top: 100,
+      bottom: 300,
+      left: 0,
+      right: 28,
+      width: 28,
+      height: 200,
+      x: 0,
+      y: 100,
+      toJSON: () => ({}),
     });
 
     // Click middle of the minimap rail (200 turns -> index ~100 -> seq 201).
@@ -322,7 +412,13 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
   it('BLOCKER #1: interactive timeline row preserves uncommitted draft edits when scrolled offscreen and back', async () => {
     const initial = generateEvents(400, 1);
     const preview: MergeGatePayload = {
-      type: 'merge_preview', status: 'ready', targetBranch: 'main', targetHead: 'a', candidateSha: 'b', diffStat: '', checks: [],
+      type: 'merge_preview',
+      status: 'ready',
+      targetBranch: 'main',
+      targetHead: 'a',
+      candidateSha: 'b',
+      diffStat: '',
+      checks: [],
     };
     const gateSeq = 401;
     const gateEvent = makeBoardEvent({
@@ -371,7 +467,13 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     const first297 = generateEvents(297, 1);
     const gateSeq = 298;
     const preview: MergeGatePayload = {
-      type: 'merge_preview', status: 'ready', targetBranch: 'main', targetHead: 'a', candidateSha: 'b', diffStat: '', checks: [],
+      type: 'merge_preview',
+      status: 'ready',
+      targetBranch: 'main',
+      targetHead: 'a',
+      candidateSha: 'b',
+      diffStat: '',
+      checks: [],
     };
     const gateEvent = makeBoardEvent({
       taskId: TASK_ID,
@@ -396,15 +498,17 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     expect(nameInput.value).toBe('Edited draft');
 
     // Receive row 301 while editing -> crosses VIRTUALIZE_THRESHOLD without remounting row 298.
-    appendEvent(makeBoardEvent({
-      taskId: TASK_ID,
-      seq: 301,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: LEAD_ID },
-      body: '触发阈值的第 301 条消息',
-      fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-      createdAt: 1_700_000_000_000 + 301 * 1000,
-    }));
+    appendEvent(
+      makeBoardEvent({
+        taskId: TASK_ID,
+        seq: 301,
+        kind: 'agent_message',
+        from: { kind: 'seat', seatId: LEAD_ID },
+        body: '触发阈值的第 301 条消息',
+        fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+        createdAt: 1_700_000_000_000 + 301 * 1000,
+      }),
+    );
 
     await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
     const afterInput = screen.getByDisplayValue('Edited draft');
@@ -428,15 +532,17 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     expect(scrollEl.scrollTop).toBe(1000);
 
     // Append row 301 to cross VIRTUALIZE_THRESHOLD.
-    appendEvent(makeBoardEvent({
-      taskId: TASK_ID,
-      seq: 301,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: LEAD_ID },
-      body: '第 301 条新消息',
-      fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-      createdAt: 1_700_000_000_000 + 301 * 1000,
-    }));
+    appendEvent(
+      makeBoardEvent({
+        taskId: TASK_ID,
+        seq: 301,
+        kind: 'agent_message',
+        from: { kind: 'seat', seatId: LEAD_ID },
+        body: '第 301 条新消息',
+        fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+        createdAt: 1_700_000_000_000 + 301 * 1000,
+      }),
+    );
 
     await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
     expect(scrollEl.scrollTop).toBe(1000);
@@ -487,15 +593,17 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     expect(scrollEl.scrollTop).toBe(1000);
 
     // An unrelated append crosses the 300-row threshold; stale anchorRequest must NOT snap back to 88px.
-    appendEvent(makeBoardEvent({
-      taskId: TASK_ID,
-      seq: 300,
-      kind: 'agent_message',
-      from: { kind: 'seat', seatId: LEAD_ID },
-      body: '跨阈值的普通追加消息',
-      fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-      createdAt: 1_700_000_300_000,
-    }));
+    appendEvent(
+      makeBoardEvent({
+        taskId: TASK_ID,
+        seq: 300,
+        kind: 'agent_message',
+        from: { kind: 'seat', seatId: LEAD_ID },
+        body: '跨阈值的普通追加消息',
+        fromSnapshot: { handle: '主控', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+        createdAt: 1_700_000_300_000,
+      }),
+    );
 
     await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
     expect(scrollEl.scrollTop).toBe(1000);
@@ -515,17 +623,19 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
       }),
     ];
     for (let i = 2; i <= 2001; i++) {
-      events.push(makeBoardEvent({
-        taskId: TASK_ID,
-        seq: i,
-        kind: 'handoff',
-        payload: { type: 'handoff' },
-        from: { kind: 'seat', seatId: memberId },
-        to: [LEAD_ID],
-        body: `协作交接 #${i}`,
-        fromSnapshot: { handle: '协作成员', modelId: 'gpt-6.2-astra', backend: 'codex' },
-        createdAt: 1_700_000_000_000 + i * 1000,
-      }));
+      events.push(
+        makeBoardEvent({
+          taskId: TASK_ID,
+          seq: i,
+          kind: 'handoff',
+          payload: { type: 'handoff' },
+          from: { kind: 'seat', seatId: memberId },
+          to: [LEAD_ID],
+          body: `协作交接 #${i}`,
+          fromSnapshot: { handle: '协作成员', modelId: 'gpt-6.2-astra', backend: 'codex' },
+          createdAt: 1_700_000_000_000 + i * 1000,
+        }),
+      );
     }
 
     const { client } = createPerfClient(events);
@@ -534,7 +644,11 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     const { unmount } = renderWithSwarm(
       client,
       <>
-        <JumpHarness onReady={(fn) => { triggerJump = fn; }} />
+        <JumpHarness
+          onReady={(fn) => {
+            triggerJump = fn;
+          }}
+        />
         <TimelineView />
       </>,
     );
@@ -559,7 +673,9 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     expect(document.getElementById('board-seq-2')).not.toBeNull();
 
     // Jump to an in-group historical handoff #1000.
-    act(() => { triggerJump?.(1000); });
+    act(() => {
+      triggerJump?.(1000);
+    });
     await waitFor(() => {
       const target = document.getElementById('board-seq-1000');
       expect(target).not.toBeNull();
@@ -569,14 +685,238 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
     unmount();
   });
 
+  it('two-phase jump: a result chip on a folded run in an already virtualized timeline scrolls again after the run expands, landing on the card', async () => {
+    const memberId = 'seat-perf-member' as SeatId;
+    const asg = 'asg-perf-1';
+    const request = (seq: number, requestId: string) =>
+      commandEvent(seq, {
+        type: 'command_request',
+        requestId,
+        seatId: memberId,
+        assignmentId: asg,
+        command: `npm run step-${seq}`,
+        cwd: '/wt',
+        reason: 'r',
+        review: { minScore: null, scores: null, note: '' },
+      });
+    const events: BoardEvent[] = [
+      makeBoardEvent({ taskId: TASK_ID, seq: 1, kind: 'user_message', from: { kind: 'user' }, body: '开始', createdAt: 1_700_000_001_000 }),
+    ];
+    // One assignment run of 120 command cards; the target sits deep inside it.
+    for (let seq = 2; seq <= 121; seq++) events.push(request(seq, seq === 100 ? 'cmd_target' : `cmd_${seq}`));
+    // 320 mainline rows after the run: the collapsed timeline is already virtualized.
+    for (let seq = 122; seq <= 441; seq++) {
+      events.push(
+        makeBoardEvent({
+          taskId: TASK_ID,
+          seq,
+          kind: 'user_message',
+          from: { kind: 'user' },
+          body: `用户消息 #${seq}`,
+          createdAt: 1_700_000_000_000 + seq * 1000,
+        }),
+      );
+    }
+    events.push(
+      commandEvent(442, {
+        type: 'command_response',
+        requestId: 'cmd_target',
+        requestSeq: 100,
+        seatId: memberId,
+        assignmentId: asg,
+        approverSeatId: LEAD_ID,
+        decision: 'allow',
+        outcome: 'completed',
+        network: false,
+        reason: 'ok',
+        exitCode: 0,
+        timedOut: false,
+        output: 'TARGET_OUTPUT',
+      }),
+    );
+
+    const { client } = createPerfClient(events);
+    const user = userEvent.setup();
+    const { unmount } = renderWithSwarm(client, <TimelineView />);
+    const itemsEl = await screen.findByTestId('timeline-items');
+    const scrollEl = screen.getByTestId('timeline-scroll-container');
+    mockViewportHeight(scrollEl, 800);
+    await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
+
+    // The late result leaves a folded run at the bottom whose header carries the keyboard result chip.
+    const chip = await screen.findByTestId('collab-run-command-result-cmd_target', {}, { timeout: 5000 });
+    expect(document.getElementById('board-seq-100')).toBeNull();
+    chip.focus();
+    await user.keyboard('{Enter}');
+
+    // Phase 1 lands on the folded run, phase 2 follows the target into its own row after expansion.
+    await waitFor(
+      () => {
+        const card = document.getElementById('board-seq-100');
+        expect(card).not.toBeNull();
+        expect(card?.className).toContain('seq-highlight');
+      },
+      { timeout: 5000 },
+    );
+    const row = document.getElementById('board-seq-100')!.closest('[data-virtual-index]') as HTMLElement;
+    const index = Number(row.getAttribute('data-virtual-index'));
+    expect(scrollEl.scrollTop).toBeGreaterThan((index - 12) * DEFAULT_ROW_HEIGHT);
+    expect(scrollEl.scrollTop).toBeLessThanOrEqual(index * DEFAULT_ROW_HEIGHT);
+    expect(itemsEl.querySelectorAll('[data-virtual-row="true"]').length).toBeLessThanOrEqual(60);
+    unmount();
+  });
+
+  it('late in an expanded run: with the run open and the user at the bottom, a same-turn result leaves a pointer at the result point that jumps to the off-screen card', async () => {
+    const memberId = 'seat-perf-member' as SeatId;
+    const asg = 'asg-perf-2';
+    const base = { seatId: memberId, assignmentId: asg };
+    const events: BoardEvent[] = [
+      makeBoardEvent({ taskId: TASK_ID, seq: 1, kind: 'user_message', from: { kind: 'user' }, body: '开始', createdAt: 1_700_000_001_000 }),
+    ];
+    // The assignment run is the last thing on screen; the target card is its first record, 319 records above the bottom.
+    for (let seq = 2; seq <= 321; seq++) {
+      events.push(
+        commandEvent(seq, {
+          type: 'command_request',
+          requestId: seq === 2 ? 'cmd_far' : `cmd_${seq}`,
+          ...base,
+          command: `npm run step-${seq}`,
+          cwd: '/wt',
+          reason: 'r',
+          review: { minScore: null, scores: null, note: '' },
+        }),
+      );
+    }
+    const { client, appendEvent } = createPerfClient(events);
+    const user = userEvent.setup();
+    const { unmount } = renderWithSwarm(client, <TimelineView />);
+    const itemsEl = await screen.findByTestId('timeline-items');
+    const scrollEl = screen.getByTestId('timeline-scroll-container');
+    mockViewportHeight(scrollEl, 800);
+    await user.click(screen.getByTestId('collab-run-toggle'));
+    await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
+    // The user scrolls to the bottom of the expanded run: the target card is now far off screen.
+    scrollEl.scrollTop = 400 * DEFAULT_ROW_HEIGHT;
+    fireEvent.scroll(scrollEl);
+    await waitFor(() => expect(document.getElementById('board-seq-2')).toBeNull());
+
+    // No other message separates the card from the result: only the run's own later records do.
+    appendEvent(
+      commandEvent(322, {
+        type: 'command_response',
+        requestId: 'cmd_far',
+        requestSeq: 2,
+        ...base,
+        approverSeatId: LEAD_ID,
+        decision: 'allow',
+        outcome: 'completed',
+        network: false,
+        reason: 'ok',
+        exitCode: 0,
+        timedOut: false,
+        output: 'FAR_OUTPUT',
+      }),
+    );
+    const pointer = await screen.findByTestId('command-late-response-cmd_far', {}, { timeout: 5000 });
+    expect(pointer).toHaveTextContent('已返回结果：已完成 · 退出码 0');
+    expect(screen.queryByText('FAR_OUTPUT')).toBeNull();
+
+    within(pointer).getByRole('button').focus();
+    await user.keyboard('{Enter}');
+    await waitFor(
+      () => {
+        const card = document.getElementById('board-seq-2');
+        expect(card).not.toBeNull();
+        expect(card?.className).toContain('seq-highlight');
+      },
+      { timeout: 5000 },
+    );
+    expect(screen.getAllByTestId('command-request-summary-cmd_far')).toHaveLength(1);
+    unmount();
+  });
+
+  it("cross-assignment gap: another assignment's long expanded run between card A and its result still leaves a jump at the result point", async () => {
+    const memberA = 'seat-perf-a' as SeatId;
+    const memberB = 'seat-perf-b' as SeatId;
+    const req = (seq: number, requestId: string, seatId: SeatId, assignmentId: string) =>
+      commandEvent(seq, {
+        type: 'command_request',
+        requestId,
+        seatId,
+        assignmentId,
+        command: `npm run ${requestId}`,
+        cwd: '/wt',
+        reason: 'r',
+        review: { minScore: null, scores: null, note: '' },
+      });
+    const events: BoardEvent[] = [
+      makeBoardEvent({ taskId: TASK_ID, seq: 1, kind: 'user_message', from: { kind: 'user' }, body: '开始', createdAt: 1_700_000_001_000 }),
+      req(2, 'cmd_a', memberA, 'asg-a'),
+    ];
+    for (let seq = 3; seq <= 322; seq++) events.push(req(seq, `cmd_b_${seq}`, memberB, 'asg-b'));
+    const { client, appendEvent } = createPerfClient(events);
+    const user = userEvent.setup();
+    const { unmount } = renderWithSwarm(client, <TimelineView />);
+    const itemsEl = await screen.findByTestId('timeline-items');
+    const scrollEl = screen.getByTestId('timeline-scroll-container');
+    mockViewportHeight(scrollEl, 800);
+    const runB = screen.getAllByTestId('collab-run').find((el) => el.textContent?.includes('320'))!;
+    await user.click(within(runB).getByTestId('collab-run-toggle'));
+    await waitFor(() => expect(itemsEl).toHaveAttribute('data-virtualized', 'true'));
+    scrollEl.scrollTop = 400 * DEFAULT_ROW_HEIGHT;
+    fireEvent.scroll(scrollEl);
+    await waitFor(() => expect(document.getElementById('board-seq-2')).toBeNull());
+
+    appendEvent(
+      commandEvent(323, {
+        type: 'command_response',
+        requestId: 'cmd_a',
+        requestSeq: 2,
+        seatId: memberA,
+        assignmentId: 'asg-a',
+        approverSeatId: LEAD_ID,
+        decision: 'allow',
+        outcome: 'completed',
+        network: false,
+        reason: 'ok',
+        exitCode: 0,
+        timedOut: false,
+        output: 'A_OUTPUT',
+      }),
+    );
+    const chip = await screen.findByTestId('collab-run-command-result-cmd_a', {}, { timeout: 5000 });
+    const chipRow = chip.closest('[data-virtual-index]') as HTMLElement;
+    expect(Number(chipRow.getAttribute('data-virtual-index'))).toBeGreaterThan(300);
+    expect(screen.queryByText('A_OUTPUT')).toBeNull();
+
+    chip.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(
+      () => {
+        const card = document.getElementById('board-seq-2');
+        expect(card).not.toBeNull();
+        expect(card?.className).toContain('seq-highlight');
+      },
+      { timeout: 5000 },
+    );
+    expect(screen.getAllByTestId('command-request-summary-cmd_a')).toHaveLength(1);
+    unmount();
+  });
+
   it('updates virtualized spacer offsets when ResizeObserver reports non-default row heights', async () => {
     const callbacks = new Map<Element, ResizeObserverCallback>();
     const OrigRO = globalThis.ResizeObserver;
     class ControlledResizeObserver {
       private cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) { this.cb = cb; }
-      observe(target: Element) { callbacks.set(target, this.cb); }
-      unobserve(target: Element) { callbacks.delete(target); }
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        callbacks.set(target, this.cb);
+      }
+      unobserve(target: Element) {
+        callbacks.delete(target);
+      }
       disconnect() {
         for (const [el, fn] of [...callbacks.entries()]) {
           if (fn === this.cb) callbacks.delete(el);
@@ -604,7 +944,10 @@ describe('TimelineView virtualization performance benchmark (200 / 2,000 / 10,00
 
       // Report a measured height of 240px (vs 88px default -> +152px), shifting offsets accurately.
       await act(async () => {
-        cb!([{ target: firstRow, contentRect: { height: 240 } as DOMRectReadOnly } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        cb!(
+          [{ target: firstRow, contentRect: { height: 240 } as DOMRectReadOnly } as unknown as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
       });
       // Scroll past row 0 and verify top spacer reflects measured 240px rather than default 88px.
       scrollEl.scrollTop = 20 * DEFAULT_ROW_HEIGHT;

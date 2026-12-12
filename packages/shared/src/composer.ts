@@ -20,10 +20,7 @@ export interface QueuedMessage {
   updatedAt: EpochMs;
 }
 
-export type ComposerRoute =
-  | { mode: 'direct'; seatId: SeatId }
-  | { mode: 'lead'; mentions: SeatId[] }
-  | { mode: 'focus'; seatId: SeatId };
+export type ComposerRoute = { mode: 'direct'; seatId: SeatId } | { mode: 'lead'; mentions: SeatId[] } | { mode: 'focus'; seatId: SeatId };
 
 export interface DraftMention {
   seatId: SeatId;

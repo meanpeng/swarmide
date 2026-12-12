@@ -1,7 +1,5 @@
 import { z } from 'zod';
-import {
-  boardSeqSchema, modelRefSchema, permissionSchema, seatIdSchema, staffingRowSchema, taskIdSchema,
-} from './shared';
+import { boardSeqSchema, modelRefSchema, permissionSchema, seatIdSchema, staffingRowSchema, taskIdSchema } from './shared';
 
 export const TEAM_RPC_SCHEMAS = {
   'staffing/decide': z.object({
@@ -9,11 +7,6 @@ export const TEAM_RPC_SCHEMAS = {
     proposalSeq: boardSeqSchema,
     decision: z.enum(['approve', 'reject']),
     rows: z.array(staffingRowSchema).optional(),
-  }),
-  'seat/decideRosterChange': z.object({
-    taskId: taskIdSchema,
-    gateSeq: boardSeqSchema,
-    decision: z.enum(['approve', 'reject']),
   }),
   'seat/retry': z.object({
     taskId: taskIdSchema,

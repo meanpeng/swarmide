@@ -66,7 +66,10 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
       const tid = s.task_id as TaskId;
       if (s.role === 'member') {
         let arr = memberHandlesByTask.get(tid);
-        if (!arr) { arr = []; memberHandlesByTask.set(tid, arr); }
+        if (!arr) {
+          arr = [];
+          memberHandlesByTask.set(tid, arr);
+        }
         arr.push(String(s.handle));
       }
       const rt = String(s.runtime);
@@ -94,7 +97,8 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
       `SELECT task_id, COUNT(*) AS cnt FROM gates g
        WHERE task_id IN (${ph}) AND status = 'pending' AND ${gateTodoCondition}
        GROUP BY task_id`,
-      ...batch, ...gateTodoKinds,
+      ...batch,
+      ...gateTodoKinds,
     );
     for (const g of gateRows) pendingDecisionGatesByTask.set(g.task_id as TaskId, Number(g.cnt ?? 0));
   }
@@ -125,10 +129,7 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
  * Uses `idx_gates_pending` partial index for pending decision gate counts and preserves
  * exact `TaskSummary` field semantics and `updated_at DESC` ordering.
  */
-export function listTaskSummaries(
-  db: KernelDatabase,
-  opts: { query?: string; includeArchived?: boolean } = {},
-): TaskSummary[] {
+export function listTaskSummaries(db: KernelDatabase, opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
   const includeArchived = opts.includeArchived === true;
   const q = opts.query?.trim().toLowerCase() ?? '';
   const taskRows = db.all(
@@ -137,8 +138,14 @@ export function listTaskSummaries(
 
   const matched = taskRows.filter((r) => {
     if (!q) return true;
-    return String(r.title ?? '').toLowerCase().includes(q)
-      || String(r.project_dir ?? '').toLowerCase().includes(q);
+    return (
+      String(r.title ?? '')
+        .toLowerCase()
+        .includes(q) ||
+      String(r.project_dir ?? '')
+        .toLowerCase()
+        .includes(q)
+    );
   });
   return hydrateTaskSummaries(db, matched);
 }

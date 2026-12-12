@@ -29,9 +29,7 @@ function countLines(absPath) {
   return text.split(/\r?\n/).length;
 }
 
-const baselineRaw = fs.existsSync(baselinePath)
-  ? JSON.parse(fs.readFileSync(baselinePath, 'utf8'))
-  : { maxLines: MAX_LINES, files: {} };
+const baselineRaw = fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) : { maxLines: MAX_LINES, files: {} };
 const baselineFiles = baselineRaw.files ?? {};
 
 const currentOversized = new Map();
@@ -71,9 +69,7 @@ for (const [file, cap] of Object.entries(baselineFiles)) {
 }
 
 if (tighten && violations.length === 0) {
-  const nextFiles = Object.fromEntries(
-    [...currentOversized.entries()].sort(([a], [b]) => a.localeCompare(b)),
-  );
+  const nextFiles = Object.fromEntries([...currentOversized.entries()].sort(([a], [b]) => a.localeCompare(b)));
   fs.writeFileSync(baselinePath, `${JSON.stringify({ maxLines: MAX_LINES, files: nextFiles }, null, 2)}\n`, 'utf8');
   console.log(`[check-size] baseline tightened (${Object.keys(nextFiles).length} oversized files).`);
   process.exit(0);
@@ -82,11 +78,14 @@ if (tighten && violations.length === 0) {
 if (violations.length > 0) {
   console.error(`[check-size] FAILED (${violations.length} size-ratchet violation${violations.length > 1 ? 's' : ''}):`);
   for (const v of violations) console.error(`  - ${v}`);
-  console.error('[check-size] See AGENTS.md for module decomposition guidelines. Do NOT raise existing caps in scripts/size-baseline.json.');
+  console.error(
+    '[check-size] See AGENTS.md for module decomposition guidelines. Do NOT raise existing caps in scripts/size-baseline.json.',
+  );
   process.exit(1);
 }
 
-const note = shrinkable.length > 0
-  ? ` (${shrinkable.length} baseline file(s) shrank — run \`node scripts/check-size.mjs --tighten\` to ratchet down)`
-  : '';
+const note =
+  shrinkable.length > 0
+    ? ` (${shrinkable.length} baseline file(s) shrank — run \`node scripts/check-size.mjs --tighten\` to ratchet down)`
+    : '';
 console.log(`[check-size] ok: 0 violations (${currentOversized.size} baselined files <= cap, max ${MAX_LINES} lines for new files)${note}`);

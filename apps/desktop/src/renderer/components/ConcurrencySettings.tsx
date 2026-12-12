@@ -30,12 +30,17 @@ interface LimitRowProps {
 
 function LimitRow({ id, title, description, value, disabled, onChange }: LimitRowProps) {
   const [draft, setDraft] = useState(value === null ? '' : String(value));
-  useEffect(() => { setDraft(value === null ? '' : String(value)); }, [value]);
+  useEffect(() => {
+    setDraft(value === null ? '' : String(value));
+  }, [value]);
 
   const commitDraft = () => {
     if (value === null) return;
     const parsed = Number(draft.trim());
-    if (!Number.isFinite(parsed)) { setDraft(String(value)); return; }
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
     const next = clampLimit(parsed);
     setDraft(String(next));
     if (next !== value) onChange(next);
@@ -71,7 +76,11 @@ function LimitRow({ id, title, description, value, disabled, onChange }: LimitRo
           aria-label={title}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commitDraft}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur();
+            }
+          }}
           className="h-8 w-16 text-center font-mono text-xs"
         />
         <Button
@@ -102,23 +111,33 @@ export function ConcurrencySettings() {
   useEffect(() => {
     if (!client) return;
     let alive = true;
-    void ctl.settings.getConcurrency()
-      .then((s) => { if (alive) setSettings(s); })
-      .catch(() => { if (alive) setSettings(DEFAULT_CONFIG); });
-    return () => { alive = false; };
+    void ctl.settings
+      .getConcurrency()
+      .then((s) => {
+        if (alive) setSettings(s);
+      })
+      .catch(() => {
+        if (alive) setSettings(DEFAULT_CONFIG);
+      });
+    return () => {
+      alive = false;
+    };
   }, [client, ctl]);
 
-  const save = useCallback(async (patch: Partial<ConcurrencyConfig>) => {
-    if (!client) return;
-    setBusy(true);
-    try {
-      setSettings(await ctl.settings.setConcurrency(patch));
-    } catch (err) {
-      pushNotice('error', `保存成员并发设置失败：${err instanceof Error ? err.message : String(err)}`, null);
-    } finally {
-      setBusy(false);
-    }
-  }, [client, ctl, pushNotice]);
+  const save = useCallback(
+    async (patch: Partial<ConcurrencyConfig>) => {
+      if (!client) return;
+      setBusy(true);
+      try {
+        setSettings(await ctl.settings.setConcurrency(patch));
+      } catch (err) {
+        pushNotice('error', `保存成员并发设置失败：${err instanceof Error ? err.message : String(err)}`, null);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, ctl, pushNotice],
+  );
 
   const isDefault = Boolean(
     settings &&
@@ -141,7 +160,7 @@ export function ConcurrencySettings() {
       title="成员并发"
       desc={`调整同时运行的成员数量（范围 ${CONCURRENCY_LIMIT_MIN}–${CONCURRENCY_LIMIT_MAX}），修改后立即生效并保存在本机，排队中的成员会自动启动。`}
       testId="settings-concurrency"
-      action={(
+      action={
         <Button
           type="button"
           variant="outline"
@@ -151,9 +170,10 @@ export function ConcurrencySettings() {
           onClick={() => void save(DEFAULT_CONFIG)}
           className="shrink-0"
         >
-          <RotateCcw className="size-3.5" />恢复默认
+          <RotateCcw className="size-3.5" />
+          恢复默认
         </Button>
-      )}
+      }
     >
       <div className="rounded-xl border border-border bg-card">
         <LimitRow
@@ -176,7 +196,8 @@ export function ConcurrencySettings() {
 
       {settings && settings.maxPerBackendConcurrent > settings.maxGlobalConcurrent && (
         <p className="text-xs text-muted-foreground" data-testid="concurrency-cap-hint">
-          提示：当前全局成员并发上限（{settings.maxGlobalConcurrent}）低于单引擎上限（{settings.maxPerBackendConcurrent}），成员实际总数仍受全局上限约束。
+          提示：当前全局成员并发上限（{settings.maxGlobalConcurrent}）低于单引擎上限（{settings.maxPerBackendConcurrent}
+          ），成员实际总数仍受全局上限约束。
         </p>
       )}
     </PageSection>

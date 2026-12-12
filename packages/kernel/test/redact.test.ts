@@ -5,41 +5,22 @@ import { redactSecrets, sanitizeExperienceText, stripPrivate } from '../src/util
 test('stripPrivate: strips closed, multiline, case-insensitive, and unclosed <private> tags', () => {
   assert.equal(stripPrivate('hello <private>secret</private> world'), 'hello [REDACTED] world');
   assert.equal(stripPrivate('a <PRIVATE>\nline1\nline2\n</PRIVATE> b'), 'a [REDACTED] b');
-  assert.equal(
-    stripPrivate('first <private>s1</private> mid <private>s2</private> end'),
-    'first [REDACTED] mid [REDACTED] end',
-  );
+  assert.equal(stripPrivate('first <private>s1</private> mid <private>s2</private> end'), 'first [REDACTED] mid [REDACTED] end');
   assert.equal(stripPrivate('before <private>unclosed tail secret'), 'before [REDACTED]');
-  assert.equal(
-    stripPrivate('a <private>one</private> b <private>unclosed'),
-    'a [REDACTED] b [REDACTED]',
-  );
+  assert.equal(stripPrivate('a <private>one</private> b <private>unclosed'), 'a [REDACTED] b [REDACTED]');
   assert.equal(stripPrivate('plain text without private tags'), 'plain text without private tags');
   // Nested <private> tags must redact the entire outer block, not stop at the inner </private>
-  assert.equal(
-    stripPrivate('<private>外层 <private>内层</private> 外层保密内容</private> 可公开'),
-    '[REDACTED] 可公开',
-  );
+  assert.equal(stripPrivate('<private>外层 <private>内层</private> 外层保密内容</private> 可公开'), '[REDACTED] 可公开');
   // Tag-name boundary: <private-note> is NOT <private>
-  assert.equal(
-    stripPrivate('<private-note>正常说明</private-note> 后续正文'),
-    '<private-note>正常说明</private-note> 后续正文',
-  );
+  assert.equal(stripPrivate('<private-note>正常说明</private-note> 后续正文'), '<private-note>正常说明</private-note> 后续正文');
   // Quoted `>` inside attribute must not prematurely close the opening tag
-  assert.equal(
-    stripPrivate('<private title="a > </private> b">real secret</private> visible'),
-    '[REDACTED] visible',
-  );
+  assert.equal(stripPrivate('<private title="a > </private> b">real secret</private> visible'), '[REDACTED] visible');
 });
 
 test('redactSecrets: redacts private keys, URL credentials, Bearer, JWT, provider tokens, and credential assignments', () => {
-  const pem = [
-    'key:',
-    '-----BEGIN RSA PRIVATE KEY-----',
-    'MIIEpAIBAAKCAQEA1234567890abcdef',
-    '-----END RSA PRIVATE KEY-----',
-    'done',
-  ].join('\n');
+  const pem = ['key:', '-----BEGIN RSA PRIVATE KEY-----', 'MIIEpAIBAAKCAQEA1234567890abcdef', '-----END RSA PRIVATE KEY-----', 'done'].join(
+    '\n',
+  );
   assert.equal(redactSecrets(pem), 'key:\n[REDACTED:PRIVATE_KEY]\ndone');
 
   const unclosedPem = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=';
@@ -74,10 +55,7 @@ test('redactSecrets: redacts private keys, URL credentials, Bearer, JWT, provide
     redactSecrets(JSON.stringify({ api_key: 'fixtureValue1234', token: 'plainTok9876' })),
     '{"api_key":"[REDACTED:CREDENTIAL]","token":"[REDACTED:CREDENTIAL]"}',
   );
-  assert.equal(
-    redactSecrets(JSON.stringify({ password: 'seed"suffix9876' })),
-    '{"password":"[REDACTED:CREDENTIAL]"}',
-  );
+  assert.equal(redactSecrets(JSON.stringify({ password: 'seed"suffix9876' })), '{"password":"[REDACTED:CREDENTIAL]"}');
   assert.equal(redactSecrets('password: "123456"'), 'password: "[REDACTED:CREDENTIAL]"');
   assert.equal(redactSecrets('password: "口令Pass123"'), 'password: "[REDACTED:CREDENTIAL]"');
   assert.equal(redactSecrets('export PASSWORD=258194'), 'export PASSWORD=[REDACTED:CREDENTIAL]');
@@ -117,8 +95,5 @@ test('redactSecrets: does not falsely redact obvious placeholders or normal pros
 
 test('sanitizeExperienceText: combines stripPrivate and redactSecrets', () => {
   const input = '调试 <private>内部密码 123</private> 时不要硬编码 API_KEY=realSecret999，示例用 API_KEY=your-api-key';
-  assert.equal(
-    sanitizeExperienceText(input),
-    '调试 [REDACTED] 时不要硬编码 API_KEY=[REDACTED:CREDENTIAL]，示例用 API_KEY=your-api-key',
-  );
+  assert.equal(sanitizeExperienceText(input), '调试 [REDACTED] 时不要硬编码 API_KEY=[REDACTED:CREDENTIAL]，示例用 API_KEY=your-api-key');
 });

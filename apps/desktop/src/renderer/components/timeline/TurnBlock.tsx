@@ -1,8 +1,16 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CornerDownRight, Lightbulb, Loader2 } from 'lucide-react';
 import {
-  countTurnWork, isTurnWorkStep, type TurnMessagePayload, type BoardEvent, type CommandParams,
-  type CommandResult, type PersistedTurnStep, type TurnMessagePart, type TurnStep, type TurnSummary,
+  countTurnWork,
+  isTurnWorkStep,
+  type TurnMessagePayload,
+  type BoardEvent,
+  type CommandParams,
+  type CommandResult,
+  type PersistedTurnStep,
+  type TurnMessagePart,
+  type TurnStep,
+  type TurnSummary,
 } from '@swarmide/shared';
 import { Badge } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -19,17 +27,24 @@ import { hasTurnFileDetails, TurnFilesList, TurnFilesStat } from './TurnChangeSu
 import { readTurnEnd, TURN_STOP_LABEL, TurnEndActions } from './TurnEndRow';
 import type { ToolStep, ToolTiming, WorkStep } from '../../store/timelineTypes';
 
-type Row =
-  | { kind: 'step'; step: WorkStep; key: string }
-  | { kind: 'event'; ev: BoardEvent; notice: boolean; key: string };
+type Row = { kind: 'step'; step: WorkStep; key: string } | { kind: 'event'; ev: BoardEvent; notice: boolean; key: string };
 
 type HistoryPart = Extract<TurnMessagePart, { kind: 'work' }>;
 type HistoryRow = { kind: 'history'; ev: BoardEvent; part: HistoryPart; key: string };
 type FoldRow = Row | HistoryRow;
 export type LoadTurnSteps = (params: CommandParams<'turn/steps'>) => Promise<CommandResult<'turn/steps'>>;
 
-interface Fold { rows: FoldRow[]; first: number | null; last: number | null }
-interface TextSegment { kind: 'text'; key: string; text: string; streaming: boolean }
+interface Fold {
+  rows: FoldRow[];
+  first: number | null;
+  last: number | null;
+}
+interface TextSegment {
+  kind: 'text';
+  key: string;
+  text: string;
+  streaming: boolean;
+}
 type FlowItem = TextSegment | { kind: 'visible'; ev: BoardEvent };
 
 const stamp = (fold: Fold, t: number | undefined) => {
@@ -78,8 +93,14 @@ function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): { flow
     if (text.trim()) flow.push({ kind: 'text', key, text, streaming });
   };
   for (const part of parts) {
-    if (part.kind === 'visible') { flow.push({ kind: 'visible', ev: part.ev }); continue; }
-    if (part.kind === 'post') { addText(part.ev.body, `post${part.ev.seq}`); continue; }
+    if (part.kind === 'visible') {
+      flow.push({ kind: 'visible', ev: part.ev });
+      continue;
+    }
+    if (part.kind === 'post') {
+      addText(part.ev.body, `post${part.ev.seq}`);
+      continue;
+    }
     if (part.kind === 'steps') {
       const { ev } = part;
       const outline = (ev.payload as TurnMessagePayload | null)?.parts;
@@ -114,24 +135,45 @@ function buildTurn(parts: TurnPart[], live: LiveTurn | null | undefined): { flow
   return { flow, process };
 }
 
-function RowList({ rows, streaming, toolTimings, onInspectTool, renderEvent }: {
-  rows: Row[]; streaming: boolean; toolTimings?: Record<string, ToolTiming>;
-  onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void; renderEvent: (ev: BoardEvent) => ReactNode;
+function RowList({
+  rows,
+  streaming,
+  toolTimings,
+  onInspectTool,
+  renderEvent,
+}: {
+  rows: Row[];
+  streaming: boolean;
+  toolTimings?: Record<string, ToolTiming>;
+  onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void;
+  renderEvent: (ev: BoardEvent) => ReactNode;
 }) {
   const out: ReactNode[] = [];
-  for (let i = 0; i < rows.length; ) {
+  for (let i = 0; i < rows.length;) {
     const row = rows[i]!;
     if (row.kind === 'step') {
       const run: WorkStep[] = [];
       while (i < rows.length && rows[i]!.kind === 'step') run.push((rows[i++] as Extract<Row, { kind: 'step' }>).step);
-      out.push(<WorkStepList key={row.key} steps={run} streaming={streaming && i === rows.length} toolTimings={toolTimings} onInspectTool={onInspectTool} />);
+      out.push(
+        <WorkStepList
+          key={row.key}
+          steps={run}
+          streaming={streaming && i === rows.length}
+          toolTimings={toolTimings}
+          onInspectTool={onInspectTool}
+        />,
+      );
       continue;
     }
     i++;
     if (row.notice) {
       out.push(<SystemNotice key={row.key} ev={row.ev} />);
     } else {
-      out.push(<div key={row.key} className="py-0.5">{renderEvent(row.ev)}</div>);
+      out.push(
+        <div key={row.key} className="py-0.5">
+          {renderEvent(row.ev)}
+        </div>,
+      );
     }
   }
   return <>{out}</>;
@@ -150,14 +192,31 @@ function historyKeyOf(rows: readonly FoldRow[]): string {
 }
 
 const STOP_TONE: Partial<Record<keyof typeof TURN_STOP_LABEL, ActivityTone>> = {
-  error: 'warning', quota_exhausted: 'warning', refusal: 'warning', max_tokens: 'warning',
+  error: 'warning',
+  quota_exhausted: 'warning',
+  refusal: 'warning',
+  max_tokens: 'warning',
 };
 
 /** 回合唯一的过程行：一行灰字汇总时长、工具、协作、召回与改动，展开后看步骤、协作事件和改动文件。 */
 function ProcessRow({
-  fold, final, live, turnStartedAt, forceOpen, onInspectTool, renderEvent, readSteps, end, copyText, summary: givenSummary,
+  fold,
+  final,
+  live,
+  turnStartedAt,
+  forceOpen,
+  onInspectTool,
+  renderEvent,
+  readSteps,
+  end,
+  copyText,
+  summary: givenSummary,
 }: {
-  fold: Fold; final: BoardEvent | null; live: LiveTurn | null | undefined; turnStartedAt: number | null; forceOpen: boolean;
+  fold: Fold;
+  final: BoardEvent | null;
+  live: LiveTurn | null | undefined;
+  turnStartedAt: number | null;
+  forceOpen: boolean;
   onInspectTool?: (tool: ToolStep, timing?: ToolTiming) => void;
   renderEvent: (ev: BoardEvent) => ReactNode;
   readSteps: (ev: BoardEvent) => Promise<PersistedTurnStep[]>;
@@ -167,7 +226,9 @@ function ProcessRow({
 }) {
   const running = Boolean(live);
   const [open, setOpen] = useState(forceOpen);
-  useEffect(() => { if (forceOpen) setOpen(true); }, [forceOpen]);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
   const now = useIntervalNow(running);
   const storedSummary = useOptionalSwarmSelector(
     (state) => (final?.kernelTurnId ? state.snapshot?.turnSummaries.find((turn) => turn.kernelTurnId === final.kernelTurnId) : undefined),
@@ -183,21 +244,31 @@ function ProcessRow({
     [historyKey],
   );
   const [details, setDetails] = useState<{
-    history: readonly HistoryRow[]; rows: ReadonlyMap<string, Row[]> | null;
+    history: readonly HistoryRow[];
+    rows: ReadonlyMap<string, Row[]> | null;
   } | null>(null);
   useEffect(() => {
     if (!open || !history.length) return;
     let current = true;
-    void Promise.all(history.map(async ({ key, ev, part }) => {
-      const steps = await readSteps(ev);
-      const rows = steps.filter((step) => step.boardSeq === ev.seq).slice(part.from, part.to).filter(isTurnWorkStep);
-      return [key, rows.map((step, index): Row => ({ kind: 'step', step, key: `${key}:${step.itemId ?? index}` }))] as const;
-    })).then((entries) => {
-      if (current) setDetails({ history, rows: new Map(entries) });
-    }).catch(() => {
-      if (current) setDetails({ history, rows: null });
-    });
-    return () => { current = false; };
+    void Promise.all(
+      history.map(async ({ key, ev, part }) => {
+        const steps = await readSteps(ev);
+        const rows = steps
+          .filter((step) => step.boardSeq === ev.seq)
+          .slice(part.from, part.to)
+          .filter(isTurnWorkStep);
+        return [key, rows.map((step, index): Row => ({ kind: 'step', step, key: `${key}:${step.itemId ?? index}` }))] as const;
+      }),
+    )
+      .then((entries) => {
+        if (current) setDetails({ history, rows: new Map(entries) });
+      })
+      .catch(() => {
+        if (current) setDetails({ history, rows: null });
+      });
+    return () => {
+      current = false;
+    };
   }, [open, history, readSteps]);
 
   const work = fold.rows.flatMap((r) => (r.kind === 'step' ? [r.step] : []));
@@ -213,7 +284,7 @@ function ProcessRow({
   }
   const turnEnd = final ? readTurnEnd(final.payload) : null;
   const start = turnStartedAt ?? fold.first;
-  const elapsed = summary?.durationMs ?? turnEnd?.durationMs ?? (start !== null ? (running ? now : fold.last ?? start) - start : null);
+  const elapsed = summary?.durationMs ?? turnEnd?.durationMs ?? (start !== null ? (running ? now : (fold.last ?? start)) - start : null);
   const dur = elapsed !== null && elapsed >= 1000 ? formatElapsed(elapsed) : null;
 
   let label: string;
@@ -226,24 +297,27 @@ function ProcessRow({
     const stop = turnEnd && turnEnd.stopReason !== 'end_turn' ? turnEnd.stopReason : null;
     const thoughtMs = summary?.thoughtMs ?? 0;
     const recalled = summary?.recalledExperienceIds.length ?? 0;
-    label = [
-      stop ? TURN_STOP_LABEL[stop] : null,
-      dur,
-      thoughtMs >= 1000 ? `思考 ${formatElapsed(thoughtMs)}` : null,
-      ...formatWorkCounts(counts),
-      collab > 0 ? `协作 ${collab} 条` : null,
-      recalled > 0 ? `召回 ${recalled} 条经验` : null,
-    ].filter(Boolean).join(' · ') || '已完成';
+    label =
+      [
+        stop ? TURN_STOP_LABEL[stop] : null,
+        dur,
+        thoughtMs >= 1000 ? `思考 ${formatElapsed(thoughtMs)}` : null,
+        ...formatWorkCounts(counts),
+        collab > 0 ? `协作 ${collab} 条` : null,
+        recalled > 0 ? `召回 ${recalled} 条经验` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ') || '已完成';
     if (stop) tone = STOP_TONE[stop] ?? 'default';
   }
   const files = summary?.files;
-  const meta = running && live?.steered
-    ? (
+  const meta =
+    running && live?.steered ? (
       <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
-        <CornerDownRight className="size-2.5" /><span>已接收插话，调整中</span>
+        <CornerDownRight className="size-2.5" />
+        <span>已接收插话，调整中</span>
       </Badge>
-    )
-    : (
+    ) : (
       <span className="flex items-center gap-2 text-2xs text-muted-foreground">
         {counts.failed > 0 && !running && <span data-testid="turn-process-failed">{counts.failed} 条未成功</span>}
         {files && !running && <TurnFilesStat files={files} />}
@@ -253,8 +327,10 @@ function ProcessRow({
   const loaded = details?.history === history ? details.rows : undefined;
   const liveRows = fold.rows.filter((row): row is Row => row.kind !== 'history');
   const shown = open
-    ? fold.rows.flatMap((row) => row.kind === 'history' ? loaded?.get(row.key) ?? [] : [row])
-    : running ? liveRows.slice(-TAIL_ROWS) : [];
+    ? fold.rows.flatMap((row) => (row.kind === 'history' ? (loaded?.get(row.key) ?? []) : [row]))
+    : running
+      ? liveRows.slice(-TAIL_ROWS)
+      : [];
   const loading = open && history.length > 0 && loaded === undefined;
   const unavailable = open && loaded === null;
   const showFiles = open && files && hasTurnFileDetails(files);
@@ -266,7 +342,12 @@ function ProcessRow({
           <ActivityButton
             data-testid="turn-process-toggle"
             aria-expanded={expandable ? open : undefined}
-            onClick={() => { if (expandable) { if (unavailable) setDetails(null); setOpen((v) => !v); } }}
+            onClick={() => {
+              if (expandable) {
+                if (unavailable) setDetails(null);
+                setOpen((v) => !v);
+              }
+            }}
             icon={running ? <Loader2 className="animate-spin text-muted-foreground" /> : <Lightbulb className="text-muted-foreground" />}
             label={label}
             tone={tone}
@@ -281,8 +362,18 @@ function ProcessRow({
         <ActivityDetails data-testid={open ? 'turn-process-items' : 'turn-process-tail'} className="space-y-0.5">
           {loading && <span role="status">正在读取步骤…</span>}
           {unavailable && <span role="status">步骤读取失败，请重新展开。</span>}
-          <RowList rows={shown} streaming={running} toolTimings={live?.toolTimings} onInspectTool={onInspectTool} renderEvent={renderEvent} />
-          {showFiles && <div className="pt-1"><TurnFilesList files={files} projectDir={end?.projectDir ?? null} onOpenDiff={end?.onOpenDiff} /></div>}
+          <RowList
+            rows={shown}
+            streaming={running}
+            toolTimings={live?.toolTimings}
+            onInspectTool={onInspectTool}
+            renderEvent={renderEvent}
+          />
+          {showFiles && (
+            <div className="pt-1">
+              <TurnFilesList files={files} projectDir={end?.projectDir ?? null} onOpenDiff={end?.onOpenDiff} />
+            </div>
+          )}
         </ActivityDetails>
       )}
     </div>
@@ -293,7 +384,20 @@ function ProcessRow({
  * 一个回合：文字和需要用户看到的事件按顺序显示，过程收成末尾一行；运行中的回合在过程行下露出最近几步。
  */
 export function TurnBlock({
-  parts, final, live, loadSteps, forceOpenSeqs, renderEvent, renderFoldEvent = renderEvent, onInspectTool, end, summary, anchors = true, markdownClassName = '', header, bodyClassName,
+  parts,
+  final,
+  live,
+  loadSteps,
+  forceOpenSeqs,
+  renderEvent,
+  renderFoldEvent = renderEvent,
+  onInspectTool,
+  end,
+  summary,
+  anchors = true,
+  markdownClassName = '',
+  header,
+  bodyClassName,
 }: {
   parts: TurnPart[];
   final: BoardEvent | null;
@@ -319,28 +423,33 @@ export function TurnBlock({
   const { flow, process } = useMemo(() => buildTurn(parts, live), [parts, live]);
   const latestSeqByTurn = useMemo(() => {
     const seqs = new Map<string, number>();
-    for (const { ev } of parts) if (ev.kernelTurnId) {
-      seqs.set(ev.kernelTurnId, Math.max(seqs.get(ev.kernelTurnId) ?? 0, ev.seq));
-    }
+    for (const { ev } of parts)
+      if (ev.kernelTurnId) {
+        seqs.set(ev.kernelTurnId, Math.max(seqs.get(ev.kernelTurnId) ?? 0, ev.seq));
+      }
     return seqs;
   }, [parts]);
   const requests = useRef(new Map<string, { through: number; result: Promise<PersistedTurnStep[]> }>());
-  const readSteps = useCallback((event: BoardEvent): Promise<PersistedTurnStep[]> => {
-    if (!loadSteps || !event.kernelTurnId) return Promise.reject(new Error('Turn details unavailable'));
-    const key = `${event.taskId}:${event.kernelTurnId}`;
-    const current = requests.current.get(key);
-    if (current && current.through >= event.seq) return current.result;
-    const result = loadSteps({ taskId: event.taskId, kernelTurnId: event.kernelTurnId }).then((res) => res.steps)
-      .catch((error) => {
-        if (requests.current.get(key)?.result === result) requests.current.delete(key);
-        throw error;
-      });
-    requests.current.set(key, { through: latestSeqByTurn.get(event.kernelTurnId) ?? event.seq, result });
-    return result;
-  }, [latestSeqByTurn, loadSteps]);
+  const readSteps = useCallback(
+    (event: BoardEvent): Promise<PersistedTurnStep[]> => {
+      if (!loadSteps || !event.kernelTurnId) return Promise.reject(new Error('Turn details unavailable'));
+      const key = `${event.taskId}:${event.kernelTurnId}`;
+      const current = requests.current.get(key);
+      if (current && current.through >= event.seq) return current.result;
+      const result = loadSteps({ taskId: event.taskId, kernelTurnId: event.kernelTurnId })
+        .then((res) => res.steps)
+        .catch((error) => {
+          if (requests.current.get(key)?.result === result) requests.current.delete(key);
+          throw error;
+        });
+      requests.current.set(key, { through: latestSeqByTurn.get(event.kernelTurnId) ?? event.seq, result });
+      return result;
+    },
+    [latestSeqByTurn, loadSteps],
+  );
   const turnEnd = final ? readTurnEnd(final.payload) : null;
   const totalMs = typeof turnEnd?.durationMs === 'number' ? turnEnd.durationMs : null;
-  const turnStartedAt = final && totalMs !== null ? final.createdAt - totalMs : live?.startedAt ?? null;
+  const turnStartedAt = final && totalMs !== null ? final.createdAt - totalMs : (live?.startedAt ?? null);
   const texts = flow.filter((item): item is TextSegment => item.kind === 'text');
   const copyText = texts.length ? texts.map((t) => t.text).join('\n\n') : null;
   const forceOpen = Boolean(forceOpenSeqs) && process.rows.some((r) => r.kind !== 'step' && forceOpenSeqs!.has(r.ev.seq));
@@ -353,18 +462,24 @@ export function TurnBlock({
   }
   const leadingUser = leadingEnd > 0 ? flow.slice(0, leadingEnd) : [];
   const bodyFlow = leadingEnd > 0 ? flow.slice(leadingEnd) : flow;
-  const renderFlow = (items: FlowItem[]) => items.map((item) =>
-    item.kind === 'visible' ? (
-      <Fragment key={`v${item.ev.seq}`}>{renderEvent(item.ev)}</Fragment>
-    ) : (
-      <div key={item.key} data-testid="turn-text"><MarkdownContent content={item.text} streaming={item.streaming} className={markdownClassName} /></div>
-    ),
-  );
+  const renderFlow = (items: FlowItem[]) =>
+    items.map((item) =>
+      item.kind === 'visible' ? (
+        <Fragment key={`v${item.ev.seq}`}>{renderEvent(item.ev)}</Fragment>
+      ) : (
+        <div key={item.key} data-testid="turn-text">
+          <MarkdownContent content={item.text} streaming={item.streaming} className={markdownClassName} />
+        </div>
+      ),
+    );
 
   return (
     <div className="relative space-y-2">
       {/* 定位锚点绝对定位，不占回合内的间距。 */}
-      {anchors && parts.filter((p) => p.kind === 'steps' || p.kind === 'post').map((p) => <span key={p.ev.seq} id={`board-seq-${p.ev.seq}`} className="absolute left-0 top-0 size-0" aria-hidden="true" />)}
+      {anchors &&
+        parts
+          .filter((p) => p.kind === 'steps' || p.kind === 'post')
+          .map((p) => <span key={p.ev.seq} id={`board-seq-${p.ev.seq}`} className="absolute left-0 top-0 size-0" aria-hidden="true" />)}
       {leadingUser.length > 0 && <div className="space-y-2">{renderFlow(leadingUser)}</div>}
       <div className={cn(header && 'space-y-1')}>
         {header}

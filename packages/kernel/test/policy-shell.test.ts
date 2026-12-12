@@ -4,6 +4,7 @@ import type { PermissionProfile } from '@swarmide/shared';
 import { emptyCharter } from '../src/db/store';
 import { describeSessionApproval, evaluatePolicy, isSafeReadOnlyCommand, matchesAllowlist } from '../src/orchestrator/policy';
 import { parseShellLine } from '../src/orchestrator/shell-safety';
+import { memoryKernel } from './helpers/kernel';
 
 const ROOT = '/wt/seat';
 
@@ -22,10 +23,16 @@ function decide(command: string, permission: PermissionProfile = 'auto_edit', al
 test('shell lexer: quote-aware segments, safe /dev/null redirects, and rejection of unsafe syntax', () => {
   const ok = parseShellLine(`rg "a|b && c" src | head -n 20 2>/dev/null`);
   assert.ok(ok.ok);
-  assert.deepEqual(ok.segments.map((s) => s.text), ['rg a|b && c src', 'head -n 20']);
+  assert.deepEqual(
+    ok.segments.map((s) => s.text),
+    ['rg a|b && c src', 'head -n 20'],
+  );
   const unwrapped = parseShellLine(`/bin/zsh -lc 'git status && git log -3'`);
   assert.ok(unwrapped.ok);
-  assert.deepEqual(unwrapped.segments.map((s) => s.text), ['git status', 'git log -3']);
+  assert.deepEqual(
+    unwrapped.segments.map((s) => s.text),
+    ['git status', 'git log -3'],
+  );
   assert.ok(parseShellLine('npm test 2>&1 | tail -n 5').ok);
   assert.ok(parseShellLine('ls >/dev/null && ls &>/dev/null').ok);
 
@@ -50,7 +57,7 @@ test('shell lexer: quote-aware segments, safe /dev/null redirects, and rejection
 });
 
 test('auto_edit: pure read-only inspection and allowlisted segments run without a prompt (pipes, &&, 2>/dev/null)', () => {
-  const allow = ['npm test', 'npm run typecheck'];
+  const allow = ['npm test *', 'npm run typecheck *'];
   for (const cmd of [
     'rg foo | head -n 20',
     'npm run typecheck && npm test',
@@ -74,7 +81,7 @@ test('auto_edit: pure read-only inspection and allowlisted segments run without 
 });
 
 test('auto_edit: any unsafe segment, write redirect, substitution, dangerous flag or escape keeps the prompt', () => {
-  const allow = ['npm test', 'find *', 'rg *'];
+  const allow = ['npm test *', 'find *', 'rg *'];
   for (const cmd of [
     'rg foo > out.txt',
     'ls >> log.txt',
@@ -89,7 +96,7 @@ test('auto_edit: any unsafe segment, write redirect, substitution, dangerous fla
     'cd .. && cat x',
     'cat *.pem',
     'cat config/*',
-    'node -e "require(\'fs\').rmSync(\'x\')"',
+    "node -e \"require('fs').rmSync('x')\"",
     'python3 script.py',
     'npm install left-pad',
     'git checkout main',
@@ -117,8 +124,8 @@ test('ask / read_only semantics unchanged: read-only commands still prompt in as
   assert.equal(decide('rg foo | head', 'ask').action, 'ask');
   assert.equal(decide('ls', 'read_only').action, 'deny');
   // Allowlist chains are honoured segment by segment in every tier that consults the allowlist.
-  assert.equal(decide('npm test && npm run typecheck', 'ask', ['npm test', 'npm run typecheck']).action, 'approve');
-  assert.equal(decide('npm test && rm foo', 'ask', ['npm test']).action, 'ask');
+  assert.equal(decide('npm test && npm run typecheck', 'ask', ['npm test *', 'npm run typecheck *']).action, 'approve');
+  assert.equal(decide('npm test && rm foo', 'ask', ['npm test *']).action, 'ask');
   assert.equal(isSafeReadOnlyCommand('git log -3 | head', ROOT, ROOT), true);
   assert.equal(isSafeReadOnlyCommand('git push', ROOT, ROOT), false);
 });
@@ -195,8 +202,51 @@ test('allowlist patterns keep argument boundaries: one quoted argument never equ
   assert.equal(matchesAllowlist(`npm run 'build all' --watch`, run.sessionPatterns), true);
   assert.equal(matchesAllowlist('npm run build all', run.sessionPatterns), false);
   assert.equal(matchesAllowlist('git logx', ['git log *']), false);
-  // Legacy charter entries keep working.
-  assert.equal(matchesAllowlist('npm test -- --watch', ['npm test']), true);
-  assert.equal(matchesAllowlist('npm testing', ['npm test']), false);
-  assert.equal(matchesAllowlist('npm run build:prod', ['npm run build*']), true);
+  // Explicit syntax only: bare legacy prefixes and suffix-glued stars are ignored.
+  assert.equal(matchesAllowlist('npm test', ['=npm test']), true);
+  assert.equal(matchesAllowlist('npm test -- --watch', ['=npm test']), false);
+  assert.equal(matchesAllowlist('npm test -- --watch', ['npm test *']), true);
+  assert.equal(matchesAllowlist('npm test -- --watch', ['npm test']), false);
+  assert.equal(matchesAllowlist('npm test', ['npm test']), false);
+  assert.equal(matchesAllowlist('npm testing', ['npm test *']), false);
+  assert.equal(matchesAllowlist('npm run build:prod', ['npm run build*']), false);
+});
+
+test('charter autoApproveCommands enforces explicit syntax (=cmd or cmd *) on staffing', async (t) => {
+  const k = await memoryKernel(t);
+  const { task } = await k.orchestrator.createTask({
+    title: '白名单语法校验',
+    projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'full_access',
+  });
+  const leadCtx = { taskId: task.id, seatId: task.leadSeatId, role: 'lead' as const };
+  const baseRow = {
+    handle: '构建员',
+    access: 'write' as const,
+    permission: 'ask' as const,
+    model: { backend: 'codex' as const, modelId: 'gpt-5', effort: null },
+    checks: [],
+  };
+
+  for (const bad of ['npm test', 'npm run build*', '', '   ']) {
+    await assert.rejects(
+      k.orchestrator.handleMcpTool(leadCtx, 'propose_staffing', {
+        rows: [{ ...baseRow, charter: { ...emptyCharter(), responsibility: '构建', autoApproveCommands: [bad] } }],
+      }),
+      /显式语法/,
+    );
+  }
+
+  await k.orchestrator.handleMcpTool(leadCtx, 'propose_staffing', {
+    rows: [{ ...baseRow, charter: { ...emptyCharter(), responsibility: '构建', autoApproveCommands: ['=npm test', 'npm run build *'] } }],
+  });
+});
+
+test('describeSessionApproval refuses commands with mixed quoted + unquoted glob tokens that cannot round-trip losslessly', () => {
+  const cmd = `./list-samples 'monthly reports/'*.txt`;
+  const info = describeSessionApproval(cmd, false);
+  assert.equal(info.sessionPattern, null);
+  assert.deepEqual(info.sessionPatterns, []);
+  assert.match(info.sessionDisabledReason ?? '', /引号与通配符混用|无法无损保存/);
 });

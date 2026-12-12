@@ -37,9 +37,24 @@ export class TurnSummaryRepo {
          failed_tools = excluded.failed_tools, files_json = excluded.files_json, recalled_json = excluded.recalled_json,
          recorded_json = excluded.recorded_json, auto_approvals = excluded.auto_approvals,
          trigger_seqs_json = excluded.trigger_seqs_json, answer_seq = excluded.answer_seq, updated_at = excluded.updated_at`,
-      s.taskId, s.kernelTurnId, s.seatId, s.nativeTurnId, s.startedAt, s.endedAt, s.durationMs, s.stopReason,
-      s.thoughtMs, j(s.tools), s.failedTools, j(s.files), j(s.recalledExperienceIds), j(s.recordedExperienceIds),
-      s.autoApprovals, j(s.triggerSeqs), s.answerSeq, s.updatedAt,
+      s.taskId,
+      s.kernelTurnId,
+      s.seatId,
+      s.nativeTurnId,
+      s.startedAt,
+      s.endedAt,
+      s.durationMs,
+      s.stopReason,
+      s.thoughtMs,
+      j(s.tools),
+      s.failedTools,
+      j(s.files),
+      j(s.recalledExperienceIds),
+      j(s.recordedExperienceIds),
+      s.autoApprovals,
+      j(s.triggerSeqs),
+      s.answerSeq,
+      s.updatedAt,
     );
   }
 
@@ -50,24 +65,42 @@ export class TurnSummaryRepo {
 
   /** Most recent turns first by start time, returned oldest-first. */
   recent(taskId: TaskId, limit: number): TurnSummary[] {
-    return this.db.all('SELECT * FROM turn_summaries WHERE task_id = ? ORDER BY started_at DESC, kernel_turn_id DESC LIMIT ?', taskId, limit)
-      .map(toSummary).reverse();
+    return this.db
+      .all('SELECT * FROM turn_summaries WHERE task_id = ? ORDER BY started_at DESC, kernel_turn_id DESC LIMIT ?', taskId, limit)
+      .map(toSummary)
+      .reverse();
+  }
+
+  /** Latest persisted turn activity of a seat (the later of start and end, so an unfinished turn still counts). */
+  lastActivityOfSeat(taskId: TaskId, seatId: SeatId): number | null {
+    const r = this.db.get(
+      'SELECT MAX(MAX(started_at, COALESCE(ended_at, 0))) AS at FROM turn_summaries WHERE task_id = ? AND seat_id = ?',
+      taskId,
+      seatId,
+    );
+    return r?.at ?? null;
   }
 
   byIds(taskId: TaskId, ids: readonly string[]): TurnSummary[] {
     if (ids.length === 0) return [];
     const marks = ids.map(() => '?').join(',');
-    return this.db.all(`SELECT * FROM turn_summaries WHERE task_id = ? AND kernel_turn_id IN (${marks}) ORDER BY started_at`, taskId, ...ids)
+    return this.db
+      .all(`SELECT * FROM turn_summaries WHERE task_id = ? AND kernel_turn_id IN (${marks}) ORDER BY started_at`, taskId, ...ids)
       .map(toSummary);
   }
 
   /** Turns that have at least one board event within [fromSeq, toSeq] (for older history pages). */
   bySeqRange(taskId: TaskId, fromSeq: number, toSeq: number): TurnSummary[] {
-    return this.db.all(
-      `SELECT s.* FROM turn_summaries s WHERE s.task_id = ? AND s.kernel_turn_id IN (
+    return this.db
+      .all(
+        `SELECT s.* FROM turn_summaries s WHERE s.task_id = ? AND s.kernel_turn_id IN (
          SELECT DISTINCT kernel_turn_id FROM board_events WHERE task_id = ? AND seq BETWEEN ? AND ? AND kernel_turn_id IS NOT NULL
        ) ORDER BY s.started_at`,
-      taskId, taskId, fromSeq, toSeq,
-    ).map(toSummary);
+        taskId,
+        taskId,
+        fromSeq,
+        toSeq,
+      )
+      .map(toSummary);
   }
 }

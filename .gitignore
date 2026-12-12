@@ -35,6 +35,8 @@ scripts/spike/out/
 # local agent state
 .claude/.cc-writes/
 /.codex/
+.alma/
+.alma-snapshots
 
 # os / editor
 .DS_Store

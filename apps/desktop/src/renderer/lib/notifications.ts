@@ -8,11 +8,7 @@ import type { DesktopNotificationOptions } from '@shared-desktop/desktopApi';
 import { safeLocalStorage } from './utils';
 
 export type NotificationDeliveryMode = 'background' | 'unfocused' | 'always';
-export type NotificationEventCategory =
-  | 'questionsAndDecisions'
-  | 'approvals'
-  | 'mergeConfirmation'
-  | 'turnEnded';
+export type NotificationEventCategory = 'questionsAndDecisions' | 'approvals' | 'mergeConfirmation' | 'turnEnded';
 
 export interface NotificationSettings {
   enabled: boolean;
@@ -45,8 +41,7 @@ const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cachedSettings: NotificationSettings = DEFAULT_NOTIFICATION_SETTINGS;
 
-const isDeliveryMode = (v: unknown): v is NotificationDeliveryMode =>
-  v === 'background' || v === 'unfocused' || v === 'always';
+const isDeliveryMode = (v: unknown): v is NotificationDeliveryMode => v === 'background' || v === 'unfocused' || v === 'always';
 
 function normalizeSettings(raw: unknown): NotificationSettings {
   if (!raw || typeof raw !== 'object') return DEFAULT_NOTIFICATION_SETTINGS;
@@ -95,7 +90,11 @@ export function updateNotificationSettings(
     },
   };
   const serialized = JSON.stringify(next);
-  try { safeLocalStorage()?.setItem(STORAGE_KEY, serialized); } catch { /* ignore storage quota error */ }
+  try {
+    safeLocalStorage()?.setItem(STORAGE_KEY, serialized);
+  } catch {
+    /* ignore storage quota error */
+  }
   cachedRaw = serialized;
   cachedSettings = next;
   listeners.forEach((l) => l());
@@ -103,7 +102,11 @@ export function updateNotificationSettings(
 }
 
 export function resetNotificationSettings(): NotificationSettings {
-  try { safeLocalStorage()?.removeItem(STORAGE_KEY); } catch { /* ignore storage error */ }
+  try {
+    safeLocalStorage()?.removeItem(STORAGE_KEY);
+  } catch {
+    /* ignore storage error */
+  }
   cachedRaw = null;
   cachedSettings = DEFAULT_NOTIFICATION_SETTINGS;
   listeners.forEach((l) => l());
@@ -112,7 +115,9 @@ export function resetNotificationSettings(): NotificationSettings {
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
-  return () => { listeners.delete(cb); };
+  return () => {
+    listeners.delete(cb);
+  };
 }
 
 export function useNotificationSettings(): NotificationSettings {
@@ -126,9 +131,12 @@ export function shouldDeliverNotification(
 ): boolean {
   if (!settings.enabled || !settings.events[category]) return false;
   switch (settings.delivery) {
-    case 'always': return true;
-    case 'unfocused': return !context.windowFocused;
-    case 'background': return !context.windowFocused || !context.isActiveTaskVisible;
+    case 'always':
+      return true;
+    case 'unfocused':
+      return !context.windowFocused;
+    case 'background':
+      return !context.windowFocused || !context.isActiveTaskVisible;
   }
 }
 

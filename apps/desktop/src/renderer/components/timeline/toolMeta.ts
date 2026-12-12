@@ -5,16 +5,35 @@ import type { ToolStep, ToolTiming } from '../../store/timelineTypes';
 export type ToolCategory = 'read' | 'search' | 'shell' | 'edit' | 'swarm_mcp' | 'other';
 
 export const SWARM_TOOL_LABELS: Record<string, string> = {
-  propose_staffing: '提出招聘计划', assign: '派活', board_read: '查看看板', board_post: '发消息',
-  handoff: '转交', submit_for_review: '提交审查', review_verdict: '审查结论', report_done: '汇报完成',
-  revise_roster: '修订成员', set_task_contract: '更新任务约定',
-  ask_user: '向你提问', request_staff: '申请增援', dispute: '提出异议',
-  accept_and_merge: '验收合入', dismiss: '解雇', switch_model: '切换模型', seat_context: '查看成员状态',
-  check_resources: '探测额度与资源', sync_worktree: '同步工作树', arbitrate_review: '仲裁审查',
-  experience_get: '查阅经验', experience_search: '搜索经验', experience_record: '记录经验', experience_promote: '推广经验',
-  pending_decisions: '查看待决事项', resolve_decision: '处理决策', prepare_delivery_check: '准备交付检查',
-  run_review_check: '复跑审查检查', rename_seat: '成员改名', retry_seat: '重试成员', resume_collaboration: '恢复协作',
+  propose_staffing: '提出招聘计划',
+  assign: '派活',
+  board_read: '查看看板',
+  board_post: '发消息',
+  handoff: '转交',
+  submit_for_review: '提交审查',
+  review_verdict: '审查结论',
+  report_done: '汇报完成',
+  set_task_contract: '更新任务约定',
+  ask_user: '向你提问',
+  dispute: '提出异议',
+  accept_and_merge: '验收合入',
+  dismiss: '解雇',
+  switch_model: '切换模型',
+  seat_context: '查看成员状态',
+  check_resources: '探测额度与资源',
+  sync_worktree: '同步工作树',
+  arbitrate: '仲裁审查',
+  experience_get: '查阅经验',
+  experience_search: '搜索经验',
+  experience_record: '记录经验',
+  experience_promote: '推广经验',
+  pending_decisions: '查看待决事项',
+  resolve_decision: '处理决策',
+  read_review_candidate: '查看候选提交',
+  request_command: '申请代执行',
+  respond_command: '裁决命令申请',
   model_scorecard_get: '查阅模型记分卡',
+  list_files: '列出目录',
 };
 
 const BACKEND_TOOL_LABELS: Record<string, string> = { update_steps: '更新计划', manage_task: '管理后台任务', ToolSearch: '加载工具' };
@@ -31,17 +50,38 @@ export function getToolStatusLabel(status: string): string | null {
 }
 
 export interface ExtractedEditDiff {
-  filePath: string; shortName: string; mode: 'pair' | 'patch';
-  oldStr?: string; newStr?: string; unifiedDiff?: string;
-  additions: number; deletions: number; editCount: number; isNewFile?: boolean;
+  filePath: string;
+  shortName: string;
+  mode: 'pair' | 'patch';
+  oldStr?: string;
+  newStr?: string;
+  unifiedDiff?: string;
+  additions: number;
+  deletions: number;
+  editCount: number;
+  isNewFile?: boolean;
 }
 
 export interface ExtractedShellInfo {
-  command: string; tailPreview: string; totalLines: number; shownLines: number; truncated: boolean; exitCode: number | null;
+  command: string;
+  tailPreview: string;
+  totalLines: number;
+  shownLines: number;
+  truncated: boolean;
+  exitCode: number | null;
 }
 
-export interface ReadSearchSummary { verb: string; target: string; detail?: string; fullTarget?: string; }
-export interface SwarmMcpSummary { actionKey: string; label: string; detail?: string; }
+export interface ReadSearchSummary {
+  verb: string;
+  target: string;
+  detail?: string;
+  fullTarget?: string;
+}
+export interface SwarmMcpSummary {
+  actionKey: string;
+  label: string;
+  detail?: string;
+}
 
 const asRecord = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -62,12 +102,12 @@ const getNum = (rec: Record<string, unknown>, keys: string[]): number | null => 
   return null;
 };
 
-export function basenameOf(pathStr: string): string {
+function basenameOf(pathStr: string): string {
   const cleaned = pathStr.replace(/\/+$/, '');
   return cleaned.split('/').pop() || cleaned;
 }
 
-export function matchSwarmToolKey(name: string): string | null {
+function matchSwarmToolKey(name: string): string | null {
   const key = swarmToolKey(name);
   return key && SWARM_TOOL_LABELS[key] ? key : null;
 }
@@ -87,13 +127,17 @@ function countPairDiffLines(oldStr: string, newStr: string) {
   let shared = 0;
   for (const l of newLines) {
     const c = counts.get(l) ?? 0;
-    if (c > 0) { shared++; counts.set(l, c - 1); }
+    if (c > 0) {
+      shared++;
+      counts.set(l, c - 1);
+    }
   }
   return { additions: Math.max(0, newLines.length - shared), deletions: Math.max(0, oldLines.length - shared) };
 }
 
 function countUnifiedDiffLines(unifiedDiff: string) {
-  let additions = 0, deletions = 0;
+  let additions = 0,
+    deletions = 0;
   for (const l of unifiedDiff.split('\n')) {
     if (l.startsWith('+++') || l.startsWith('---') || l.startsWith('@@') || l.startsWith('diff --git')) continue;
     if (l.startsWith('+')) additions++;
@@ -103,17 +147,29 @@ function countUnifiedDiffLines(unifiedDiff: string) {
 }
 
 const makePairDiff = (filePath: string, oldStr: string, newStr: string): ExtractedEditDiff => ({
-  filePath, shortName: basenameOf(filePath), mode: 'pair', oldStr, newStr, ...countPairDiffLines(oldStr, newStr), editCount: 1,
+  filePath,
+  shortName: basenameOf(filePath),
+  mode: 'pair',
+  oldStr,
+  newStr,
+  ...countPairDiffLines(oldStr, newStr),
+  editCount: 1,
 });
 
 const makePatchDiff = (filePath: string, unifiedDiff: string): ExtractedEditDiff => ({
-  filePath, shortName: basenameOf(filePath), mode: 'patch', unifiedDiff, ...countUnifiedDiffLines(unifiedDiff), editCount: 1,
+  filePath,
+  shortName: basenameOf(filePath),
+  mode: 'patch',
+  unifiedDiff,
+  ...countUnifiedDiffLines(unifiedDiff),
+  editCount: 1,
 });
 
 function extractPatchListDiff(list: unknown[]): ExtractedEditDiff | null {
   const files = list.map(asRecord).filter((f): f is Record<string, unknown> => Boolean(f && typeof f.path === 'string'));
   if (!files.length || files.length !== list.length) return null;
-  let additions = 0, deletions = 0;
+  let additions = 0,
+    deletions = 0;
   const parts: string[] = [];
   for (const f of files) {
     const diff = typeof f.diff === 'string' ? f.diff : '';
@@ -123,15 +179,21 @@ function extractPatchListDiff(list: unknown[]): ExtractedEditDiff | null {
       parts.push(`--- /dev/null\n+++ ${f.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`);
     } else {
       const c = countUnifiedDiffLines(diff);
-      additions += c.additions; deletions += c.deletions;
+      additions += c.additions;
+      deletions += c.deletions;
       parts.push(`--- ${f.path}\n+++ ${f.path}\n${diff}`);
     }
   }
   const first = files[0]!.path as string;
   const single = files.length === 1;
   return {
-    filePath: first, shortName: single ? basenameOf(first) : `${basenameOf(first)} 等 ${files.length} 个文件`,
-    mode: 'patch', unifiedDiff: parts.join('\n'), additions, deletions, editCount: files.length,
+    filePath: first,
+    shortName: single ? basenameOf(first) : `${basenameOf(first)} 等 ${files.length} 个文件`,
+    mode: 'patch',
+    unifiedDiff: parts.join('\n'),
+    additions,
+    deletions,
+    editCount: files.length,
     isNewFile: single && asRecord(files[0]!.kind)?.type === 'add',
   };
 }
@@ -144,7 +206,8 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
       typeof tool.input === 'string' &&
       (tool.toolKind === 'edit' || /patch|diff|edit/i.test(tool.name)) &&
       (tool.input.includes('@@') || tool.input.includes('+++ ') || tool.input.includes('*** Begin Patch'))
-    ) return makePatchDiff(tool.title || 'patch.diff', tool.input);
+    )
+      return makePatchDiff(tool.title || 'patch.diff', tool.input);
     return null;
   }
 
@@ -156,24 +219,40 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
       const r = asRecord(item);
       if (!r) continue;
       if (typeof r.Target === 'string' && typeof r.Replacement === 'string') pairs.push({ oldStr: r.Target, newStr: r.Replacement });
-      else if (typeof r.old_string === 'string' && typeof r.new_string === 'string') pairs.push({ oldStr: r.old_string, newStr: r.new_string });
+      else if (typeof r.old_string === 'string' && typeof r.new_string === 'string')
+        pairs.push({ oldStr: r.old_string, newStr: r.new_string });
     }
     if (pairs.length === 1) return makePairDiff(filePath, pairs[0]!.oldStr, pairs[0]!.newStr);
     if (pairs.length > 1) {
-      let additions = 0, deletions = 0;
+      let additions = 0,
+        deletions = 0;
       const hunks = [`diff --git a/${filePath} b/${filePath}`, `--- a/${filePath}`, `+++ b/${filePath}`];
       pairs.forEach((p, idx) => {
         const oL = p.oldStr ? p.oldStr.split('\n') : [];
         const nL = p.newStr ? p.newStr.split('\n') : [];
         const s = countPairDiffLines(p.oldStr, p.newStr);
-        additions += s.additions; deletions += s.deletions;
-        hunks.push(`@@ -1,${oL.length} +1,${nL.length} @@ edit ${idx + 1}/${pairs.length}`, ...oL.map((l) => `-${l}`), ...nL.map((l) => `+${l}`));
+        additions += s.additions;
+        deletions += s.deletions;
+        hunks.push(
+          `@@ -1,${oL.length} +1,${nL.length} @@ edit ${idx + 1}/${pairs.length}`,
+          ...oL.map((l) => `-${l}`),
+          ...nL.map((l) => `+${l}`),
+        );
       });
-      return { filePath, shortName: basenameOf(filePath), mode: 'patch', unifiedDiff: hunks.join('\n'), additions, deletions, editCount: pairs.length };
+      return {
+        filePath,
+        shortName: basenameOf(filePath),
+        mode: 'patch',
+        unifiedDiff: hunks.join('\n'),
+        additions,
+        deletions,
+        editCount: pairs.length,
+      };
     }
   }
 
-  if (typeof inp.old_string === 'string' && typeof inp.new_string === 'string') return makePairDiff(filePath, inp.old_string, inp.new_string);
+  if (typeof inp.old_string === 'string' && typeof inp.new_string === 'string')
+    return makePairDiff(filePath, inp.old_string, inp.new_string);
   if (typeof inp.Target === 'string' && typeof inp.Replacement === 'string') return makePairDiff(filePath, inp.Target, inp.Replacement);
 
   const patchText = getStr(inp, ['unifiedDiff', 'unified_diff', 'patch', 'diff']);
@@ -182,8 +261,15 @@ export function extractEditDiff(tool: ToolStep): ExtractedEditDiff | null {
   const writeContent = typeof inp.content === 'string' ? inp.content : typeof inp.Content === 'string' ? inp.Content : null;
   if (writeContent !== null && (tool.toolKind === 'edit' || /^(write|create)/i.test(tool.name))) {
     return {
-      filePath, shortName: basenameOf(filePath), mode: 'pair', oldStr: '', newStr: writeContent.slice(0, 6000),
-      additions: writeContent ? writeContent.split('\n').length : 0, deletions: 0, editCount: 1, isNewFile: true,
+      filePath,
+      shortName: basenameOf(filePath),
+      mode: 'pair',
+      oldStr: '',
+      newStr: writeContent.slice(0, 6000),
+      additions: writeContent ? writeContent.split('\n').length : 0,
+      deletions: 0,
+      editCount: 1,
+      isNewFile: true,
     };
   }
   return null;
@@ -193,7 +279,8 @@ const SHELL_WRAPPER = /^\s*(?:\S*\/)?(?:zsh|bash|sh)\s+-(?:lc|cl|c)\s+/;
 const LEADING_CD = /^cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s;&|\\])+)\s*(?:&&|;)\s*/;
 
 function readShellWord(src: string): string | null {
-  let out = '', i = 0;
+  let out = '',
+    i = 0;
   while (i < src.length) {
     const ch = src[i]!;
     if (ch === "'") {
@@ -246,8 +333,12 @@ export function extractShellInfo(tool: ToolStep, maxLines = 8): ExtractedShellIn
   const tailLines = truncated ? lines.slice(-maxLines) : lines;
   const exitMatch = `${raw}\n${tool.error ?? ''}`.match(/exit(?:ed with)? code[:=\s]+(\d+)/i);
   return {
-    command, tailPreview: tailLines.join('\n'), totalLines: lines.length, shownLines: tailLines.length,
-    truncated, exitCode: exitMatch ? Number(exitMatch[1]) : null,
+    command,
+    tailPreview: tailLines.join('\n'),
+    totalLines: lines.length,
+    shownLines: tailLines.length,
+    truncated,
+    exitCode: exitMatch ? Number(exitMatch[1]) : null,
   };
 }
 
@@ -270,10 +361,17 @@ export function extractReadSearchSummary(tool: ToolStep): ReadSearchSummary {
   if (classifyTool(tool) === 'search') {
     const query = inp ? getStr(inp, ['pattern', 'query', 'Query', 'regex', 'glob', 'search']) : null;
     const scope = inp ? getStr(inp, ['path', 'Path', 'dir', 'directory', 'SearchPath']) : null;
-    const outLines = tool.output ? tool.output.trim().split('\n').filter((l) => l.trim()) : [];
+    const outLines = tool.output
+      ? tool.output
+          .trim()
+          .split('\n')
+          .filter((l) => l.trim())
+      : [];
     const parts = [
       scope ? basenameOf(scope) : '',
-      outLines.length > 0 && tool.status === 'completed' ? `${outLines.length} ${/glob|find|ls|list/i.test(tool.name) ? '个文件' : '条结果'}` : '',
+      outLines.length > 0 && tool.status === 'completed'
+        ? `${outLines.length} ${/glob|find|ls|list/i.test(tool.name) ? '个文件' : '条结果'}`
+        : '',
     ].filter(Boolean);
     const detail = parts.length ? parts.join(' · ') : undefined;
     return query
@@ -312,13 +410,17 @@ export function extractSwarmMcpSummary(tool: ToolStep): SwarmMcpSummary {
     const t = getStr(inp, ['to', 'handle', 'seat', 'seatHandle', 'recipient']);
     if (t) detail = `→ ${at(t)}`;
   } else if (actionKey === 'board_post' && Array.isArray(inp.to) && inp.to.length > 0) {
-    detail = `→ ${inp.to.slice(0, 3).map((x) => at(String(x))).join('、')}`;
+    detail = `→ ${inp.to
+      .slice(0, 3)
+      .map((x) => at(String(x)))
+      .join('、')}`;
   } else if (actionKey === 'review_verdict') {
     const v = getStr(inp, ['verdict']);
     if (v === 'approve') detail = '批准通过';
     else if (v === 'changes_requested') detail = '需修改';
   } else if (actionKey === 'ask_user') {
-    const q = getStr(inp, ['question']);
+    const first = Array.isArray(inp.questions) ? asRecord(inp.questions[0]) : null;
+    const q = first ? getStr(first, ['question']) : null;
     if (q) detail = truncateText(q, 42);
   }
   if (!detail && actionKey !== 'propose_staffing') {
@@ -336,7 +438,9 @@ export function summarizeToolError(error: string): string {
       const msg = JSON.parse(json[0]) as { error?: unknown; message?: unknown };
       const picked = typeof msg.error === 'string' ? msg.error : typeof msg.message === 'string' ? msg.message : null;
       if (picked) text = picked;
-    } catch { /* not JSON */ }
+    } catch {
+      /* not JSON */
+    }
   }
   return truncateText(text.split('\n')[0]!.trim(), 80);
 }
@@ -361,5 +465,4 @@ export function formatToolDuration(timing?: ToolTiming): string | null {
   return sec < 60 ? `${sec.toFixed(sec < 10 ? 1 : 0)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
-export const hasInspectableDetail = (tool: ToolStep): boolean =>
-  tool.input !== undefined || Boolean(tool.output) || Boolean(tool.error);
+export const hasInspectableDetail = (tool: ToolStep): boolean => tool.input !== undefined || Boolean(tool.output) || Boolean(tool.error);

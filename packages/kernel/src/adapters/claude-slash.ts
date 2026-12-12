@@ -13,24 +13,39 @@ function readFirstDescription(filePath: string): string {
       const t = line.replace(/^#+\s*/, '').trim();
       if (t && t !== '---') return t.slice(0, 120);
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   return '自定义指令';
 }
 
 export function listClaudeSlashCommands(projectDir?: AbsPath | null): SlashCommandItem[] {
   const out: SlashCommandItem[] = [];
   const seen = new Set<string>();
-  const dirs = [path.join(os.homedir(), '.claude', 'commands'), ...(projectDir ? [path.join(path.resolve(projectDir), '.claude', 'commands')] : [])];
+  const dirs = [
+    path.join(os.homedir(), '.claude', 'commands'),
+    ...(projectDir ? [path.join(path.resolve(projectDir), '.claude', 'commands')] : []),
+  ];
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
     let ents: fs.Dirent[];
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
     for (const e of ents) {
       if (!e.isFile() || !e.name.endsWith('.md')) continue;
       const name = e.name.slice(0, -3).trim();
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      out.push({ name, description: readFirstDescription(path.join(dir, e.name)), source: 'claude', action: 'prompt', promptTemplate: `/${name} ` });
+      out.push({
+        name,
+        description: readFirstDescription(path.join(dir, e.name)),
+        source: 'claude',
+        action: 'prompt',
+        promptTemplate: `/${name} `,
+      });
     }
   }
   return out;

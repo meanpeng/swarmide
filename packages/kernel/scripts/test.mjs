@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_TEST_TIMEOUT_MS = 120_000;
 // Node.js `--test` and preload options that consume the next argv token when passed without `=`.
 const VALUE_FLAGS = new Set([
   '--test-concurrency',
@@ -107,8 +108,12 @@ function matchKernelTests(allTestRel, token) {
     const re = globToRegExp(targetPattern);
     return allTestRel.filter((rel) => {
       const candidate = hasExt
-        ? (hasSlash ? rel : path.posix.basename(rel))
-        : (hasSlash ? rel.replace(/\.test\.js$/, '') : path.posix.basename(rel).replace(/\.test\.js$/, ''));
+        ? hasSlash
+          ? rel
+          : path.posix.basename(rel)
+        : hasSlash
+          ? rel.replace(/\.test\.js$/, '')
+          : path.posix.basename(rel).replace(/\.test\.js$/, '');
       return re.test(candidate);
     });
   }
@@ -123,7 +128,8 @@ function resolveKernelTestTargets(testDistRoot, rawArgs = []) {
   if (!fs.existsSync(testDistRoot)) {
     return { ok: false, error: `[kernel test] 编译后的测试目录不存在：${testDistRoot}（请先执行 build）` };
   }
-  const allTestRel = fs.globSync('**/*.test.js', { cwd: testDistRoot })
+  const allTestRel = fs
+    .globSync('**/*.test.js', { cwd: testDistRoot })
     .map((p) => p.split(path.sep).join('/'))
     .sort();
   if (allTestRel.length === 0) {
@@ -143,9 +149,14 @@ function resolveKernelTestTargets(testDistRoot, rawArgs = []) {
   for (const token of filters) {
     const hits = matchKernelTests(allTestRel, token);
     if (hits.length === 0) {
-      const clean = normalizeFilterToken(token).replace(/(?:\.test)?\.(?:ts|js)$/, '').toLowerCase();
+      const clean = normalizeFilterToken(token)
+        .replace(/(?:\.test)?\.(?:ts|js)$/, '')
+        .toLowerCase();
       const hints = clean
-        ? allTestRel.map((r) => r.replace(/\.test\.js$/, '')).filter((s) => s.toLowerCase().includes(clean)).slice(0, 6)
+        ? allTestRel
+            .map((r) => r.replace(/\.test\.js$/, ''))
+            .filter((s) => s.toLowerCase().includes(clean))
+            .slice(0, 6)
         : [];
       const hintMsg = hints.length > 0 ? `；相近测试：${hints.join(', ')}` : '';
       return { ok: false, error: `[kernel test] filter 未匹配到任何测试文件：${token}${hintMsg}` };
@@ -158,17 +169,23 @@ function resolveKernelTestTargets(testDistRoot, rawArgs = []) {
 }
 
 export function runKernelTests({ distDir, args = [], env = process.env, cwd = PKG } = {}) {
-  const resolvedDist = distDir ?? (process.env.SWARMIDE_KERNEL_DIST_DIR ? path.resolve(process.env.SWARMIDE_KERNEL_DIST_DIR) : path.join(PKG, 'dist'));
+  const resolvedDist =
+    distDir ?? (process.env.SWARMIDE_KERNEL_DIST_DIR ? path.resolve(process.env.SWARMIDE_KERNEL_DIST_DIR) : path.join(PKG, 'dist'));
   const testDistRoot = path.join(resolvedDist, 'packages/kernel/test');
   const resolved = resolveKernelTestTargets(testDistRoot, args);
   if (!resolved.ok) {
     console.error(resolved.error);
     return 1;
   }
-  const hasConcurrency = resolved.extraFlags.some((f) => f === '--test-concurrency' || f.startsWith('--test-concurrency='));
+  const has = (flag) => resolved.extraFlags.some((f) => f === flag || f.startsWith(`${flag}=`));
+  // A test that leaks a live handle (a PTY shell, a child process) would otherwise keep its file's process — and
+  // the whole run — alive forever: force-exit ends each file once its tests are done, and the default per-test
+  // timeout turns a hung test into a failure. Tests that legitimately run longer set their own `timeout`.
   const nodeArgs = [
     '--test',
-    ...(hasConcurrency ? [] : ['--test-concurrency=4']),
+    '--test-force-exit',
+    ...(has('--test-concurrency') ? [] : ['--test-concurrency=4']),
+    ...(has('--test-timeout') ? [] : [`--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`]),
     ...resolved.extraFlags,
     ...resolved.targets,
   ];
@@ -183,9 +200,8 @@ export function runKernelTests({ distDir, args = [], env = process.env, cwd = PK
   return res.status ?? 1;
 }
 
-const isMain = process.argv[1]
-  && fs.existsSync(process.argv[1])
-  && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+const isMain =
+  process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
 
 if (isMain) {
   process.exitCode = runKernelTests({ args: process.argv.slice(2) });

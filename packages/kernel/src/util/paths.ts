@@ -4,5 +4,9 @@ import type { AbsPath } from '@swarmide/shared';
 
 export function normalizeProjectDir(dir: AbsPath): AbsPath {
   const resolved = path.resolve(dir);
-  try { return fs.realpathSync.native(resolved); } catch { return resolved; }
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
 }

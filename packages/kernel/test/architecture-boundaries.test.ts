@@ -72,8 +72,7 @@ function collectSqlBoundaryViolations(rel: string, filePath: string, insideDb: b
   const violations: string[] = [];
   collectModuleSpecifiers(filePath, (node, source) => {
     const location = () => `${rel}:${lineNumberAt(source, node.start ?? 0)}`;
-    if ((node.type === 'Identifier' && node.name === 'bindDelegates') ||
-        (node.type === 'Literal' && node.value === 'bindDelegates')) {
+    if ((node.type === 'Identifier' && node.name === 'bindDelegates') || (node.type === 'Literal' && node.value === 'bindDelegates')) {
       violations.push(`${location()} uses bindDelegates`);
     }
     if (insideDb) return;
@@ -83,8 +82,10 @@ function collectSqlBoundaryViolations(rel: string, filePath: string, insideDb: b
       const method = memberKey(node);
       if (method === 'kernelDb') {
         violations.push(`${location()} accesses kernelDb outside the db layer`);
-      } else if ((receiver === 'kernelDb' && method !== undefined && sqlMethods.has(method)) ||
-          (receiver === 'db' && method === 'prepare')) {
+      } else if (
+        (receiver === 'kernelDb' && method !== undefined && sqlMethods.has(method)) ||
+        (receiver === 'db' && method === 'prepare')
+      ) {
         violations.push(`${location()} accesses ${receiver}.${method} outside the db layer`);
       }
     } else if (node.type === 'ObjectPattern') {
@@ -119,7 +120,10 @@ function collectModuleSpecifiers(
   const push = (specifier: string, startOffset: number) => {
     const line = lineNumberAt(source, startOffset);
     const key = `${line}:${specifier}`;
-    if (!seen.has(key)) { seen.add(key); out.push({ specifier, line }); }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ specifier, line });
+    }
   };
 
   const walk = (node: unknown): void => {
@@ -131,28 +135,28 @@ function collectModuleSpecifiers(
     const n = node as OxcAstNode;
     inspect?.(n, source);
     if (
-      (n.type === 'ImportDeclaration'
-        || n.type === 'ExportNamedDeclaration'
-        || n.type === 'ExportAllDeclaration'
-        || n.type === 'ImportExpression'
-        || n.type === 'TSImportType')
-      && n.source?.type === 'Literal'
-      && typeof n.source.value === 'string'
+      (n.type === 'ImportDeclaration' ||
+        n.type === 'ExportNamedDeclaration' ||
+        n.type === 'ExportAllDeclaration' ||
+        n.type === 'ImportExpression' ||
+        n.type === 'TSImportType') &&
+      n.source?.type === 'Literal' &&
+      typeof n.source.value === 'string'
     ) {
       push(n.source.value, n.start ?? n.source.start ?? 0);
     } else if (
-      n.type === 'TSImportEqualsDeclaration'
-      && n.moduleReference?.type === 'TSExternalModuleReference'
-      && n.moduleReference.expression?.type === 'Literal'
-      && typeof n.moduleReference.expression.value === 'string'
+      n.type === 'TSImportEqualsDeclaration' &&
+      n.moduleReference?.type === 'TSExternalModuleReference' &&
+      n.moduleReference.expression?.type === 'Literal' &&
+      typeof n.moduleReference.expression.value === 'string'
     ) {
       push(n.moduleReference.expression.value, n.start ?? 0);
     } else if (
-      n.type === 'CallExpression'
-      && n.callee?.type === 'Identifier'
-      && n.callee.name === 'require'
-      && n.arguments?.[0]?.type === 'Literal'
-      && typeof n.arguments[0].value === 'string'
+      n.type === 'CallExpression' &&
+      n.callee?.type === 'Identifier' &&
+      n.callee.name === 'require' &&
+      n.arguments?.[0]?.type === 'Literal' &&
+      typeof n.arguments[0].value === 'string'
     ) {
       push(n.arguments[0].value, n.start ?? 0);
     }
@@ -179,9 +183,7 @@ function buildWorkspaceExportsMap(packageDirs: readonly string[]): Map<string, s
     if (!pkg.name) continue;
     if (pkg.exports && typeof pkg.exports === 'object') {
       for (const [subpath, target] of Object.entries(pkg.exports)) {
-        const relTarget = typeof target === 'string'
-          ? target
-          : (target?.types ?? target?.import ?? target?.default);
+        const relTarget = typeof target === 'string' ? target : (target?.types ?? target?.import ?? target?.default);
         if (typeof relTarget !== 'string') continue;
         const spec = subpath === '.' ? pkg.name : `${pkg.name}/${subpath.replace(/^\.\//, '')}`;
         map.set(spec, path.resolve(dir, relTarget));
@@ -238,10 +240,7 @@ function resolveTsSourceTarget(
   return null;
 }
 
-function findStaticImportCycles(
-  packageDirs: readonly string[],
-  baseDir: string,
-): { selfLoops: string[]; cycles: string[][] } {
+function findStaticImportCycles(packageDirs: readonly string[], baseDir: string): { selfLoops: string[]; cycles: string[][] } {
   const files: string[] = [];
   for (const dir of packageDirs) {
     for (const rel of globSync(PROD_GLOB, { cwd: dir, exclude: PROD_EXCLUDE })) {
@@ -329,22 +328,31 @@ test('runtime imports respect the desktop/kernel process boundary', async () => 
       bundle: true,
       write: false,
       logLevel: 'silent',
-      plugins: [{
-        name: 'process-boundary',
-        setup(context) {
-          context.onResolve({ filter: /.*/ }, ({ kind, path: specifier, importer, resolveDir }) => {
-            if (kind === 'entry-point') return;
-            const forbiddenPackage = packages.some((name) => specifier === name || specifier.startsWith(`${name}/`));
-            const target = path.resolve(resolveDir, specifier);
-            const forbiddenPath = (specifier.startsWith('.') || path.isAbsolute(specifier)) &&
-              (target === forbiddenDir || target.startsWith(forbiddenDir + path.sep));
-            if (forbiddenPackage || forbiddenPath) {
-              return { errors: [{ text: `${importer} crosses the process boundary via ${specifier}. Communicate only through @swarmide/shared RPC contracts.` }] };
-            }
-            return { external: true };
-          });
+      plugins: [
+        {
+          name: 'process-boundary',
+          setup(context) {
+            context.onResolve({ filter: /.*/ }, ({ kind, path: specifier, importer, resolveDir }) => {
+              if (kind === 'entry-point') return;
+              const forbiddenPackage = packages.some((name) => specifier === name || specifier.startsWith(`${name}/`));
+              const target = path.resolve(resolveDir, specifier);
+              const forbiddenPath =
+                (specifier.startsWith('.') || path.isAbsolute(specifier)) &&
+                (target === forbiddenDir || target.startsWith(forbiddenDir + path.sep));
+              if (forbiddenPackage || forbiddenPath) {
+                return {
+                  errors: [
+                    {
+                      text: `${importer} crosses the process boundary via ${specifier}. Communicate only through @swarmide/shared RPC contracts.`,
+                    },
+                  ],
+                };
+              }
+              return { external: true };
+            });
+          },
         },
-      }],
+      ],
     });
   }
 });
@@ -370,8 +378,8 @@ test('@swarmide/shared stays pure (no kernel, desktop, electron, or Node built-i
       const s = imp.specifier;
       const isNode = s.startsWith('node:') || NODE_BUILTINS.has(s);
       const isForbiddenPkg = forbiddenPkgs.some((p) => s === p || s.startsWith(`${p}/`));
-      const escapesShared = (s.startsWith('.') || path.isAbsolute(s)) &&
-        !path.resolve(path.dirname(abs), s).startsWith(sharedDir + path.sep);
+      const escapesShared =
+        (s.startsWith('.') || path.isAbsolute(s)) && !path.resolve(path.dirname(abs), s).startsWith(sharedDir + path.sep);
       if (isNode || isForbiddenPkg || escapesShared) {
         violations.push(`packages/shared/${rel}:${imp.line} imports '${s}'`);
       }
@@ -402,18 +410,27 @@ test('cycle detector catches side-effect imports, explicit .js ESM extension cyc
   try {
     const pkgDir = path.join(tmpDir, 'pkg');
     fs.mkdirSync(path.join(pkgDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
-      name: '@swarmide/test-cycle',
-      exports: { '.': './src/index.ts' },
-    }));
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify({
+        name: '@swarmide/test-cycle',
+        exports: { '.': './src/index.ts' },
+      }),
+    );
     // 1. Explicit Node ESM .js extension type-only cycle
     fs.writeFileSync(path.join(pkgDir, 'src/a.ts'), "import type { B } from './b.js';\nexport interface A { b?: B }\n");
     fs.writeFileSync(path.join(pkgDir, 'src/b.ts'), "import type { A } from './a.js';\nexport interface B { a?: A }\n");
     // 2. Workspace self-import cycle through package exports entry
     fs.writeFileSync(path.join(pkgDir, 'src/index.ts'), "export { leaf } from './leaf.js';\nexport type RootType = string;\n");
-    fs.writeFileSync(path.join(pkgDir, 'src/leaf.ts'), "import type { RootType } from '@swarmide/test-cycle';\nexport const leaf = (x: RootType) => x;\n");
+    fs.writeFileSync(
+      path.join(pkgDir, 'src/leaf.ts'),
+      "import type { RootType } from '@swarmide/test-cycle';\nexport const leaf = (x: RootType) => x;\n",
+    );
     // 3. Side-effect import followed immediately by a named import on the next line (must never be swallowed!)
-    fs.writeFileSync(path.join(pkgDir, 'src/se-a.ts'), "import './se-b.js';\nimport { seLeaf } from './se-leaf.js';\nexport const seA = seLeaf;\n");
+    fs.writeFileSync(
+      path.join(pkgDir, 'src/se-a.ts'),
+      "import './se-b.js';\nimport { seLeaf } from './se-leaf.js';\nexport const seA = seLeaf;\n",
+    );
     fs.writeFileSync(path.join(pkgDir, 'src/se-b.ts'), "import { seA } from './se-a.js';\nexport const seB = seA;\n");
     fs.writeFileSync(path.join(pkgDir, 'src/se-leaf.ts'), 'export const seLeaf = 1;\n');
     // 4. Template literal interpolation containing `{` inside a string literal followed by re-export
@@ -421,10 +438,7 @@ test('cycle detector catches side-effect imports, explicit .js ESM extension cyc
       path.join(pkgDir, 'src/tpl-a.ts'),
       "export const text = `${JSON.stringify({ text: '{' })}`;\nexport { tplB } from './tpl-b.js';\n",
     );
-    fs.writeFileSync(
-      path.join(pkgDir, 'src/tpl-b.ts'),
-      "import { text } from './tpl-a.js';\nexport const tplB = text;\n",
-    );
+    fs.writeFileSync(path.join(pkgDir, 'src/tpl-b.ts'), "import { text } from './tpl-a.js';\nexport const tplB = text;\n");
 
     const { cycles } = findStaticImportCycles([pkgDir], tmpDir);
     assert.equal(cycles.length, 4, `Expected 4 detected cycles, got: ${JSON.stringify(cycles)}`);
@@ -500,7 +514,7 @@ test('SQL boundary guard catches dot, bracket, template, and destructured kernel
     fs.writeFileSync(
       sample,
       [
-        "export function bypass(store: any) {",
+        'export function bypass(store: any) {',
         "  const a = store['kernelDb'];",
         '  const b = store[`kernelDb`];',
         '  const c = store.kernelDb;',
@@ -519,7 +533,11 @@ test('SQL boundary guard catches dot, bracket, template, and destructured kernel
 
 test('orchestrator uses adapter capabilities without concrete adapter dependencies', () => {
   const src = path.join(kernelPkgDir(), 'src');
-  const concreteModules = new Set(['agy', 'claude', 'codex'].map((name) => path.join(src, 'adapters', name)));
+  // Orchestrator may only see the adapter port: the KernelAdapter contract and the approval payload shape.
+  // Everything else under adapters/ (engines, sandboxes, homes, quota probes, ...) is a concrete implementation;
+  // engine-neutral helpers live in util/, concrete behaviour is injected from kernel.ts.
+  const adaptersDir = path.join(src, 'adapters');
+  const adapterPorts = new Set(['types', 'approval-raw'].map((name) => path.join(adaptersDir, name)));
   const concreteTypes = /\b(?:AgyAdapter|ClaudeCodeAdapter|CodexAdapter)\b/;
   const files = globSync('orchestrator/**/*.{ts,tsx}', { cwd: src, exclude: PROD_EXCLUDE });
   const violations: string[] = [];
@@ -535,7 +553,9 @@ test('orchestrator uses adapter capabilities without concrete adapter dependenci
     });
     for (const { specifier, line } of imports) {
       const target = path.resolve(path.dirname(file), specifier).replace(/\.(?:[cm]?[jt]s|[jt]sx)$/, '');
-      if (concreteModules.has(target)) violations.push(`${rel}:${line} imports '${specifier}'`);
+      const inAdapters = target === adaptersDir || target.startsWith(adaptersDir + path.sep);
+      if (inAdapters && !adapterPorts.has(target))
+        violations.push(`${rel}:${line} imports '${specifier}' (only adapters/{types,approval-raw} are ports)`);
     }
   }
   assert.deepEqual(violations, [], violations.join('\n'));
@@ -565,7 +585,14 @@ test('production code never updates board_events or a board payload in place', (
 test('zero legacy compatibility regression and fresh DB sqlite_master matches schema.sql', () => {
   const kernelDir = kernelPkgDir();
   const dbTs = readFileSync(path.join(kernelDir, 'src/db/database.ts'), 'utf8');
-  for (const banned of ['ALTER TABLE', 'KNOWN_LEGACY', 'LEGACY_PATCH_TABLES', 'legacy_source_key', 'cleanupLegacyBrainstorms', 'migrateTalentColumns']) {
+  for (const banned of [
+    'ALTER TABLE',
+    'KNOWN_LEGACY',
+    'LEGACY_PATCH_TABLES',
+    'legacy_source_key',
+    'cleanupLegacyBrainstorms',
+    'migrateTalentColumns',
+  ]) {
     assert.equal(
       dbTs.includes(banned),
       false,
@@ -617,14 +644,43 @@ test('zero legacy compatibility regression and fresh DB sqlite_master matches sc
   const schemaSql = readFileSync(path.join(kernelDir, 'src/db/schema.sql'), 'utf8');
   const actual = new KernelDatabase(':memory:');
   const expected = new DatabaseSync(':memory:');
-  const objects = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name";
+  const objects = 'SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name';
   try {
     expected.exec(schemaSql);
     assert.equal(actual.getMeta('schema_version'), SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, '7');
-    assert.deepEqual(actual.all(objects).map((row) => ({ ...row })), expected.prepare(objects).all().map((row) => ({ ...row })));
+    assert.equal(SCHEMA_VERSION, '9');
+    assert.deepEqual(
+      actual.all(objects).map((row) => ({ ...row })),
+      expected
+        .prepare(objects)
+        .all()
+        .map((row) => ({ ...row })),
+    );
   } finally {
     expected.close();
     actual.close();
   }
+});
+
+/** Strips `--` line comments and collapses whitespace so only the DDL itself is compared. */
+const normalizeDdl = (sql: string) =>
+  sql
+    .replace(/--[^\n]*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+test('live schema.sql is frozen as scripts/migrate/schema-v<SCHEMA_VERSION>.sql (edit = bump + freeze)', () => {
+  const kernelDir = kernelPkgDir();
+  const frozenRel = `scripts/migrate/schema-v${SCHEMA_VERSION}.sql`;
+  const frozenPath = path.resolve(kernelDir, '../..', frozenRel);
+  assert.ok(
+    fs.existsSync(frozenPath),
+    `[schema-freeze] ${frozenRel} is missing. After changing schema.sql, bump SCHEMA_VERSION and copy schema.sql to scripts/migrate/schema-v<new>.sql.`,
+  );
+  assert.equal(
+    normalizeDdl(readFileSync(path.join(kernelDir, 'src/db/schema.sql'), 'utf8')),
+    normalizeDdl(readFileSync(frozenPath, 'utf8')),
+    `[schema-freeze] packages/kernel/src/db/schema.sql differs from frozen ${frozenRel}. Never edit a frozen schema; bump SCHEMA_VERSION and freeze the new DDL as a new schema-v<N>.sql instead.`,
+  );
+  assert.equal(normalizeDdl('CREATE TABLE a (x INT); -- note\n\n  -- header\n'), 'CREATE TABLE a (x INT);');
 });

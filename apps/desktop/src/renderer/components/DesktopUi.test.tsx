@@ -33,14 +33,30 @@ describe('Desktop UI key V1 contracts', () => {
     let sendCount = 0;
     const { client: racingClient } = wrapKernelClient(h.client, async (m, _p, fb) => {
       if (m === 'composer/previewRoute') return { route: { mode: 'direct', seatId: seed.ideaId }, rejections: [] } as never;
-      if (m === 'composer/send') { sendCount++; return { ok: false, rejections: [{ seatId: seed.ideaId, handle: '点子王', reason: 'dismissed' }] } as never; }
+      if (m === 'composer/send') {
+        sendCount++;
+        return { ok: false, rejections: [{ seatId: seed.ideaId, handle: '点子王', reason: 'dismissed' }] } as never;
+      }
       return fb();
     });
 
     const user = userEvent.setup();
     const { unmount } = renderWithSwarm(
       racingClient,
-      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'text', text: ' 优化过渡曲线' }] }] }} />,
+      <Composer
+        initialDoc={{
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } },
+                { type: 'text', text: ' 优化过渡曲线' },
+              ],
+            },
+          ],
+        }}
+      />,
     );
     await waitFor(() => expect(screen.getByTestId('route-badge')).toHaveTextContent('直达 → @点子王'));
     const editorEl = screen.getByTestId('composer-editor');
@@ -60,7 +76,22 @@ describe('Desktop UI key V1 contracts', () => {
 
     renderWithSwarm(
       h.client,
-      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } }, { type: 'mention', attrs: { id: seed.backendId, label: '后端大师' } }, { type: 'mention', attrs: { id: seed.reviewerId, label: '审查官' } }, { type: 'text', text: ' 协作' }] }] }} />,
+      <Composer
+        initialDoc={{
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'mention', attrs: { id: seed.ideaId, label: '点子王' } },
+                { type: 'mention', attrs: { id: seed.backendId, label: '后端大师' } },
+                { type: 'mention', attrs: { id: seed.reviewerId, label: '审查官' } },
+                { type: 'text', text: ' 协作' },
+              ],
+            },
+          ],
+        }}
+      />,
     );
     await waitFor(() => expect(screen.getByTestId('route-badge')).toHaveTextContent('主控编排（涉及 3 个已雇佣成员）'));
   });
@@ -116,13 +147,25 @@ describe('Desktop UI key V1 contracts', () => {
     const { container } = render(
       <div>
         <ComposerTriggerPopups
-          editor={{} as never} task={null} switchingTask={false} effectiveProjectDir={null}
-          mentionPopupOpen={false} scopedCandidates={[]} filteredCandidates={[]}
-          fileTrigger={{ open: false, query: '', from: 0, to: 0 }} filesLoading={false} filteredFiles={[]}
+          editor={{} as never}
+          task={null}
+          switchingTask={false}
+          effectiveProjectDir={null}
+          mentionPopupOpen={false}
+          scopedCandidates={[]}
+          filteredCandidates={[]}
+          fileTrigger={{ open: false, query: '', from: 0, to: 0 }}
+          filesLoading={false}
+          filteredFiles={[]}
           slashTrigger={{ open: true, query: 'hire', from: 1, to: 6 }}
           filteredSlash={[{ name: 'hire', description: '请主理按需规划并提出多人协作招聘方案', source: 'builtin', action: 'prompt' }]}
-          selectedIndex={0} onSelectIndex={() => {}} onInsertCandidate={() => {}} onInsertFileEntry={() => {}}
-          onExecuteSlashCommand={onExec} onCloseMention={() => {}} onNavigateRoles={() => {}}
+          selectedIndex={0}
+          onSelectIndex={() => {}}
+          onInsertCandidate={() => {}}
+          onInsertFileEntry={() => {}}
+          onExecuteSlashCommand={onExec}
+          onCloseMention={() => {}}
+          onNavigateRoles={() => {}}
         />
         <MarkdownContent content="运行 `test` 命令" inline />
         <SeatAvatar handle="主控" size={32} />

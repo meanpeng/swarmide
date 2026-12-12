@@ -48,7 +48,7 @@ function makeRig() {
   /** A fresh orchestrator on the same database: what the kernel looks like after the app process restarts. */
   const boot = () => {
     const worktrees = new WorktreeManager(store, { worktreeRoot: path.join(tmpDir, 'wt') });
-    const orch = new Orchestrator(store, adapters, worktrees, null, { maxGlobalConcurrent: 3, maxPerBackendConcurrent: 2, pingpongLimit: 12 });
+    const orch = new Orchestrator(store, adapters, worktrees, null, { maxGlobalConcurrent: 3, maxPerBackendConcurrent: 2 });
     orch.onEvent((event, payload) => {
       if (event === 'kernel/notice') notices.push((payload as RpcEvents['kernel/notice']).message);
     });
@@ -56,7 +56,10 @@ function makeRig() {
     return orch;
   };
   return {
-    store, adapters, notices, boot,
+    store,
+    adapters,
+    notices,
+    boot,
     cleanup: async () => {
       for (const o of orchs) await o.shutdown().catch(() => undefined);
       store.close();
@@ -77,11 +80,27 @@ async function firstTurn(rig: Rig, orch: Orchestrator, backend: BackendKind) {
   await waitFor(() => adapter.sent.length === before + 1, 'first turn sent');
   const { handle, turnId } = adapter.sent.at(-1)!;
   const base = { backend, sessionId: handle.sessionId, turnId, at: 1 };
-  const totals = { inputTokens: backend === 'codex' ? 100 : 20, cachedInputTokens: 70, cacheWriteTokens: 10, outputTokens: 5, reasoningTokens: null };
+  const totals = {
+    inputTokens: backend === 'codex' ? 100 : 20,
+    cachedInputTokens: 70,
+    cacheWriteTokens: 10,
+    outputTokens: 5,
+    reasoningTokens: null,
+  };
   if (backend === 'codex') {
     const usage = {
-      ...base, type: 'usage' as const, turnTotals: null, sessionTotals: totals,
-      context: { usedTokens: null, windowTokens: null, fraction: null, updatedAt: 1, usedProvenance: 'unknown' as const, windowProvenance: 'unknown' as const },
+      ...base,
+      type: 'usage' as const,
+      turnTotals: null,
+      sessionTotals: totals,
+      context: {
+        usedTokens: null,
+        windowTokens: null,
+        fraction: null,
+        updatedAt: 1,
+        usedProvenance: 'unknown' as const,
+        windowProvenance: 'unknown' as const,
+      },
     };
     adapter.emitNorm(usage);
     adapter.emitNorm(usage);
@@ -90,7 +109,14 @@ async function firstTurn(rig: Rig, orch: Orchestrator, backend: BackendKind) {
   await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)!.runtime === 'idle', 'first turn ended');
   // The CLI reported real usage for that session.
   rig.store.runtime.updateSession(handle.sessionId, {
-    context: { usedTokens: 448_000, windowTokens: 1_000_000, fraction: 0.448, usedProvenance: 'reported', windowProvenance: 'reported', updatedAt: 1 },
+    context: {
+      usedTokens: 448_000,
+      windowTokens: 1_000_000,
+      fraction: 0.448,
+      usedProvenance: 'reported',
+      windowProvenance: 'reported',
+      updatedAt: 1,
+    },
   });
   return { taskId, leadId, firstSession: handle.sessionId, nativeId: handle.nativeId };
 }
@@ -126,7 +152,8 @@ for (const backend of BACKENDS) {
       const totals = { inputTokens: 25, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 5, reasoningTokens: null };
       rig.adapters[backend].finish(sent.handle, 'end_turn', totals);
       assert.deepEqual(rig.store.runtime.getSession(resumed.id)?.inputCache, {
-        inputTokens: backend === 'codex' ? 100 : 125, cachedInputTokens: 70,
+        inputTokens: backend === 'codex' ? 100 : 125,
+        cachedInputTokens: 70,
       });
       assert.doesNotMatch(sent.input.text, /摘要接力/, 'a real resume needs no summary relay');
       assert.notEqual(rig.store.tasks.getSeat(taskId, leadId)!.runtime, 'failed');
@@ -142,7 +169,16 @@ for (const backend of BACKENDS) {
       const { taskId, leadId, firstSession, nativeId } = await firstTurn(rig, first, backend);
       const prev = rig.store.runtime.getSession(firstSession)!;
       // What the broken run left behind: a newer row stuck in `starting` with no native id.
-      rig.store.runtime.insertSession({ ...prev, id: 'es_stuck' as EngineSessionId, nativeId: null, state: 'starting', previousSessionId: prev.id, createdAt: prev.createdAt + 1, closedAt: null, context: null });
+      rig.store.runtime.insertSession({
+        ...prev,
+        id: 'es_stuck' as EngineSessionId,
+        nativeId: null,
+        state: 'starting',
+        previousSessionId: prev.id,
+        createdAt: prev.createdAt + 1,
+        closedAt: null,
+        context: null,
+      });
 
       const restarted = rig.boot();
       await restarted.reconcileOnStartup();
@@ -173,7 +209,10 @@ for (const backend of BACKENDS) {
       assert.match(sent.input.text, /摘要接力/);
       assert.equal(rig.store.runtime.getSession(sent.handle.sessionId)?.inputCache, null);
       assert.match(sent.input.text, /第一句/, 'the relay carries recent board history');
-      assert.ok(rig.notices.some((m) => m.includes('上下文无法恢复')), 'the user is told the context could not be restored');
+      assert.ok(
+        rig.notices.some((m) => m.includes('上下文无法恢复')),
+        'the user is told the context could not be restored',
+      );
       assert.notEqual(rig.store.tasks.getSeat(taskId, leadId)!.runtime, 'failed');
     } finally {
       await rig.cleanup();
@@ -192,7 +231,9 @@ test('two concurrent opens for the same seat share one session (no competing fre
     let release!: () => void;
     rig.adapters.antigravity.gate = new Promise<void>((r) => (release = r));
     const seat = rig.store.tasks.getSeat(taskId, leadId)!;
-    const ensure = (restarted as unknown as { ensureSessionHandle(s: typeof seat): Promise<{ handle: SessionHandle }> }).ensureSessionHandle.bind(restarted);
+    const ensure = (
+      restarted as unknown as { ensureSessionHandle(s: typeof seat): Promise<{ handle: SessionHandle }> }
+    ).ensureSessionHandle.bind(restarted);
     const opensBefore = rig.adapters.antigravity.opens.length;
     const a = ensure(seat);
     const b = ensure(seat);
@@ -214,9 +255,25 @@ test('streamed speed stays visible across tool calls, counts thought deltas, and
     const { taskId } = await firstTurn(rig, orch, 'codex');
     const { handle } = await nextTurn(rig, orch, 'codex', taskId, '测速');
     const { codex } = rig.adapters;
-    codex.emitNorm({ sessionId: handle.sessionId, backend: 'codex', turnId: null, at: codex.clock, type: 'thought_delta', messageId: null, text: '先思考方案' });
+    codex.emitNorm({
+      sessionId: handle.sessionId,
+      backend: 'codex',
+      turnId: null,
+      at: codex.clock,
+      type: 'thought_delta',
+      messageId: null,
+      text: '先思考方案',
+    });
     codex.clock += 300;
-    codex.emitNorm({ sessionId: handle.sessionId, backend: 'codex', turnId: null, at: codex.clock, type: 'thought_delta', messageId: null, text: '继续分析边界' });
+    codex.emitNorm({
+      sessionId: handle.sessionId,
+      backend: 'codex',
+      turnId: null,
+      at: codex.clock,
+      type: 'thought_delta',
+      messageId: null,
+      text: '继续分析边界',
+    });
     assert.equal(rig.store.runtime.getSession(handle.sessionId)?.rate?.basis, 'live');
 
     // 工具执行期间不闪烁清零，保持上一刻速率

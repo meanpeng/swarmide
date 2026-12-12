@@ -30,7 +30,12 @@ export function TurnFilesList({ files, projectDir, onOpenDiff }: { files: TurnFi
       <div className="flex items-center gap-2 text-muted-foreground">
         <span>改动文件</span>
         {onOpenDiff && (
-          <button type="button" data-testid="turn-change-summary-open-diff" onClick={onOpenDiff} className="cursor-pointer rounded-md px-1.5 py-0.5 hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+          <button
+            type="button"
+            data-testid="turn-change-summary-open-diff"
+            onClick={onOpenDiff}
+            className="cursor-pointer rounded-md px-1.5 py-0.5 hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
             查看更改
           </button>
         )}
@@ -41,7 +46,14 @@ export function TurnFilesList({ files, projectDir, onOpenDiff }: { files: TurnFi
           const Icon = c.untracked ? FilePlus2 : FileCode2;
           return (
             <li key={c.path}>
-              <button type="button" disabled={!abs} onClick={() => abs && openLocalFile(abs)} onContextMenu={(e) => abs && showFileContextMenu(e, { path: abs })} title={abs ?? c.path} className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent outline-none focus-visible:bg-accent">
+              <button
+                type="button"
+                disabled={!abs}
+                onClick={() => abs && openLocalFile(abs)}
+                onContextMenu={(e) => abs && showFileContextMenu(e, { path: abs })}
+                title={abs ?? c.path}
+                className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent outline-none focus-visible:bg-accent"
+              >
                 <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 truncate text-foreground">{c.path}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono tabular-nums">

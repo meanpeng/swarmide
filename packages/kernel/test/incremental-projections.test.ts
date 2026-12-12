@@ -1,17 +1,15 @@
-import type { TaskId, SeatId, RpcEvents } from '@swarmide/shared';
+import { ASK_USER_DEFAULT_TIMEOUT_SECONDS, type TaskId, type SeatId, type RpcEvents } from '@swarmide/shared';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type {
-  AbsPath, AssignmentId, EngineSession, EngineSessionId, EpochMs, EventName,
-} from '@swarmide/shared';
-import { buildAssignmentViews } from '../src/orchestrator/assignments/assignment-views';
+import type { AbsPath, AssignmentId, EngineSession, EngineSessionId, EpochMs, EventName } from '@swarmide/shared';
+import { buildAssignmentViews } from '../src/orchestrator/projections/assignment-views';
 import { projectGateView } from '../src/db/gate-repo';
 import { createKernel } from '../src/kernel';
 import { emptyCharter } from '../src/db/store';
-import { FlowAdapter, newTask, useEnv } from './helpers/flow';
+import { FlowAdapter, hireSeats, newTask, useEnv } from './helpers/flow';
 
 const flushMicrotasks = async (rounds = 4): Promise<void> => {
   for (let i = 0; i < rounds; i++) {
@@ -78,22 +76,27 @@ test('attention/updated and GateRepo cover decision and lead lanes across full l
   const { taskId, leadId } = await newTask(env, 'claude-code');
   const memberRes = await orch.decideStaffing({
     taskId,
-    proposalSeq: orch.proposeStaffing(taskId, leadId, '招聘实现成员', [{
-      handle: '前端开发',
-      charter: { ...emptyCharter(), responsibility: '实现界面' },
-      model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
-      permission: 'auto_edit',
-      access: 'write',
-      checks: [],
-    }]).proposalSeq,
+    proposalSeq: orch.proposeStaffing(taskId, leadId, '招聘实现成员', [
+      {
+        handle: '前端开发',
+        charter: { ...emptyCharter(), responsibility: '实现界面' },
+        model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+        access: 'write',
+        checks: [],
+      },
+    ]).proposalSeq,
     decision: 'approve',
   });
   const member = memberRes.seats[0]!;
   await flushMicrotasks();
 
-  // 1. Decision lane: user-owned ask_user -> pause timeout -> answer (resolved)
+  // 1. Decision lane: the lead's own ask_user is user-owned
+  const leadSeat = store.tasks.getSeat(taskId, leadId)!;
   const startDecision = emitted.length;
-  const ask = orch.gates.askUser(taskId, member, { question: '需要深色模式吗？', options: ['需要', '暂不需要'] });
+  const ask = orch.gates.askUser(taskId, leadSeat, {
+    questions: [{ question: '需要深色模式吗？', options: ['需要', '暂不需要'] }],
+    timeoutSeconds: ASK_USER_DEFAULT_TIMEOUT_SECONDS,
+  });
   await flushMicrotasks();
 
   const afterAsk = projectionEvents(emitted.slice(startDecision), 'attention/updated', taskId);
@@ -106,45 +109,53 @@ test('attention/updated and GateRepo cover decision and lead lanes across full l
   assert.equal(afterAsk[0]!.items[0]!.detail.type, 'ask_user');
   assert.equal(afterAsk[0]!.items[0]!.status, 'pending');
   assert.equal(orch.getTaskSnapshot(taskId).attention?.length, 1);
+  const [pending, missing] = orch.projections.background([taskId, 'tsk_missing' as TaskId]);
+  assert.deepEqual(pending!.attention, orch.getTaskSnapshot(taskId).attention);
+  assert.deepEqual(missing!.attention, []);
 
   // Also check TaskSummary reflects pendingDecisionGates = 1
   const askSummaries = projectionEvents(emitted.slice(startDecision), 'taskSummary/updated', taskId);
   assert.equal(askSummaries.at(-1)?.summary?.todoCount, 1);
   assert.equal(afterAsk[0]!.items.filter((item) => item.countsAsTodo).length, askSummaries.at(-1)?.summary?.todoCount);
-
-  // Switch lead to full_access -> decision gate transfers to lead lane
-  const startTransfer = emitted.length;
-  await orch.setSeatPermission(taskId, leadId, 'full_access', true);
+  orch.gates.answerAskUser({ taskId, gateSeq: ask.seq, answers: [{ questionIndex: 0, selectedOptions: ['需要'] }] });
   await flushMicrotasks();
+  assert.deepEqual(orch.getTaskSnapshot(taskId).attention, []);
 
-  const afterTransfer = projectionEvents(emitted.slice(startTransfer), 'attention/updated', taskId);
-  assert.equal(afterTransfer.length, 1);
-  assert.equal(afterTransfer[0]!.items.length, 1);
-  assert.equal(afterTransfer[0]!.items[0]!.lane, 'lead');
-  assert.equal(afterTransfer[0]!.items[0]!.owner, 'lead');
-  const transferSummaries = projectionEvents(emitted.slice(startTransfer), 'taskSummary/updated', taskId);
-  assert.equal(transferSummaries.at(-1)?.summary?.todoCount, 0);
-  assert.equal(afterTransfer[0]!.items.filter((item) => item.countsAsTodo).length, transferSummaries.at(-1)?.summary?.todoCount);
+  // 2. Lead lane: a member question goes to the lead and does not count as a user todo
+  const startMember = emitted.length;
+  const memberAsk = orch.gates.askUser(taskId, member, {
+    questions: [{ question: '按钮用哪种颜色？', options: ['蓝', '绿'] }],
+    timeoutSeconds: ASK_USER_DEFAULT_TIMEOUT_SECONDS,
+  });
+  await flushMicrotasks();
+  const afterMember = projectionEvents(emitted.slice(startMember), 'attention/updated', taskId);
+  assert.equal(afterMember.length, 1);
+  assert.equal(afterMember[0]!.items.length, 1);
+  assert.equal(afterMember[0]!.items[0]!.lane, 'lead');
+  assert.equal(afterMember[0]!.items[0]!.owner, 'lead');
+  const memberSummaries = projectionEvents(emitted.slice(startMember), 'taskSummary/updated', taskId);
+  assert.equal(memberSummaries.at(-1)?.summary?.todoCount ?? 0, 0);
+  assert.equal(afterMember[0]!.items.filter((item) => item.countsAsTodo).length, 0);
 
   // Lead resolves the lead-owned ask_user gate -> pendingGateViews empties
   const startLeadResolve = emitted.length;
-  const leadReceipt = orch.gates.answerAskUser({ taskId, gateSeq: ask.seq, selectedOption: '需要' }, 'lead');
+  const leadReceipt = orch.gates.answerAskUser(
+    { taskId, gateSeq: memberAsk.seq, answers: [{ questionIndex: 0, selectedOptions: ['蓝'] }] },
+    'lead',
+  );
   await flushMicrotasks();
 
   const afterLeadResolve = projectionEvents(emitted.slice(startLeadResolve), 'attention/updated', taskId);
   assert.equal(afterLeadResolve.length, 1);
   assert.deepEqual(afterLeadResolve[0]!.items, []);
-  const resolvedView = projectGateView(store.gates.getGateEvent(taskId, ask.seq)!);
+  const resolvedView = projectGateView(store.gates.getGateEvent(taskId, memberAsk.seq)!);
   assert.equal(resolvedView?.status, 'resolved');
   assert.equal(resolvedView?.receiptSeq, leadReceipt.receiptSeq);
 
-  // Switch lead back to auto_edit so subsequent decisions are user-facing
-  await orch.setSeatPermission(taskId, leadId, 'auto_edit');
-  await flushMicrotasks();
-
   // 3. Cancellation status projection (ask_user cancelled)
-  const cancelAsk = orch.gates.askUser(taskId, leadId ? store.tasks.getSeat(taskId, leadId)! : member, {
-    question: '是否继续部署？', options: ['继续', '取消'],
+  const cancelAsk = orch.gates.askUser(taskId, leadSeat, {
+    questions: [{ question: '是否继续部署？', options: ['继续', '取消'] }],
+    timeoutSeconds: ASK_USER_DEFAULT_TIMEOUT_SECONDS,
   });
   await flushMicrotasks();
   await orch.cancelAskUser({ taskId, gateSeq: cancelAsk.seq });
@@ -152,7 +163,6 @@ test('attention/updated and GateRepo cover decision and lead lanes across full l
   const cancelledView = projectGateView(store.gates.getGateEvent(taskId, cancelAsk.seq)!);
   assert.equal(cancelledView?.status, 'cancelled');
   assert.equal(cancelledView?.lane, 'decision');
-
 });
 
 test('assignment/updated and idleRoster/updated emit narrow full-value updates on real transitions', async (t) => {
@@ -164,17 +174,20 @@ test('assignment/updated and idleRoster/updated emit narrow full-value updates o
 
   // Task 1: hire a persistent workspace member so Task 2 inherits an idle roster seat
   const t1 = await orch.createTask({
-    title: '任务一', projectDir,
-    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null }, permission: 'auto_edit',
-  });
-  const prop = orch.proposeStaffing(t1.task.id, t1.task.leadSeatId, '组建常驻成员', [{
-    handle: '后端开发',
-    charter: { ...emptyCharter(), responsibility: '后端接口' },
-    model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+    title: '任务一',
+    projectDir,
+    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null },
     permission: 'auto_edit',
-    access: 'read',
-    checks: [],
-  }]);
+  });
+  const prop = orch.proposeStaffing(t1.task.id, t1.task.leadSeatId, '组建常驻成员', [
+    {
+      handle: '后端开发',
+      charter: { ...emptyCharter(), responsibility: '后端接口' },
+      model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+      access: 'read',
+      checks: [],
+    },
+  ]);
   const { seats: hired } = await orch.decideStaffing({ taskId: t1.task.id, proposalSeq: prop.proposalSeq, decision: 'approve' });
   const backendSeat = hired[0]!;
   await flushMicrotasks();
@@ -193,8 +206,10 @@ test('assignment/updated and idleRoster/updated emit narrow full-value updates o
   // Task 2 in the same projectDir inherits '后端开发' as an idle roster seat
   const t2Idx = emitted.length;
   const t2 = await orch.createTask({
-    title: '任务二', projectDir,
-    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null }, permission: 'auto_edit',
+    title: '任务二',
+    projectDir,
+    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null },
+    permission: 'auto_edit',
   });
   await flushMicrotasks();
 
@@ -220,6 +235,8 @@ test('assignment/updated and idleRoster/updated emit narrow full-value updates o
   const archiveSummaries = projectionEvents(emitted.slice(archiveIdx), 'taskSummary/updated', t2.task.id);
   assert.equal(archiveSummaries.length, 1);
   assert.equal(archiveSummaries[0]!.summary?.status, 'archived');
+  assert.equal(orch.projections['cache'].has(t2.task.id), false);
+  assert.equal(orch.seatPlans['cache'].has(t2.task.id), false);
 });
 
 test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_reset beyond 200+ board events via SQL', async (t) => {
@@ -241,24 +258,26 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
     lastContextResetAt: null,
   });
 
-  const prop = orch.proposeStaffing(taskId, leadId, '招聘成员', [{
-    handle: '写手',
-    charter: { ...emptyCharter(), responsibility: '写作' },
-    model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
-    permission: 'auto_edit',
-    access: 'read',
-    checks: [],
-  }]);
+  const prop = orch.proposeStaffing(taskId, leadId, '招聘成员', [
+    {
+      handle: '写手',
+      charter: { ...emptyCharter(), responsibility: '写作' },
+      model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+      access: 'read',
+      checks: [],
+    },
+  ]);
   const member = (await orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' })).seats[0]!;
   // Also hire a second member so we can isolate historical sessions on member without lead auto-drain interference
-  const prop2 = orch.proposeStaffing(taskId, leadId, '招聘观察员', [{
-    handle: '审校',
-    charter: { ...emptyCharter(), responsibility: '审校' },
-    model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
-    permission: 'auto_edit',
-    access: 'read',
-    checks: [],
-  }]);
+  const prop2 = orch.proposeStaffing(taskId, leadId, '招聘观察员', [
+    {
+      handle: '审校',
+      charter: { ...emptyCharter(), responsibility: '审校' },
+      model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+      access: 'read',
+      checks: [],
+    },
+  ]);
   const other = (await orch.decideStaffing({ taskId, proposalSeq: prop2.proposalSeq, decision: 'approve' })).seats[0]!;
 
   assert.deepEqual(orch.getTaskSnapshot(taskId).seatSessionHints?.[member.id], {
@@ -268,7 +287,13 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
   });
 
   // Insert historical sessions for member: old native (t=100), newer native (t=200), newer crashed without nativeId (t=300)
-  const makeSession = (id: string, seatId: SeatId, createdAt: number, nativeId: string | null, state: EngineSession['state']): EngineSession => ({
+  const makeSession = (
+    id: string,
+    seatId: SeatId,
+    createdAt: number,
+    nativeId: string | null,
+    state: EngineSession['state'],
+  ): EngineSession => ({
     id: id as EngineSessionId,
     taskId,
     seatId,
@@ -316,7 +341,11 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
 
   // Verify the latest 200-event page indeed does NOT include the reset event
   const latestPage = orch.boardPage(taskId, undefined, 200);
-  assert.equal(latestPage.some((e) => e.seq === resetSeq), false, 'reset event must be outside latest 200-event page');
+  assert.equal(
+    latestPage.some((e) => e.seq === resetSeq),
+    false,
+    'reset event must be outside latest 200-event page',
+  );
 
   // Authoritative SQL-backed seatSessionHints STILL catches it cleanly!
   const snap2 = orch.getTaskSnapshot(taskId);
@@ -354,14 +383,15 @@ test('TaskSnapshot.seatSessionHints resolves resumable sessions and context_rese
   assert.ok(snap4.seatSessionHints?.[other.id]?.lastContextResetSeq !== null);
 
   // Same-millisecond tie-breaking: two native sessions with identical createdAt preserve source array order (matching desktop getSeatSession)
-  const prop3 = orch.proposeStaffing(taskId, leadId, '招聘同毫秒测试成员', [{
-    handle: '同毫秒测试',
-    charter: { ...emptyCharter(), responsibility: '验证排序' },
-    model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
-    permission: 'auto_edit',
-    access: 'read',
-    checks: [],
-  }]);
+  const prop3 = orch.proposeStaffing(taskId, leadId, '招聘同毫秒测试成员', [
+    {
+      handle: '同毫秒测试',
+      charter: { ...emptyCharter(), responsibility: '验证排序' },
+      model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+      access: 'read',
+      checks: [],
+    },
+  ]);
   const tieSeat = (await orch.decideStaffing({ taskId, proposalSeq: prop3.proposalSeq, decision: 'approve' })).seats[0]!;
   store.runtime.insertSession(makeSession('es_tie_first', tieSeat.id, 900, 'nat_tie_1', 'closed'));
   store.runtime.insertSession(makeSession('es_tie_second', tieSeat.id, 900, 'nat_tie_2', 'closed'));
@@ -377,7 +407,11 @@ test('queue/updated emits taskSummary/updated with bumped updatedAt while lead t
 
   // Start a turn on lead and keep it running (autoFinish is false by default)
   const first = orch.sendMessage({
-    taskId, text: '先开始第一轮任务', mentions: [], focusSeatId: null, clientMessageId: 'q-turn-1',
+    taskId,
+    text: '先开始第一轮任务',
+    mentions: [],
+    focusSeatId: null,
+    clientMessageId: 'q-turn-1',
   });
   assert.equal(first.ok, true);
   await waitFor(() => adapter.sent.length === 1, 'lead turn started');
@@ -390,17 +424,32 @@ test('queue/updated emits taskSummary/updated with bumped updatedAt while lead t
 
   // Send a follow-up with followUpMode='queue' while turn is still active -> queued without landing on board
   const queuedRes = orch.sendMessage({
-    taskId, text: '等这轮结束后再处理', mentions: [], focusSeatId: null,
-    followUpMode: 'queue', clientMessageId: 'q-turn-2',
+    taskId,
+    text: '等这轮结束后再处理',
+    mentions: [],
+    focusSeatId: null,
+    followUpMode: 'queue',
+    clientMessageId: 'q-turn-2',
   });
   assert.equal(queuedRes.ok, true);
   assert.equal(queuedRes.delivery, 'queued');
   await flushMicrotasks();
 
   const slice = emitted.slice(beforeIdx);
-  assert.ok(slice.some((e) => e.event === 'queue/updated'), 'queue/updated emitted');
-  assert.equal(slice.some((e) => e.event === 'task/updated'), false, 'active task queue does not emit task/updated');
-  assert.equal(slice.some((e) => e.event === 'board/appended'), false, 'queued message has not landed on board yet');
+  assert.ok(
+    slice.some((e) => e.event === 'queue/updated'),
+    'queue/updated emitted',
+  );
+  assert.equal(
+    slice.some((e) => e.event === 'task/updated'),
+    false,
+    'active task queue does not emit task/updated',
+  );
+  assert.equal(
+    slice.some((e) => e.event === 'board/appended'),
+    false,
+    'queued message has not landed on board yet',
+  );
   const summaryUpdates = projectionEvents(slice, 'taskSummary/updated', taskId);
   assert.equal(summaryUpdates.length, 1, 'queue/updated must trigger taskSummary/updated');
   assert.ok((summaryUpdates[0]!.summary?.updatedAt ?? 0) > beforeUpdatedAt);
@@ -422,8 +471,10 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
 
   // Seed 32 workspace roster members in Task 1 so Task 2 inherits 32 idle roster seats
   const t1 = await orch.createTask({
-    title: '花名册源任务', projectDir,
-    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null }, permission: 'auto_edit',
+    title: '花名册源任务',
+    projectDir,
+    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null },
+    permission: 'auto_edit',
   });
   const rows = Array.from({ length: 32 }, (_, i) => ({
     handle: `常驻成员${String(i + 1).padStart(2, '0')}`,
@@ -438,20 +489,23 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
 
   // Task 2 inherits all 32 seats as idle roster copies; plus hire 1 active task-local writer to post progress
   const t2 = await orch.createTask({
-    title: '长历史性能任务', projectDir,
-    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null }, permission: 'auto_edit',
+    title: '长历史性能任务',
+    projectDir,
+    lead: { backend: 'claude-code', modelId: 'claude-opus-4-6', effort: null },
+    permission: 'auto_edit',
   });
   const taskId = t2.task.id;
   const leadId = t2.task.leadSeatId;
-  const activeProp = orch.proposeStaffing(taskId, leadId, '本任务执行成员', [{
-    handle: '活跃执行者',
-    charter: { ...emptyCharter(), responsibility: '持续推进' },
-    model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
-    permission: 'auto_edit',
-    access: 'read',
-    checks: [],
-    ephemeral: true,
-  }]);
+  const activeProp = orch.proposeStaffing(taskId, leadId, '本任务执行成员', [
+    {
+      handle: '活跃执行者',
+      charter: { ...emptyCharter(), responsibility: '持续推进' },
+      model: { backend: 'claude-code', modelId: 'claude-sonnet-4-5', effort: null },
+      access: 'read',
+      checks: [],
+      ephemeral: true,
+    },
+  ]);
   const activeSeat = (await orch.decideStaffing({ taskId, proposalSeq: activeProp.proposalSeq, decision: 'approve' })).seats[0]!;
   await flushMicrotasks();
 
@@ -470,7 +524,8 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
       });
     }
     for (let i = 0; i < 25; i++) {
-      store.workflow.insertAssignment({ title: '测试交付',
+      store.workflow.insertAssignment({
+        title: '测试交付',
         id: `asg_hist_${i}` as AssignmentId,
         taskId,
         seatId: activeSeat.id,
@@ -496,14 +551,31 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
   let readQueries = 0;
   let boardScans = 0;
   const nonIdleQueries = t.mock.method(store.tasks, 'nonIdleRosterSeatIds');
-  kdb.get = (...args: unknown[]) => { readQueries++; return origGet(...args); };
+  kdb.get = (...args: unknown[]) => {
+    readQueries++;
+    return origGet(...args);
+  };
   kdb.all = (...args: unknown[]) => {
     readQueries++;
     if (typeof args[0] === 'string' && args[0].includes('json_tree(e.payload_json)')) boardScans++;
     return origAll(...args);
   };
-  t.after(() => { kdb.get = origGet; kdb.all = origAll; });
+  t.after(() => {
+    kdb.get = origGet;
+    kdb.all = origAll;
+  });
 
+  const ids = [taskId, ...Array.from({ length: 99 }, (_, i) => `tsk_missing_${i}` as TaskId)];
+  readQueries = 0;
+  const batch = orch.projections.background(ids);
+  assert.equal(readQueries, 4, 'batch approval, gate, seat and integration queries must be constant');
+  assert.equal(batch.length, 100);
+  assert.deepEqual(batch[0]!.attention, warmed.attention);
+  assert.deepEqual(
+    batch[0]!.seats,
+    warmed.seats.map(({ id, handle }) => ({ id, handle })),
+  );
+  readQueries = 0;
   // 1. Batch idleRosterSeatIds on 32 idle seats + 2,000 board events must use O(1) queries (<= 4)
   readQueries = 0;
   const idleIds = orch.rosterService.idleRosterSeatIds(store.tasks.getTask(taskId)!);
@@ -511,6 +583,15 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
   assert.equal(nonIdleQueries.mock.callCount(), 1);
   assert.equal(boardScans, 1);
   assert.ok(readQueries <= 4, `Expected <= 4 batch SQL queries for 32 idle seats, got ${readQueries}`);
+
+  readQueries = 0;
+  const page = store.board.page(taskId, undefined, 200);
+  assert.equal(page.length, 200);
+  assert.equal(readQueries, 1, 'a page must load recipients and overlays in the same statement');
+  assert.deepEqual(
+    page.map((e) => store.board.getEvent(taskId, e.seq)),
+    page,
+  );
 
   // 2. AssignmentView loads the task's historical assignments with batched reads.
   readQueries = 0;
@@ -524,7 +605,8 @@ test('batch idleRosterSeatIds, seatAssignments, and board_post filtering avoid N
   boardScans = 0;
   readQueries = 0;
   await orch.handleMcpTool({ taskId, seatId: activeSeat.id, role: 'member' }, 'board_post', {
-    text: '阶段进度更新', silent: true,
+    text: '阶段进度更新',
+    silent: true,
   });
   await flushMicrotasks();
   assert.equal(projectionEvents(emitted.slice(postIdx), 'idleRoster/updated', taskId).length, 0);
@@ -597,7 +679,12 @@ test('Coordinator.shutdown() and kernel.close() cancel pending microtask flushes
 
     const postCloseProjections: Array<{ event: EventName; payload: unknown }> = [];
     kernel.orchestrator.onEvent((event, payload) => {
-      if (event === 'taskSummary/updated' || event === 'assignment/updated' || event === 'idleRoster/updated' || event === 'attention/updated') {
+      if (
+        event === 'taskSummary/updated' ||
+        event === 'assignment/updated' ||
+        event === 'idleRoster/updated' ||
+        event === 'attention/updated'
+      ) {
         postCloseProjections.push({ event, payload });
       }
     });
@@ -611,4 +698,48 @@ test('Coordinator.shutdown() and kernel.close() cancel pending microtask flushes
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('MCP dismissal publishes the committed assignment state without a board event or snapshot refresh', async (t) => {
+  const env = useEnv(t);
+  const { orch, store, emitted } = env;
+  const { taskId, leadId } = await newTask(env, 'claude-code');
+  await hireSeats(orch, taskId, leadId, [{ handle: 'worker', access: 'read', backend: 'claude-code', modelId: 'm' }]);
+  const lead = { taskId, seatId: leadId, role: 'lead' as const };
+  await orch.handleMcpTool(lead, 'assign', { seatHandle: 'worker', title: 'audit', brief: 'audit' });
+  await flushMicrotasks();
+  const [before] = orch.getTaskSnapshot(taskId).assignments;
+  assert.equal(before!.state, 'working');
+  const reads = t.mock.method(store.board, 'collabEvents');
+  emitted.length = 0;
+  assert.throws(
+    () =>
+      store.tx(() => {
+        store.workflow.updateAssignment(taskId, before!.id, { state: 'cancelled' }, Date.now());
+        throw new Error('abort');
+      }),
+    /abort/,
+  );
+  await flushMicrotasks();
+  assert.equal(reads.mock.callCount(), 0);
+  await orch.handleMcpTool(lead, 'dismiss', { seatHandle: 'worker' });
+  await flushMicrotasks();
+  const updates = projectionEvents(emitted, 'assignment/updated', taskId);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0]!.assignment.state, 'cancelled');
+  assert.deepEqual(reads.mock.calls[0]?.arguments[1], new Set([before!.id]));
+  assert.deepEqual(
+    updates.map((u) => u.assignment),
+    orch.getTaskSnapshot(taskId).assignments,
+  );
+});
+
+test('snapshot reads seats and assignments once across plan and timeline projections', async (t) => {
+  const env = useEnv(t);
+  const { taskId } = await newTask(env, 'claude-code');
+  const seats = t.mock.method(env.store.tasks, 'listSeats');
+  const assignments = t.mock.method(env.store.workflow, 'assignmentsOf');
+  env.orch.getTaskSnapshot(taskId);
+  assert.equal(seats.mock.callCount(), 1);
+  assert.equal(assignments.mock.callCount(), 1);
 });

@@ -1,17 +1,29 @@
-import { BoardQueueRepo, type DeliveryRow } from './board-queue-repo';
-import { defaultSqlDir, KernelDatabase, SCHEMA_VERSION, type DatabaseOptions, type SyncResult } from './database';
-import { ExperienceRepo, type ExperienceQueryFilter, type ScopeActiveCount } from './experience-repo';
+import { BoardQueueRepo } from './board-queue-repo';
+import { defaultSqlDir, KernelDatabase, SCHEMA_VERSION, type DatabaseOptions, type StoreChange, type SyncResult } from './database';
+import { ExperienceRepo } from './experience-repo';
 import { GateRepo } from './gate-repo';
-import { RuntimeRepo, type MergeIntent, type MergeIntentState, type PendingWorktreeCleanup } from './runtime-repo';
+import { RuntimeRepo, type MergeIntent } from './runtime-repo';
 import { ExecutionRepo } from './execution-repo';
-import { emptyCharter, TaskSeatRepo, type SeatExt, type TaskExt, type WorkspaceMember } from './task-seat-repo';
+import { emptyCharter, TaskSeatRepo, type WorkspaceMember } from './task-seat-repo';
 import { SeatPlanRepo } from './seat-plan-repo';
 import { TurnSummaryRepo } from './turn-summary-repo';
 import { WorkflowRepo } from './workflow-repo';
 
 export {
-  BoardQueueRepo, defaultSqlDir, emptyCharter, ExperienceRepo, GateRepo, KernelDatabase, RuntimeRepo, SCHEMA_VERSION, ExecutionRepo, TaskSeatRepo, WorkflowRepo,
-  type DatabaseOptions, type DeliveryRow, type ExperienceQueryFilter, type MergeIntent, type MergeIntentState, type PendingWorktreeCleanup, type ScopeActiveCount, type SeatExt, type TaskExt, type WorkspaceMember,
+  BoardQueueRepo,
+  defaultSqlDir,
+  emptyCharter,
+  ExperienceRepo,
+  GateRepo,
+  KernelDatabase,
+  RuntimeRepo,
+  SCHEMA_VERSION,
+  ExecutionRepo,
+  TaskSeatRepo,
+  WorkflowRepo,
+  type DatabaseOptions,
+  type MergeIntent,
+  type WorkspaceMember,
 };
 
 export class Store {
@@ -39,11 +51,33 @@ export class Store {
     this.seatPlans = new SeatPlanRepo(this.kernelDb);
   }
 
-  static isInMemory(store: Store): boolean { return store.kernelDb.file === ':memory:'; }
+  static isInMemory(store: Store): boolean {
+    return store.kernelDb.file === ':memory:';
+  }
 
-  close(): void { this.kernelDb.close(); }
-  pragma(name: string): unknown { return this.kernelDb.pragma(name); }
-  tx<T>(fn: () => SyncResult<T>): T { return this.kernelDb.tx(fn); }
-  getMeta(key: string): string | null { return this.kernelDb.getMeta(key); }
-  setMeta(key: string, value: string): void { this.kernelDb.setMeta(key, value); }
+  close(): void {
+    this.kernelDb.close();
+  }
+  pragma(name: string): unknown {
+    return this.kernelDb.pragma(name);
+  }
+  tx<T>(fn: () => SyncResult<T>): T {
+    return this.kernelDb.tx(fn);
+  }
+  onChange(listener: (change: StoreChange) => void) {
+    return this.kernelDb.onChange(listener);
+  }
+  /** Defers `fn` until the outermost `tx()` commits (dropped on rollback; runs now outside a transaction). Use it to emit events. */
+  afterCommit(fn: () => void): void {
+    this.kernelDb.afterCommit(fn);
+  }
+  get inTransaction(): boolean {
+    return this.kernelDb.inTransaction;
+  }
+  getMeta(key: string): string | null {
+    return this.kernelDb.getMeta(key);
+  }
+  setMeta(key: string, value: string): void {
+    this.kernelDb.setMeta(key, value);
+  }
 }

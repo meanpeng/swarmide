@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { GitFork, RotateCcw } from 'lucide-react';
 import type {
-  BoardEvent, CheckpointPhase, CheckpointRollbackMode, Seat, TaskCheckpointRollbackImpact,
-  TaskSnapshot, TurnCheckpointInfo, TurnCheckpointMarker,
+  BoardEvent,
+  CheckpointPhase,
+  CheckpointRollbackMode,
+  Seat,
+  TaskCheckpointRollbackImpact,
+  TaskSnapshot,
+  TurnCheckpointInfo,
+  TurnCheckpointMarker,
 } from '@swarmide/shared';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../../store/SwarmContext';
@@ -13,7 +19,10 @@ const DRIFT_NOTICE = '工作树在确认期间已发生变化，回退信息已�
 function impactSignature(impact: TaskCheckpointRollbackImpact | undefined): string {
   if (!impact) return '';
   const members = (list: Pick<Seat, 'id' | 'handle'>[]) =>
-    [...list].sort((a, b) => a.id.localeCompare(b.id)).map((m) => `${m.id}:${m.handle}`).join(',');
+    [...list]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((m) => `${m.id}:${m.handle}`)
+      .join(',');
   return JSON.stringify({
     restoreIntegration: impact.restoreIntegration,
     restoreMembers: members(impact.restoreMembers),
@@ -25,16 +34,18 @@ function impactSignature(impact: TaskCheckpointRollbackImpact | undefined): stri
 }
 
 function rollbackLiveSignature(
-  snapshot: TaskSnapshot | null | undefined,
+  snapshot: Pick<TaskSnapshot, 'task' | 'seats' | 'worktrees'> | null | undefined,
   boardEvents: readonly BoardEvent[] | undefined,
   taskId: BoardEvent['taskId'],
 ): string {
   if (!snapshot || snapshot.task.id !== taskId) return '';
   const seats = snapshot.seats.map((s) => `${s.id}:${s.lifecycle}:${s.handle}:${s.worktree?.state ?? ''}`).join(',');
   const worktrees = snapshot.worktrees.map((w) => `${w.seatId ?? 'integration'}:${w.state}:${w.baseSha}`).join(',');
-  const mergeEv = boardEvents ? [...boardEvents].reverse().find(
-    (ev) => ev.taskId === taskId && ev.kind === 'system' && (ev.payload as { type?: unknown } | null)?.type === 'merge_applied',
-  ) : undefined;
+  const mergeEv = boardEvents
+    ? [...boardEvents]
+        .reverse()
+        .find((ev) => ev.taskId === taskId && ev.kind === 'system' && (ev.payload as { type?: unknown } | null)?.type === 'merge_applied')
+    : undefined;
   return `${snapshot.task.status}|${seats}|${worktrees}|${mergeEv?.seq ?? 0}`;
 }
 
@@ -64,7 +75,8 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
     let cancelled = false;
     setLoadingInfo(true);
     setLoadError('');
-    ctl.history.getCheckpoint({ taskId: event.taskId, turnSeq: event.seq })
+    ctl.history
+      .getCheckpoint({ taskId: event.taskId, turnSeq: event.seq })
       .then((res) => {
         if (cancelled) return;
         const nextSig = res.scope === 'task' && res.before && res.rollbackImpact ? impactSignature(res.rollbackImpact) : null;
@@ -81,7 +93,9 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
           setLoadingInfo(false);
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [dialog, client, ctl, event.taskId, event.seq, liveSignature]);
 
   const run = async (action: () => Promise<boolean>) => {
@@ -115,10 +129,15 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
         showLatest(latest, '');
         return false;
       }
-      if (seenSig !== impactSignature(latest.rollbackImpact)
-        || latest.stateToken !== expectedStateToken
-        || (mode === 'restore_files' && latest.rollbackImpact.restoreBlockedReason)) {
-        showLatest(latest, latest.stateToken !== expectedStateToken ? DRIFT_NOTICE : '任务状态已变更，回退影响范围已刷新，请核对后再次确认。');
+      if (
+        seenSig !== impactSignature(latest.rollbackImpact) ||
+        latest.stateToken !== expectedStateToken ||
+        (mode === 'restore_files' && latest.rollbackImpact.restoreBlockedReason)
+      ) {
+        showLatest(
+          latest,
+          latest.stateToken !== expectedStateToken ? DRIFT_NOTICE : '任务状态已变更，回退影响范围已刷新，请核对后再次确认。',
+        );
         return false;
       }
       try {
@@ -133,12 +152,13 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
     });
   };
 
-  const fork = (phase: CheckpointPhase) => void run(async () => {
-    if (!client) throw new Error('内核尚未连接');
-    const snapshot = await ctl.history.forkCheckpoint({ ...target, phase });
-    await selectTask(snapshot.task.id);
-    return true;
-  });
+  const fork = (phase: CheckpointPhase) =>
+    void run(async () => {
+      if (!client) throw new Error('内核尚未连接');
+      const snapshot = await ctl.history.forkCheckpoint({ ...target, phase });
+      await selectTask(snapshot.task.id);
+      return true;
+    });
 
   const open = (next: 'rollback' | 'fork' | null) => {
     setError('');
@@ -154,22 +174,43 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
   const impact = isTaskInfo ? info.rollbackImpact : undefined;
   const canRollback = !busy && !loadingInfo && !loadError && Boolean(isTaskInfo && info?.before && impact);
   const canRestoreFiles = canRollback && !impact?.restoreBlockedReason;
-  const rollbackAlert = loadingInfo ? null : loadError
-    || (info && !isTaskInfo ? '此回合为旧版单成员检查点，不支持任务级回退。' : '')
-    || (isTaskInfo && (!info.before || !impact) ? '此回合缺少可用的任务开始检查点，无法回退。' : '');
+  const rollbackAlert = loadingInfo
+    ? null
+    : loadError ||
+      (info && !isTaskInfo ? '此回合为旧版单成员检查点，不支持任务级回退。' : '') ||
+      (isTaskInfo && (!info.before || !impact) ? '此回合缺少可用的任务开始检查点，无法回退。' : '');
 
   return (
     <div className="flex flex-wrap items-center gap-1">
       {checkpoint.before && (
-        <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground" onClick={() => open('rollback')}>
-          <RotateCcw aria-hidden="true" className="size-3" />回退
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground"
+          onClick={() => open('rollback')}
+        >
+          <RotateCcw aria-hidden="true" className="size-3" />
+          回退
         </Button>
       )}
-      <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground" onClick={() => open('fork')}>
-        <GitFork aria-hidden="true" className="size-3" />分叉
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-6 gap-1 px-1.5 text-xs text-faint-foreground transition-colors group-hover/turnend:text-muted-foreground hover:text-foreground"
+        onClick={() => open('fork')}
+      >
+        <GitFork aria-hidden="true" className="size-3" />
+        分叉
       </Button>
 
-      <Dialog open={dialog !== null} onOpenChange={(next) => { if (!next && !busy) open(null); }}>
+      <Dialog
+        open={dialog !== null}
+        onOpenChange={(next) => {
+          if (!next && !busy) open(null);
+        }}
+      >
         <DialogContent showCloseButton={!busy}>
           <DialogHeader>
             <DialogTitle>{dialog === 'rollback' ? '回退任务到本回合开始前' : '从本回合分叉新任务'}</DialogTitle>
@@ -182,13 +223,25 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
 
           {dialog === 'rollback' && (
             <div className="space-y-2 text-xs">
-              {loadingInfo && <p role="status" className="text-muted-foreground">正在评估回退影响…</p>}
-              {rollbackAlert && <p role="alert" className="text-sm text-destructive">{rollbackAlert}</p>}
+              {loadingInfo && (
+                <p role="status" className="text-muted-foreground">
+                  正在评估回退影响…
+                </p>
+              )}
+              {rollbackAlert && (
+                <p role="alert" className="text-sm text-destructive">
+                  {rollbackAlert}
+                </p>
+              )}
               {!loadingInfo && !rollbackAlert && isTaskInfo && info?.before && impact && (
                 <div data-testid="rollback-impact" className="space-y-2 rounded-lg border border-border bg-surface p-3 text-foreground">
                   <div className="font-medium">影响范围预览</div>
                   {impactChangedNotice && (
-                    <p role="status" data-testid="rollback-impact-refreshed" className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-1.5 text-warning-subtle-foreground">
+                    <p
+                      role="status"
+                      data-testid="rollback-impact-refreshed"
+                      className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-1.5 text-warning-subtle-foreground"
+                    >
                       {impactChangedNotice}
                     </p>
                   )}
@@ -202,9 +255,7 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
                     <li>
                       还原成员工作树：
                       <span className="text-foreground">
-                        {impact.restoreMembers.length > 0
-                          ? impact.restoreMembers.map((m) => `@${m.handle}`).join('、')
-                          : '无'}
+                        {impact.restoreMembers.length > 0 ? impact.restoreMembers.map((m) => `@${m.handle}`).join('、') : '无'}
                       </span>
                     </li>
                     {impact.dismissMembers.length > 0 && (
@@ -222,7 +273,10 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
                     </p>
                   )}
                   {impact.restoreBlockedReason && (
-                    <div role="status" className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-2 text-warning-subtle-foreground">
+                    <div
+                      role="status"
+                      className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-2 text-warning-subtle-foreground"
+                    >
                       <p className="font-medium">当前无法还原文件：{impact.restoreBlockedReason}</p>
                       <p className="mt-0.5 text-muted-foreground">可改选「回退并保留改动」，或关闭弹窗后使用「分叉」创建新任务。</p>
                     </div>
@@ -232,18 +286,36 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
             </div>
           )}
 
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={() => open(null)}>取消</Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => open(null)}>
+              取消
+            </Button>
             {dialog === 'rollback' ? (
               <>
-                <Button type="button" variant="secondary" disabled={!canRollback} onClick={() => rollback('keep_changes')}>回退并保留改动</Button>
-                <Button type="button" variant="destructive" disabled={!canRestoreFiles} onClick={() => rollback('restore_files')}>回退并还原文件</Button>
+                <Button type="button" variant="secondary" disabled={!canRollback} onClick={() => rollback('keep_changes')}>
+                  回退并保留改动
+                </Button>
+                <Button type="button" variant="destructive" disabled={!canRestoreFiles} onClick={() => rollback('restore_files')}>
+                  回退并还原文件
+                </Button>
               </>
             ) : (
               <>
-                {checkpoint.before && <Button type="button" variant="secondary" disabled={busy} onClick={() => fork('before')}>从开始前分叉</Button>}
-                {checkpoint.after && <Button type="button" disabled={busy} onClick={() => fork('after')}>从结束后分叉</Button>}
+                {checkpoint.before && (
+                  <Button type="button" variant="secondary" disabled={busy} onClick={() => fork('before')}>
+                    从开始前分叉
+                  </Button>
+                )}
+                {checkpoint.after && (
+                  <Button type="button" disabled={busy} onClick={() => fork('after')}>
+                    从结束后分叉
+                  </Button>
+                )}
               </>
             )}
           </DialogFooter>

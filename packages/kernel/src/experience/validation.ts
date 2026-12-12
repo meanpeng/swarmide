@@ -1,5 +1,12 @@
 import path from 'node:path';
-import { EXPERIENCE_LIMITS, type ExperienceCategory, type ExperienceEntry, type ExperienceScope, type ExperienceSnapshot, type ExperienceStatus } from '@swarmide/shared';
+import {
+  EXPERIENCE_LIMITS,
+  type ExperienceCategory,
+  type ExperienceEntry,
+  type ExperienceScope,
+  type ExperienceSnapshot,
+  type ExperienceStatus,
+} from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { sanitizeExperienceText } from '../util/redact';
 
@@ -9,18 +16,33 @@ export const STATUSES = new Set<ExperienceStatus>(['pending', 'active', 'expired
 const MAX_PATH_LEN = 200;
 
 export const snapOf = (e: ExperienceEntry): ExperienceSnapshot => ({
-  scope: e.scope, memberId: e.memberId ?? null, seatHandle: e.seatHandle, category: e.category, title: e.title,
-  detail: e.detail, paths: [...e.paths], status: e.status, pinned: e.pinned,
+  scope: e.scope,
+  memberId: e.memberId ?? null,
+  seatHandle: e.seatHandle,
+  category: e.category,
+  title: e.title,
+  detail: e.detail,
+  paths: [...e.paths],
+  status: e.status,
+  pinned: e.pinned,
 });
 
 export const snapsEqual = (a: ExperienceSnapshot, b: ExperienceSnapshot) =>
-  a.scope === b.scope && a.memberId === b.memberId && (a.memberId != null || a.seatHandle === b.seatHandle) && a.category === b.category &&
-  a.title === b.title && a.detail === b.detail && a.status === b.status && a.pinned === b.pinned &&
-  a.paths.length === b.paths.length && a.paths.every((p, i) => p === b.paths[i]);
+  a.scope === b.scope &&
+  a.memberId === b.memberId &&
+  (a.memberId != null || a.seatHandle === b.seatHandle) &&
+  a.category === b.category &&
+  a.title === b.title &&
+  a.detail === b.detail &&
+  a.status === b.status &&
+  a.pinned === b.pinned &&
+  a.paths.length === b.paths.length &&
+  a.paths.every((p, i) => p === b.paths[i]);
 
 export function sanitizePaths(paths: unknown): string[] {
   if (!Array.isArray(paths)) return [];
-  const seen = new Set<string>(), out: string[] = [];
+  const seen = new Set<string>(),
+    out: string[] = [];
   for (const raw of paths) {
     if (typeof raw !== 'string') continue;
     if (/[\r\n\0\x00-\x1f\x7f]/.test(raw)) throw new KernelError('bad_request', '关联路径不能包含换行或控制字符');
@@ -30,9 +52,14 @@ export function sanitizePaths(paths: unknown): string[] {
       throw new KernelError('bad_request', `关联路径必须为工作区内相对路径：${trimmed}`);
     const norm = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
     if (!norm) continue;
-    if (norm.split('/').some((s) => s === '..' || s === '.')) throw new KernelError('bad_request', `关联路径不允许包含 .. 或 . 目录段：${trimmed}`);
+    if (norm.split('/').some((s) => s === '..' || s === '.'))
+      throw new KernelError('bad_request', `关联路径不允许包含 .. 或 . 目录段：${trimmed}`);
     if ([...norm].length > MAX_PATH_LEN) throw new KernelError('bad_request', `单条关联路径长度不能超过 ${MAX_PATH_LEN} 字符`);
-    if (!seen.has(norm)) { seen.add(norm); out.push(norm); if (out.length >= EXPERIENCE_LIMITS.MAX_PATHS) break; }
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+      if (out.length >= EXPERIENCE_LIMITS.MAX_PATHS) break;
+    }
   }
   return out;
 }
@@ -65,7 +92,8 @@ export function validateExperiencePatch(
 }
 
 export function mergeDetailsLosslessly(keep: string, dup: string): { merged: string; distinct: boolean } | null {
-  const nk = keep.replace(/\r\n/g, '\n').trim(), nd = dup.replace(/\r\n/g, '\n').trim();
+  const nk = keep.replace(/\r\n/g, '\n').trim(),
+    nd = dup.replace(/\r\n/g, '\n').trim();
   if (!nd || nk === nd) return { merged: keep, distinct: false };
   const combined = `${keep.trim()}\n补充：${dup.trim()}`;
   return [...combined].length <= EXPERIENCE_LIMITS.DETAIL_MAX_LEN ? { merged: combined, distinct: true } : null;

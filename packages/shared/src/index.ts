@@ -32,7 +32,6 @@ export * from './humanTime';
 export * from './delivery';
 export * from './ask-user';
 export * from './board/ask-user';
-export * from './board/roster-change';
 export * from './board/parse-gate';
 export * from './experience';
 export * from './plan';

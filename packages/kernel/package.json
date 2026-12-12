@@ -8,7 +8,8 @@
     ".": "./src/index.ts"
   },
   "bin": {
-    "swarmide-kernel": "./dist/entry-stdio.js"
+    "swarmide-kernel": "./dist/entry-stdio.js",
+    "swarmide-run": "./dist/entry-run.js"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

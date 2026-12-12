@@ -14,7 +14,9 @@ export async function resolveExperienceWorkspace(projectDir: AbsPath): Promise<{
 export class ExperienceWorkspace {
   constructor(private readonly deps: ExperienceServiceDeps) {}
 
-  getMirrorDir(projectDir: AbsPath): AbsPath { return resolveMirrorDir(this.deps.dataDir, normalizeProjectDir(projectDir)); }
+  getMirrorDir(projectDir: AbsPath): AbsPath {
+    return resolveMirrorDir(this.deps.dataDir, normalizeProjectDir(projectDir));
+  }
 
   async requireProjectDir(projectDir: AbsPath | undefined): Promise<{ normDir: AbsPath; repoKey: string | null }> {
     if (!projectDir?.trim()) throw new KernelError('bad_request', 'projectDir is required');
@@ -32,15 +34,26 @@ export class ExperienceWorkspace {
 
   async trySyncMirror(projectDir: AbsPath, taskId: TaskId | null = null): Promise<string | null> {
     const { normDir: norm, repoKey } = await resolveExperienceWorkspace(projectDir);
-    if (this.deps.mirrorEnabled === false) { this.deps.store.experience.markMirrorSynced(norm, repoKey); return null; }
+    if (this.deps.mirrorEnabled === false) {
+      this.deps.store.experience.markMirrorSynced(norm, repoKey);
+      return null;
+    }
     try {
-      (this.deps.syncMirrorFn ?? syncWorkspaceMirror)(this.deps.dataDir, norm, this.deps.store.experience.listAllInWorkspace(norm, repoKey));
+      (this.deps.syncMirrorFn ?? syncWorkspaceMirror)(
+        this.deps.dataDir,
+        norm,
+        this.deps.store.experience.listAllInWorkspace(norm, repoKey),
+      );
       this.deps.store.experience.markMirrorSynced(norm, repoKey);
       return null;
     } catch (err) {
       this.deps.store.experience.bumpMirrorDirtyGen(norm, repoKey);
       const msg = err instanceof Error ? err.message : String(err);
-      this.deps.emit('kernel/notice', { level: 'warn', message: `经验已保存到本地数据库，但同步 Markdown 镜像失败（将在下次操作或重启时自动补写）：${msg}`, taskId });
+      this.deps.emit('kernel/notice', {
+        level: 'warn',
+        message: `经验已保存到本地数据库，但同步 Markdown 镜像失败（将在下次操作或重启时自动补写）：${msg}`,
+        taskId,
+      });
       return msg;
     }
   }
@@ -60,7 +73,12 @@ export class ExperienceWorkspace {
     return dirs;
   }
 
-  async publishChange(dirs: readonly AbsPath[], reason: RpcEvents['experience/updated']['reason'], entry?: Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle'> | null, taskId: TaskId | null = null): Promise<string | null> {
+  async publishChange(
+    dirs: readonly AbsPath[],
+    reason: RpcEvents['experience/updated']['reason'],
+    entry?: Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle'> | null,
+    taskId: TaskId | null = null,
+  ): Promise<string | null> {
     let firstWarning: string | null = null;
     for (const dir of dirs) {
       this.emitUpdated(dir, reason, entry);
@@ -76,7 +94,17 @@ export class ExperienceWorkspace {
     for (const dir of this.deps.store.experience.listMirrorDirtyDirs()) if (!target || dir === target) await this.trySyncMirror(dir);
   }
 
-  emitUpdated(projectDir: AbsPath, reason: RpcEvents['experience/updated']['reason'], entry?: Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle'> | null): void {
-    this.deps.emit('experience/updated', { projectDir, reason, entryId: entry?.id, scope: entry?.scope, seatHandle: entry?.seatHandle ?? null });
+  emitUpdated(
+    projectDir: AbsPath,
+    reason: RpcEvents['experience/updated']['reason'],
+    entry?: Pick<ExperienceEntry, 'id' | 'scope' | 'seatHandle'> | null,
+  ): void {
+    this.deps.emit('experience/updated', {
+      projectDir,
+      reason,
+      entryId: entry?.id,
+      scope: entry?.scope,
+      seatHandle: entry?.seatHandle ?? null,
+    });
   }
 }

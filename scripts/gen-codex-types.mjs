@@ -15,9 +15,7 @@ function resolveSafeOutputDir(rawArg) {
     return fs.mkdtempSync(path.join(tmpRoot, 'codex-ts-'));
   }
   const resolved = path.resolve(rawArg);
-  const parentReal = fs.existsSync(path.dirname(resolved))
-    ? fs.realpathSync(path.dirname(resolved))
-    : path.dirname(resolved);
+  const parentReal = fs.existsSync(path.dirname(resolved)) ? fs.realpathSync(path.dirname(resolved)) : path.dirname(resolved);
   const canonical = path.join(parentReal, path.basename(resolved));
   const insideTmp = canonical.startsWith(tmpRoot + path.sep);
 
@@ -28,7 +26,7 @@ function resolveSafeOutputDir(rawArg) {
       if (!owned) {
         console.error(
           `[gen:codex] Refusing to delete non-empty directory outside ${tmpRoot}: ${canonical}\n` +
-          `Pass a path inside ${tmpRoot}, an empty directory, or omit the argument to create a fresh temp dir.`,
+            `Pass a path inside ${tmpRoot}, an empty directory, or omit the argument to create a fresh temp dir.`,
         );
         process.exit(1);
       }

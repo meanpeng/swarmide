@@ -9,7 +9,10 @@ test('turn history preserves tool output and confirmed results when another tool
   const codex = adapters.codex;
   const k = await memoryKernel(t, adapters);
   const { task } = await k.orchestrator.createTask({
-    title: 'Tool history', projectDir: null, lead: { backend: 'codex', modelId: 'gpt-test', effort: null }, permission: 'auto_edit',
+    title: 'Tool history',
+    projectDir: null,
+    lead: { backend: 'codex', modelId: 'gpt-test', effort: null },
+    permission: 'auto_edit',
   });
   k.orchestrator.sendMessage({ taskId: task.id, text: 'Verify', mentions: [], focusSeatId: null, clientMessageId: 'verify-1' });
   await flush(30);
@@ -18,8 +21,14 @@ test('turn history preserves tool output and confirmed results when another tool
   codex.tool(handle, 'confirmed', 'completed', 'done');
   codex.tool(handle, 'unreported', 'in_progress');
   codex.emitNorm({
-    type: 'tool_update', sessionId: handle.sessionId, turnId, backend: 'codex', at: codex.clock,
-    toolCallId: 'unreported', status: 'in_progress', outputDelta: 'partial output',
+    type: 'tool_update',
+    sessionId: handle.sessionId,
+    turnId,
+    backend: 'codex',
+    at: codex.clock,
+    toolCallId: 'unreported',
+    status: 'in_progress',
+    outputDelta: 'partial output',
   });
   codex.finish(handle);
   await flush(30);
@@ -29,10 +38,13 @@ test('turn history preserves tool output and confirmed results when another tool
   assert.equal(payload?.turnEnd?.stopReason, 'end_turn');
   const userSeq = k.store.board.page(task.id, undefined, 20).find((e) => e.kind === 'user_message')!.seq;
   assert.deepEqual(payload?.triggerSeqs, [userSeq], 'the final message records which delivery started the turn');
-  assert.deepEqual(payload?.steps?.map((step) => step.kind === 'tool' && [step.toolCallId, step.status, step.output]), [
-    ['confirmed', 'completed', 'done'],
-    ['unreported', 'unconfirmed', 'partial output'],
-  ]);
+  assert.deepEqual(
+    payload?.steps?.map((step) => step.kind === 'tool' && [step.toolCallId, step.status, step.output]),
+    [
+      ['confirmed', 'completed', 'done'],
+      ['unreported', 'unconfirmed', 'partial output'],
+    ],
+  );
 });
 
 test('events a seat writes through swarm tools during its turn carry that turn id', async (t) => {
@@ -40,7 +52,10 @@ test('events a seat writes through swarm tools during its turn carry that turn i
   const codex = adapters.codex;
   const k = await memoryKernel(t, adapters);
   const { task } = await k.orchestrator.createTask({
-    title: 'Turn-bound posts', projectDir: null, lead: { backend: 'codex', modelId: 'gpt-test', effort: null }, permission: 'auto_edit',
+    title: 'Turn-bound posts',
+    projectDir: null,
+    lead: { backend: 'codex', modelId: 'gpt-test', effort: null },
+    permission: 'auto_edit',
   });
   k.orchestrator.sendMessage({ taskId: task.id, text: 'Go', mentions: [], focusSeatId: null, clientMessageId: 'go-1' });
   await flush(30);
@@ -51,11 +66,25 @@ test('events a seat writes through swarm tools during its turn carry that turn i
   await flush(30);
   await k.orchestrator.handleMcpTool(caller, 'board_post', { text: '回合外的补充' });
 
-  const posts = k.store.board.page(task.id, undefined, 50).filter((e) => e.kind === 'agent_message' && !(e.payload as AgentMessagePayload | null)?.turnEnd);
-  assert.deepEqual(posts.map((e) => [e.body, e.turnId]), [['进度：已检查工作区', turnId], ['回合外的补充', null]]);
-  const final = k.store.board.page(task.id, undefined, 50).find((e) => e.kind === 'agent_message' && (e.payload as AgentMessagePayload | null)?.turnEnd);
+  const posts = k.store.board
+    .page(task.id, undefined, 50)
+    .filter((e) => e.kind === 'agent_message' && !(e.payload as AgentMessagePayload | null)?.turnEnd);
+  assert.deepEqual(
+    posts.map((e) => [e.body, e.turnId]),
+    [
+      ['进度：已检查工作区', turnId],
+      ['回合外的补充', null],
+    ],
+  );
+  const final = k.store.board
+    .page(task.id, undefined, 50)
+    .find((e) => e.kind === 'agent_message' && (e.payload as AgentMessagePayload | null)?.turnEnd);
   assert.match(final?.kernelTurnId ?? '', /^kt_/, 'the turn record carries the kernel turn id');
-  assert.deepEqual(posts.map((e) => e.kernelTurnId), [final?.kernelTurnId, null], 'tool writes inside the turn share it; writes after the turn do not');
+  assert.deepEqual(
+    posts.map((e) => e.kernelTurnId),
+    [final?.kernelTurnId, null],
+    'tool writes inside the turn share it; writes after the turn do not',
+  );
 });
 
 test('follow-up timeline: native steer flushes prefix segment BEFORE interjection; rejected steer falls back to next turn', async (t) => {
@@ -63,7 +92,12 @@ test('follow-up timeline: native steer flushes prefix segment BEFORE interjectio
   const claude = adapters['claude-code'] as FlowAdapter;
   claude.autoFinish = false;
   const k = await memoryKernel(t, adapters);
-  const snap = await k.orchestrator.createTask({ title: 'Steer', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+  const snap = await k.orchestrator.createTask({
+    title: 'Steer',
+    projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'auto_edit',
+  });
   const taskId = snap.task.id;
   k.orchestrator.sendMessage({ taskId, text: '任务一', mentions: [], focusSeatId: null, clientMessageId: 'u1' });
   await flush(30);
@@ -105,12 +139,24 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
   const agy = adapters.antigravity as FlowAdapter;
   agy.autoFinish = false;
   const k = await memoryKernel(t, adapters);
-  const snap = await k.orchestrator.createTask({ title: 'Queue', projectDir: null, lead: { backend: 'antigravity', modelId: 'gemini-3', effort: null }, permission: 'auto_edit' });
+  const snap = await k.orchestrator.createTask({
+    title: 'Queue',
+    projectDir: null,
+    lead: { backend: 'antigravity', modelId: 'gemini-3', effort: null },
+    permission: 'auto_edit',
+  });
   const taskId = snap.task.id;
   k.orchestrator.sendMessage({ taskId, text: '第一轮', mentions: [], focusSeatId: null, clientMessageId: 'q1' });
   await flush(30);
 
-  const r2 = k.orchestrator.sendMessage({ taskId, text: '排队消息 A', mentions: [], focusSeatId: null, clientMessageId: 'q2', followUpMode: 'queue' });
+  const r2 = k.orchestrator.sendMessage({
+    taskId,
+    text: '排队消息 A',
+    mentions: [],
+    focusSeatId: null,
+    clientMessageId: 'q2',
+    followUpMode: 'queue',
+  });
   assert.equal(r2.ok, true);
   if (r2.ok) assert.equal(r2.delivery, 'queued');
   const { queue: q } = await k.rpc.call('task/get', { taskId });
@@ -120,7 +166,14 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
   const upd = k.orchestrator.updateQueued({ taskId, queueId: q[0]!.id, text: '排队消息 A-改', mentions: [] });
   assert.equal(upd.ok, true);
   // Add second & remove it
-  const r3 = k.orchestrator.sendMessage({ taskId, text: '排队消息 B', mentions: [], focusSeatId: null, clientMessageId: 'q3', followUpMode: 'queue' });
+  const r3 = k.orchestrator.sendMessage({
+    taskId,
+    text: '排队消息 B',
+    mentions: [],
+    focusSeatId: null,
+    clientMessageId: 'q3',
+    followUpMode: 'queue',
+  });
   assert.equal(r3.ok && r3.delivery === 'queued', true);
   const { queue: q2 } = await k.rpc.call('task/get', { taskId });
   assert.equal(q2.length, 2);
@@ -140,8 +193,13 @@ test('follow-up timeline: agy uses the same queue, edit, and send-now steer flow
   const frames: unknown[] = [];
   const conn = k.rpc.attach((f) => frames.push(f));
   await conn.handleFrame({ id: 1, kind: 'req', method: 'queue/list', params: { taskId } });
-  assert.deepEqual(frames, [{
-    id: 1, kind: 'res', ok: false, error: { code: 'bad_request', message: 'unknown RPC method: queue/list' },
-  }]);
+  assert.deepEqual(frames, [
+    {
+      id: 1,
+      kind: 'res',
+      ok: false,
+      error: { code: 'bad_request', message: 'unknown RPC method: queue/list' },
+    },
+  ]);
   conn.detach();
 });

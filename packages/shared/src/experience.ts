@@ -43,14 +43,17 @@ export interface ExperienceEntry {
   updatedAt: EpochMs;
 }
 
-export interface ExperienceSnapshot extends Pick<ExperienceEntry, 'memberId' | 'scope' | 'seatHandle' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'> {}
+export interface ExperienceSnapshot extends Pick<
+  ExperienceEntry,
+  'memberId' | 'scope' | 'seatHandle' | 'category' | 'title' | 'detail' | 'paths' | 'status' | 'pinned'
+> {}
 
 export interface ExperienceSystemEventPayload extends Pick<ExperienceEntry, 'projectDir' | 'scope' | 'seatHandle' | 'category' | 'title'> {
   type: 'experience_recorded';
   action: 'created' | 'updated' | 'expired';
   entryId: ExperienceId;
+  memberId: MemberId | null;
   pendingApproval?: true;
-  before?: ExperienceSnapshot | null;
   undone?: boolean;
   undoneAt?: EpochMs;
   actorSeatId: SeatId;
@@ -81,6 +84,7 @@ export interface ExperienceListParams {
   projectDir: AbsPath;
   scope?: ExperienceScope;
   seatHandle?: string | null;
+  memberId?: MemberId | null;
   status?: ExperienceStatus | 'all';
   category?: ExperienceCategory;
   query?: string;
@@ -106,7 +110,9 @@ export interface ExperienceCreateParams extends Pick<ExperienceEntry, 'projectDi
   sourceSeatHandle?: string | null;
 }
 
-export interface ExperienceUpdatePatch extends Partial<Pick<ExperienceEntry, 'category' | 'title' | 'detail' | 'paths' | 'pinned' | 'status'>> {}
+export interface ExperienceUpdatePatch extends Partial<
+  Pick<ExperienceEntry, 'category' | 'title' | 'detail' | 'paths' | 'pinned' | 'status'>
+> {}
 
 export interface ExperienceUndoResult {
   ok: true;

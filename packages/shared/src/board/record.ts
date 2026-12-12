@@ -1,8 +1,6 @@
 import type { BackendKind, BoardSeq, Effort, EpochMs, SeatId, TaskId, TurnId } from '../core';
 
-export type BoardEventKind =
-  | 'user_message' | 'agent_message' | 'handoff' | 'review_request'
-  | 'review_verdict' | 'gate' | 'system';
+export type BoardEventKind = 'user_message' | 'agent_message' | 'handoff' | 'review_request' | 'review_verdict' | 'gate' | 'system';
 
 export type BoardActor = { kind: 'user' } | { kind: 'seat'; seatId: SeatId } | { kind: 'kernel' };
 

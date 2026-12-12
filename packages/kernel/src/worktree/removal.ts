@@ -20,8 +20,7 @@ export interface WorktreeRemovalDeps {
   dirtyFiles(dir: AbsPath): Promise<Set<string> | null>;
 }
 
-const isAncestor = async (dir: AbsPath, a: string, b: string) =>
-  (await gitExec(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
+const isAncestor = async (dir: AbsPath, a: string, b: string) => (await gitExec(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
 
 export async function deleteBranchIfAt(repoRoot: AbsPath, branch: string, verifiedSha: string): Promise<boolean> {
   return (await gitExec(repoRoot, ['update-ref', '-d', `refs/heads/${branch}`, verifiedSha])).code === 0;
@@ -38,18 +37,28 @@ export async function cleanupTaskWorktrees(
   if (!repoRoot) return { removed: [], deletedBranches: [], retained: [] };
   if (!fs.existsSync(repoRoot)) {
     return {
-      removed: [], deletedBranches: [], retained: [],
+      removed: [],
+      deletedBranches: [],
+      retained: [],
       failed: [{ path: repoRoot, branch: '', seatId: null, reason: '仓库目录暂不可用，待重试清理' }],
     };
   }
   const runGit = deps.gitRunner ?? gitExec;
-  return deps.mutex.run(repoRoot, () => cleanupTaskWorktreesLocked({
-    store: deps.store,
-    now: deps.now,
-    runGit,
-    dirtyFiles: (p) => deps.dirtyFiles(p),
-    deleteBranchIfAt,
-  }, taskId, repoRoot, ext.targetBranch, opts.keepPaths));
+  return deps.mutex.run(repoRoot, () =>
+    cleanupTaskWorktreesLocked(
+      {
+        store: deps.store,
+        now: deps.now,
+        runGit,
+        dirtyFiles: (p) => deps.dirtyFiles(p),
+        deleteBranchIfAt,
+      },
+      taskId,
+      repoRoot,
+      ext.targetBranch,
+      opts.keepPaths,
+    ),
+  );
 }
 
 async function checkSeatWorktreeRemovable(
@@ -70,12 +79,16 @@ async function checkSeatWorktreeRemovable(
   } else if (head && head === wt.baseSha) merged = true;
 
   if ((dirty || !merged) && !opts.discardUnmergedWork) {
-    throw new KernelError('conflict', `成员工作树（分支 ${wt.branch}）包含未合入的更改，解雇前请先合入或显式传入 discardUnmergedWork: true`);
+    throw new KernelError(
+      'conflict',
+      `成员工作树（分支 ${wt.branch}）包含未合入的更改，解雇前请先合入或显式传入 discardUnmergedWork: true`,
+    );
   }
   if (!opts.discardUnmergedWork) {
     const userIgnored = await unregisteredIgnored(wt);
     if (userIgnored === null || userIgnored.length > 0) {
-      const what = userIgnored === null ? '无法确认被忽略的文件' : `含被 .gitignore 忽略的非依赖文件（${userIgnored.slice(0, 3).join('、')}）`;
+      const what =
+        userIgnored === null ? '无法确认被忽略的文件' : `含被 .gitignore 忽略的非依赖文件（${userIgnored.slice(0, 3).join('、')}）`;
       throw new KernelError('conflict', `成员工作树（分支 ${wt.branch}）${what}，解雇前请先处理或显式传入 discardUnmergedWork: true`);
     }
   } else {
@@ -112,7 +125,11 @@ export async function removeSeatWorktree(
       await checkSeatWorktreeRemovable(deps, taskId, live, opts);
       if (!opts.discardUnmergedWork) {
         const rm = await gitExec(live.repoRoot, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', live.path]);
-        if (rm.code !== 0) throw new KernelError('conflict', `成员工作树（分支 ${live.branch}）无法安全移除：${(rm.stderr || rm.stdout).trim().slice(0, 200)}`);
+        if (rm.code !== 0)
+          throw new KernelError(
+            'conflict',
+            `成员工作树（分支 ${live.branch}）无法安全移除：${(rm.stderr || rm.stdout).trim().slice(0, 200)}`,
+          );
       } else {
         await gitOrThrow(live.repoRoot, ['worktree', 'remove', '--force', live.path]);
       }

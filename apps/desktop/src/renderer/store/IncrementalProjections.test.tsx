@@ -11,7 +11,9 @@ import { applyBoardEventToSnapshot } from './taskState';
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => { resolve = r; });
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
   return { promise, resolve };
 }
 
@@ -25,18 +27,19 @@ const makeGateView = (
   kind: GateView['kind'],
   payload: Record<string, unknown>,
   title = `${kind} #${seq}`,
-) => attentionFixture({
-  taskId,
-  seq: seq as BoardSeq,
-  kind,
-  lane,
-  status: 'pending',
-  owner: lane === 'lead' ? 'lead' : 'user',
-  title,
-  payload,
-  createdAt: 1000 + seq,
-  updatedAt: 1000 + seq,
-});
+) =>
+  attentionFixture({
+    taskId,
+    seq: seq as BoardSeq,
+    kind,
+    lane,
+    status: 'pending',
+    owner: lane === 'lead' ? 'lead' : 'user',
+    title,
+    payload,
+    createdAt: 1000 + seq,
+    updatedAt: 1000 + seq,
+  });
 
 describe('Wave 3C narrow incremental projections & authoritative GateView consumption', () => {
   it('applies taskSummary/updated in-place (upsert, reorder, archive/null removal) with out-of-order protection and zero task/list calls', async () => {
@@ -65,7 +68,11 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     expect(store.getState().globalPendingCount).toBe(2);
 
     // 2. Out-of-order older eventSeq for same taskId is dropped.
-    emit('taskSummary/updated', { taskId: seed.taskSoloId, summary: { ...baseSolo, title: '乱序旧标题', updatedAt: baseUi.updatedAt + 9999 } }, 850);
+    emit(
+      'taskSummary/updated',
+      { taskId: seed.taskSoloId, summary: { ...baseSolo, title: '乱序旧标题', updatedAt: baseUi.updatedAt + 9999 } },
+      850,
+    );
     expect(store.getState().tasks[0]?.title).toBe('排到最前');
 
     // 3. Brand-new task inserted via taskSummary/updated.
@@ -105,7 +112,10 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
         const g = holdList;
         holdList = null;
         // Snapshot the stale list before waiting on the gate.
-        return fb().then(async (list) => { await g.promise; return list; });
+        return fb().then(async (list) => {
+          await g.promise;
+          return list;
+        });
       }
       return fb();
     }) as never);
@@ -121,10 +131,14 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
 
     // While task/list is in flight:
     // 1) Count fields change on taskUiId while updatedAt stays identical.
-    emit('taskSummary/updated', {
-      taskId: seed.taskUiId,
-      summary: { ...baseUi, todoCount: 4, updatedAt: baseUi.updatedAt },
-    }, 920);
+    emit(
+      'taskSummary/updated',
+      {
+        taskId: seed.taskUiId,
+        summary: { ...baseUi, todoCount: 4, updatedAt: baseUi.updatedAt },
+      },
+      920,
+    );
     // 2) taskSoloId is removed (null summary).
     emit('taskSummary/updated', { taskId: seed.taskSoloId, summary: null }, 921);
 
@@ -143,11 +157,18 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     let holdTaskGet: ReturnType<typeof deferred<void>> | null = null;
-    const { client, emit, calls } = wrapKernelClient(h.client, ((method: string, params: { taskId?: TaskId }, fb: () => Promise<unknown>) => {
+    const { client, emit, calls } = wrapKernelClient(h.client, ((
+      method: string,
+      params: { taskId?: TaskId },
+      fb: () => Promise<unknown>,
+    ) => {
       if (method === 'task/get' && holdTaskGet && params.taskId === seed.taskSoloId) {
         const g = holdTaskGet;
         holdTaskGet = null;
-        return fb().then(async (snap) => { await g.promise; return snap; });
+        return fb().then(async (snap) => {
+          await g.promise;
+          return snap;
+        });
       }
       return fb();
     }) as never);
@@ -157,21 +178,43 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
 
     const before = calls.length;
     const newAsg: AssignmentView = {
-      taskId: seed.taskUiId, authorSeatId: seed.backendId, id: 'asg-narrow' as AssignmentId,
-      state: 'in_review', reviewRound: 2, title: '窄增量派活', updatedAt: Date.now(),
-      createdAt: Date.now(), rounds: [], handoffSeq: null, totalBlockers: 0, checkerSeatIds: [],
+      taskId: seed.taskUiId,
+      authorSeatId: seed.backendId,
+      id: 'asg-narrow' as AssignmentId,
+      state: 'in_review',
+      reviewRound: 2,
+      title: '窄增量派活',
+      updatedAt: Date.now(),
+      createdAt: Date.now(),
+      rounds: [],
+      handoffSeq: null,
+      totalBlockers: 0,
+      checkerSeatIds: [],
     };
     const soloAsg = { ...newAsg, taskId: seed.taskSoloId, authorSeatId: seed.soloLeadId };
 
     // Cross-task events for taskSoloId while taskUiId is active must NOT touch active snapshot.
     emit('assignment/updated', { taskId: seed.taskSoloId, assignment: soloAsg }, 900);
     emit('idleRoster/updated', { taskId: seed.taskSoloId, idleSeatIds: [seed.soloLeadId] }, 901);
-    emit('attention/updated', {
-      taskId: seed.taskSoloId,
-      items: [makeGateView(seed.taskSoloId, 50, 'decision', 'quota_blocked', {
-        type: 'quota_blocked', status: 'pending', seatId: seed.soloLeadId, seatHandle: '主理', backend: 'claude-code', modelId: 'opus', resetsAt: null, reason: 'quota',
-      })],
-    }, 902);
+    emit(
+      'attention/updated',
+      {
+        taskId: seed.taskSoloId,
+        items: [
+          makeGateView(seed.taskSoloId, 50, 'decision', 'quota_blocked', {
+            type: 'quota_blocked',
+            status: 'pending',
+            seatId: seed.soloLeadId,
+            seatHandle: '主理',
+            backend: 'claude-code',
+            modelId: 'opus',
+            resetsAt: null,
+            reason: 'quota',
+          }),
+        ],
+      },
+      902,
+    );
     expect(store.getState().snapshot?.assignments.some((a) => a.id === newAsg.id)).toBe(false);
     expect(store.getState().snapshot?.idleRosterSeatIds).not.toContain(seed.soloLeadId);
     expect(store.getState().snapshot?.attention).toEqual([]);
@@ -193,7 +236,9 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     const switching = store.actions.selectTask(seed.taskSoloId);
     await waitFor(() => expect(holdTaskGet).toBeNull());
     const raceGate = makeGateView(seed.taskSoloId, 77, 'decision', 'ask_user', {
-      type: 'ask_user', status: 'pending', question: '竞态中到达的问题？', options: ['是', '否'],
+      type: 'ask_user',
+      status: 'pending',
+      questions: [{ question: '竞态中到达的问题？', options: ['是', '否'] }],
     });
     emit('assignment/updated', { taskId: seed.taskSoloId, assignment: soloAsg }, 950);
     emit('idleRoster/updated', { taskId: seed.taskSoloId, idleSeatIds: [seed.soloLeadId] }, 951);
@@ -225,7 +270,16 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
       body: '未走 attention/updated 的原始看板门禁',
       refs: [],
       fromSnapshot: null,
-      payload: { type: 'quota_blocked', status: 'pending', seatId: seed.leadId, seatHandle: '主理', backend: 'claude-code', modelId: 'opus', resetsAt: null, reason: 'quota' },
+      payload: {
+        type: 'quota_blocked',
+        status: 'pending',
+        seatId: seed.leadId,
+        seatHandle: '主理',
+        backend: 'claude-code',
+        modelId: 'opus',
+        resetsAt: null,
+        reason: 'quota',
+      },
       turnId: null,
       kernelTurnId: null,
       createdAt: Date.now(),
@@ -244,10 +298,15 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
     await waitFor(() => expect(screen.queryByTestId('composer-action-dock')).not.toBeInTheDocument());
 
     const decisionAsk = makeGateView(seed.taskUiId, 601, 'decision', 'ask_user', {
-      type: 'ask_user', status: 'pending', question: '选择部署策略？', options: ['灰度', '全量'],
+      type: 'ask_user',
+      status: 'pending',
+      questions: [{ question: '选择部署策略？', options: ['灰度', '全量'] }],
     });
     const leadAsk = makeGateView(seed.taskUiId, 602, 'lead', 'ask_user', {
-      type: 'ask_user', status: 'pending', decisionOwner: 'lead', question: '仅主控可见问题', options: ['A'],
+      type: 'ask_user',
+      status: 'pending',
+      decisionOwner: 'lead',
+      questions: [{ question: '仅主控可见问题', options: ['A'] }],
     });
     // Only lead-lane gate -> hidden from both AskUserPanel and ActionDock.
     emit('attention/updated', { taskId: seed.taskUiId, items: [leadAsk] }, 960);

@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, Progress } from '@/components/ui';
 import { BackendIcon } from '../lib/avatars';
 import { formatQuotaRemaining, formatQuotaWindowLabel, formatResetTime } from '../lib/metricsFormat';
 
-export const QUOTA_BACKENDS: readonly BackendKind[] = ['codex', 'antigravity', 'claude-code'];
+const QUOTA_BACKENDS: readonly BackendKind[] = ['codex', 'antigravity', 'claude-code'];
 
 const EMPTY_HINT: Record<BackendKind, string> = {
   'claude-code': 'Claude Code 不提供主动查询，额度会在首轮对话后由 CLI 推送',
@@ -11,7 +11,7 @@ const EMPTY_HINT: Record<BackendKind, string> = {
   antigravity: '暂未取到额度，可稍后刷新',
 };
 
-export function groupQuotasByBackend(quotas: QuotaSnapshot[]) {
+function groupQuotasByBackend(quotas: QuotaSnapshot[]) {
   return QUOTA_BACKENDS.map((backend) => ({ backend, pools: quotas.filter((q) => q.backend === backend) }));
 }
 
@@ -25,15 +25,16 @@ function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
   return (
     <div className="space-y-2">
       {showGroup && q.group && (
-        <div className="truncate text-2xs font-medium text-muted-foreground" title={q.group}>{q.group}</div>
+        <div className="truncate text-2xs font-medium text-muted-foreground" title={q.group}>
+          {q.group}
+        </div>
       )}
       {q.windows.length === 0 ? (
         <div className="text-xs text-muted-foreground">额度未知</div>
       ) : (
         q.windows.map((w) => {
-          const usedPct = q.provenance !== 'unknown' && w.usedFraction !== null
-            ? Math.max(0, Math.min(100, Math.round(w.usedFraction * 100)))
-            : null;
+          const usedPct =
+            q.provenance !== 'unknown' && w.usedFraction !== null ? Math.max(0, Math.min(100, Math.round(w.usedFraction * 100))) : null;
           const st = STATUS_STYLE[w.status as keyof typeof STATUS_STYLE] ?? STATUS_STYLE.ok;
           return (
             <div key={w.name} className="space-y-1">
@@ -62,7 +63,9 @@ export function QuotaCards({ quotas }: { quotas: QuotaSnapshot[] }) {
               <span className="text-ui font-semibold text-foreground">{BACKEND_LABEL[backend]}</span>
             </div>
             <span className="truncate text-2xs text-muted-foreground">
-              {pools.length > 1 && backend !== 'antigravity' ? `${pools.length} 个订阅账号` : pools.find((p) => p.plan)?.plan ?? '订阅账户'}
+              {pools.length > 1 && backend !== 'antigravity'
+                ? `${pools.length} 个订阅账号`
+                : (pools.find((p) => p.plan)?.plan ?? '订阅账户')}
             </span>
           </CardHeader>
           <CardContent className="pt-0">

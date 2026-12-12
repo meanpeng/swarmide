@@ -12,14 +12,28 @@ const leadSpec = { backend: 'claude-code' as const, modelId: 'claude-opus-5-5', 
 describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', () => {
   it('clamps long commands in ApprovalCard with expand toggle and non-wrapping action buttons', async () => {
     const h = createKernelTestHarness();
-    const longCommand = ['cd /repo/packages/kernel', 'cat tsconfig.json | head -20', 'npm run typecheck 2>&1 | tail -3', 'git status --short'].join('\n');
+    const longCommand = [
+      'cd /repo/packages/kernel',
+      'cat tsconfig.json | head -20',
+      'npm run typecheck 2>&1 | tail -3',
+      'git status --short',
+    ].join('\n');
     renderWithSwarm(
       h.client,
-      <ApprovalCard compact approval={makeApprovalRequest('apr-long', {
-        taskId: 'task-ui-polish' as TaskId, sessionId: 'sess-1' as never, nativeRequestId: 'req-1',
-        title: 'Bash: Typecheck', command: longCommand, cwd: '/repo/packages/kernel' as never,
-        rawInput: { command: longCommand }, createdAt: Date.now(), sessionPattern: 'npm run typecheck *',
-      })} />,
+      <ApprovalCard
+        compact
+        approval={makeApprovalRequest('apr-long', {
+          taskId: 'task-ui-polish' as TaskId,
+          sessionId: 'sess-1' as never,
+          nativeRequestId: 'req-1',
+          title: 'Bash: Typecheck',
+          command: longCommand,
+          cwd: '/repo/packages/kernel' as never,
+          rawInput: { command: longCommand },
+          createdAt: Date.now(),
+          sessionPattern: 'npm run typecheck *',
+        })}
+      />,
     );
 
     const codeEl = (await screen.findByTestId('approval-card-apr-long')).querySelector('code')!;
@@ -36,7 +50,7 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     const seed = await seedStandardWorkspace(h);
     const { client, calls } = wrapKernelClient(h.client);
     render(<App injectedClient={client} />);
-    expect(await expandActionDock()).toHaveTextContent('审查升级决策');
+    expect(await expandActionDock()).toHaveTextContent('需要你决定');
     const reopen = await screen.findByRole('button', { name: '退回继续修复' });
     fireEvent.click(reopen);
     fireEvent.click(reopen);
@@ -45,7 +59,7 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
       expect(esc).toHaveLength(1);
       expect(esc[0]!.params).toMatchObject({ taskId: seed.taskUiId, decision: 'reopen' });
     });
-    await waitFor(() => expect(screen.getByTestId('composer-action-dock')).not.toHaveTextContent('审查升级决策'));
+    await waitFor(() => expect(screen.getByTestId('composer-action-dock')).not.toHaveTextContent('需要你决定'));
     expect(calls.filter((c) => c.method === 'composer/send')).toHaveLength(0);
   });
 
@@ -54,7 +68,12 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     const dir = createTempDir('swarmide-shared-ws-');
     const taskA = await h.client.call('task/create', { title: 'Session A', projectDir: dir, lead: leadSpec, permission: 'auto_edit' });
     const taskB = await h.client.call('task/create', { title: 'Session B', projectDir: dir, lead: leadSpec, permission: 'auto_edit' });
-    const taskArch = await h.client.call('task/create', { title: 'Session Archived', projectDir: dir, lead: leadSpec, permission: 'auto_edit' });
+    const taskArch = await h.client.call('task/create', {
+      title: 'Session Archived',
+      projectDir: dir,
+      lead: leadSpec,
+      permission: 'auto_edit',
+    });
     await h.client.call('task/archive', { taskId: taskArch.task.id });
     h.store.tasks.touchTask(taskA.task.id, Date.now() + 100);
 
@@ -77,7 +96,9 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     fireEvent.click(screen.getByText('Session B'));
     await enteredB.promise;
 
-    const row = makeStaffingRow('跨窗同步员', { charter: { responsibility: 'sync', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] } });
+    const row = makeStaffingRow('跨窗同步员', {
+      charter: { responsibility: 'sync', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
+    });
     const seq = await h.proposeStaffing(taskA.task.id, '招聘跨窗同步员', [row]);
     await h.client.call('staffing/decide', { taskId: taskA.task.id, proposalSeq: seq, decision: 'approve', rows: [row] });
     expect(await h.client.call('composer/mentionCandidates', { taskId: taskArch.task.id })).toHaveLength(0);

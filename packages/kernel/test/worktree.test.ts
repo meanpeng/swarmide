@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AbsPath, Seat, SeatId, TaskId } from '@swarmide/shared';
-import { childEnv } from '../src/adapters/bins';
+import { childEnv } from '../src/util/bins';
 import { emptyCharter, Store } from '../src/db/store';
 import { createKernel } from '../src/kernel';
 import { summarizeSeatWorktree } from '../src/orchestrator/context';
@@ -46,6 +46,7 @@ function makeSeat(taskId: TaskId, id: SeatId, handle: string, role: 'lead' | 'me
     taskId,
     handle,
     role,
+    roleCategory: role === 'lead' ? 'lead' : access === 'write' ? 'impl' : 'review',
     charter: emptyCharter(),
     model: { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' },
     permission: 'ask',
@@ -65,8 +66,14 @@ function makeSeat(taskId: TaskId, id: SeatId, handle: string, role: 'lead' | 'me
 function insertWorktreeTask(store: Store, taskId: TaskId, leadId: SeatId, projectDir: string, title: string, time: number, seats: Seat[]) {
   store.tx(() => {
     store.tasks.insertTask({
-      id: taskId, title, projectId: null, projectDir, status: 'active',
-      leadSeatId: leadId, createdAt: time, updatedAt: time,
+      id: taskId,
+      title,
+      projectId: null,
+      projectDir,
+      status: 'active',
+      leadSeatId: leadId,
+      createdAt: time,
+      updatedAt: time,
     });
     store.tasks.insertSeat(makeSeat(taskId, leadId, '主控', 'lead', 'write'));
     for (const seat of seats) store.tasks.insertSeat(seat);
@@ -157,7 +164,11 @@ test('real git repo: external worktrees, kernel auto-commit, conflict routed to 
   const dirtyConflict = await wtMgr.mergeApply(taskId, preview2.targetHead, preview2.candidateSha);
   assert.equal(dirtyConflict.status, 'conflict');
   assert.ok(dirtyConflict.conflictFiles?.includes('shared.txt'));
-  assert.equal(fs.readFileSync(path.join(repoDir, 'shared.txt'), 'utf8'), 'user uncommitted edit\n', 'user uncommitted edit must NEVER be overwritten');
+  assert.equal(
+    fs.readFileSync(path.join(repoDir, 'shared.txt'), 'utf8'),
+    'user uncommitted edit\n',
+    'user uncommitted edit must NEVER be overwritten',
+  );
 
   // Revert user's overlapping edit -> now merge/apply succeeds cleanly while preserving unrelated untracked notes!
   await gitOrThrow(repoDir, ['checkout', '--', 'shared.txt']);
@@ -227,11 +238,15 @@ test('detectForeignCommit: warns once when an agent commits on its own; kernel c
 test('gitExec passes an explicit environment through to git', async (t) => {
   const dir = makeTempDir(t, 'swarmide-wt-explicit-env-');
   // A Git shim observes the environment before real Git can interpret it.
-  fs.writeFileSync(path.join(dir, 'git'), [
-    '#!/bin/sh',
-    'printf "%s\\n" "$PATH" "$LC_ALL" "$GIT_TERMINAL_PROMPT" "$GIT_CONFIG_COUNT" "${SWARMIDE_TEST_INHERITED-unset}"',
-    '',
-  ].join('\n'), { mode: 0o700 });
+  fs.writeFileSync(
+    path.join(dir, 'git'),
+    [
+      '#!/bin/sh',
+      'printf "%s\\n" "$PATH" "$LC_ALL" "$GIT_TERMINAL_PROMPT" "$GIT_CONFIG_COUNT" "${SWARMIDE_TEST_INHERITED-unset}"',
+      '',
+    ].join('\n'),
+    { mode: 0o700 },
+  );
   const env = { PATH: dir, LC_ALL: 'POSIX', GIT_TERMINAL_PROMPT: '1', GIT_CONFIG_COUNT: '7' };
   const oldValue = process.env.SWARMIDE_TEST_INHERITED;
   try {
@@ -339,7 +354,11 @@ test('gitExec handles early-exiting child stdin EPIPE cleanly without crashing t
     const bigPayload = Array.from({ length: 12_000 }, (_, i) => `nested/dir/path/file-${String(i).padStart(5, '0')}.txt`).join('\0') + '\0';
     assert.ok(Buffer.byteLength(bigPayload) > 300_000);
     const res = await gitExec(nonGitDir, ['update-index', '--add', '-z', '--stdin'], 30_000, { input: bigPayload });
-    assert.notEqual(res.code, 0, 'git update-index in non-git dir must resolve with non-zero exit code instead of crashing with uncaught EPIPE');
+    assert.notEqual(
+      res.code,
+      0,
+      'git update-index in non-git dir must resolve with non-zero exit code instead of crashing with uncaught EPIPE',
+    );
     assert.match(res.stderr, /not a git repository/i);
   } finally {
     fs.rmSync(nonGitDir, { recursive: true, force: true });
@@ -358,18 +377,35 @@ test('async git helpers (summarizeSeatWorktree & systemProjectScriptEnv) work on
 
     const parsed = parseShellLine('npm test');
     assert.ok(parsed.ok);
-    assert.equal(await isVerifiedProjectScript(parsed.segments[0]!, { cwd: repoDir, root: repoDir, baseSha }, systemProjectScriptEnv), true);
+    assert.equal(
+      await isVerifiedProjectScript(parsed.segments[0]!, { cwd: repoDir, root: repoDir, baseSha }, systemProjectScriptEnv),
+      true,
+    );
 
     // Editing package.json invalidates pristine check asynchronously
-    fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test', extra: 'echo 1' } }), 'utf8');
-    assert.equal(await isVerifiedProjectScript(parsed.segments[0]!, { cwd: repoDir, root: repoDir, baseSha }, systemProjectScriptEnv), false);
+    fs.writeFileSync(
+      path.join(repoDir, 'package.json'),
+      JSON.stringify({ name: 'demo', scripts: { test: 'node --test', extra: 'echo 1' } }),
+      'utf8',
+    );
+    assert.equal(
+      await isVerifiedProjectScript(parsed.segments[0]!, { cwd: repoDir, root: repoDir, baseSha }, systemProjectScriptEnv),
+      false,
+    );
 
     // summarizeSeatWorktree async check
-    const k = await createKernel({ dbPath: ':memory:', worktreeRoot: path.join(base, 'wt') as AbsPath, startMcp: false, adapters: makeFakeAdapters() });
+    const k = await createKernel({
+      dbPath: ':memory:',
+      worktreeRoot: path.join(base, 'wt') as AbsPath,
+      startMcp: false,
+      adapters: makeFakeAdapters(),
+    });
     try {
       const snap = await k.orchestrator.createTask({
-        title: '异步摘要测试', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '异步摘要测试',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const [dev] = await hireSeats(k.orchestrator, snap.task.id, snap.task.leadSeatId, [
         { handle: '异步开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -414,13 +450,21 @@ test('git/status fingerprint & git/revert expectedFingerprint guard on real Git 
       () => revertWorkspaceFile(repoDir, 'app.ts', appFile1.fingerprint),
       (err: { code?: string }) => err.code === 'conflict',
     );
-    assert.equal(fs.readFileSync(path.join(repoDir, 'app.ts'), 'utf8'), 'export const v = 3;\n', 'stale revert must not overwrite tracked file');
+    assert.equal(
+      fs.readFileSync(path.join(repoDir, 'app.ts'), 'utf8'),
+      'export const v = 3;\n',
+      'stale revert must not overwrite tracked file',
+    );
 
     await assert.rejects(
       () => revertWorkspaceFile(repoDir, 'new.ts', newFile1.fingerprint),
       (err: { code?: string }) => err.code === 'conflict',
     );
-    assert.equal(fs.readFileSync(path.join(repoDir, 'new.ts'), 'utf8'), 'export const n = 2;\n', 'stale revert must not delete untracked file');
+    assert.equal(
+      fs.readFileSync(path.join(repoDir, 'new.ts'), 'utf8'),
+      'export const n = 2;\n',
+      'stale revert must not delete untracked file',
+    );
 
     // Refresh status and revert with matching fingerprint -> succeeds
     const st2 = await getGitWorkspaceStatus(repoDir);
@@ -440,9 +484,13 @@ test('git/status fingerprint & git/revert expectedFingerprint guard on real Git 
     const stRace = await getGitWorkspaceStatus(repoDir);
     const raceFp = stRace.files.find((f) => f.path === 'race.txt')!.fingerprint!;
     let releaseLsFiles!: () => void;
-    const lsFilesGate = new Promise<void>((r) => { releaseLsFiles = r; });
+    const lsFilesGate = new Promise<void>((r) => {
+      releaseLsFiles = r;
+    });
     let lsFilesStarted!: () => void;
-    const lsFilesStartedP = new Promise<void>((r) => { lsFilesStarted = r; });
+    const lsFilesStartedP = new Promise<void>((r) => {
+      lsFilesStarted = r;
+    });
     const racePromise = revertWorkspaceFile(repoDir, 'race.txt', raceFp, async (cwd, args) => {
       if (args[0] === 'ls-files') {
         lsFilesStarted();

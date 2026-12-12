@@ -16,11 +16,6 @@ export function requireSeat(store: Store, taskId: TaskId, seatId: SeatId, messag
   return seat;
 }
 
-export function isLeadFullAccess(store: Store, taskId: TaskId): boolean {
-  const task = store.tasks.getTask(taskId);
-  return !!task && store.tasks.getSeat(taskId, task.leadSeatId)?.permission === 'full_access';
-}
-
 export function fromSnapshotOf(
   seat: Seat,
   pinned?: { model: ModelRef; segmentId: string | null } | null,

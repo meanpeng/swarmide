@@ -11,10 +11,7 @@ import { SwarmMcpServer, type McpCallerContext } from '../src/mcp/server';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUILT_SHIM = path.resolve(HERE, '../src/mcp/shim.js');
 
-async function callShim(
-  args: string[],
-  requests: Record<string, unknown>[],
-): Promise<Record<string, unknown>[]> {
+async function callShim(args: string[], requests: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BUILT_SHIM, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
     const rl = readline.createInterface({ input: child.stdout });
@@ -41,12 +38,16 @@ async function callShim(
 
 test('swarm-mcp: 0600 unix socket, role-isolated tools, physical anti-impersonation and cross-task guard', async () => {
   const calls: { ctx: McpCallerContext; name: string; args: Record<string, unknown> }[] = [];
-  const srv = new SwarmMcpServer(async (ctx, name, args) => {
-    calls.push({ ctx, name, args });
-    return { handledBy: ctx.seatId, task: ctx.taskId, role: ctx.role, tool: name };
-  });
+  const srv = new SwarmMcpServer(
+    async (ctx, name, args) => {
+      calls.push({ ctx, name, args });
+      return { handledBy: ctx.seatId, task: ctx.taskId, role: ctx.role, tool: name };
+    },
+    { shimPath: BUILT_SHIM, nodeBin: process.execPath },
+  );
 
   const sockPath = await srv.start();
+  let tokenDir = '';
   try {
     // 1. Socket permissions MUST be 0600
     const mode = fs.statSync(sockPath).mode & 0o777;
@@ -56,23 +57,36 @@ test('swarm-mcp: 0600 unix socket, role-isolated tools, physical anti-impersonat
     const leadId = 'seat_lead' as SeatId;
     const workerId = 'seat_worker' as SeatId;
 
-    const leadGrant = srv.issueToken(taskA, leadId, 'lead');
-    const workerGrant = srv.issueToken(taskA, workerId, 'member');
+    // The seat token never travels in argv (visible to every local user via `ps`): the spec carries a 0600 file path.
+    const leadSpec = srv.buildServerSpec(taskA, leadId, 'lead');
+    const workerSpec = srv.buildServerSpec(taskA, workerId, 'member');
+    const tokenFileOf = (args: string[]) => args[args.indexOf('--token-file') + 1]!;
+    const leadGrant = { seatId: leadId, token: fs.readFileSync(tokenFileOf(leadSpec.args), 'utf8') };
+    const workerGrant = { seatId: workerId, token: fs.readFileSync(tokenFileOf(workerSpec.args), 'utf8') };
+    for (const [spec, grant] of [
+      [leadSpec, leadGrant],
+      [workerSpec, workerGrant],
+    ] as const) {
+      assert.ok(grant.token.length >= 32);
+      assert.equal(spec.args.includes('--token'), false);
+      assert.ok(!JSON.stringify(spec).includes(grant.token), 'token must not appear in the spawn spec');
+      assert.equal(fs.statSync(tokenFileOf(spec.args)).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.dirname(tokenFileOf(spec.args))).mode & 0o777, 0o700);
+    }
+    tokenDir = path.dirname(tokenFileOf(leadSpec.args));
+    const shimArgs = (args: string[]) => args.slice(1);
 
     // 2. Worker via stdio shim: cannot see or invoke lead-only tools
-    const workerReplies = await callShim(
-      ['--socket', sockPath, '--seat', workerGrant.seatId, '--token', workerGrant.token],
-      [
-        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
-        { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
-        { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'propose_staffing', arguments: { rows: [] } } },
-        { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'board_post', arguments: { to: ['主控'], text: 'hi' } } },
-      ],
-    );
+    const workerReplies = await callShim(shimArgs(workerSpec.args), [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'propose_staffing', arguments: { rows: [] } } },
+      { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'board_post', arguments: { to: ['主控'], text: 'hi' } } },
+    ]);
 
-    const workerTools = ((workerReplies[1]!.result as { tools: { name: string }[] }).tools).map((t) => t.name);
+    const workerTools = (workerReplies[1]!.result as { tools: { name: string }[] }).tools.map((t) => t.name);
     assert.ok(workerTools.includes('board_post'));
-    assert.ok(workerTools.includes('request_staff'));
+    assert.ok(workerTools.includes('request_command'));
     assert.ok(!workerTools.includes('propose_staffing'), 'worker must physically not see propose_staffing');
     assert.ok(!workerTools.includes('dismiss'), 'worker must physically not see dismiss');
     assert.ok(!workerTools.includes('assign'), 'worker must physically not see assign');
@@ -89,14 +103,11 @@ test('swarm-mcp: 0600 unix socket, role-isolated tools, physical anti-impersonat
     assert.deepEqual(calls[0]!.ctx, { taskId: taskA, seatId: workerId, role: 'member' });
 
     // 3. Lead via stdio shim: sees and can call propose_staffing
-    const leadReplies = await callShim(
-      ['--socket', sockPath, '--seat', leadGrant.seatId, '--token', leadGrant.token],
-      [
-        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
-        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'propose_staffing', arguments: { rows: [] } } },
-      ],
-    );
-    const leadTools = ((leadReplies[0]!.result as { tools: { name: string }[] }).tools).map((t) => t.name);
+    const leadReplies = await callShim(shimArgs(leadSpec.args), [
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'propose_staffing', arguments: { rows: [] } } },
+    ]);
+    const leadTools = (leadReplies[0]!.result as { tools: { name: string }[] }).tools.map((t) => t.name);
     assert.ok(leadTools.includes('propose_staffing'));
     assert.equal((leadReplies[1]!.result as { isError: boolean }).isError, false);
 
@@ -134,8 +145,10 @@ test('swarm-mcp: 0600 unix socket, role-isolated tools, physical anti-impersonat
     });
     assert.equal(revoked.ok, false);
     assert.match(revoked.error!.message, /unauthorized/i);
+    assert.equal(fs.existsSync(tokenFileOf(workerSpec.args)), false, 'revoking a seat deletes its token file');
   } finally {
     await srv.close();
+    assert.equal(tokenDir !== '' && fs.existsSync(tokenDir), false, 'token directory removed on close');
     assert.equal(fs.existsSync(sockPath), false, 'socket file cleaned up on close');
   }
 });

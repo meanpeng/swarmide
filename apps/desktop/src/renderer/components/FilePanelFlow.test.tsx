@@ -41,9 +41,16 @@ async function openFilesPanel(wrap?: (h: ReturnType<typeof createKernelTestHarne
   return { ...ctx, user };
 }
 
-const renderLink = (md: string) => render(<div data-testid="msg"><MarkdownContent content={md} /></div>);
+const renderLink = (md: string) =>
+  render(
+    <div data-testid="msg">
+      <MarkdownContent content={md} />
+    </div>,
+  );
 
-beforeEach(() => { localStorage.clear(); });
+beforeEach(() => {
+  localStorage.clear();
+});
 
 describe('local file links route to the built-in file panel', () => {
   it('opens in-project links in the panel at the anchored line, without the external editor', async () => {
@@ -166,7 +173,11 @@ describe('review regressions: stale async results and same-path link', () => {
   it('drops a slow root listing that returns after a refresh', async () => {
     const gate = { current: null as ReturnType<typeof gatedClient> | null };
     const { user } = await openFilesPanel((h) => {
-      gate.current = gatedClient(h, (m, p, nth) => (m === 'workspace/listDir' && (p as { path: string }).path === '' && nth === 1 ? { replace: { path: '', entries: [{ name: 'STALE', kind: 'file' }], truncated: false } } : null));
+      gate.current = gatedClient(h, (m, p, nth) =>
+        m === 'workspace/listDir' && (p as { path: string }).path === '' && nth === 1
+          ? { replace: { path: '', entries: [{ name: 'STALE', kind: 'file' }], truncated: false } }
+          : null,
+      );
       return gate.current.client;
     });
     await waitFor(() => expect(gate.current!.pending()).toBe(1));

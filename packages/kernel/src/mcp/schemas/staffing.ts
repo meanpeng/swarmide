@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import {
-  ACCESS_SCHEMA, BACKEND_SCHEMA, EFFORT_SCHEMA, PERMISSION_SCHEMA, REVISE_PERMISSION_SCHEMA, str, strArr,
-  type McpToolSchemaSpec,
-} from './shared';
+import { ACCESS_SCHEMA, BACKEND_SCHEMA, EFFORT_SCHEMA, MEMBER_ROLE_CATEGORY_SCHEMA, defineMcpTool, str, strArr } from './shared';
 
 const staffingCharterSchema = z.object({
   responsibility: str(),
@@ -14,70 +11,44 @@ const staffingCharterSchema = z.object({
 
 const staffingRowSchema = z.object({
   handle: str().describe('简洁中文名（仅用户指定英文时用英文）'),
+  roleCategory: MEMBER_ROLE_CATEGORY_SCHEMA.optional(),
   charter: staffingCharterSchema,
   model: z.object({
     backend: BACKEND_SCHEMA,
     modelId: str(),
     effort: str().nullable().optional(),
   }),
-  permission: PERMISSION_SCHEMA,
   access: ACCESS_SCHEMA,
   checks: strArr().optional(),
   ephemeral: z.boolean().describe('Task-only temporary seat.').optional(),
 });
 
+/** Validates `effort` against the known tiers and fills omitted lists/effort, so the output is a `StaffingRow`. */
 const staffingRowRuntimeSchema = z.object({
   handle: str(),
-  charter: staffingCharterSchema,
+  roleCategory: MEMBER_ROLE_CATEGORY_SCHEMA.optional(),
+  charter: z.object({
+    responsibility: str(),
+    deliverables: strArr().default([]),
+    ownedPaths: strArr().default([]),
+    forbidden: strArr().default([]),
+    autoApproveCommands: strArr().default([]),
+  }),
   model: z.object({
     backend: BACKEND_SCHEMA,
     modelId: str(),
-    effort: EFFORT_SCHEMA.nullable().optional(),
+    effort: EFFORT_SCHEMA.nullable().default(null),
   }),
-  permission: PERMISSION_SCHEMA,
   access: ACCESS_SCHEMA,
-  checks: strArr().optional(),
+  checks: strArr().default([]),
   ephemeral: z.boolean().optional(),
 });
 
-const reviseChangeSchema = z.object({
-  seat: str(),
-  patch: z.object({
-    charter: z.object({
-      responsibility: str().optional(),
-      deliverables: strArr().optional(),
-      ownedPaths: strArr().optional(),
-      forbidden: strArr().optional(),
-      autoApproveCommands: strArr().optional(),
-    }).optional(),
-    permission: REVISE_PERMISSION_SCHEMA.optional(),
-    checks: strArr().optional(),
-    model: z.object({
-      backend: BACKEND_SCHEMA,
-      modelId: str(),
-      effort: str().nullable().optional(),
-    }).optional(),
-    ephemeral: z.boolean().optional(),
-  }).optional(),
-  dismiss: z.object({
-    discardUnmergedWork: z.boolean().optional(),
-    mergeInto: str().optional(),
-  }).optional(),
-});
-
-export const STAFFING_TOOL_SPECS: readonly McpToolSchemaSpec[] = [
-  {
-    name: 'request_staff',
-    description: 'Ask the lead to hire additional staff.',
-    auth: 'any',
-    schema: z.object({
-      reason: str(),
-      suggestedRole: str().optional(),
-    }),
-  },
-  {
+export const STAFFING_TOOL_SPECS = [
+  defineMcpTool({
     name: 'propose_staffing',
-    description: 'Propose seats to hire (applies immediately in lead full-access; else awaits user approval).',
+    description:
+      "Hire seats immediately unless quota requires user confirmation. Pick models per check_resources staffingGuide; omit effort to auto-pick a low/medium tier; ephemeral=true for one-off scouts. To change an existing seat's model use switch_model, not a same-name hire.",
     auth: 'lead',
     schema: z.object({
       rationale: str().optional(),
@@ -87,18 +58,10 @@ export const STAFFING_TOOL_SPECS: readonly McpToolSchemaSpec[] = [
       rationale: str().optional(),
       rows: z.array(staffingRowRuntimeSchema).min(1),
     }),
-  },
-  {
-    name: 'retry_seat',
-    description: 'Full-access lead: retry a failed member.',
-    auth: 'leadFullAccess',
-    schema: z.object({
-      seatHandle: str(),
-    }),
-  },
-  {
+  }),
+  defineMcpTool({
     name: 'dismiss',
-    description: 'Remove a member from this task only (preserves workspace roster; use revise_roster for workspace changes).',
+    description: 'Remove a member from this task only (preserves workspace roster).',
     auth: 'lead',
     schema: z.object({
       seatHandle: str(),
@@ -108,37 +71,17 @@ export const STAFFING_TOOL_SPECS: readonly McpToolSchemaSpec[] = [
     runtimeSchema: z.object({
       seatHandle: str(),
       discardUnmergedWork: z.boolean().optional(),
-      scope: z.literal('task', {
-        error: 'dismiss 仅支持将成员移出本任务（scope="task"）；彻底移出工作区花名册或合并成员请使用 revise_roster',
-      }).optional(),
+      scope: z
+        .literal('task', {
+          error: 'dismiss 仅支持将成员移出本任务（scope="task"）',
+        })
+        .optional(),
     }),
-  },
-  {
-    name: 'rename_seat',
-    description: 'Rename a seat handle in place and migrate its roster entry and seat experiences.',
-    auth: 'lead',
-    schema: z.object({
-      seatHandle: str(),
-      newHandle: str(),
-    }),
-  },
-  {
-    name: 'revise_roster',
-    description: 'Batch-revise active members (charter, non-full_access permission, checks, model, promote ephemeral) or permanently dismiss/merge.',
-    auth: 'lead',
-    schema: z.object({
-      rationale: str(),
-      changes: z.array(reviseChangeSchema).min(1).max(12),
-    }),
-    // Let `parseReviseRosterArgs` preserve domain-specific Chinese messages for access/full_access/effort guards.
-    runtimeSchema: z.object({
-      rationale: str(),
-      changes: z.array(z.unknown()),
-    }),
-  },
-  {
+  }),
+  defineMcpTool({
     name: 'switch_model',
-    description: 'Switch a seat model explicitly (no automatic cross-backend fallback).',
+    description:
+      "Switch an idle seat's model for this task only. assign takes no model: switch first, then assign. Pass effort explicitly (omitted = null); for antigravity use the base model ID and a supported effort from check_resources. No automatic cross-backend fallback.",
     auth: 'lead',
     schema: z.object({
       seatHandle: str(),
@@ -152,5 +95,5 @@ export const STAFFING_TOOL_SPECS: readonly McpToolSchemaSpec[] = [
       modelId: str(),
       effort: EFFORT_SCHEMA.nullable().optional(),
     }),
-  },
+  }),
 ];

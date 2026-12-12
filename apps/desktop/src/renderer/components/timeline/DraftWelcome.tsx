@@ -25,17 +25,37 @@ export function DraftWelcome({ projectDir, tasks, onPickDir, onClearDir, onSelec
           {dirInfo ? (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted pl-3 pr-1.5 py-1 text-xs text-foreground">
               <Folder className="size-3.5 text-muted-foreground shrink-0" />
-              <button type="button" onClick={onPickDir} className="hover:text-info-subtle-foreground transition-colors cursor-pointer truncate max-w-[260px] rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60" title={projectDir ?? undefined}>
+              <button
+                type="button"
+                onClick={onPickDir}
+                className="hover:text-info-subtle-foreground transition-colors cursor-pointer truncate max-w-[260px] rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                title={projectDir ?? undefined}
+              >
                 <span className="font-medium">{dirInfo.folderName}</span>
                 <span className="text-muted-foreground ml-1.5">{dirInfo.displayPath}</span>
               </button>
-              <Button type="button" variant="ghost" size="icon-sm" onClick={onClearDir} className="size-5 rounded-full text-muted-foreground hover:text-foreground" title="切回纯对话（不绑定目录）">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClearDir}
+                className="size-5 rounded-full text-muted-foreground hover:text-foreground"
+                title="切回纯对话（不绑定目录）"
+              >
                 <X className="size-3" />
               </Button>
             </div>
           ) : (
-            <Button type="button" variant="outline" size="sm" data-testid="draft-pick-dir-btn" onClick={onPickDir} className="rounded-full px-3.5 text-xs text-muted-foreground hover:text-foreground">
-              <FolderOpen className="size-3.5 text-muted-foreground" /><span>纯对话模式 · 点击绑定项目目录</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="draft-pick-dir-btn"
+              onClick={onPickDir}
+              className="rounded-full px-3.5 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <FolderOpen className="size-3.5 text-muted-foreground" />
+              <span>纯对话模式 · 点击绑定项目目录</span>
             </Button>
           )}
         </div>
@@ -43,7 +63,15 @@ export function DraftWelcome({ projectDir, tasks, onPickDir, onClearDir, onSelec
           <div className="space-y-1.5 text-xs text-muted-foreground" aria-label="此工作区进行中的会话">
             <p>该工作区已有会话在处理，可以打开原会话继续。</p>
             {inProgress.map((task) => (
-              <Button key={task.id} type="button" variant="link" size="sm" className="mx-auto block h-auto max-w-full truncate p-0 text-xs text-info-subtle-foreground" title={task.title} onClick={() => onSelectTask(task.id)}>
+              <Button
+                key={task.id}
+                type="button"
+                variant="link"
+                size="sm"
+                className="mx-auto block h-auto max-w-full truncate p-0 text-xs text-info-subtle-foreground"
+                title={task.title}
+                onClick={() => onSelectTask(task.id)}
+              >
                 {task.title}
               </Button>
             ))}

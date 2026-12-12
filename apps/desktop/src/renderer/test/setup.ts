@@ -26,12 +26,23 @@ if (typeof Text !== 'undefined') polyfill(Text.prototype, { getClientRects: () =
 if (typeof document !== 'undefined') polyfill(document, { elementFromPoint: () => null });
 if (typeof window !== 'undefined') {
   polyfill(window, {
-    matchMedia: (query: string) => ({
-      matches: false, media: query, onchange: null,
-      addListener: noop, removeListener: noop, addEventListener: noop, removeEventListener: noop, dispatchEvent: () => false,
-    }) as MediaQueryList,
+    matchMedia: (query: string) =>
+      ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: noop,
+        removeListener: noop,
+        addEventListener: noop,
+        removeEventListener: noop,
+        dispatchEvent: () => false,
+      }) as MediaQueryList,
   });
 }
 if (typeof globalThis.ResizeObserver === 'undefined') {
-  globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
 }

@@ -4,25 +4,34 @@
  * sandbox cannot contain still arrives as a control_request and goes through the kernel policy engine:
  * network access (`SandboxNetworkAccess`) and sandbox escapes (`dangerouslyDisableSandbox`).
  */
+import type { SessionGrants } from '@swarmide/shared';
 import fs from 'node:fs';
 import os from 'node:os';
-
-/** Credential locations the sandbox must not let a command read (home-relative, expanded by the CLI). */
-export const SANDBOX_DENY_READ: readonly string[] = [
-  '~/.ssh', '~/.aws', '~/.gnupg', '~/.kube', '~/.netrc', '~/.npmrc', '~/.config/gh', '~/.git-credentials',
-  '~/Library/Keychains', '~/.codex/auth.json', '~/.claude/.credentials.json',
-  '~/.docker/config.json', '~/.config/gcloud', '~/.azure', '~/.pypirc', '~/.gemini/oauth_creds.json',
-  '~/Library/Cookies', '~/Library/Application Support/Google/Chrome', '~/Library/Application Support/Microsoft Edge',
-];
+import { SANDBOX_DENY_READ } from '../util/deny-read';
 
 /** Commands the CLI itself rejects in sandbox mode (the kernel never lets an agent commit anyway). */
-export const SANDBOX_DENY_RULES: readonly string[] = ['Bash(git commit:*)', 'Bash(git push:*)'];
+const SANDBOX_DENY_RULES: readonly string[] = ['Bash(git commit:*)', 'Bash(git push:*)'];
+
+/** Claude `Read(...)` deny rules for the same paths; the sandbox's `denyRead` covers Bash only. */
+function claudeReadDenyRules(denyRead: readonly string[]): string[] {
+  const pattern = (p: string) => (p.startsWith('/') ? `/${p}` : p);
+  return denyRead.flatMap((p) => [`Read(${pattern(p)})`, `Read(${pattern(p)}/**)`]);
+}
+
+/** `--settings` for a read-only Claude session: no sandbox (no Bash), only the Read deny rules. */
+export function buildClaudeReadOnlySettings(denyRead: readonly string[]): Record<string, unknown> {
+  return { permissions: { deny: claudeReadDenyRules(denyRead) } };
+}
 
 export interface ClaudeSandboxInput {
   /** The seat's working directory (its worktree): the only project path commands may write. */
   cwd: string;
   /** Per-user temp dir (`$TMPDIR`, resolved): scratch space for tools. */
   tmpDir: string;
+  /** Read-deny list; defaults to the fixed credential stores. */
+  denyRead?: readonly string[];
+  /** Hosts and local binding granted for the seat's open assignments (docs/CAPABILITY_GRANTS.md). */
+  grants?: SessionGrants;
 }
 
 export function resolveTmpDir(env: Record<string, string | undefined>): string {
@@ -34,7 +43,10 @@ export function resolveTmpDir(env: Record<string, string | undefined>): string {
   }
 }
 
-/** The `--settings` JSON for a sandboxed `auto_edit` session. Network allow-list is empty: every host asks the user. */
+/**
+ * The `--settings` JSON for a sandboxed `auto_edit` session. Network is off except the hosts granted for the seat's
+ * open assignments; any other host still comes back as a request. Local binding is off unless granted.
+ */
 export function buildClaudeSandboxSettings(i: ClaudeSandboxInput): Record<string, unknown> {
   return {
     sandbox: {
@@ -46,12 +58,12 @@ export function buildClaudeSandboxSettings(i: ClaudeSandboxInput): Record<string
       // Fail closed: if the sandbox cannot start the session errors out instead of running unconfined.
       failIfUnavailable: true,
       filesystem: {
-        denyRead: [...SANDBOX_DENY_READ],
+        denyRead: [...(i.denyRead ?? SANDBOX_DENY_READ)],
         allowWrite: [...new Set([i.cwd, i.tmpDir])],
       },
-      network: { allowedDomains: [] },
+      network: { allowedDomains: [...(i.grants?.hosts ?? [])], ...(i.grants?.localServer ? { allowLocalBinding: true } : {}) },
     },
-    permissions: { deny: [...SANDBOX_DENY_RULES] },
+    permissions: { deny: [...SANDBOX_DENY_RULES, ...claudeReadDenyRules(i.denyRead ?? SANDBOX_DENY_READ)] },
   };
 }
 
@@ -60,7 +72,10 @@ export function buildClaudeSandboxSettings(i: ClaudeSandboxInput): Record<string
  * the sandbox cannot run here (e.g. missing bubblewrap); `available` / `installed` only describe the Windows installer.
  */
 export function parseSandboxStatus(stdout: string): boolean {
-  const line = stdout.trim().split('\n').find((l) => l.trim().startsWith('{'));
+  const line = stdout
+    .trim()
+    .split('\n')
+    .find((l) => l.trim().startsWith('{'));
   if (!line) return false;
   try {
     const j = JSON.parse(line) as { supported?: unknown; unavailableReason?: unknown };

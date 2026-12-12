@@ -1,11 +1,9 @@
-import type { AssignmentId, BoardSeq, ModelRef, PermissionProfile, Seat, StaffingRow } from '@swarmide/shared';
+import type { AssignmentId, BoardSeq, MemberRoleCategory, ModelRef, PermissionProfile, Seat, StaffingRow } from '@swarmide/shared';
 import type { Coordinator as Orchestrator } from '../../src/orchestrator/coordinator';
 
 type Assigned = { assignmentId: AssignmentId };
 type Delivered = { deliverySha: string };
 type Caller = Parameters<Orchestrator['handleMcpTool']>[0];
-
-export const CODEX_LEAD: Readonly<ModelRef> = Object.freeze({ backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' });
 
 export async function createTalentTask(
   orch: Orchestrator,
@@ -25,16 +23,24 @@ export function seatSpec(
   model: ModelRef,
   access: StaffingRow['access'] = 'read',
   checks: string[] = [],
+  roleCategory?: MemberRoleCategory,
 ): StaffingRow {
   return {
-    handle, model, access, checks,
+    handle,
+    ...(roleCategory ? { roleCategory } : {}),
+    model,
+    access,
+    checks,
     charter: { responsibility, deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
-    permission: access === 'read' ? 'read_only' : 'auto_edit',
   };
 }
 
-export function proposeTalentStaffing<Result extends { seats: Seat[] } | { proposalSeq: BoardSeq } = { seats: Seat[] }>(orch: Orchestrator, lead: Caller, rows: StaffingRow[]) {
-  // The lead's permission selects either immediate staffing or a pending proposal.
+export function proposeTalentStaffing<Result extends { seats: Seat[] } | { proposalSeq: BoardSeq } = { seats: Seat[] }>(
+  orch: Orchestrator,
+  lead: Caller,
+  rows: StaffingRow[],
+) {
+  // propose_staffing hires immediately (plan C: the lead decides staffing).
   return orch.handleMcpTool(lead, 'propose_staffing', { rows }) as Promise<Result>;
 }
 
@@ -48,6 +54,11 @@ export function submitDelivery(orch: Orchestrator, author: Caller, { assignmentI
 
 export function approveDelivery(orch: Orchestrator, reviewer: Caller, { assignmentId }: Assigned, round: number, delivery: Delivered) {
   return orch.handleMcpTool(reviewer, 'review_verdict', {
-    assignmentId, round, reviewedSha: delivery.deliverySha, verdict: 'approve', blockers: [], suggestions: [],
+    assignmentId,
+    round,
+    reviewedSha: delivery.deliverySha,
+    verdict: 'approve',
+    blockers: [],
+    suggestions: [],
   });
 }

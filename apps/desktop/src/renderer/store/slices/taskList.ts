@@ -19,10 +19,16 @@ export class TaskListSlice {
   private readonly summarySeqByTask = new Map<TaskId, number>();
   private readonly inFlightOverlays = new Map<number, Map<TaskId, TaskSummary | null>>();
 
-  constructor(private readonly ctx: SyncContext, private readonly approvals: ApprovalSlice) {}
+  constructor(
+    private readonly ctx: SyncContext,
+    private readonly approvals: ApprovalSlice,
+  ) {}
 
   teardown(): void {
-    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     this.rerun = false;
     this.inFlight = null;
     this.summarySeqByTask.clear();
@@ -78,7 +84,10 @@ export class TaskListSlice {
   /** Explicit refresh: fold any pending coalesced refresh into a request that starts after this call. */
   async refresh(): Promise<void> {
     if (!this.ctx.state.client) return;
-    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     await new Promise<void>((resolve) => {
       this.waiters.push(resolve);
       this.kick();
@@ -119,33 +128,48 @@ export class TaskListSlice {
     const { ctx } = this;
     const c = ctx.state.client;
     // Single flight per client; a request still pending on a torn-down client must not block the new one.
-    if (c && this.inFlight === c) { this.rerun = true; return; }
+    if (c && this.inFlight === c) {
+      this.rerun = true;
+      return;
+    }
     const waiters = this.waiters;
     this.waiters = [];
-    if (!c) { for (const done of waiters) done(); return; }
+    if (!c) {
+      for (const done of waiters) done();
+      return;
+    }
     this.inFlight = c;
     const reqSeq = ++this.reqSeq;
     this.inFlightOverlays.set(reqSeq, new Map());
     let request: Promise<TaskSummary[]>;
-    try { request = c.call('task/list', { includeArchived: false }); } catch (err) { request = Promise.reject(err); }
-    void request.then((list) => {
-      const overlay = this.consumeOverlay(reqSeq);
-      if (ctx.state.client !== c || reqSeq <= this.appliedSeq) return;
-      this.appliedSeq = reqSeq;
-      const merged = this.foldOverlay(list, overlay);
-      ctx.setState({ tasks: merged });
-      void this.approvals.hydrateBackground(c, merged);
-    }, () => {
-      this.inFlightOverlays.delete(reqSeq);
-    }).finally(() => {
-      for (const done of waiters) done();
-      if (this.inFlight !== c) return;
-      this.inFlight = null;
-      if (this.rerun || this.waiters.length) {
-        this.rerun = false;
-        if (ctx.state.client === c) this.kick();
-        else this.flushWaiters();
-      }
-    });
+    try {
+      request = c.call('task/list', { includeArchived: false });
+    } catch (err) {
+      request = Promise.reject(err);
+    }
+    void request
+      .then(
+        (list) => {
+          const overlay = this.consumeOverlay(reqSeq);
+          if (ctx.state.client !== c || reqSeq <= this.appliedSeq) return;
+          this.appliedSeq = reqSeq;
+          const merged = this.foldOverlay(list, overlay);
+          ctx.setState({ tasks: merged });
+          void this.approvals.hydrateBackground(c, merged);
+        },
+        () => {
+          this.inFlightOverlays.delete(reqSeq);
+        },
+      )
+      .finally(() => {
+        for (const done of waiters) done();
+        if (this.inFlight !== c) return;
+        this.inFlight = null;
+        if (this.rerun || this.waiters.length) {
+          this.rerun = false;
+          if (ctx.state.client === c) this.kick();
+          else this.flushWaiters();
+        }
+      });
   }
 }

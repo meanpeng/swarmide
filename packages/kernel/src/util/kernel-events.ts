@@ -1,4 +1,4 @@
-import type { BoardRecord, EventName, RpcEvents } from '@swarmide/shared';
+import type { BoardRecord, RpcEvents } from '@swarmide/shared';
 
 /**
  * The kernel's internal event bus: the RPC events, except that board rows travel as stored `BoardRecord`s.
@@ -8,5 +8,3 @@ export type KernelEvents = Omit<RpcEvents, 'board/appended' | 'board/updated'> &
   'board/appended': { event: BoardRecord };
   'board/updated': { event: BoardRecord };
 };
-
-export type KernelEventName = EventName & keyof KernelEvents;

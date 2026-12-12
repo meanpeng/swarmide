@@ -15,7 +15,8 @@ import { hireSeats, makeFakeAdapters } from './helpers/flow';
 
 function mkRepo(prefix: string) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const repo = path.join(base, 'repo'), wtRoot = path.join(base, 'wt');
+  const repo = path.join(base, 'repo'),
+    wtRoot = path.join(base, 'wt');
   fs.mkdirSync(repo, { recursive: true });
   const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe', encoding: 'utf8' });
   git('init', '-b', 'main');
@@ -47,7 +48,6 @@ function makeRow(handle: string, access: 'read' | 'write' = 'read', checks: stri
     handle,
     charter: { ...emptyCharter(), responsibility: handle },
     model: { backend: 'codex', modelId: 'm', effort: null },
-    permission: access === 'write' ? 'auto_edit' : 'read_only',
     access,
     checks,
   };
@@ -58,9 +58,24 @@ test('workspace roster propagation, dismissal protection & archived isolation', 
   const adapters = makeFakeAdapters();
   const k = await createKernel({ dbPath: ':memory:', worktreeRoot: wtRoot, startMcp: false, adapters });
   try {
-    const t1 = await k.orchestrator.createTask({ title: 'S1', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
-    const t2 = await k.orchestrator.createTask({ title: 'S2', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
-    const tArch = await k.orchestrator.createTask({ title: 'Archived', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+    const t1 = await k.orchestrator.createTask({
+      title: 'S1',
+      projectDir: repo,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
+    });
+    const t2 = await k.orchestrator.createTask({
+      title: 'S2',
+      projectDir: repo,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
+    });
+    const tArch = await k.orchestrator.createTask({
+      title: 'Archived',
+      projectDir: repo,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
+    });
     await k.orchestrator.archiveTask(tArch.task.id);
 
     // Hire in S1 -> lazily propagates to S2, never to archived
@@ -79,7 +94,10 @@ test('workspace roster propagation, dismissal protection & archived isolation', 
     // Dismissing in S1 removes from workspace roster and dismisses idle copy in S2
     await k.orchestrator.dismissSeat(t1.task.id, rev1!.id, false);
     assert.equal(k.store.tasks.seatByHandle(t2.task.id, '审查'), null);
-    assert.equal(k.store.tasks.workspaceMembers(repo).some((m) => m.handle === '审查'), false);
+    assert.equal(
+      k.store.tasks.workspaceMembers(repo).some((m) => m.handle === '审查'),
+      false,
+    );
 
     // Archived task is read-only for dismissal & staffing
     await assert.rejects(k.orchestrator.dismissSeat(tArch.task.id, dev1!.id, false), /not found|已归档/);
@@ -90,22 +108,37 @@ test('workspace roster propagation, dismissal protection & archived isolation', 
     // 审查 retired: its slot stays taken, 作者 keeps its slot, the newcomer takes the next one.
     assert.deepEqual(slotsOf(t1.task.id), { 作者: firstSlots['作者'], 审查: firstSlots['审查'], 测试: 2 });
     assert.deepEqual(slotsOf(t2.task.id), slotsOf(t1.task.id));
-  } finally { await k.close(); cleanup(); }
+  } finally {
+    await k.close();
+    cleanup();
+  }
 });
 
 test('a permanent hire registers only after provisioning and survives retry in another task', async (t) => {
   const { repo, wtRoot, base, cleanup } = mkRepo('swarmide-roster-archive-provisioning-');
   const k = await createKernel({
-    dataDir: path.join(base, 'data'), dbPath: ':memory:', worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+    dataDir: path.join(base, 'data'),
+    dbPath: ':memory:',
+    worktreeRoot: wtRoot,
+    startMcp: false,
+    adapters: makeFakeAdapters(),
   });
   const { orchestrator, store, worktrees } = k;
-  const createTask = (title: string) => orchestrator.createTask({
-    title, projectDir: repo, lead: { backend: 'claude-code', modelId: 'test', effort: null }, permission: 'auto_edit',
-  });
+  const createTask = (title: string) =>
+    orchestrator.createTask({
+      title,
+      projectDir: repo,
+      lead: { backend: 'claude-code', modelId: 'test', effort: null },
+      permission: 'auto_edit',
+    });
   let release!: () => void;
   let enter!: () => void;
-  const hold = new Promise<void>((resolve) => { release = resolve; });
-  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
   const pending: Promise<unknown>[] = [];
   try {
     const original = await createTask('招聘任务');
@@ -197,7 +230,7 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
     assert.ok(t2UiSeat);
 
     // Create 2 seat-scoped experiences on ui-views
-    await kernel.orchestrator.createExperience({
+    await kernel.orchestrator.experience.create({
       projectDir: repoDir,
       scope: 'seat',
       seatHandle: 'ui-views',
@@ -205,7 +238,7 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
       title: '桌面端弹窗遵循 Radix 焦点管理',
       detail: '关闭 Sheet 时需把焦点归还给触发按钮。',
     });
-    await kernel.orchestrator.createExperience({
+    await kernel.orchestrator.experience.create({
       projectDir: repoDir,
       scope: 'seat',
       seatHandle: 'ui-views',
@@ -225,18 +258,18 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
       (err: unknown) => err instanceof KernelError && err.code === 'conflict',
     );
 
-    // Rename ui-views -> 界面开发 via MCP tool `rename_seat`
-    const renamed = (await kernel.orchestrator.handleMcpTool(
-      { taskId: t1, seatId: lead1, role: 'lead' },
-      'rename_seat',
-      { seatHandle: 'ui-views', newHandle: '界面开发' },
-    )) as { seat: { id: SeatId; handle: string }; migratedExperiences: number; renamedSeatIds: SeatId[] };
+    const renamed = await kernel.orchestrator.renameSeat(t1, uiSeat.id, '界面开发');
 
     assert.equal(renamed.seat.id, uiSeat.id);
     assert.equal(renamed.seat.handle, '界面开发');
-    assert.equal(renamed.migratedExperiences, 0);
+    assert.equal('migratedExperiences' in renamed, false);
     assert.ok(renamed.renamedSeatIds.includes(uiSeat.id));
     assert.ok(renamed.renamedSeatIds.includes(t2UiSeat.id));
+    const renamedEv = kernel.store.board
+      .page(t1, undefined, 50)
+      .find((e) => (e.payload as { type?: string } | null)?.type === 'seat_renamed');
+    assert.ok(renamedEv);
+    assert.equal('migratedExperiences' in (renamedEv.payload as Record<string, unknown>), false);
 
     // Sibling task seat handle updated in place
     assert.equal(kernel.store.tasks.getSeat(t2, t2UiSeat.id)!.handle, '界面开发');
@@ -249,8 +282,8 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
     assert.deepEqual(reviewerRoster.checksHandles, ['界面开发']);
 
     // Experiences migrated to new handle; old handle has 0
-    const newExps = await kernel.orchestrator.listExperiences({ projectDir: repoDir, scope: 'seat', seatHandle: '界面开发' });
-    const oldExps = await kernel.orchestrator.listExperiences({ projectDir: repoDir, scope: 'seat', seatHandle: 'ui-views' });
+    const newExps = await kernel.orchestrator.experience.list({ projectDir: repoDir, scope: 'seat', seatHandle: '界面开发' });
+    const oldExps = await kernel.orchestrator.experience.list({ projectDir: repoDir, scope: 'seat', seatHandle: 'ui-views' });
     assert.equal(newExps.entries.length, 2);
     assert.equal(oldExps.entries.length, 0);
 
@@ -268,10 +301,17 @@ test('in-place seat rename updates seat, workspace roster, cross-session sibling
 test('retirement notice in a task with a busy roster copy links to that copy', async (t) => {
   const { repo, wtRoot, cleanup } = mkRepo('swarmide-roster-copy-id-');
   const k = await createKernel({ dbPath: ':memory:', worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
-  t.after(async () => { await k.close(); cleanup(); });
-  const createTask = (title: string) => k.orchestrator.createTask({
-    title, projectDir: repo, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask',
+  t.after(async () => {
+    await k.close();
+    cleanup();
   });
+  const createTask = (title: string) =>
+    k.orchestrator.createTask({
+      title,
+      projectDir: repo,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
   const source = await createTask('Source');
   const [original] = await hireSeats(k.orchestrator, source.task.id, source.task.leadSeatId, [
     { handle: '审查', access: 'read', backend: 'codex', modelId: 'm' },

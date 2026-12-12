@@ -62,17 +62,22 @@ export class ExperienceSlice {
   }
 
   async fetchActive(
-    c: KernelClient, requestProjectDir: AbsPath, filterOverrides: Omit<ExperienceListParams, 'projectDir'> | undefined, resetBeforeLoad: boolean,
+    c: KernelClient,
+    requestProjectDir: AbsPath,
+    filterOverrides: Omit<ExperienceListParams, 'projectDir'> | undefined,
+    resetBeforeLoad: boolean,
   ): Promise<ExperienceListResult | null> {
     const { ctx } = this;
     const boundKey = normalizeWorkspacePath(ctx.state.activeProjectDir);
     if (!boundKey || !normalizeWorkspacePath(requestProjectDir)) return null;
     const reqSeq = ++this.requestSeq;
-    const isStale = () => this.requestSeq !== reqSeq || ctx.state.client !== c || normalizeWorkspacePath(ctx.state.activeProjectDir) !== boundKey;
+    const isStale = () =>
+      this.requestSeq !== reqSeq || ctx.state.client !== c || normalizeWorkspacePath(ctx.state.activeProjectDir) !== boundKey;
 
-    ctx.rawExpState = resetBeforeLoad || ctx.rawExpState.workspaceKey !== boundKey
-      ? { ...EMPTY_EXPERIENCE_STATE, workspaceKey: boundKey, loading: true }
-      : { ...ctx.rawExpState, loading: true, error: null };
+    ctx.rawExpState =
+      resetBeforeLoad || ctx.rawExpState.workspaceKey !== boundKey
+        ? { ...EMPTY_EXPERIENCE_STATE, workspaceKey: boundKey, loading: true }
+        : { ...ctx.rawExpState, loading: true, error: null };
     ctx.refreshDerived();
 
     try {
@@ -81,9 +86,14 @@ export class ExperienceSlice {
       this.canonicalDir = res.projectDir;
       this.lastLoadedKey = boundKey;
       ctx.rawExpState = {
-        workspaceKey: boundKey, canonicalKey: normalizeWorkspacePath(res.projectDir),
-        entries: res.entries, mirrorDir: res.mirrorDir, seatHandles: res.seatHandles,
-        overThreshold: res.overThreshold, loading: false, error: null,
+        workspaceKey: boundKey,
+        canonicalKey: normalizeWorkspacePath(res.projectDir),
+        entries: res.entries,
+        mirrorDir: res.mirrorDir,
+        seatHandles: res.seatHandles,
+        overThreshold: res.overThreshold,
+        loading: false,
+        error: null,
       };
       ctx.refreshDerived();
       return res;
@@ -91,7 +101,8 @@ export class ExperienceSlice {
       if (isStale()) return null;
       ctx.rawExpState = {
         ...(ctx.rawExpState.workspaceKey === boundKey ? ctx.rawExpState : { ...EMPTY_EXPERIENCE_STATE, workspaceKey: boundKey }),
-        loading: false, error: errorMsg(err),
+        loading: false,
+        error: errorMsg(err),
       };
       ctx.refreshDerived();
       return null;
@@ -112,7 +123,12 @@ export class ExperienceSlice {
     const c = ctx.requireClient();
     const beforeSeq = this.events.seq;
     const result = await fn(c);
-    if (!this.events.hasSince(beforeSeq, (ev) => matchesEvent(ev, result)) && shouldFallback(result) && ctx.state.activeProjectDir && ctx.state.client === c) {
+    if (
+      !this.events.hasSince(beforeSeq, (ev) => matchesEvent(ev, result)) &&
+      shouldFallback(result) &&
+      ctx.state.activeProjectDir &&
+      ctx.state.client === c
+    ) {
       void this.fetchActive(c, ctx.state.activeProjectDir, undefined, false);
     }
     return result;

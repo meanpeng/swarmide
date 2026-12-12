@@ -8,13 +8,13 @@ import type { AssignmentState } from '../assignment';
 
 export interface AssignmentRound {
   round: number;
-  /** `delivery_check_prepared` board fact for this round, when the author used the prepared-check flow. */
-  preparedSeq: BoardSeq | null;
   requestSeq: BoardSeq | null;
   deliverySha: string | null;
   verdict: 'approve' | 'changes_requested' | null;
   verdictSeq: BoardSeq | null;
   blockers: number;
+  /** Cumulative blocker count from rounds before this one. */
+  earlierBlockers: number;
   suggestions: number;
   at: EpochMs;
 }

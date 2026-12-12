@@ -3,12 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import {
-  fetchMagpieQuotas,
-  parseMagpieQuotasPayload,
-  parseWindowMinutes,
-  resolveMagpieGateway,
-} from '../src/adapters/magpie-quota';
+import { fetchMagpieQuotas, parseMagpieQuotasPayload, parseWindowMinutes, resolveMagpieGateway } from '../src/adapters/magpie-quota';
 import { memoryKernel } from './helpers/kernel';
 
 test('magpie-quota: parses config.toml gateway and multi-account quotas payload', async () => {
@@ -106,7 +101,9 @@ test('magpie-quota: parses config.toml gateway and multi-account quotas payload'
 
     const failRes = await fetchMagpieQuotas({
       codexHome: dir,
-      fetchFn: (async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch,
+      fetchFn: (async () => {
+        throw new Error('ECONNREFUSED');
+      }) as unknown as typeof fetch,
     });
     assert.equal(failRes, null);
   } finally {
@@ -118,31 +115,49 @@ test('replaceBackendQuotas clears stale groups and check_resources reports multi
   const k = await memoryKernel(t);
   // 先插入旧的单账号快照，再替换为多账号快照，确保旧的 grp='' 不会残留
   k.store.runtime.insertQuota({
-    backend: 'codex', group: null, plan: 'Plus', provenance: 'reported', fetchedAt: 100,
+    backend: 'codex',
+    group: null,
+    plan: 'Plus',
+    provenance: 'reported',
+    fetchedAt: 100,
     windows: [{ name: 'primary', windowMinutes: 300, usedFraction: 0.9, resetsAt: null, status: 'warning' }],
   });
   k.store.runtime.replaceBackendQuotas('codex', [
     {
-      backend: 'codex', group: '账号 1 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
+      backend: 'codex',
+      group: '账号 1 · Plus',
+      plan: 'Plus',
+      provenance: 'reported',
+      fetchedAt: 200,
       windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 1, resetsAt: null, status: 'exhausted' }],
     },
     {
-      backend: 'codex', group: '账号 2 · Plus', plan: 'Plus', provenance: 'reported', fetchedAt: 200,
+      backend: 'codex',
+      group: '账号 2 · Plus',
+      plan: 'Plus',
+      provenance: 'reported',
+      fetchedAt: 200,
       windows: [{ name: '5 hours', windowMinutes: 300, usedFraction: 0.1, resetsAt: null, status: 'allowed' }],
     },
   ]);
   const codexSnaps = k.store.runtime.latestQuotas().filter((q) => q.backend === 'codex');
   assert.equal(codexSnaps.length, 2);
-  assert.deepEqual(codexSnaps.map((s) => s.group), ['账号 1 · Plus', '账号 2 · Plus']);
+  assert.deepEqual(
+    codexSnaps.map((s) => s.group),
+    ['账号 1 · Plus', '账号 2 · Plus'],
+  );
 
   // 主控调用 check_resources（refresh: false 直接读缓存）
   const created = await k.orchestrator.createTask({
-    title: '资源探测', projectDir: null,
+    title: '资源探测',
+    projectDir: null,
     lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
     permission: 'ask',
   });
   const leadId = created.seats[0]!.id;
-  const out = await k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'lead' }, 'check_resources', { refresh: false }) as {
+  const out = (await k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'lead' }, 'check_resources', {
+    refresh: false,
+  })) as {
     backends: Array<{ backend: string; available: boolean | null; poolCount: number; availablePoolCount: number }>;
     activeSeats: Array<{ handle: string; role: string }>;
   };

@@ -25,7 +25,9 @@ export class KernelProcessController {
 
   constructor(private readonly opts: KernelProcessControllerOptions) {}
 
-  getCurrentProcess(): ManagedChildProcess | null { return this.currentProc; }
+  getCurrentProcess(): ManagedChildProcess | null {
+    return this.currentProc;
+  }
 
   getRuntimeInfo(): DesktopRuntimeInfo {
     return {
@@ -38,7 +40,9 @@ export class KernelProcessController {
     };
   }
 
-  private emit(): void { this.opts.onStatusChange(this.getRuntimeInfo()); }
+  private emit(): void {
+    this.opts.onStatusChange(this.getRuntimeInfo());
+  }
 
   private fail(msg: string): void {
     this.currentProc = null;
@@ -50,7 +54,9 @@ export class KernelProcessController {
     if (this.currentProc || this.quit || this.opts.isAppQuitting()) return;
     const entry = (this.resolvedEntry = this.opts.findEntry());
     if (!entry) {
-      this.fail('未找到内核入口文件 packages/kernel/dist/entry-electron.js。请先在仓库根目录运行 `npm run build --workspace=@swarmide/kernel`。');
+      this.fail(
+        '未找到内核入口文件 packages/kernel/dist/entry-electron.js。请先在仓库根目录运行 `npm run build --workspace=@swarmide/kernel`。',
+      );
       return;
     }
     try {
@@ -77,7 +83,11 @@ export class KernelProcessController {
     if (this.quit || this.opts.isAppQuitting()) return this.getRuntimeInfo();
     const prev = this.currentProc;
     this.currentProc = null;
-    try { prev?.kill(); } catch { /* ignore */ }
+    try {
+      prev?.kill();
+    } catch {
+      /* ignore */
+    }
     this.start();
     return this.getRuntimeInfo();
   }
@@ -86,14 +96,27 @@ export class KernelProcessController {
     if (this.quit) return this.quit;
     const child = this.currentProc;
     this.currentProc = null;
-    this.quit = child ? new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        try { child.kill(); } catch { /* continue quitting */ }
-        resolve();
-      }, KERNEL_QUIT_TIMEOUT_MS);
-      child.onExit(() => { clearTimeout(timer); resolve(); });
-      try { child.requestShutdown(); } catch { /* await exit or timeout */ }
-    }) : Promise.resolve();
+    this.quit = child
+      ? new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            try {
+              child.kill();
+            } catch {
+              /* continue quitting */
+            }
+            resolve();
+          }, KERNEL_QUIT_TIMEOUT_MS);
+          child.onExit(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+          try {
+            child.requestShutdown();
+          } catch {
+            /* await exit or timeout */
+          }
+        })
+      : Promise.resolve();
     return this.quit;
   }
 }

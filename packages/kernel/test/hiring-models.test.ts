@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { AbsPath, BackendKind, BackendModelList, BoardSeq, StaffingRow } from '@swarmide/shared';
+import type { AbsPath, BackendKind, BackendModelList, BoardSeq, SeatId, StaffingRow } from '@swarmide/shared';
 import { emptyCharter } from '../src/db/store';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { makeEnv } from './helpers/flow';
@@ -27,7 +27,6 @@ function staffRow(handle: string, backend: BackendKind, modelId: string): Staffi
     handle,
     charter: { ...emptyCharter(), responsibility: '负责测试' },
     model: { backend, modelId, effort: null },
-    permission: 'auto_edit',
     access: 'read',
     checks: [],
   };
@@ -84,9 +83,11 @@ test('check_resources filters disabled models while models/list stays unfiltered
     const leadCtx = { taskId: task.id, seatId: task.leadSeatId, role: 'lead' as const };
 
     // Default: all models returned
-    const initial = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false }) as {
+    const initial = (await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false })) as {
+      staffingGuide: string;
       backends: { backend: BackendKind; models: { modelId: string }[] }[];
     };
+    assert.match(initial.staffingGuide, /按风险、够用即可/);
     assert.deepEqual(
       initial.backends.find((b) => b.backend === 'claude-code')!.models.map((m) => m.modelId),
       ['claude-opus-4', 'claude-sonnet-4'],
@@ -103,7 +104,7 @@ test('check_resources filters disabled models while models/list stays unfiltered
     // Simulate a newly released model on claude-code: should be enabled by default
     claudeModels = ['claude-opus-4', 'claude-sonnet-4', 'claude-opus-5'];
 
-    const filtered = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false }) as {
+    const filtered = (await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false })) as {
       backends: { backend: BackendKind; models: { modelId: string }[] }[];
     };
     assert.deepEqual(
@@ -158,10 +159,11 @@ test('propose_staffing & switch_model reject disabled models with available list
 
     // Lead propose_staffing with disabled model -> rejected with clear error + available models
     await assert.rejects(
-      () => env.orch.handleMcpTool(leadCtx, 'propose_staffing', {
-        rationale: '招人',
-        rows: [staffRow('后端开发', 'claude-code', 'claude-sonnet-4')],
-      }),
+      () =>
+        env.orch.handleMcpTool(leadCtx, 'propose_staffing', {
+          rationale: '招人',
+          rows: [staffRow('后端开发', 'claude-code', 'claude-sonnet-4')],
+        }),
       (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         assert.match(msg, /该模型未在设置中勾选为招聘可用/);
@@ -173,24 +175,20 @@ test('propose_staffing & switch_model reject disabled models with available list
     );
 
     // Lead propose_staffing with enabled model -> succeeds
-    const proposed = await env.orch.handleMcpTool(leadCtx, 'propose_staffing', {
+    const proposed = (await env.orch.handleMcpTool(leadCtx, 'propose_staffing', {
       rationale: '招人',
       rows: [staffRow('后端开发', 'claude-code', 'claude-opus-4')],
-    }) as { proposalSeq: BoardSeq; proposedSeats: { id: string }[] };
-    const { seats } = await rpc.call('staffing/decide', {
-      taskId: task.id,
-      proposalSeq: proposed.proposalSeq,
-      decision: 'approve',
-    });
-    const member = seats[0]!;
+    })) as { proposalSeq: BoardSeq; seats: Array<{ id: SeatId }> };
+    const member = proposed.seats[0]!;
 
     // Lead switch_model to disabled model -> rejected with clear error + available models
     await assert.rejects(
-      () => env.orch.handleMcpTool(leadCtx, 'switch_model', {
-        seatHandle: '后端开发',
-        backend: 'codex',
-        modelId: 'gpt-5-codex',
-      }),
+      () =>
+        env.orch.handleMcpTool(leadCtx, 'switch_model', {
+          seatHandle: '后端开发',
+          backend: 'codex',
+          modelId: 'gpt-5-codex',
+        }),
       (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         assert.match(msg, /该模型未在设置中勾选为招聘可用/);
@@ -201,11 +199,11 @@ test('propose_staffing & switch_model reject disabled models with available list
     );
 
     // Lead switch_model to enabled model -> succeeds
-    const switchedByLead = await env.orch.handleMcpTool(leadCtx, 'switch_model', {
+    const switchedByLead = (await env.orch.handleMcpTool(leadCtx, 'switch_model', {
       seatHandle: '后端开发',
       backend: 'antigravity',
       modelId: 'gemini-3-pro',
-    }) as { model: { backend: BackendKind; modelId: string } };
+    })) as { model: { backend: BackendKind; modelId: string } };
     assert.deepEqual(switchedByLead.model, { backend: 'antigravity', modelId: 'gemini-3-pro', effort: null });
 
     // User manually changing model via seat/setModel RPC -> allowed even if disabled for hiring
@@ -232,23 +230,25 @@ test('subscriptionTiers: saved tier appears per pool in check_resources and does
     assert.deepEqual(saved, { tiers: { codex: '5X', 'claude-code': '20X' } });
     assert.deepEqual(await rpc.call('subscriptionTiers/get', {}), saved);
 
-    const { orch } = env as unknown as { orch: { sessions: { refreshQuota: () => Promise<unknown>; mcpCheckResources: (t: never, a: Record<string, unknown>) => Promise<any> }; store: any } };
-    const pool = orch.sessions as any;
+    const pool = env.orch.sessions;
     pool.refreshQuota = async () => [
       { backend: 'codex', group: '账号 1 · Plus', plan: 'plus', windows: [], provenance: 'reported', fetchedAt: 1 },
       { backend: 'claude-code', group: null, plan: null, windows: [], provenance: 'reported', fetchedAt: 1 },
       { backend: 'antigravity', group: 'g', plan: 'pro', windows: [], provenance: 'reported', fetchedAt: 1 },
     ];
     pool.listModels = async () => [];
-    const res = await pool.mcpCheckResources('t' as never, {});
-    const by = (b: string) => res.backends.find((x: any) => x.backend === b).pools[0];
-    assert.equal(by('claude-code').tier, '20X');
-    assert.equal(by('antigravity').tier, null);
-    assert.equal(by('codex').plan, 'plus');
-    assert.equal(by('codex').tier, null); // 单账号键为 codex，此例带 group 故键为 codex:账号 1
+    const checkResources = () => pool.mcpCheckResources('t' as never, {}, () => null);
+    const res = await checkResources();
+    const by = (b: string) => res.backends.find((x) => x.backend === b)?.pools[0];
+    assert.equal(by('claude-code')?.tier, '20X');
+    assert.equal(by('antigravity')?.tier, null);
+    assert.equal(by('codex')?.plan, 'plus');
+    assert.equal(by('codex')?.tier, null); // 单账号键为 codex，此例带 group 故键为 codex:账号 1
     await rpc.call('subscriptionTiers/set', { tiers: { 'codex:账号 1': '1X' } });
-    assert.equal((await pool.mcpCheckResources('t' as never, {})).backends.find((x: any) => x.backend === 'codex').pools[0].tier, '1X');
-  } finally { await env.cleanup(); }
+    assert.equal((await checkResources()).backends.find((x) => x.backend === 'codex')?.pools[0]?.tier, '1X');
+  } finally {
+    await env.cleanup();
+  }
 });
 
 test('check_resources models carry costTier even with includeScorecards:false; unknown ids are 未知', async () => {
@@ -259,11 +259,13 @@ test('check_resources models carry costTier even with includeScorecards:false; u
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-cost-proj-'));
   try {
     const { task } = await env.orch.createTask({
-      title: 'Cost tier', projectDir: projectDir as AbsPath,
-      lead: { backend: 'claude-code', modelId: 'claude-sonnet-5-5', effort: null }, permission: 'auto_edit',
+      title: 'Cost tier',
+      projectDir: projectDir as AbsPath,
+      lead: { backend: 'claude-code', modelId: 'claude-sonnet-5-5', effort: null },
+      permission: 'auto_edit',
     });
     const leadCtx = { taskId: task.id, seatId: task.leadSeatId, role: 'lead' as const };
-    const res = await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false }) as {
+    const res = (await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false, includeScorecards: false })) as {
       backends: { backend: BackendKind; models: { modelId: string; costTier: string; profile?: string }[] }[];
     };
     const tiers = (b: BackendKind) => res.backends.find((x) => x.backend === b)!.models.map((m) => m.costTier);
@@ -275,4 +277,56 @@ test('check_resources models carry costTier even with includeScorecards:false; u
     fs.rmSync(projectDir, { recursive: true, force: true });
     await env.cleanup();
   }
+});
+
+test('check_resources keeps routed models discoverable while reducing the payload', async (t) => {
+  const env = makeEnv();
+  t.after(() => env.cleanup());
+  const routes = ['auto', 'deepseek', 'agy-cli'].flatMap((prefix) => Array.from({ length: 10 }, (_, i) => `${prefix}/fixture-model-${i}`));
+  const catalog = modelList('codex', ['gpt-6.2-sol', ...routes]);
+  catalog.models[1]!.label = 'Preferred routed model';
+  env.codex.listModels = async () => catalog;
+  const { task } = await env.orch.createTask({
+    title: 'Resource payload',
+    projectDir: null,
+    lead: { backend: 'codex', modelId: 'gpt-6.2-sol', effort: null },
+    permission: 'full_access',
+  });
+  const result = (await env.orch.handleMcpTool({ taskId: task.id, seatId: task.leadSeatId, role: 'lead' }, 'check_resources', {
+    refresh: false,
+    includeRoster: true,
+  })) as {
+    backends: {
+      backend: BackendKind;
+      models: { modelId: string; label?: string; costTier: string; efforts: string[]; scorecard?: string }[];
+    }[];
+    activeSeats: Record<string, unknown>[];
+  };
+  const models = result.backends.find(({ backend }) => backend === 'codex')!.models;
+  assert.deepEqual(
+    models.map(({ modelId }) => modelId),
+    ['gpt-6.2-sol', ...routes],
+  );
+  assert.equal(models[0]?.label, 'gpt-6.2-sol');
+  assert.equal(models[1]?.label, 'Preferred routed model');
+  assert.equal(models[2]?.label, undefined);
+  assert.equal(models[2]?.costTier, '未知');
+  assert.deepEqual(models[2]?.efforts, ['medium']);
+  assert.ok(result.backends.every(({ models }) => models.every((model) => !('scorecard' in model))));
+  for (const seat of result.activeSeats) {
+    for (const key of ['ownedPaths', 'checks', 'visibleExperiences']) assert.ok(!(key in seat), key);
+  }
+
+  const previous = {
+    ...result,
+    activeSeats: result.activeSeats.map((seat) => ({ ...seat, ownedPaths: [], checks: [], visibleExperiences: 0 })),
+    backends: result.backends.map((backend) => ({
+      ...backend,
+      models: backend.models.map((model) => ({ ...model, label: model.label ?? model.modelId, scorecard: '暂无执行样本' })),
+    })),
+  };
+  const previousBytes = Buffer.byteLength(JSON.stringify(previous));
+  const currentBytes = Buffer.byteLength(JSON.stringify(result));
+  t.diagnostic(`check_resources: ${previousBytes} → ${currentBytes} bytes`);
+  assert.ok(currentBytes <= previousBytes * 0.8);
 });

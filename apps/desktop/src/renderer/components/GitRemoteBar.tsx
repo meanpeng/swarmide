@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitPullRequest, RefreshCw, Upload } from 'lucide-react';
 import type { AbsPath, GitChecksResult, GitCheckBucket, TaskId } from '@swarmide/shared';
-import { Button, Input } from '@/components/ui';
+import { Button, Input, Textarea } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { errorMessage } from './shared';
 import { useShallowSwarm } from './useShallowSelector';
@@ -14,8 +14,16 @@ const BUCKET_ICON: Record<GitCheckBucket, { Icon: typeof CircleCheck; cls: strin
   cancel: { Icon: CircleMinus, cls: 'text-muted-foreground', label: '已取消' },
 };
 
-export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
-  projectDir: AbsPath; taskId: TaskId | null; branch: string | null; onChanged?: () => void;
+export function GitRemoteBar({
+  projectDir,
+  taskId,
+  branch,
+  onChanged,
+}: {
+  projectDir: AbsPath;
+  taskId: TaskId | null;
+  branch: string | null;
+  onChanged?: () => void;
 }) {
   const { pushNotice } = useSwarmActions();
   const ctl = useSwarmControllers();
@@ -32,13 +40,20 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
   const runAction = async (kind: 'push' | 'pr' | 'checks', label: string, fn: () => Promise<void>) => {
     if (!client || busy) return;
     setBusy(kind);
-    try { await fn(); }
-    catch (err) { pushNotice('error', `${label}失败：${errorMessage(err)}`, taskId); }
-    finally { setBusy(null); }
+    try {
+      await fn();
+    } catch (err) {
+      pushNotice('error', `${label}失败：${errorMessage(err)}`, taskId);
+    } finally {
+      setBusy(null);
+    }
   };
 
   const push = () => {
-    if (!confirmPush) { setConfirmPush(true); return; }
+    if (!confirmPush) {
+      setConfirmPush(true);
+      return;
+    }
     setConfirmPush(false);
     void runAction('push', '推送', async () => {
       const r = await ctl.git.push({ projectDir });
@@ -51,7 +66,10 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
     if (!title.trim()) return;
     void runAction('pr', '创建 PR', async () => {
       const r = await ctl.git.createPr({ projectDir, title: title.trim(), body, draft });
-      setPrUrl(r.url); setPrOpen(false); setTitle(''); setBody('');
+      setPrUrl(r.url);
+      setPrOpen(false);
+      setTitle('');
+      setBody('');
       pushNotice('info', `已创建 PR：${r.url}`, taskId);
     });
   };
@@ -62,14 +80,39 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
         <span className="font-medium text-foreground">远端</span>
         <span className="text-muted-foreground">需要你手动触发；使用本机已有的 git / gh 登录状态。</span>
         <div className="ml-auto flex items-center gap-2">
-          <Button type="button" size="sm" variant={confirmPush ? 'default' : 'outline'} data-testid="git-push-btn" disabled={busy !== null || !branch} onClick={push} onBlur={() => setConfirmPush(false)}>
-            <Upload className="size-3" />{busy === 'push' ? '推送中…' : confirmPush ? `确认推送 ${branch ?? ''}` : '推送'}
+          <Button
+            type="button"
+            size="sm"
+            variant={confirmPush ? 'default' : 'outline'}
+            data-testid="git-push-btn"
+            disabled={busy !== null || !branch}
+            onClick={push}
+            onBlur={() => setConfirmPush(false)}
+          >
+            <Upload className="size-3" />
+            {busy === 'push' ? '推送中…' : confirmPush ? `确认推送 ${branch ?? ''}` : '推送'}
           </Button>
-          <Button type="button" size="sm" variant="outline" data-testid="git-pr-toggle-btn" disabled={busy !== null} onClick={() => setPrOpen((v) => !v)}>
-            <GitPullRequest className="size-3" />创建 PR
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="git-pr-toggle-btn"
+            disabled={busy !== null}
+            onClick={() => setPrOpen((v) => !v)}
+          >
+            <GitPullRequest className="size-3" />
+            创建 PR
           </Button>
-          <Button type="button" size="sm" variant="outline" data-testid="git-checks-btn" disabled={busy !== null} onClick={() => void runAction('checks', '查看 CI 状态', async () => setChecks(await ctl.git.checks({ projectDir })))}>
-            <RefreshCw className={`size-3 ${busy === 'checks' ? 'animate-spin' : ''}`} />CI 状态
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="git-checks-btn"
+            disabled={busy !== null}
+            onClick={() => void runAction('checks', '查看 CI 状态', async () => setChecks(await ctl.git.checks({ projectDir })))}
+          >
+            <RefreshCw className={`size-3 ${busy === 'checks' ? 'animate-spin' : ''}`} />
+            CI 状态
           </Button>
         </div>
       </div>
@@ -77,11 +120,30 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
       {prOpen && (
         <div data-testid="git-pr-form" className="space-y-2 border-t border-border pt-2">
           <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="PR 标题" aria-label="PR 标题" />
-          <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="PR 说明（可选）" aria-label="PR 说明" rows={3} className="w-full resize-y rounded-md border border-border bg-background px-2 py-1 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" />
+          <Textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="PR 说明（可选）"
+            aria-label="PR 说明"
+            rows={3}
+            className="resize-y"
+          />
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1.5 text-muted-foreground"><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />草稿 PR</label>
+            <label className="flex items-center gap-1.5 text-muted-foreground">
+              <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
+              草稿 PR
+            </label>
             <span className="text-muted-foreground">分支需已推送；将用 gh 在默认目标分支上创建。</span>
-            <Button type="button" size="sm" className="ml-auto" data-testid="git-pr-submit-btn" disabled={busy !== null || !title.trim()} onClick={createPr}>{busy === 'pr' ? '创建中…' : '提交 PR'}</Button>
+            <Button
+              type="button"
+              size="sm"
+              className="ml-auto"
+              data-testid="git-pr-submit-btn"
+              disabled={busy !== null || !title.trim()}
+              onClick={createPr}
+            >
+              {busy === 'pr' ? '创建中…' : '提交 PR'}
+            </Button>
           </div>
         </div>
       )}
@@ -89,29 +151,52 @@ export function GitRemoteBar({ projectDir, taskId, branch, onChanged }: {
       {prUrl && (
         <div data-testid="git-pr-url" className="flex items-center gap-1.5 border-t border-border pt-2">
           <GitPullRequest className="size-3 text-muted-foreground" />
-          <button type="button" className="cursor-pointer truncate text-info-subtle-foreground underline-offset-2 hover:underline" onClick={() => window.open(prUrl, '_blank')}>{prUrl}</button>
+          <button
+            type="button"
+            className="cursor-pointer truncate text-info-subtle-foreground underline-offset-2 hover:underline"
+            onClick={() => window.open(prUrl, '_blank')}
+          >
+            {prUrl}
+          </button>
         </div>
       )}
 
       {checks && (
         <div data-testid="git-checks-panel" className="space-y-1 border-t border-border pt-2">
           {!checks.ok ? (
-            <div data-testid="git-checks-error" className="text-muted-foreground">{checks.message}</div>
+            <div data-testid="git-checks-error" className="text-muted-foreground">
+              {checks.message}
+            </div>
           ) : !checks.items.length ? (
             <div className="text-muted-foreground">这个 PR 还没有上报任何检查。</div>
           ) : (
             <>
               <div className="text-muted-foreground" data-testid="git-checks-summary">
-                通过 {checks.summary.pass} · 失败 {checks.summary.fail} · 进行中 {checks.summary.pending}{checks.summary.skipping + checks.summary.cancel > 0 ? ` · 跳过/取消 ${checks.summary.skipping + checks.summary.cancel}` : ''}
+                通过 {checks.summary.pass} · 失败 {checks.summary.fail} · 进行中 {checks.summary.pending}
+                {checks.summary.skipping + checks.summary.cancel > 0
+                  ? ` · 跳过/取消 ${checks.summary.skipping + checks.summary.cancel}`
+                  : ''}
               </div>
               {checks.items.map((c, i) => {
                 const { Icon, cls, label } = BUCKET_ICON[c.bucket];
                 return (
                   <div key={`${c.name}-${i}`} data-testid={`git-check-${c.bucket}`} className="flex items-center gap-2">
                     <Icon className={`size-3.5 shrink-0 ${cls}`} aria-label={label} />
-                    <span className="truncate">{c.workflow ? `${c.workflow} / ` : ''}{c.name}</span>
+                    <span className="truncate">
+                      {c.workflow ? `${c.workflow} / ` : ''}
+                      {c.name}
+                    </span>
                     <span className="text-muted-foreground">{label}</span>
-                    {c.link && <button type="button" aria-label="打开检查详情" className="ml-auto cursor-pointer text-muted-foreground hover:text-foreground" onClick={() => window.open(c.link!, '_blank')}><ExternalLink className="size-3" /></button>}
+                    {c.link && (
+                      <button
+                        type="button"
+                        aria-label="打开检查详情"
+                        className="ml-auto cursor-pointer text-muted-foreground hover:text-foreground"
+                        onClick={() => window.open(c.link!, '_blank')}
+                      >
+                        <ExternalLink className="size-3" />
+                      </button>
+                    )}
                   </div>
                 );
               })}

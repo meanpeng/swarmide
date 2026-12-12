@@ -5,7 +5,7 @@ import { fixtureAssignments } from '../../test/fixtures/contractV5';
 import { MemberBrief } from './MemberBrief';
 import { currentAssignmentOf } from './mainline';
 
-const [accepted, open] = fixtureAssignments as [typeof fixtureAssignments[0], typeof fixtureAssignments[0]];
+const [accepted, open] = fixtureAssignments as [(typeof fixtureAssignments)[0], (typeof fixtureAssignments)[0]];
 
 describe('member brief (V1 R-UI-5)', () => {
   it('pins the open assignment only: accepted and cancelled ones are history', () => {
@@ -26,8 +26,8 @@ describe('member brief (V1 R-UI-5)', () => {
   });
 
   it('a just-briefed assignment has no round yet, and no jump without a handoff', () => {
-    render(<MemberBrief assignment={{ ...open, state: 'briefed', reviewRound: 0, rounds: [], handoffSeq: null }} leadHandle="主控" />);
-    expect(screen.getByTestId('member-brief')).toHaveTextContent('待开始');
+    render(<MemberBrief assignment={{ ...open, state: 'working', reviewRound: 0, rounds: [], handoffSeq: null }} leadHandle="主控" />);
+    expect(screen.getByTestId('member-brief')).toHaveTextContent('进行中');
     expect(screen.getByTestId('member-brief')).not.toHaveTextContent('轮');
     expect(screen.queryByRole('button', { name: '查看' })).not.toBeInTheDocument();
   });

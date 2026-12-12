@@ -1,8 +1,4 @@
-import type {
-  ActiveTurnSnapshot,
-  QueuedMessage,
-  TurnStep,
-} from '@swarmide/shared';
+import type { ActiveTurnSnapshot, QueuedMessage, TurnStep } from '@swarmide/shared';
 
 export type ToolStep = Extract<TurnStep, { kind: 'tool' }>;
 export type WorkStep = Exclude<TurnStep, { kind: 'text' }>;

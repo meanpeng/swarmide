@@ -1,7 +1,7 @@
 import type { ApprovalRequest } from '../approval';
 import type { QueuedMessage } from '../composer';
 import type { Seat, WorktreeInfo } from '../seat';
-import type { EngineSession } from '../session';
+import type { EngineSession, SeatSessionHint } from '../session';
 import type { Task } from '../task';
 import type { BoardEvent } from '../board/events';
 import type { SeatId, TaskId } from '../core';
@@ -18,6 +18,7 @@ import type { TerminalId } from './commands';
 export interface RpcEvents {
   'task/updated': { task: Task };
   'seat/updated': { seat: Seat };
+  'sessionHint/updated': { taskId: TaskId; seatId: SeatId; hint: SeatSessionHint };
   'session/updated': { session: EngineSession };
   'board/appended': { event: BoardEvent };
   'board/updated': { event: BoardEvent };

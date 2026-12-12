@@ -19,21 +19,22 @@ describe('SwarmStore actions keep an async boundary around throwing guards', () 
     ['deleteExperience', (a) => a.deleteExperience('e' as ExperienceId)],
     ['cleanupExperiences', (a) => a.cleanupExperiences()],
     ['exportExperiences', (a) => a.exportExperiences()],
-    ['answerAskUser', (a) => a.answerAskUser(tid, seq, 'yes')],
+    ['answerAskUser', (a) => a.answerAskUser(tid, seq, [{ questionIndex: 0, selectedOptions: ['yes'] }])],
     ['pauseAskUserTimeout', (a) => a.pauseAskUserTimeout(tid, seq)],
     ['cancelAskUser', (a) => a.cancelAskUser(tid, seq)],
     ['retrySeat', (a) => a.retrySeat(tid, 's' as SeatId)],
     ['renameSeat', (a) => a.renameSeat('s' as SeatId, 'h')],
     ['clearIdleSeats', (a) => a.clearIdleSeats(['s' as SeatId])],
     ['decideReviewEscalation', (a) => a.decideReviewEscalation(tid, seq, 'accept' as never)],
-    ['decideRosterChange', (a) => a.decideRosterChange(tid, seq, 'approve')],
     ['waitForQuotaReset', (a) => a.waitForQuotaReset(tid, seq)],
   ];
 
   it.each(cases)('%s rejects instead of throwing synchronously when disconnected', async (_name, run) => {
     const actions = offline();
     let promise: Promise<unknown> | undefined;
-    expect(() => { promise = run(actions); }).not.toThrow();
+    expect(() => {
+      promise = run(actions);
+    }).not.toThrow();
     await expect(promise).rejects.toThrow();
   });
 });

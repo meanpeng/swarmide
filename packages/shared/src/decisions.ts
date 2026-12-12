@@ -2,9 +2,10 @@
  * Decision and merge business types shared by gate payloads, board receipts and RPC results.
  * Kept in a leaf module so payload/board/view modules never import the RPC method tables.
  */
-import type { AssignmentId, BoardSeq, ModelRef, PermissionProfile } from './core';
+import type { AssignmentId, BoardSeq, ModelRef } from './core';
 import type { DiffStats, ReviewCheckResult } from './delivery';
 import type { SeatCharter } from './seat';
+import type { MemberRoleCategory } from './talent';
 
 export interface MergeVerification {
   scripts: string[];
@@ -26,15 +27,16 @@ export interface MergePreviewResult {
 
 export interface StaffingRow {
   handle: string;
+  roleCategory?: MemberRoleCategory;
   charter: SeatCharter;
   model: ModelRef;
-  permission: PermissionProfile;
   access: 'read' | 'write';
   checks: string[];
   ephemeral?: boolean;
 }
 
-export type ReviewEscalationDecision = 'reopen' | 'waive';
+/** The user's choice on an assignment in `needs_user`: back to the author, accept as is, or cancel it. */
+export type ReviewEscalationDecision = 'reopen' | 'waive' | 'cancel';
 
 export interface ReviewEscalationDecisionPayload {
   type: 'review_escalation_decision';

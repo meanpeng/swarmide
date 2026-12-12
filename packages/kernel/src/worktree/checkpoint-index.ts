@@ -10,8 +10,18 @@ const INDEX_IDLE_MS = 24 * 60 * 60 * 1000;
 const CACHE_DIR = 'swarmide-checkpoint-indexes';
 const CACHE_ENTRY = /^[0-9a-f]{64}$/;
 const INDEX_CONFIG = [
-  '-c', 'core.splitIndex=false', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
-  '-c', 'core.ignoreStat=false', '-c', 'core.trustctime=true', '-c', 'core.checkStat=default',
+  '-c',
+  'core.splitIndex=false',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.untrackedCache=false',
+  '-c',
+  'core.ignoreStat=false',
+  '-c',
+  'core.trustctime=true',
+  '-c',
+  'core.checkStat=default',
 ];
 
 function checkpointIndexEnv(index: string): NodeJS.ProcessEnv {
@@ -21,8 +31,11 @@ function checkpointIndexEnv(index: string): NodeJS.ProcessEnv {
 export async function withIsolatedIndex<T>(fn: (env: NodeJS.ProcessEnv, index: string) => Promise<T>): Promise<T> {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'swarmide-checkpoint-'));
   const index = path.join(directory, 'index');
-  try { return await fn(checkpointIndexEnv(index), index); }
-  finally { await fs.rm(directory, { recursive: true, force: true }); }
+  try {
+    return await fn(checkpointIndexEnv(index), index);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 }
 
 export function indexGit(dir: string, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
@@ -41,8 +54,9 @@ async function statSignature(file: string): Promise<string> {
 
 // Settings that change how `git add` stores working files. Only these fixed,
 // non-secret keys are read; the full config can hold URLs and auth data.
-const CONVERSION_KEYS = '^(core\\.(autocrlf|eol|safecrlf|filemode|symlinks|ignorecase|precomposeunicode|attributesfile'
-  + '|checkroundtripencoding|bigfilethreshold|sparsecheckout|sparsecheckoutcone)|index\\.sparse)$';
+const CONVERSION_KEYS =
+  '^(core\\.(autocrlf|eol|safecrlf|filemode|symlinks|ignorecase|precomposeunicode|attributesfile' +
+  '|checkroundtripencoding|bigfilethreshold|sparsecheckout|sparsecheckoutcone)|index\\.sparse)$';
 const FILTER_KEYS = '^filter\\..+\\.(clean|process)$';
 
 /** Exit status of a Git command whose output is discarded unread. */
@@ -67,20 +81,25 @@ async function configFingerprint(dir: string): Promise<string | null> {
 async function fingerprint(dir: string, commonDir: string, attributeDirs: string[]): Promise<string | null> {
   const config = await configFingerprint(dir);
   if (config === null) return null;
-  const [global, system] = await Promise.all([
-    gitOrThrow(dir, ['var', 'GIT_ATTR_GLOBAL']),
-    gitOrThrow(dir, ['var', 'GIT_ATTR_SYSTEM']),
-  ]);
+  const [global, system] = await Promise.all([gitOrThrow(dir, ['var', 'GIT_ATTR_GLOBAL']), gitOrThrow(dir, ['var', 'GIT_ATTR_SYSTEM'])]);
   const paths = [
     path.join(commonDir, 'info', 'attributes'),
-    ...global.trimEnd().split('\n').filter(Boolean).map((file) => path.resolve(dir, file)),
-    ...system.trimEnd().split('\n').filter(Boolean).map((file) => path.resolve(dir, file)),
+    ...global
+      .trimEnd()
+      .split('\n')
+      .filter(Boolean)
+      .map((file) => path.resolve(dir, file)),
+    ...system
+      .trimEnd()
+      .split('\n')
+      .filter(Boolean)
+      .map((file) => path.resolve(dir, file)),
     ...attributeDirs.map((folder) => path.join(dir, folder, '.gitattributes')),
   ];
   // Limit filesystem fan-out on repositories with many directories.
   const stamps: string[] = [];
   for (let offset = 0; offset < paths.length; offset += 64) {
-    stamps.push(...await Promise.all(paths.slice(offset, offset + 64).map(statSignature)));
+    stamps.push(...(await Promise.all(paths.slice(offset, offset + 64).map(statSignature))));
   }
   return sha256(JSON.stringify([config, paths, stamps]));
 }
@@ -94,24 +113,36 @@ interface CacheMetadata {
 async function readMetadata(file: string): Promise<CacheMetadata | null> {
   try {
     const meta = JSON.parse(await fs.readFile(file, 'utf8')) as Partial<CacheMetadata>;
-    if (typeof meta.indexTree === 'string' && typeof meta.fingerprint === 'string'
-      && Array.isArray(meta.attributeDirs) && meta.attributeDirs.every((dir) =>
-        typeof dir === 'string' && !path.isAbsolute(dir) && dir.split('/').every((part) => part !== '..'))) return meta as CacheMetadata;
-  } catch { /* old, interrupted, or missing cache */ }
+    if (
+      typeof meta.indexTree === 'string' &&
+      typeof meta.fingerprint === 'string' &&
+      Array.isArray(meta.attributeDirs) &&
+      meta.attributeDirs.every((dir) => typeof dir === 'string' && !path.isAbsolute(dir) && dir.split('/').every((part) => part !== '..'))
+    )
+      return meta as CacheMetadata;
+  } catch {
+    /* old, interrupted, or missing cache */
+  }
   return null;
 }
 
 async function prune(root: string, current: string): Promise<void> {
   const entries = await fs.readdir(root, { withFileTypes: true });
-  const slots = await Promise.all(entries.filter((entry) => entry.isDirectory() && CACHE_ENTRY.test(entry.name) && entry.name !== current)
-    .map(async (entry) => {
-      const file = path.join(root, entry.name);
-      const age = Date.now() - (await fs.stat(file)).mtimeMs;
-      return { file, age };
-    }));
+  const slots = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && CACHE_ENTRY.test(entry.name) && entry.name !== current)
+      .map(async (entry) => {
+        const file = path.join(root, entry.name);
+        const age = Date.now() - (await fs.stat(file)).mtimeMs;
+        return { file, age };
+      }),
+  );
   slots.sort((a, b) => a.age - b.age);
-  await Promise.all(slots.filter((slot, i) => i >= MAX_INDEXES - 1 || slot.age > INDEX_IDLE_MS)
-    .map((slot) => fs.rm(slot.file, { recursive: true, force: true })));
+  await Promise.all(
+    slots
+      .filter((slot, i) => i >= MAX_INDEXES - 1 || slot.age > INDEX_IDLE_MS)
+      .map((slot) => fs.rm(slot.file, { recursive: true, force: true })),
+  );
 }
 
 async function prepareCache(dir: string, commonDir: string, indexTree: string) {
@@ -127,7 +158,8 @@ async function prepareCache(dir: string, commonDir: string, indexTree: string) {
   const previous = await readMetadata(metaPath);
   const expired = Date.now() - (await fs.stat(directory)).mtimeMs > INDEX_IDLE_MS;
   const sameTree = !expired && previous?.indexTree === indexTree;
-  const attributeDirs = sameTree ? previous.attributeDirs
+  const attributeDirs = sameTree
+    ? previous.attributeDirs
     : ['', ...(await gitOrThrow(dir, ['ls-tree', '-r', '-d', '--name-only', '-z', indexTree])).split('\0').filter(Boolean)];
   const stamp = await fingerprint(dir, commonDir, attributeDirs).catch(() => null);
   const existingIndex = await fs.lstat(index).catch(() => null);
@@ -147,14 +179,17 @@ async function prepareCache(dir: string, commonDir: string, indexTree: string) {
 
 /** Reuses stat data only while staged path membership and conversion rules agree. */
 export async function withCaptureIndex<T>(
-  dir: string, commonDir: string, indexTree: string,
+  dir: string,
+  commonDir: string,
+  indexTree: string,
   capture: (env: NodeJS.ProcessEnv) => Promise<{ result: T; lostTrackedPaths: boolean }>,
 ): Promise<T> {
   const cache = await prepareCache(dir, commonDir, indexTree).catch(() => null);
-  if (!cache) return withIsolatedIndex(async (env) => {
-    await indexGit(dir, env, ['read-tree', indexTree]);
-    return (await capture(env)).result;
-  });
+  if (!cache)
+    return withIsolatedIndex(async (env) => {
+      await indexGit(dir, env, ['read-tree', indexTree]);
+      return (await capture(env)).result;
+    });
 
   const { root, key, directory, metaPath, env, stamp, attributeDirs } = cache;
   let saved = false;
@@ -162,7 +197,10 @@ export async function withCaptureIndex<T>(
     const { result, lostTrackedPaths } = await capture(env);
     if (stamp !== null && !lostTrackedPaths) {
       const metadata: CacheMetadata = { indexTree, attributeDirs, fingerprint: stamp };
-      saved = await fs.writeFile(metaPath, JSON.stringify(metadata), { flag: 'wx', mode: 0o600 }).then(() => true, () => false);
+      saved = await fs.writeFile(metaPath, JSON.stringify(metadata), { flag: 'wx', mode: 0o600 }).then(
+        () => true,
+        () => false,
+      );
     }
     return result;
   } finally {

@@ -13,22 +13,18 @@ function findSeatByHandle(seats: Seat[] | undefined, rawHandle: string): Seat | 
 }
 
 const isSameMentionSeat = (a: Seat | null, b: Seat | null): boolean =>
-  a === b || (Boolean(a && b) && a!.id === b!.id && a!.handle === b!.handle && a!.role === b!.role && a!.runtime === b!.runtime && a!.lifecycle === b!.lifecycle);
+  a === b ||
+  (Boolean(a && b) &&
+    a!.id === b!.id &&
+    a!.handle === b!.handle &&
+    a!.role === b!.role &&
+    a!.runtime === b!.runtime &&
+    a!.lifecycle === b!.lifecycle);
 
-export const SeatMention = memo(function SeatMention({
-  token,
-  interactive = true,
-}: {
-  token: string;
-  interactive?: boolean;
-}) {
+export const SeatMention = memo(function SeatMention({ token, interactive = true }: { token: string; interactive?: boolean }) {
   const handle = token.startsWith('@') ? token.slice(1) : token;
   const store = useOptionalSwarmStore();
-  const seat = useOptionalSwarmSelector(
-    (state) => findSeatByHandle(state.snapshot?.seats, handle),
-    null,
-    isSameMentionSeat,
-  );
+  const seat = useOptionalSwarmSelector((state) => findSeatByHandle(state.snapshot?.seats, handle), null, isSameMentionSeat);
 
   if (!seat) {
     return (

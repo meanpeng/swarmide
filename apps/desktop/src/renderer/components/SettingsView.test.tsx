@@ -14,7 +14,11 @@ function setup(initial: HiringModelSettings = { disabled: {} }) {
   const sets: HiringModelSettings[] = [];
   const { client } = wrapKernelClient(h.client, async (m, params, fb) => {
     if (m === 'hiringModels/get') return stored as never;
-    if (m === 'hiringModels/set') { stored = params as HiringModelSettings; sets.push(stored); return stored as never; }
+    if (m === 'hiringModels/set') {
+      stored = params as HiringModelSettings;
+      sets.push(stored);
+      return stored as never;
+    }
     if (m === 'models/list') {
       return [
         { backend: 'claude-code', models: [model('opus', 'Opus'), model('sonnet', 'Sonnet')], fetchedAt: 1, error: null },
@@ -132,7 +136,10 @@ describe('subscription tier dropdown', () => {
     let stored: SubscriptionTierSettings = { tiers: {} };
     const { client } = wrapKernelClient(h.client, async (m, params, fb) => {
       if (m === 'subscriptionTiers/get') return stored as never;
-      if (m === 'subscriptionTiers/set') { stored = params as SubscriptionTierSettings; return stored as never; }
+      if (m === 'subscriptionTiers/set') {
+        stored = params as SubscriptionTierSettings;
+        return stored as never;
+      }
       return fb();
     });
     const first = renderWithSwarm(client, <SettingsView />);

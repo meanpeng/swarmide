@@ -1,3 +1,4 @@
+import { EventSequence } from '../sync/eventSequence';
 import type { KernelClient, SeatId, SeatPlanView, TaskId } from '@swarmide/shared';
 import type { SyncContext } from '../sync/context';
 import { EMPTY_SEAT_PLANS, type BufferedEvent, type SeatPlanMap } from '../taskState';
@@ -9,25 +10,27 @@ import { EMPTY_SEAT_PLANS, type BufferedEvent, type SeatPlanMap } from '../taskS
  * tasks never touch the map.
  */
 export class SeatPlanSlice {
-  private readonly floorByTask = new Map<TaskId, number>();
-  private readonly seqBySeat = new Map<string, number>();
+  private readonly sequence = new EventSequence();
 
   constructor(private readonly ctx: SyncContext) {}
 
   teardown(): void {
-    this.floorByTask.clear();
-    this.seqBySeat.clear();
+    this.sequence.reset();
   }
 
   /** Builds the map for a freshly loaded bundle: snapshot plans folded with post-snapshot events. */
-  hydrate(taskId: TaskId, plans: readonly SeatPlanView[] | undefined, asOf: number | null, postSnapBuffer: readonly BufferedEvent[]): SeatPlanMap {
-    this.floorByTask.set(taskId, asOf ?? 0);
-    for (const key of [...this.seqBySeat.keys()]) if (key.startsWith(`${taskId}:`)) this.seqBySeat.delete(key);
+  hydrate(
+    taskId: TaskId,
+    plans: readonly SeatPlanView[] | undefined,
+    asOf: number | null,
+    postSnapBuffer: readonly BufferedEvent[],
+  ): SeatPlanMap {
+    this.sequence.reset(asOf ?? 0);
     let next: SeatPlanMap = {};
     for (const plan of plans ?? []) next[plan.seatId] = plan;
     for (const item of postSnapBuffer) {
       if (item.kind !== 'seatPlan/updated' || item.taskId !== taskId) continue;
-      if (!this.accept(taskId, item.seatId, item.eventSeq)) continue;
+      if (!this.sequence.accept(item.seatId, item.eventSeq)) continue;
       next = withSeatPlan(next, item.seatId, item.plan);
     }
     return Object.keys(next).length ? next : EMPTY_SEAT_PLANS;
@@ -38,17 +41,9 @@ export class SeatPlanSlice {
     const { ctx } = this;
     if (ctx.disposed || ctx.state.client !== c) return;
     if (ctx.state.activeTaskId !== taskId || ctx.state.snapshot?.task.id !== taskId) return;
-    if (!this.accept(taskId, seatId, eventSeq)) return;
+    if (!this.sequence.accept(seatId, eventSeq)) return;
     const next = withSeatPlan(ctx.state.seatPlans, seatId, plan);
     if (next !== ctx.state.seatPlans) ctx.setState({ seatPlans: next }, { skipEffects: true });
-  }
-
-  private accept(taskId: TaskId, seatId: SeatId, eventSeq: number): boolean {
-    const key = `${taskId}:${seatId}`;
-    const last = Math.max(this.floorByTask.get(taskId) ?? 0, this.seqBySeat.get(key) ?? 0);
-    if (eventSeq <= last) return false;
-    this.seqBySeat.set(key, eventSeq);
-    return true;
   }
 }
 

@@ -6,12 +6,15 @@ import { createKernelTestHarness, createTempDir, seedStandardWorkspace } from '.
 import { CodeDiffViewer } from './CodeDiffViewer';
 import { BlockLocalImagesContext } from './MarkdownImage';
 import { MarkdownContent } from './MarkdownContent';
-import { fetchAllBoardEvents, taskToMarkdown } from '../lib/exportTask';
+import { fetchAllBoardEvents, taskToMarkdown, type BoardPageFn } from '../lib/exportTask';
 import { filterFiles } from './FilesView';
 import { fuzzyScore, rankItems, type PaletteItem } from './CommandPalette';
 import { __resetKeybindingCache, getBindings, setBinding } from '../lib/useKeybindings';
 
-beforeEach(() => { localStorage.clear(); __resetKeybindingCache(); });
+beforeEach(() => {
+  localStorage.clear();
+  __resetKeybindingCache();
+});
 
 describe('command palette ranking', () => {
   const mk = (title: string, group: PaletteItem['group'] = '命令'): PaletteItem => ({ key: title, group, title, run: () => {} });
@@ -100,11 +103,13 @@ describe('review regressions', () => {
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h);
     const taskId = (await h.client.call('task/list', {}))[0]!.id;
-    const before = (await fetchAllBoardEvents(h.client, taskId)).length;
-    for (let i = 0; i < 450; i++) h.store.board.appendEvent({ taskId, kind: 'user_message', from: { kind: 'user' }, body: `bulk-${i}`, createdAt: Date.now() + i });
+    const boardPage: BoardPageFn = (p) => h.client.call('board/page', p);
+    const before = (await fetchAllBoardEvents(boardPage, taskId)).length;
+    for (let i = 0; i < 450; i++)
+      h.store.board.appendEvent({ taskId, kind: 'user_message', from: { kind: 'user' }, body: `bulk-${i}`, createdAt: Date.now() + i });
     const page = await h.client.call('board/page', { taskId, limit: 500 });
     expect(page.length).toBeLessThanOrEqual(200); // 内核页容量上限，导出不得依赖更大页
-    const all = await fetchAllBoardEvents(h.client, taskId);
+    const all = await fetchAllBoardEvents(boardPage, taskId);
     expect(all.length).toBe(before + 450);
     const snapshot = await h.client.call('task/get', { taskId });
     const md = taskToMarkdown(snapshot.task, snapshot.seats, all);
@@ -118,7 +123,11 @@ describe('review regressions', () => {
     const md = '![x](/etc/hosts.png)\n\n![y](file:///Users/someone/secret.png)';
     const read = vi.fn().mockResolvedValue('data:image/png;base64,AAAA');
     (window as unknown as { swarmDesktop: unknown }).swarmDesktop = { readImageDataUrl: read };
-    render(<BlockLocalImagesContext.Provider value><MarkdownContent content={md} /></BlockLocalImagesContext.Provider>);
+    render(
+      <BlockLocalImagesContext.Provider value>
+        <MarkdownContent content={md} />
+      </BlockLocalImagesContext.Provider>,
+    );
     expect(read).not.toHaveBeenCalled();
     expect(screen.queryAllByTestId('markdown-image')).toHaveLength(0);
     expect(screen.getAllByTestId('markdown-image-failed').length).toBeGreaterThan(0);

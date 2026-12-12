@@ -1,15 +1,17 @@
 import { resolveRepoKey } from '../../experience/repo-key';
-import type {
-  BackendModelList, BoardRecord, BoardSeq, Seat, SeatId, StaffingRow, Task, TaskId,
-} from '@swarmide/shared';
+import type { BackendModelList, BoardRecord, BoardSeq, Seat, SeatId, StaffingRow, Task, TaskId } from '@swarmide/shared';
 import { KernelError } from '../../errors';
 import { defaultEffortFor } from '../../util/model-cost';
-import {
-  emitSeat, fromSnapshotOf, isLeadFullAccess, notifyLeadSystem, type OrchestratorContext, requireSeat, requireTask,
-} from '../context';
+import { emitSeat, fromSnapshotOf, notifyLeadSystem, type OrchestratorContext, requireSeat, requireTask } from '../context';
 import { formatHiringModelDisabledError, isHiringModelDisabled, readStoredHiringModelSettings } from '../sessions/hiring-models';
 import {
-  makeSeat, normalizeStaffingRow, resolveCheckTargets, rosterKey, type RosterServiceDeps, type RosterState,
+  assertValidAutoApproveCommands,
+  makeSeat,
+  normalizeStaffingRow,
+  resolveCheckTargets,
+  rosterKey,
+  type RosterServiceDeps,
+  type RosterState,
 } from './roster-shared';
 import type { WorkspaceRosterSyncPort } from './workspace-roster-sync';
 
@@ -27,11 +29,14 @@ export class StaffingService {
     rationale: string | undefined,
     rows: StaffingRow[],
     availableModels?: readonly BackendModelList[],
-  ): { proposalSeq: BoardSeq; proposedSeats: Seat[] } {
+    leadOwned = false,
+  ): { proposalSeq: BoardSeq; proposedSeats: Seat[]; autoApply: boolean } {
     const { store } = this.ctx;
     const task = requireTask(store, taskId);
+    if (task.status !== 'active' && task.status !== 'paused') throw new KernelError('conflict', '任务已结束，不能招聘');
     const caller = store.tasks.getSeat(taskId, callerSeatId);
-    if (!caller || caller.role !== 'lead') throw new KernelError('bad_request', 'only the lead seat may propose staffing');
+    if (!caller || caller.id !== task.leadSeatId || caller.lifecycle !== 'active' || caller.role !== 'lead')
+      throw new KernelError('bad_request', 'only the lead seat may propose staffing');
     if (!Array.isArray(rows) || rows.length === 0) throw new KernelError('bad_request', 'staffing proposal must include at least one row');
 
     const normalized = rows.map((row) => {
@@ -44,17 +49,30 @@ export class StaffingService {
       return r;
     });
     const hiring = readStoredHiringModelSettings(store);
-    const toLead = isLeadFullAccess(store, taskId);
     const onRoster = new Set(task.projectDir ? store.tasks.workspaceMembers(task.projectDir).map((m) => m.handle) : []);
     const seen = new Set<string>();
     for (const r of normalized) {
       if (!r.handle) throw new KernelError('bad_request', 'seat handle must not be empty');
+      assertValidAutoApproveCommands(r.charter.autoApproveCommands, `成员 @${r.handle} 的 autoApproveCommands`);
       if (seen.has(r.handle)) throw new KernelError('bad_request', `duplicate handle in proposal: ${r.handle}`);
       seen.add(r.handle);
-      if (store.tasks.seatByHandle(taskId, r.handle)) throw new KernelError('conflict', `handle '${r.handle}' is already in use in this task`);
+      const taken = store.tasks.seatByHandle(taskId, r.handle);
+      if (taken) {
+        const next =
+          taken.lifecycle === 'active'
+            ? `@${r.handle} 已在岗，直接用 assign 派活即可，不需要再招`
+            : taken.lifecycle === 'provisioning'
+              ? `@${r.handle} 正在初始化，等它就绪后直接派活，不需要再招`
+              : taken.lifecycle === 'failed_provisioning'
+                ? `@${r.handle} 初始化失败，请先处理它（见看板上的失败说明）或换一个名称`
+                : `@${r.handle} 已离岗，名称不能复用，请换一个名称`;
+        throw new KernelError('conflict', `handle '${r.handle}' is already in use in this task：${next}`);
+      }
       if (r.ephemeral && task.projectDir) {
-        if (onRoster.has(r.handle)) throw new KernelError('conflict', `临时成员名称 @${r.handle} 与工作区花名册已有成员重名，请改用其他名称`);
-        if (this.state.isHandleClaimed(task.projectDir, r.handle)) throw new KernelError('conflict', `工作区正在审批同名成员 @${r.handle}，临时成员请改用其他名称`);
+        if (onRoster.has(r.handle))
+          throw new KernelError('conflict', `临时成员名称 @${r.handle} 与工作区花名册已有成员重名，请改用其他名称`);
+        if (this.state.isHandleClaimed(task.projectDir, r.handle))
+          throw new KernelError('conflict', `工作区正在审批同名成员 @${r.handle}，临时成员请改用其他名称`);
       }
       if (isHiringModelDisabled(hiring, r.model.backend, r.model.modelId)) {
         throw new KernelError('bad_request', formatHiringModelDisabledError(r.model.backend, r.model.modelId, availableModels, hiring));
@@ -62,25 +80,59 @@ export class StaffingService {
     }
 
     const now = this.ctx.now();
+    const quotaBlocks =
+      leadOwned &&
+      normalized.some(({ model }) => {
+        const pools = store.runtime.latestQuotas().filter((snapshot) => snapshot.backend === model.backend);
+        return (
+          pools.length > 0 &&
+          pools.every((pool) =>
+            pool.windows.some((window) => window.status === 'exhausted' && (window.resetsAt === null || window.resetsAt > now)),
+          )
+        );
+      });
+    const autoApply = leadOwned && !quotaBlocks;
     this.deps.turns.flushSegment(taskId, callerSeatId);
     let gateEvent!: BoardRecord;
     const proposedSeats: Seat[] = [];
     store.tx(() => {
       gateEvent = store.gates.appendGate({
-        taskId, from: { kind: 'seat', seatId: callerSeatId }, fromSnapshot: fromSnapshotOf(caller),
-        body: rationale?.trim() || `提议雇佣 ${normalized.length} 名成员：${normalized.map((r) => `${r.handle}${r.ephemeral ? '（临时）' : ''}`).join('、')}`,
-        payload: { type: 'staffing_proposal', status: 'pending', ...(toLead ? { decisionOwner: 'lead' } : {}), rationale: rationale?.trim() || undefined, rows: normalized },
+        taskId,
+        from: { kind: 'seat', seatId: callerSeatId },
+        fromSnapshot: fromSnapshotOf(caller),
+        body:
+          rationale?.trim() ||
+          `提议雇佣 ${normalized.length} 名成员：${normalized.map((r) => `${r.handle}${r.ephemeral ? '（临时）' : ''}`).join('、')}`,
+        payload: {
+          type: 'staffing_proposal',
+          status: 'pending',
+          ...(autoApply ? { decisionOwner: 'lead' } : {}),
+          rationale: rationale?.trim() || undefined,
+          rows: normalized,
+        },
         createdAt: now,
       });
       for (const r of normalized) {
-        const seat = makeSeat({ taskId, handle: r.handle, role: 'member', charter: r.charter, model: r.model, permission: r.permission, access: r.access, ephemeral: Boolean(r.ephemeral), lifecycle: 'proposed', createdAt: now });
+        const seat = makeSeat({
+          taskId,
+          handle: r.handle,
+          role: 'member',
+          roleCategory: r.roleCategory,
+          charter: r.charter,
+          model: r.model,
+          permission: r.access === 'read' ? 'read_only' : 'auto_edit',
+          access: r.access,
+          ephemeral: Boolean(r.ephemeral),
+          lifecycle: 'proposed',
+          createdAt: now,
+        });
         store.tasks.insertSeat(seat, { proposalSeq: gateEvent.seq });
         proposedSeats.push(seat);
       }
     });
     this.ctx.emit('board/appended', { event: gateEvent });
     for (const s of proposedSeats) this.ctx.emit('seat/updated', { seat: s });
-    return { proposalSeq: gateEvent.seq, proposedSeats };
+    return { proposalSeq: gateEvent.seq, proposedSeats, autoApply };
   }
 
   async decideStaffing(
@@ -91,30 +143,51 @@ export class StaffingService {
     const projectDir = requireTask(store, params.taskId).projectDir;
     const repoKey = params.decision === 'approve' && projectDir ? await resolveRepoKey(projectDir) : null;
     const task = requireTask(store, params.taskId);
-    if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能处理招聘提议');
+    if (task.status !== 'active' && task.status !== 'paused') throw new KernelError('conflict', '任务已结束，不能处理招聘提议');
     const prop = store.gates.staffingProposal(params.taskId, params.proposalSeq);
     if (!prop) throw new KernelError('not_found', `staffing proposal #${params.proposalSeq} not found`);
     if (prop.status !== 'pending') throw new KernelError('conflict', `staffing proposal #${params.proposalSeq} already ${prop.status}`);
 
     const gateEv = store.gates.getGateEvent(params.taskId, params.proposalSeq);
-    const origRows = gateEv?.payload && typeof gateEv.payload === 'object' && Array.isArray((gateEv.payload as { rows?: unknown }).rows)
-      ? (gateEv.payload as { rows: StaffingRow[] }).rows : [];
+    const leadOwned = (gateEv?.payload as { decisionOwner?: string } | null)?.decisionOwner === 'lead';
+    if (leadOwned !== (actor === 'lead')) throw new KernelError('conflict', '此招聘提议由另一方处理');
+    const origRows =
+      gateEv?.payload && typeof gateEv.payload === 'object' && Array.isArray((gateEv.payload as { rows?: unknown }).rows)
+        ? (gateEv.payload as { rows: StaffingRow[] }).rows
+        : [];
     const effectiveRows = (params.rows?.length ? params.rows : origRows).map(normalizeStaffingRow);
     const now = this.ctx.now();
     const actorLabel = actor === 'lead' ? '主控' : '用户';
-    const proposalSeats = store.tasks.listSeats(params.taskId).filter((s) => store.tasks.seatExt(params.taskId, s.id).proposalSeq === params.proposalSeq && s.lifecycle === 'proposed');
+    const proposalSeats = store.tasks
+      .listSeats(params.taskId)
+      .filter((s) => store.tasks.seatExt(params.taskId, s.id).proposalSeq === params.proposalSeq && s.lifecycle === 'proposed');
 
     if (params.decision === 'reject') {
       let noticeEv!: BoardRecord;
       store.tx(() => {
-        if (gateEv?.payload && typeof gateEv.payload === 'object') {
-          store.gates.updatePayload(params.taskId, params.proposalSeq, { ...(gateEv.payload as Record<string, unknown>), status: 'rejected', decidedAt: now });
-        }
-        for (const s of proposalSeats) store.tasks.updateSeat(params.taskId, s.id, { lifecycle: 'dismissed', dismissedAt: now, statusReason: `${actorLabel}拒绝了该招聘提议` });
+        for (const s of proposalSeats)
+          store.tasks.updateSeat(params.taskId, s.id, {
+            lifecycle: 'dismissed',
+            dismissedAt: now,
+            statusReason: `${actorLabel}拒绝了该招聘提议`,
+          });
         noticeEv = store.board.appendEvent({
-          taskId: params.taskId, kind: 'system', from: { kind: 'kernel' }, body: `${actorLabel}拒绝了招聘计划 #${params.proposalSeq}。`,
-          refs: [params.proposalSeq], payload: { type: 'staffing_decision', proposalSeq: params.proposalSeq, decision: 'reject' }, createdAt: now,
+          taskId: params.taskId,
+          kind: 'system',
+          from: { kind: 'kernel' },
+          body: `${actorLabel}拒绝了招聘计划 #${params.proposalSeq}。`,
+          refs: [params.proposalSeq],
+          payload: { type: 'staffing_decision', proposalSeq: params.proposalSeq, decision: 'reject' },
+          createdAt: now,
         });
+        if (gateEv?.payload && typeof gateEv.payload === 'object') {
+          store.gates.updatePayload(params.taskId, params.proposalSeq, 'pending', {
+            ...(gateEv.payload as Record<string, unknown>),
+            status: 'rejected',
+            decidedAt: now,
+            receiptSeq: noticeEv.seq,
+          });
+        }
         if (actor !== 'lead') store.board.insertDelivery(params.taskId, noticeEv.seq, task.leadSeatId, 'lead');
       });
       for (const s of proposalSeats) emitSeat(this.ctx, params.taskId, s.id);
@@ -125,30 +198,51 @@ export class StaffingService {
       return { seats: [] };
     }
 
+    for (const r of effectiveRows) {
+      assertValidAutoApproveCommands(r.charter.autoApproveCommands, `成员 @${r.handle} 的 autoApproveCommands`);
+    }
+
     const claims: string[] = [];
     if (task.projectDir) {
       const onRoster = new Set(store.tasks.workspaceMembers(task.projectDir).map((m) => m.handle));
       for (const r of effectiveRows) {
         const key = rosterKey(task.projectDir, r.handle);
-        if (onRoster.has(r.handle)) throw new KernelError('conflict', `工作区已有成员 @${r.handle}（已在其他会话招聘），请拒绝该提议或改用其他名称`);
-        if (this.state.hiringClaims.has(key)) throw new KernelError('conflict', `工作区正在另一个会话批准 @${r.handle}，同名成员只能有一个，请拒绝该提议或改用其他名称`);
+        if (onRoster.has(r.handle))
+          throw new KernelError('conflict', `工作区已有成员 @${r.handle}（已在其他会话招聘），请拒绝该提议或改用其他名称`);
+        if (this.state.hiringClaims.has(key))
+          throw new KernelError('conflict', `工作区正在另一个会话批准 @${r.handle}，同名成员只能有一个，请拒绝该提议或改用其他名称`);
         claims.push(key);
       }
     }
     for (const k of claims) this.state.hiringClaims.add(k);
-    try { return await this.approveStaffing(task, params.proposalSeq, gateEv, effectiveRows, proposalSeats, now, actor, repoKey); }
-    finally { for (const k of claims) this.state.hiringClaims.delete(k); }
+    try {
+      return await this.approveStaffing(task, params.proposalSeq, gateEv, effectiveRows, proposalSeats, now, actor, repoKey);
+    } finally {
+      for (const k of claims) this.state.hiringClaims.delete(k);
+    }
   }
 
   private async approveStaffing(
-    task: Task, proposalSeq: BoardSeq, gateEv: BoardRecord | null, effectiveRows: StaffingRow[], proposalSeats: Seat[], now: number, actor: 'user' | 'lead', repoKey: string | null,
+    task: Task,
+    proposalSeq: BoardSeq,
+    gateEv: BoardRecord | null,
+    effectiveRows: StaffingRow[],
+    proposalSeats: Seat[],
+    now: number,
+    actor: 'user' | 'lead',
+    repoKey: string | null,
   ): Promise<{ seats: Seat[] }> {
     const actorLabel = actor === 'lead' ? '主控' : '用户';
     const { store } = this.ctx;
     const approvedSeats: Seat[] = [];
     store.tx(() => {
       if (gateEv?.payload && typeof gateEv.payload === 'object') {
-        store.gates.updatePayload(task.id, proposalSeq, { ...(gateEv.payload as Record<string, unknown>), status: 'approved', rows: effectiveRows, decidedAt: now });
+        store.gates.updatePayload(task.id, proposalSeq, 'pending', {
+          ...(gateEv.payload as Record<string, unknown>),
+          status: 'approved',
+          rows: effectiveRows,
+          decidedAt: now,
+        });
       }
       const byHandle = new Map(proposalSeats.map((s) => [s.handle, s]));
       const keptIds = new Set<SeatId>();
@@ -156,17 +250,45 @@ export class StaffingService {
         const existing = byHandle.get(r.handle);
         if (existing) {
           keptIds.add(existing.id);
-          store.tasks.updateSeat(task.id, existing.id, { charter: r.charter, model: r.model, permission: r.permission, access: r.access, ephemeral: Boolean(r.ephemeral), lifecycle: 'approved', statusReason: null });
+          store.tasks.updateSeat(task.id, existing.id, {
+            roleCategory: r.roleCategory,
+            charter: r.charter,
+            model: r.model,
+            permission: r.access === 'read' ? 'read_only' : 'auto_edit',
+            access: r.access,
+            ephemeral: Boolean(r.ephemeral),
+            lifecycle: 'approved',
+            statusReason: null,
+          });
           approvedSeats.push(store.tasks.getSeat(task.id, existing.id)!);
         } else {
-          if (store.tasks.seatByHandle(task.id, r.handle)) throw new KernelError('conflict', `handle '${r.handle}' is already active in this task`);
-          const seat = makeSeat({ taskId: task.id, handle: r.handle, role: 'member', charter: r.charter, model: r.model, permission: r.permission, access: r.access, ephemeral: Boolean(r.ephemeral), lifecycle: 'approved', createdAt: now });
+          if (store.tasks.seatByHandle(task.id, r.handle))
+            throw new KernelError('conflict', `handle '${r.handle}' is already active in this task`);
+          const seat = makeSeat({
+            taskId: task.id,
+            handle: r.handle,
+            role: 'member',
+            roleCategory: r.roleCategory,
+            charter: r.charter,
+            model: r.model,
+            permission: r.access === 'read' ? 'read_only' : 'auto_edit',
+            access: r.access,
+            ephemeral: Boolean(r.ephemeral),
+            lifecycle: 'approved',
+            createdAt: now,
+          });
           store.tasks.insertSeat(seat, { proposalSeq });
           approvedSeats.push(seat);
         }
       }
-      for (const s of proposalSeats) if (!keptIds.has(s.id)) store.tasks.updateSeat(task.id, s.id, { lifecycle: 'dismissed', dismissedAt: now });
-      const handleToId = new Map(store.tasks.listSeats(task.id).filter((s) => s.lifecycle !== 'dismissed').map((s) => [s.handle, s.id]));
+      for (const s of proposalSeats)
+        if (!keptIds.has(s.id)) store.tasks.updateSeat(task.id, s.id, { lifecycle: 'dismissed', dismissedAt: now });
+      const handleToId = new Map(
+        store.tasks
+          .listSeats(task.id)
+          .filter((s) => s.lifecycle !== 'dismissed')
+          .map((s) => [s.handle, s.id]),
+      );
       for (const r of effectiveRows) {
         const cid = handleToId.get(r.handle);
         const targets = cid ? resolveCheckTargets(r.checks, handleToId, cid) : [];
@@ -181,12 +303,16 @@ export class StaffingService {
     const registered: Seat[] = [];
     if (task.projectDir) {
       store.tx(() => {
-        const rowsByHandle = new Map(effectiveRows.map((row) => [row.handle, row]));
         for (const approved of approvedSeats) {
           const seat = store.tasks.getSeat(task.id, approved.id);
-          if (!seat || seat.ephemeral || seat.handle !== approved.handle
-              || (seat.lifecycle !== 'active' && seat.lifecycle !== 'failed_provisioning')) continue;
-          this.workspaceSync.registerHiredMember(task, seat, rowsByHandle.get(approved.handle)!, repoKey, this.ctx.now());
+          if (
+            !seat ||
+            seat.ephemeral ||
+            seat.handle !== approved.handle ||
+            (seat.lifecycle !== 'active' && seat.lifecycle !== 'failed_provisioning')
+          )
+            continue;
+          this.workspaceSync.registerHiredMember(task, seat, repoKey, this.ctx.now());
           registered.push(store.tasks.getSeat(task.id, seat.id)!);
         }
       });
@@ -200,10 +326,17 @@ export class StaffingService {
     const active = finalSeats.filter((s) => s.lifecycle === 'active').map((s) => `@${s.handle}`);
     const failed = finalSeats.filter((s) => s.lifecycle === 'failed_provisioning').map((s) => `@${s.handle}`);
     const body = `${actorLabel}已批准招聘计划 #${proposalSeq}。${active.length ? `已激活 ${active.join('、')}。` : ''}${failed.length ? `成员初始化失败：${failed.join('、')}。` : ''}`;
-    notifyLeadSystem(this.ctx, task.id, actor === 'lead' ? null : task.leadSeatId, body, {
-      refs: [proposalSeq],
-      payload: { type: 'staffing_decision', proposalSeq, decision: 'approve', seatIds: finalSeats.map((s) => s.id) },
-      drain: actor !== 'lead',
+    store.tx(() => {
+      const receipt = notifyLeadSystem(this.ctx, task.id, actor === 'lead' ? null : task.leadSeatId, body, {
+        refs: [proposalSeq],
+        payload: { type: 'staffing_decision', proposalSeq, decision: 'approve', seatIds: finalSeats.map((s) => s.id) },
+        drain: actor !== 'lead',
+      });
+      const proposal = store.gates.getGateEvent(task.id, proposalSeq);
+      if (proposal?.payload && typeof proposal.payload === 'object') {
+        store.gates.updatePayload(task.id, proposalSeq, 'approved', { ...proposal.payload, receiptSeq: receipt.seq });
+        this.ctx.emit('board/updated', { event: store.gates.getGateEvent(task.id, proposalSeq)! });
+      }
     });
     return { seats: finalSeats };
   }
@@ -217,7 +350,9 @@ export class StaffingService {
     const keepInactive = () => {
       if (current().lifecycle === 'dismissed') return current();
       store.tasks.updateSeat(taskId, seatId, { lifecycle: 'approved', statusReason: '任务已归档，成员未激活' });
-      const s = current(); this.ctx.emit('seat/updated', { seat: s }); return s;
+      const s = current();
+      this.ctx.emit('seat/updated', { seat: s });
+      return s;
     };
     if (archived()) return keepInactive();
     store.tasks.updateSeat(taskId, seatId, { lifecycle: 'provisioning', statusReason: null });
@@ -230,11 +365,16 @@ export class StaffingService {
         if (current().lifecycle !== 'provisioning') return this.abandonProvisioning(taskId, seatId);
         if (archived()) return keepInactive();
         const curInt = store.runtime.worktree(taskId, null);
-        if (!prevInt && curInt) { this.ctx.emit('worktree/updated', { worktree: curInt }); this.ctx.emit('task/updated', { task: store.tasks.getTask(taskId)! }); }
+        if (!prevInt && curInt) {
+          this.ctx.emit('worktree/updated', { worktree: curInt });
+          this.ctx.emit('task/updated', { task: store.tasks.getTask(taskId)! });
+        }
         if (seatWt) this.ctx.emit('worktree/updated', { worktree: seatWt });
       }
       store.tasks.updateSeat(taskId, seatId, { lifecycle: 'active', statusReason: null });
-      const active = current(); this.ctx.emit('seat/updated', { seat: active }); return active;
+      const active = current();
+      this.ctx.emit('seat/updated', { seat: active });
+      return active;
     } catch (err) {
       if (current().lifecycle !== 'provisioning') return this.abandonProvisioning(taskId, seatId);
       if (archived()) return keepInactive();
@@ -252,26 +392,5 @@ export class StaffingService {
     const wt = this.ctx.store.runtime.worktrees(taskId).find((w) => w.seatId === seatId) ?? null;
     if (wt) this.ctx.emit('worktree/updated', { worktree: wt });
     return this.ctx.store.tasks.getSeat(taskId, seatId)!;
-  }
-
-  requestStaff(taskId: TaskId, fromSeat: Seat, args: Record<string, unknown>): { seq: BoardSeq } {
-    const { store } = this.ctx;
-    const task = store.tasks.getTask(taskId)!;
-    const reason = String(args.reason ?? '').trim();
-    if (!reason) throw new KernelError('bad_request', 'reason is required');
-    const suggestedRole = typeof args.suggestedRole === 'string' ? args.suggestedRole.trim() : '';
-    this.deps.turns.flushSegment(taskId, fromSeat.id);
-    const ev = store.tx(() => {
-      const e = store.board.appendEvent({
-        taskId, kind: 'system', from: { kind: 'seat', seatId: fromSeat.id }, fromSnapshot: fromSnapshotOf(fromSeat),
-        body: `增援请求${suggestedRole ? `（建议岗位：${suggestedRole}）` : ''}：${reason}`,
-        payload: { type: 'request_staff', reason, suggestedRole: suggestedRole || null }, createdAt: this.ctx.now(),
-      });
-      store.board.insertDelivery(taskId, e.seq, task.leadSeatId, 'lead');
-      return store.board.getEvent(taskId, e.seq)!;
-    });
-    this.ctx.emit('board/appended', { event: ev });
-    this.ctx.drainQueue();
-    return { seq: ev.seq };
   }
 }

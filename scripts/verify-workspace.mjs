@@ -17,8 +17,11 @@ const checks = [
   ['typecheck', ['run', 'typecheck']],
   ['size', ['run', 'check:size']],
   ['deadfiles', ['run', 'check:deadfiles']],
+  ['lint', ['run', 'check:lint']],
+  ['format', ['run', 'check:format']],
+  // The kernel test script already does a clean kernel build into dist/ before running, so only the desktop is built here.
   ['test', ['test']],
-  ['build', ['run', 'build']],
+  ['build', ['run', 'build', '--workspace=@swarmide/desktop']],
 ];
 
 for (const [name, args] of checks) {
@@ -49,7 +52,8 @@ for (const [name, args] of checks) {
   if (result.status !== 0) {
     const lines = combinedOutput.trimEnd().split(/\r?\n/);
     const headerRe = /^(?:✖ |not ok |\s*FAIL\s|\s*×\s|.*error TS\d+:)/;
-    const detailRe = /^\s*(?:Error:|AssertionError|TypeError|RangeError|ReferenceError|Timeout|Test timed out|Expected|Received|Actual|expected:|actual:|operator:|code:|err:|message:|→|❯|at )/;
+    const detailRe =
+      /^\s*(?:Error:|AssertionError|TypeError|RangeError|ReferenceError|Timeout|Test timed out|Expected|Received|Actual|expected:|actual:|operator:|code:|err:|message:|→|❯|at )/;
     const snippets = [];
     const seen = new Set();
     for (let i = 0; i < lines.length && snippets.length < 40; i++) {
@@ -71,7 +75,9 @@ for (const [name, args] of checks) {
     }
     const preview = snippets.length > 0 ? snippets : lines.slice(-35);
     if (preview.length > 0) console.error(preview.join('\n'));
-    console.error(`[verify] ${name} failed · ${result.error?.message ?? result.signal ?? `exit ${result.status}`}${log ? ` · ${log}` : ''}`);
+    console.error(
+      `[verify] ${name} failed · ${result.error?.message ?? result.signal ?? `exit ${result.status}`}${log ? ` · ${log}` : ''}`,
+    );
     process.exit(result.status || 1);
   }
   console.log(`[verify] ${name} passed in ${((Date.now() - start) / 1000).toFixed(1)}s`);

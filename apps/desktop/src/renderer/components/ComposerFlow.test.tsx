@@ -16,7 +16,10 @@ import { Composer } from './Composer';
 const asSeq = (n: number) => n as BoardSeq;
 
 describe('Composer flow: draft creation, pickers, follow-up modes, mention lifecycle & send idempotency', () => {
-  beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
 
   it('zero-modal draft mode lazily creates task on send and routes inherited workspace seat mentions', async () => {
     const { h, client, user } = await bootStandardApp({ projectDir: createTempDir('swarmide-ui-draft-'), withoutPendingItems: true });
@@ -48,12 +51,19 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
   });
 
   it('# file picker attaches files & / slash command palette executes /diff', async () => {
-    const repo = createTempGitRepo({ 'src/renderer/components/Composer.tsx': 'export const C = 1;\n', 'src/app.ts': 'export const a = 1;\n' });
+    const repo = createTempGitRepo({
+      'src/renderer/components/Composer.tsx': 'export const C = 1;\n',
+      'src/app.ts': 'export const a = 1;\n',
+    });
     repo.writeFile('src/app.ts', 'export const a = 2;\n');
     const sent: CommandParams<'composer/send'>[] = [];
     const { user } = await bootStandardApp({
-      projectDir: repo.repoDir, withoutPendingItems: true,
-      overrideCall: async (m, p, fb) => { if (m === 'composer/send') sent.push(p as CommandParams<'composer/send'>); return fb(); },
+      projectDir: repo.repoDir,
+      withoutPendingItems: true,
+      overrideCall: async (m, p, fb) => {
+        if (m === 'composer/send') sent.push(p as CommandParams<'composer/send'>);
+        return fb();
+      },
     });
 
     await user.click(await screen.findByTestId('composer-editor'));
@@ -66,7 +76,9 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.attachments?.[0]?.relativePath).toContain('Composer.tsx');
 
-    await act(async () => { screen.getByTestId('composer-editor').focus(); });
+    await act(async () => {
+      screen.getByTestId('composer-editor').focus();
+    });
     await user.keyboard('/di');
     const slashPopup = await screen.findByTestId('slash-command-popup');
     const diffOption = await screen.findByRole('option', { name: /^\/diff\b/, selected: true });
@@ -98,7 +110,10 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
     const delayedPreview = createDeferred<CommandResult<'composer/previewRoute'>>();
     const sent: CommandParams<'composer/send'>[] = [];
     const { client } = wrapKernelClient(h.client, async (m, params, fb) => {
-      if (m === 'composer/previewRoute' && (params as CommandParams<'composer/previewRoute'>).mentions.some((x) => x.seatId === seed.backendId)) {
+      if (
+        m === 'composer/previewRoute' &&
+        (params as CommandParams<'composer/previewRoute'>).mentions.some((x) => x.seatId === seed.backendId)
+      ) {
         return (await delayedPreview.promise) as CommandResult<typeof m>;
       }
       if (m === 'composer/send') sent.push(params as CommandParams<'composer/send'>);
@@ -108,7 +123,20 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
     const user = userEvent.setup();
     renderWithSwarm(
       client,
-      <Composer initialDoc={{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { id: 'seat-t1-idea', label: '点子王' } }, { type: 'text', text: ' 草稿' }] }] }} />,
+      <Composer
+        initialDoc={{
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'mention', attrs: { id: 'seat-t1-idea', label: '点子王' } },
+                { type: 'text', text: ' 草稿' },
+              ],
+            },
+          ],
+        }}
+      />,
     );
     await waitFor(() => expect(screen.getByTestId('steer-mode-badge')).toHaveTextContent('直接插话'));
 
@@ -128,13 +156,11 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
 
   it('switching tasks closes @ popup immediately and dismissing a seat removes it immediately', async () => {
     const delayedB = createDeferred<CommandResult<'task/get'>>();
-    const delayedRefresh = createDeferred<CommandResult<'composer/mentionCandidates'>>();
-    let candCalls = 0;
     const { h, seed, user } = await bootStandardApp({
       withoutPendingItems: true,
       overrideCall: async (method, params, fallback, { seed: s }) => {
-        if (method === 'task/get' && (params as CommandParams<'task/get'>).taskId === s.taskSoloId) return (await delayedB.promise) as CommandResult<typeof method>;
-        if (method === 'composer/mentionCandidates' && ++candCalls >= 2) return (await delayedRefresh.promise) as CommandResult<typeof method>;
+        if (method === 'task/get' && (params as CommandParams<'task/get'>).taskId === s.taskSoloId)
+          return (await delayedB.promise) as CommandResult<typeof method>;
         return fallback();
       },
     });
@@ -171,7 +197,9 @@ describe('Composer flow: draft creation, pickers, follow-up modes, mention lifec
     await user.click(screen.getByTestId('composer-send-btn'));
     await user.click(screen.getByTestId('composer-editor'));
     await user.keyboard('第二条补充');
-    await act(async () => { sendDeferred.resolve({ ok: true, seq: asSeq(99), route: { mode: 'lead', mentions: [] } }); });
+    await act(async () => {
+      sendDeferred.resolve({ ok: true, seq: asSeq(99), route: { mode: 'lead', mentions: [] } });
+    });
     expect(screen.getByTestId('composer-editor')).toHaveTextContent('第二条补充');
     unmount();
 

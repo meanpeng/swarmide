@@ -9,9 +9,9 @@ import { KernelError } from '../../errors';
 import type { OrchestratorContext } from '../context';
 
 export { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT };
-export const CONCURRENCY_SETTINGS_KEY = 'concurrency_settings_v1';
+const CONCURRENCY_SETTINGS_KEY = 'concurrency_settings_v1';
 
-export function isValidConcurrencyLimit(value: unknown): value is number {
+function isValidConcurrencyLimit(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= CONCURRENCY_LIMIT_MIN && value <= CONCURRENCY_LIMIT_MAX;
 }
 
@@ -24,7 +24,9 @@ export function readStoredConcurrencySettings(store: OrchestratorContext['store'
       ...(isValidConcurrencyLimit(parsed.maxGlobalConcurrent) ? { maxGlobalConcurrent: parsed.maxGlobalConcurrent } : {}),
       ...(isValidConcurrencyLimit(parsed.maxPerBackendConcurrent) ? { maxPerBackendConcurrent: parsed.maxPerBackendConcurrent } : {}),
     };
-  } catch { return {}; }
+  } catch {
+    return {};
+  }
 }
 
 export function resolveConcurrencyLimit(

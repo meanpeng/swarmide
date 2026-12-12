@@ -1,0 +1,11 @@
+#!/bin/sh
+# Fast local gate before push. The full suite (tests + build) runs in CI via `npm run verify`.
+# Skip in an emergency with `git push --no-verify`.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+for check in typecheck check:size check:deadfiles check:lint check:format; do
+  echo "[pre-push] $check"
+  npm run --silent "$check"
+done
+echo "[pre-push] ok"

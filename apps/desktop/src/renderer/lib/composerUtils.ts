@@ -1,7 +1,15 @@
 import type { ComposerRoute, DraftMention, MentionCandidate, SeatId } from '@swarmide/shared';
 
-export interface SerializedDraft { text: string; mentions: DraftMention[]; }
-export interface TipTapNodeLike { type?: string; text?: string; attrs?: Record<string, unknown>; content?: TipTapNodeLike[]; }
+export interface SerializedDraft {
+  text: string;
+  mentions: DraftMention[];
+}
+export interface TipTapNodeLike {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  content?: TipTapNodeLike[];
+}
 
 export function extractDraftFromDoc(doc: TipTapNodeLike): SerializedDraft {
   let text = '';
@@ -32,7 +40,12 @@ export function computeLocalRoute(text: string, mentions: DraftMention[], focusS
 export function describeRoute(
   route: ComposerRoute | null,
   seatHandleLookup: (seatId: SeatId) => string | null,
-): { kind: 'direct' | 'lead_orchestrate' | 'lead_default' | 'focus' | 'invalid'; label: string; targetHandle?: string; mentionCount?: number } {
+): {
+  kind: 'direct' | 'lead_orchestrate' | 'lead_default' | 'focus' | 'invalid';
+  label: string;
+  targetHandle?: string;
+  mentionCount?: number;
+} {
   if (!route) return { kind: 'invalid', label: '包含失效 @ 成员，无法发送' };
   if (route.mode === 'direct' || route.mode === 'focus') {
     const handle = seatHandleLookup(route.seatId) ?? route.seatId;
@@ -46,7 +59,9 @@ export function describeRoute(
 export function filterMentionCandidates(candidates: MentionCandidate[], query: string): MentionCandidate[] {
   const q = query.trim().toLowerCase();
   if (!q) return candidates;
-  return candidates.filter((c) => c.handle.toLowerCase().includes(q) || c.modelId.toLowerCase().includes(q) || c.backend.toLowerCase().includes(q));
+  return candidates.filter(
+    (c) => c.handle.toLowerCase().includes(q) || c.modelId.toLowerCase().includes(q) || c.backend.toLowerCase().includes(q),
+  );
 }
 
 function matchCharTrigger(text: string, re: RegExp, ch: string): { idx: number; query: string } | null {

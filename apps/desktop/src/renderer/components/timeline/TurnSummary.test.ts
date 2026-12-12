@@ -4,7 +4,10 @@ import { previewText } from './TurnMinimap';
 
 describe('turn summary helpers', () => {
   it('reads the turn outcome only when the kernel recorded one', () => {
-    expect(readTurnEnd({ steps: [], turnEnd: { stopReason: 'interrupted', durationMs: 4200 } })).toEqual({ stopReason: 'interrupted', durationMs: 4200 });
+    expect(readTurnEnd({ steps: [], turnEnd: { stopReason: 'interrupted', durationMs: 4200 } })).toEqual({
+      stopReason: 'interrupted',
+      durationMs: 4200,
+    });
     expect(readTurnEnd({ steps: [] })).toBeNull();
     expect(readTurnEnd(null)).toBeNull();
   });

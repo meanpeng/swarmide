@@ -3,7 +3,11 @@ import type { SwarmActions } from '../swarmTypes';
 import { DRAFT_PANEL_KEY, EMPTY_ACTIVE_TASK_PATCH, SKIP, errorMsg } from '../sync/context';
 import type { StoreParts } from '../sync/parts';
 import {
-  removeQueuedMessageFromMap, saveDraftConfig, saveTimelineActivityModes, upsertQueuedMessageInMap, type DraftTaskConfig,
+  removeQueuedMessageFromMap,
+  saveDraftConfig,
+  saveTimelineActivityModes,
+  upsertQueuedMessageInMap,
+  type DraftTaskConfig,
 } from '../taskState';
 
 /** Navigation, panels, draft config, queued messages, notices and board jump/highlight actions. */
@@ -13,10 +17,14 @@ export function createUiActions(p: StoreParts) {
   let jumpSeq = 0;
   let highlightOwnerJump = 0;
 
-  const runQueueCall = async <T,>(taskId: TaskId, errPrefix: string, fallback: T, fn: (c: KernelClient) => Promise<T>): Promise<T> => {
+  const runQueueCall = async <T>(taskId: TaskId, errPrefix: string, fallback: T, fn: (c: KernelClient) => Promise<T>): Promise<T> => {
     if (!ctx.state.client) return fallback;
-    try { return await fn(ctx.state.client); }
-    catch (err) { notices.push('error', `${errPrefix}：${errorMsg(err)}`, taskId); return fallback; }
+    try {
+      return await fn(ctx.state.client);
+    } catch (err) {
+      notices.push('error', `${errPrefix}：${errorMsg(err)}`, taskId);
+      return fallback;
+    }
   };
   const upsertQueuedMessage: SwarmActions['upsertQueuedMessage'] = (taskId, item) =>
     ctx.setState({ queuedMessagesByTask: upsertQueuedMessageInMap(ctx.state.queuedMessagesByTask, taskId, item) }, SKIP);
@@ -37,7 +45,14 @@ export function createUiActions(p: StoreParts) {
     },
     setSearchOpen: (searchOpen) => ctx.setState(searchOpen ? { searchOpen, paletteOpen: false } : { searchOpen }, SKIP),
     setPaletteOpen: (paletteOpen) => ctx.setState(paletteOpen ? { paletteOpen, searchOpen: false } : { paletteOpen }, SKIP),
-    requestOpenFile: (req) => ctx.setState({ primaryNav: 'task', centerTab: 'files', searchOpen: false, paletteOpen: false, fileOpenRequest: { ...req, nonce: ++fileOpenNonce } }),
+    requestOpenFile: (req) =>
+      ctx.setState({
+        primaryNav: 'task',
+        centerTab: 'files',
+        searchOpen: false,
+        paletteOpen: false,
+        fileOpenRequest: { ...req, nonce: ++fileOpenNonce },
+      }),
     clearFileOpenRequest: () => ctx.setState({ fileOpenRequest: null }, SKIP),
     updateDraftConfig: (patch) => {
       const prev = ctx.state.draftConfig;
@@ -48,9 +63,24 @@ export function createUiActions(p: StoreParts) {
     startDraftTask: (presetProjectDir) => {
       const { state } = ctx;
       let draftConfig = state.draftConfig;
-      const dir = presetProjectDir !== undefined ? presetProjectDir : state.snapshot?.task.id === state.activeTaskId ? state.snapshot.task.projectDir : undefined;
-      if (dir !== undefined) { draftConfig = { ...draftConfig, projectDir: dir }; saveDraftConfig(draftConfig); }
-      ctx.setState({ ...EMPTY_ACTIVE_TASK_PATCH, draftConfig, activeTaskId: null, switchingTask: false, primaryNav: 'task', centerTab: 'chat' });
+      const dir =
+        presetProjectDir !== undefined
+          ? presetProjectDir
+          : state.snapshot?.task.id === state.activeTaskId
+            ? state.snapshot.task.projectDir
+            : undefined;
+      if (dir !== undefined) {
+        draftConfig = { ...draftConfig, projectDir: dir };
+        saveDraftConfig(draftConfig);
+      }
+      ctx.setState({
+        ...EMPTY_ACTIVE_TASK_PATCH,
+        draftConfig,
+        activeTaskId: null,
+        switchingTask: false,
+        primaryNav: 'task',
+        centerTab: 'chat',
+      });
     },
     setApprovalTrayOpen: (approvalTrayOpen) => ctx.setState({ approvalTrayOpen }, SKIP),
     upsertQueuedMessage,
@@ -80,9 +110,11 @@ export function createUiActions(p: StoreParts) {
     setInspectedTool: (inspectedTool) => ctx.setState({ inspectedTool }, SKIP),
     getSeatHandle: (taskId, seatId) =>
       (ctx.state.snapshot?.task.id === taskId ? ctx.state.snapshot.seats.find((s) => s.id === seatId)?.handle : undefined) ??
-      ctx.seatHandle(taskId, seatId) ?? seatId,
+      ctx.seatHandle(taskId, seatId) ??
+      seatId,
     getTaskTitle: (taskId) =>
-      (ctx.state.snapshot?.task.id === taskId ? ctx.state.snapshot.task.title : ctx.state.tasks.find((t) => t.id === taskId)?.title) ?? taskId,
+      (ctx.state.snapshot?.task.id === taskId ? ctx.state.snapshot.task.title : ctx.state.tasks.find((t) => t.id === taskId)?.title) ??
+      taskId,
     dismissNotice: notices.dismiss,
     pauseNoticeDismiss: notices.pause,
     resumeNoticeDismiss: notices.resume,
@@ -97,6 +129,7 @@ export function createUiActions(p: StoreParts) {
         const selecting = p.actions().selectTask(taskId);
         nav = ctx.navGen; // selectTask switches the active task synchronously
         await selecting;
+        if (ctx.state.snapshot?.task.id !== taskId) return;
       } else {
         ctx.setState({ primaryNav: 'task' });
         nav = ctx.navGen;
@@ -108,7 +141,9 @@ export function createUiActions(p: StoreParts) {
       if (seq === null) return;
       // Targets older than the latest board window must be paged in before highlighting,
       // otherwise the row never renders and the jump silently does nothing.
-      const found = c ? await board.ensureSeqLoaded(c, taskId, seq, valid).catch(() => false) : ctx.state.boardEvents.some((e) => e.seq === seq);
+      const found = c
+        ? await board.ensureSeqLoaded(c, taskId, seq, valid).catch(() => false)
+        : ctx.state.boardEvents.some((e) => e.seq === seq);
       if (!valid()) return;
       if (!found) {
         notices.push('warn', `未能定位到记录 #${seq}：它可能已被删除，或超出可加载的历史范围`, taskId);
@@ -116,15 +151,30 @@ export function createUiActions(p: StoreParts) {
       }
       highlightOwnerJump = jumpId;
       ctx.setState({ highlightedSeq: seq }, SKIP);
-      setTimeout(() => { if (valid()) document.getElementById(`board-seq-${seq}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80);
+      setTimeout(() => {
+        if (valid()) document.getElementById(`board-seq-${seq}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 80);
       setTimeout(() => {
         if (highlightOwnerJump === jumpId && ctx.state.highlightedSeq === seq) ctx.setState({ highlightedSeq: null }, SKIP);
       }, 1800);
     },
     openDelivery: (assignmentId) => {
       if (!ctx.state.activeTaskId) return;
-      ctx.setState({ primaryNav: 'task', centerTab: 'diff', deliveryFocus: { taskId: ctx.state.activeTaskId, assignmentId, nonce: (ctx.state.deliveryFocus?.nonce ?? 0) + 1 } });
+      ctx.setState({
+        primaryNav: 'task',
+        centerTab: 'diff',
+        deliveryFocus: { taskId: ctx.state.activeTaskId, assignmentId, nonce: (ctx.state.deliveryFocus?.nonce ?? 0) + 1 },
+      });
     },
     clearDeliveryFocus: () => ctx.setState({ deliveryFocus: null }, SKIP),
+    openActionDockGate: (taskId, gateSeq) => {
+      if (ctx.state.activeTaskId !== taskId) return;
+      ctx.setState({
+        primaryNav: 'task',
+        centerTab: 'chat',
+        actionDockFocus: { taskId, gateSeq, nonce: (ctx.state.actionDockFocus?.nonce ?? 0) + 1 },
+      });
+    },
+    clearActionDockFocus: () => ctx.setState({ actionDockFocus: null }, SKIP),
   } satisfies Partial<SwarmActions>;
 }

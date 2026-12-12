@@ -4,13 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { BackendModelList, EngineCapabilities, ModelRef, SeatId } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import {
-  OpenDrawerHelper,
-  OpenSearchHelper,
-  makeBoardEvent,
-  makeTaskSummary,
-  renderWithSwarm,
-} from '../test/componentTestHelpers';
+import { OpenDrawerHelper, OpenSearchHelper, makeBoardEvent, makeTaskSummary, renderWithSwarm } from '../test/componentTestHelpers';
 import { ModelPicker, resolveBackendFollowUpCapability } from './ModelPicker';
 import { MemberWorkCard, summarizeDiffStatBadge } from './timeline/MemberWorkCard';
 import { groupTasksByWorkspace, PURE_CHAT_GROUP_KEY } from './Sidebar';
@@ -20,36 +14,104 @@ import { RolesView } from './RolesView';
 import { SettingsView } from './SettingsView';
 
 const SAMPLE_MODEL_LISTS: BackendModelList[] = [
-  { backend: 'claude-code', fetchedAt: 1000, error: null, models: [{ modelId: 'claude-opus-5-5', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], isDefault: true }] },
-  { backend: 'codex', fetchedAt: 1000, error: null, models: [{ modelId: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high'], isDefault: true }] },
-  { backend: 'antigravity', fetchedAt: 1000, error: null, models: [{ modelId: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['medium', 'high'], isDefault: true }] },
+  {
+    backend: 'claude-code',
+    fetchedAt: 1000,
+    error: null,
+    models: [{ modelId: 'claude-opus-5-5', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], isDefault: true }],
+  },
+  {
+    backend: 'codex',
+    fetchedAt: 1000,
+    error: null,
+    models: [{ modelId: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high'], isDefault: true }],
+  },
+  {
+    backend: 'antigravity',
+    fetchedAt: 1000,
+    error: null,
+    models: [{ modelId: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['medium', 'high'], isDefault: true }],
+  },
 ];
 
-const capBase = { streaming: true, interrupt: true, interruptKillsTools: true, compact: 'native' as const, resume: true, hostApprovals: true, mcpInjection: true, liveModelSwitch: true };
+const capBase = {
+  streaming: true,
+  interrupt: true,
+  interruptKillsTools: true,
+  compact: 'native' as const,
+  resume: true,
+  hostApprovals: true,
+  mcpInjection: true,
+  liveModelSwitch: true,
+};
 const SAMPLE_CAPABILITIES: EngineCapabilities[] = [
-  { ...capBase, backend: 'claude-code', cliVersion: '2.0.0', protocolVersion: null, steer: 'native', contextUsage: 'reported', contextWindow: 'reported', quota: 'push', readOnlyEnforcement: 'cli' },
-  { ...capBase, backend: 'codex', cliVersion: '0.5.0', protocolVersion: '2', steer: 'native', interruptKillsTools: false, contextUsage: 'reported', contextWindow: 'reported', quota: 'poll', readOnlyEnforcement: 'cli' },
-  { ...capBase, backend: 'antigravity', cliVersion: '1.5.25', protocolVersion: '1', steer: 'native', contextUsage: 'estimated', contextWindow: 'table', quota: 'poll', readOnlyEnforcement: 'host_only' },
+  {
+    ...capBase,
+    backend: 'claude-code',
+    cliVersion: '2.0.0',
+    protocolVersion: null,
+    steer: 'native',
+    contextUsage: 'reported',
+    contextWindow: 'reported',
+    quota: 'push',
+    readOnlyEnforcement: 'cli',
+  },
+  {
+    ...capBase,
+    backend: 'codex',
+    cliVersion: '0.5.0',
+    protocolVersion: '2',
+    steer: 'native',
+    interruptKillsTools: false,
+    contextUsage: 'reported',
+    contextWindow: 'reported',
+    quota: 'poll',
+    readOnlyEnforcement: 'cli',
+  },
+  {
+    ...capBase,
+    backend: 'antigravity',
+    cliVersion: '1.5.25',
+    protocolVersion: '1',
+    steer: 'native',
+    contextUsage: 'estimated',
+    contextWindow: 'table',
+    quota: 'poll',
+    readOnlyEnforcement: 'host_only',
+  },
 ];
 
 describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal, RolesView & SettingsView', () => {
-  beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
 
   it('ModelPicker collapses AGY tiers, hides 3p Claude, folds extra models, and switches reasoning effort', async () => {
     const onChange = vi.fn();
     const user = userEvent.setup();
     const modelLists: BackendModelList[] = [
-      { backend: 'codex', fetchedAt: Date.now(), error: null, models: [
-        { modelId: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
-        { modelId: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', efforts: ['medium', 'high'], isDefault: false },
-        { modelId: 'gpt-5.2-mini', label: 'GPT-5.2 Mini', efforts: ['low'], isDefault: false },
-        { modelId: 'gpt-5.1-codex', label: 'GPT-5.1 Codex', efforts: ['medium'], isDefault: false },
-      ] },
-      { backend: 'antigravity', fetchedAt: Date.now(), error: null, models: [
-        { modelId: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', efforts: ['low'], isDefault: false },
-        { modelId: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', efforts: ['medium'], isDefault: true },
-        { modelId: 'claude-sonnet-4-6-thinking', label: 'AGY 3p Claude', efforts: ['medium'], isDefault: false },
-      ] },
+      {
+        backend: 'codex',
+        fetchedAt: Date.now(),
+        error: null,
+        models: [
+          { modelId: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+          { modelId: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', efforts: ['medium', 'high'], isDefault: false },
+          { modelId: 'gpt-5.2-mini', label: 'GPT-5.2 Mini', efforts: ['low'], isDefault: false },
+          { modelId: 'gpt-5.1-codex', label: 'GPT-5.1 Codex', efforts: ['medium'], isDefault: false },
+        ],
+      },
+      {
+        backend: 'antigravity',
+        fetchedAt: Date.now(),
+        error: null,
+        models: [
+          { modelId: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', efforts: ['low'], isDefault: false },
+          { modelId: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', efforts: ['medium'], isDefault: true },
+          { modelId: 'claude-sonnet-4-6-thinking', label: 'AGY 3p Claude', efforts: ['medium'], isDefault: false },
+        ],
+      },
     ];
     const value: ModelRef = { backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'high' };
     render(<ModelPicker value={value} modelLists={modelLists} onChange={onChange} open onOpenChange={vi.fn()} />);
@@ -67,20 +129,56 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
     expect(resolveBackendFollowUpCapability('antigravity', SAMPLE_CAPABILITIES).supportsNativeSteer).toBe(true);
 
     const { rerender, unmount } = render(
-      <ModelPicker value={{ backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }} modelLists={SAMPLE_MODEL_LISTS} open onOpenChange={() => {}} onChange={() => {}} />,
+      <ModelPicker
+        value={{ backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' }}
+        modelLists={SAMPLE_MODEL_LISTS}
+        open
+        onOpenChange={() => {}}
+        onChange={() => {}}
+      />,
     );
     const popover = screen.getByTestId('model-picker-popover');
     expect(popover).not.toHaveTextContent('插话');
     expect(within(popover).getByRole('button', { name: /^Opus 5\.5\s*Claude Code$/ })).toBeInTheDocument();
-    rerender(<ModelPicker value={{ backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }} modelLists={SAMPLE_MODEL_LISTS} open onOpenChange={() => {}} onChange={() => {}} />);
+    rerender(
+      <ModelPicker
+        value={{ backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' }}
+        modelLists={SAMPLE_MODEL_LISTS}
+        open
+        onOpenChange={() => {}}
+        onChange={() => {}}
+      />,
+    );
     expect(screen.getByTestId('model-picker-trigger')).toHaveTextContent('Opus 5.5');
-    expect(within(screen.getByTestId('model-picker-popover')).getByRole('button', { name: /^Opus 5\.5/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(screen.getByTestId('model-picker-popover')).getByRole('button', { name: /^Opus 5\.5/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     unmount();
 
     const raw = ' a.ts | 25 +-\n 3 files changed, 72 insertions(+), 12 deletions(-)';
     expect(summarizeDiffStatBadge(raw)).toBe('3 文件 +72 -12');
-    const ev = makeBoardEvent({ seq: 960, kind: 'review_request', from: { kind: 'seat', seatId: 's1' as SeatId }, body: '提交审查', fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { diffStat: raw } });
-    render(<MemberWorkCard ev={ev} senderSeatId={'s1' as SeatId} handle="后端大师" backend="codex" modelId="gpt-6.2-astra" runtime="idle" diffStat={raw} isHighlighted={false} onOpenDrawer={() => {}} />);
+    const ev = makeBoardEvent({
+      seq: 960,
+      kind: 'review_request',
+      from: { kind: 'seat', seatId: 's1' as SeatId },
+      body: '提交审查',
+      fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' },
+      payload: { diffStat: raw },
+    });
+    render(
+      <MemberWorkCard
+        ev={ev}
+        senderSeatId={'s1' as SeatId}
+        handle="后端大师"
+        backend="codex"
+        modelId="gpt-6.2-astra"
+        runtime="idle"
+        diffStat={raw}
+        isHighlighted={false}
+        onOpenDrawer={() => {}}
+      />,
+    );
     const badge = screen.getByTestId('member-work-card-diffstat');
     expect(badge).toHaveTextContent('3 文件 +72 -12');
     expect(badge.className).toContain('truncate');
@@ -89,7 +187,13 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
 
   it('Sidebar groups tasks by workspace with collapse, pure-chat bucket, path tooltip, and quick-create', async () => {
     const groups = groupTasksByWorkspace([
-      makeTaskSummary('t-a', { title: '修复路由', projectDir: '/Users/dev/repos/swarmIDE', anyRunning: true, todoCount: 1, updatedAt: 300 }),
+      makeTaskSummary('t-a', {
+        title: '修复路由',
+        projectDir: '/Users/dev/repos/swarmIDE',
+        anyRunning: true,
+        todoCount: 1,
+        updatedAt: 300,
+      }),
       makeTaskSummary('t-b', { title: '纯聊讨论', projectDir: null, updatedAt: 400 }),
       makeTaskSummary('t-c', { title: '已结束', status: 'completed', projectDir: '/Users/dev/repos/swarmIDE/' }),
     ]);
@@ -99,7 +203,12 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
 
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h);
-    await h.client.call('task/create', { title: '周末旅行计划纯聊', projectDir: null, lead: { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' }, permission: 'auto_edit' });
+    await h.client.call('task/create', {
+      title: '周末旅行计划纯聊',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'medium' },
+      permission: 'auto_edit',
+    });
     h.store.tasks.touchTask(seed.taskUiId, Date.now() + 200);
 
     const user = userEvent.setup();
@@ -127,7 +236,13 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
     const { client, calls } = wrapKernelClient(h.client);
     const user = userEvent.setup();
 
-    renderWithSwarm(client, <><OpenDrawerHelper handle="后端大师" /><SeatDrawer /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <OpenDrawerHelper handle="后端大师" />
+        <SeatDrawer />
+      </>,
+    );
     const openBtn = await screen.findByTestId('open-drawer-helper');
     await waitFor(() => expect(openBtn).toBeEnabled());
     openBtn.focus();
@@ -192,7 +307,13 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
     });
 
     const user = userEvent.setup();
-    renderWithSwarm(client, <><OpenSearchHelper /><SearchModal /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <OpenSearchHelper />
+        <SearchModal />
+      </>,
+    );
     await user.click(screen.getByTestId('open-search-helper'));
     const input = await screen.findByPlaceholderText(/搜索任务标题/);
     await user.type(input, '命中');

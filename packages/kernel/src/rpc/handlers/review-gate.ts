@@ -2,9 +2,17 @@ import type { Coordinator } from '../../orchestrator/coordinator';
 import type { DomainHandlers } from './types';
 
 type ReviewGateCommands =
-  | 'review/decideEscalation' | 'merge/preview' | 'merge/check' | 'merge/apply' | 'merge/resolveReconcile'
-  | 'delivery/list' | 'delivery/diff'
-  | 'gate/decideQuotaBlocked' | 'gate/answerAskUser' | 'gate/pauseAskUserTimeout' | 'gate/cancelAskUser';
+  | 'review/decideEscalation'
+  | 'merge/preview'
+  | 'merge/check'
+  | 'merge/apply'
+  | 'merge/resolveReconcile'
+  | 'delivery/list'
+  | 'delivery/diff'
+  | 'gate/decideQuotaBlocked'
+  | 'gate/answerAskUser'
+  | 'gate/pauseAskUserTimeout'
+  | 'gate/cancelAskUser';
 
 export function createReviewGateHandlers(o: Coordinator): DomainHandlers<ReviewGateCommands> {
   return {
@@ -16,7 +24,7 @@ export function createReviewGateHandlers(o: Coordinator): DomainHandlers<ReviewG
       o.resolveMergeReconcile(p.taskId, p.intentId, p.note);
       return { status: 'resolved' };
     },
-    'delivery/list': (p) => o.deliveries.list(p.taskId),
+    'delivery/list': (p) => o.deliveries.list(p.taskId, p.summaryOnly),
     'delivery/diff': (p) => o.deliveries.diff(p.taskId, p.assignmentId),
     'gate/decideQuotaBlocked': (p) => o.decideQuotaBlocked(p),
     'gate/answerAskUser': (p) => o.answerAskUser(p),

@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import {
-  absPathSchema, boardSeqSchema, draftAttachmentSchema, draftMentionSchema,
-  followUpModeSchema, queuedMessageIdSchema, seatIdSchema, taskIdSchema,
+  absPathSchema,
+  boardSeqSchema,
+  draftAttachmentSchema,
+  draftMentionSchema,
+  followUpModeSchema,
+  queuedMessageIdSchema,
+  seatIdSchema,
+  taskIdSchema,
 } from './shared';
 
 const composerDraftFields = {
@@ -25,7 +31,10 @@ export const BOARD_RPC_SCHEMAS = {
   }),
   'turn/summaries': z.object({
     taskId: taskIdSchema,
-    kernelTurnIds: z.array(z.string().regex(/^kt_[\w-]+$/)).max(200).optional(),
+    kernelTurnIds: z
+      .array(z.string().regex(/^kt_[\w-]+$/))
+      .max(200)
+      .optional(),
     fromSeq: boardSeqSchema.optional(),
     toSeq: boardSeqSchema.optional(),
   }),

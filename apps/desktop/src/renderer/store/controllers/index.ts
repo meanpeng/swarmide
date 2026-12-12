@@ -1,8 +1,6 @@
 import type { SyncContext } from '../sync/context';
 import { bindEvent, bindRpc } from './rpc';
 
-export type { EventSubscriber, RpcMethod } from './rpc';
-
 /**
  * Feature controllers: typed, `async`-guarded wrappers over kernel commands that are consumed by a
  * single feature view and carry no shared store state (settings panels, file browser, git,
@@ -38,6 +36,7 @@ export function createControllers(ctx: SyncContext) {
       send: rpc('composer/send'),
     },
     git: {
+      listDeliveries: rpc('delivery/list'),
       deliveryDiff: rpc('delivery/diff'),
       status: rpc('git/status'),
       commit: rpc('git/commit'),

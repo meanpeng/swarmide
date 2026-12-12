@@ -1,5 +1,19 @@
 import {
-  presentationKeyOf, type Assignment, type BackendKind, type EventName, type RpcEvents, type EpochMs, type PlanEntry, type PlanMemberState, type PlanStatus, type PlanStepMember, type PlanStepView, type Seat, type SeatId, type SeatPlanView, type TaskId,
+  presentationKeyOf,
+  type Assignment,
+  type BackendKind,
+  type EventName,
+  type RpcEvents,
+  type EpochMs,
+  type PlanEntry,
+  type PlanMemberState,
+  type PlanStatus,
+  type PlanStepMember,
+  type PlanStepView,
+  type Seat,
+  type SeatId,
+  type SeatPlanView,
+  type TaskId,
 } from '@swarmide/shared';
 import type { KernelEvents } from '../util/kernel-events';
 import type { OrchestratorContext } from './context';
@@ -9,36 +23,77 @@ const MAX_STEP_CHARS = 200;
 const RUNNING_RUNTIMES = new Set(['running', 'queued', 'awaiting_approval']);
 const CLOSED_ASSIGNMENTS = new Set(['accepted', 'cancelled']);
 
-interface StoredPlanMember { seatId: SeatId | null; label: string }
-interface StoredPlanStep { key: string; title: string; status: PlanStatus; startedAt: EpochMs | null; completedAt: EpochMs | null; members?: StoredPlanMember[] }
-interface CachedSeatPlan { seatId: SeatId; backend: BackendKind; steps: StoredPlanStep[]; updatedAt: EpochMs; firstSeenAt: EpochMs }
-interface TaskPlanState { plans: Map<SeatId, CachedSeatPlan>; published: Map<SeatId, string> }
+interface StoredPlanMember {
+  seatId: SeatId | null;
+  label: string;
+}
+interface StoredPlanStep {
+  key: string;
+  title: string;
+  status: PlanStatus;
+  startedAt: EpochMs | null;
+  completedAt: EpochMs | null;
+  members?: StoredPlanMember[];
+}
+interface CachedSeatPlan {
+  seatId: SeatId;
+  backend: BackendKind;
+  steps: StoredPlanStep[];
+  updatedAt: EpochMs;
+  firstSeenAt: EpochMs;
+}
+interface TaskPlanState {
+  plans: Map<SeatId, CachedSeatPlan>;
+  published: Map<SeatId, string>;
+}
 
-const sortSeats = (seats: Seat[]): Seat[] => [...seats].sort((a, b) =>
-  (b.handle.length - a.handle.length)
-  || ((a.lifecycle === 'dismissed' ? 1 : 0) - (b.lifecycle === 'dismissed' ? 1 : 0))
-  || (b.createdAt - a.createdAt));
+const sortSeats = (seats: Seat[]): Seat[] =>
+  [...seats].sort(
+    (a, b) =>
+      b.handle.length - a.handle.length ||
+      (a.lifecycle === 'dismissed' ? 1 : 0) - (b.lifecycle === 'dismissed' ? 1 : 0) ||
+      b.createdAt - a.createdAt,
+  );
 
 function parseMentions(raw: string, candidates: Seat[]): { title: string; members: StoredPlanMember[] } {
   const members: StoredPlanMember[] = [];
   const seen = new Set<string>();
   const addMember = (seatId: SeatId | null, label: string): void => {
     const k = seatId ? `id:${seatId}` : `raw:${label}`;
-    if (!seen.has(k)) { seen.add(k); members.push({ seatId, label }); }
+    if (!seen.has(k)) {
+      seen.add(k);
+      members.push({ seatId, label });
+    }
   };
-  let out = '', i = 0;
+  let out = '',
+    i = 0;
   while (i < raw.length) {
     if (raw[i] === '@' && (i === 0 || !/[a-zA-Z0-9._-]/.test(raw[i - 1]!))) {
       const rest = raw.slice(i + 1);
-      const seat = candidates.find((c) => c.handle && rest.startsWith(c.handle)
-        && (!/[a-zA-Z0-9_-]$/.test(c.handle) || !rest[c.handle.length] || !/[a-zA-Z0-9_-]/.test(rest[c.handle.length]!)));
-      if (seat) { addMember(seat.id, seat.handle); i += 1 + seat.handle.length; continue; }
+      const seat = candidates.find(
+        (c) =>
+          c.handle &&
+          rest.startsWith(c.handle) &&
+          (!/[a-zA-Z0-9_-]$/.test(c.handle) || !rest[c.handle.length] || !/[a-zA-Z0-9_-]/.test(rest[c.handle.length]!)),
+      );
+      if (seat) {
+        addMember(seat.id, seat.handle);
+        i += 1 + seat.handle.length;
+        continue;
+      }
       const unmatched = /^[^\s,，.。;；:：!！?？、()（）\[\]【】@]+/.exec(rest)?.[0];
-      if (unmatched) { addMember(null, unmatched); i += 1 + unmatched.length; continue; }
+      if (unmatched) {
+        addMember(null, unmatched);
+        i += 1 + unmatched.length;
+        continue;
+      }
     }
     out += raw[i++];
   }
-  const stripped = out.replace(/\(\s*\)|（\s*）/g, '').replace(/\s+/g, ' ').trim();
+  const stripped = out
+    .replace(/\(\s*\)|（\s*）/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const title = (stripped || raw.replace(/@/g, '').replace(/\s+/g, ' ').trim()).slice(0, MAX_STEP_CHARS);
   return { title, members };
 }
@@ -46,7 +101,10 @@ function parseMentions(raw: string, candidates: Seat[]): { title: string; member
 function normalizeStepKey(strippedTitle: string, used: Set<string>): string {
   const noPrefix = strippedTitle.replace(/^\s*(?:\d+[.、)）]\s*|\(\d+\)\s*|（\d+）\s*|[-*•]\s+)/, '');
   const base = noPrefix.replace(/\s+/g, '').toLowerCase() || 'step';
-  if (!used.has(base)) { used.add(base); return base; }
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
   let n = 2;
   while (used.has(`${base}#${n}`)) n += 1;
   const unique = `${base}#${n}`;
@@ -59,14 +117,19 @@ function sameStoredSteps(a: StoredPlanStep[], b: StoredPlanStep[]): boolean {
   return a.every((sa, i) => {
     const sb = b[i]!;
     if (sa.key !== sb.key || sa.title !== sb.title || sa.status !== sb.status) return false;
-    const ma = sa.members ?? [], mb = sb.members ?? [];
+    const ma = sa.members ?? [],
+      mb = sb.members ?? [];
     return ma.length === mb.length && ma.every((x, j) => x.seatId === mb[j]!.seatId && x.label === mb[j]!.label);
   });
 }
 
 function deriveMemberState(
-  member: StoredPlanMember, step: StoredPlanStep, firstSeenAt: EpochMs,
-  seatById: Map<SeatId, Seat>, asgsBySeat: Map<SeatId, Assignment[]>, endedBySeat: Map<SeatId, EpochMs>,
+  member: StoredPlanMember,
+  step: StoredPlanStep,
+  firstSeenAt: EpochMs,
+  seatById: Map<SeatId, Seat>,
+  asgsBySeat: Map<SeatId, Assignment[]>,
+  endedBySeat: Map<SeatId, EpochMs>,
 ): PlanMemberState {
   if (!member.seatId) return step.status === 'completed' ? 'done' : 'pending';
   const seat = seatById.get(member.seatId);
@@ -90,28 +153,46 @@ export class SeatPlans {
 
   constructor(private readonly ctx: OrchestratorContext) {}
 
-  close(): void { this.closed = true; this.pendingTouch.clear(); }
+  close(): void {
+    this.closed = true;
+    this.pendingTouch.clear();
+  }
 
   onDomainEvent<E extends EventName>(event: E, payload: KernelEvents[E]): void {
     switch (event) {
-      case 'seat/updated': this.touch((payload as RpcEvents['seat/updated']).seat.taskId); break;
-      case 'task/updated': this.touch((payload as RpcEvents['task/updated']).task.id); break;
-      case 'worktree/updated': this.touch((payload as RpcEvents['worktree/updated']).worktree.taskId); break;
+      case 'seat/updated':
+        this.touch((payload as RpcEvents['seat/updated']).seat.taskId);
+        break;
+      case 'task/updated':
+        this.touch((payload as RpcEvents['task/updated']).task.id);
+        break;
+      case 'worktree/updated':
+        this.touch((payload as RpcEvents['worktree/updated']).worktree.taskId);
+        break;
       case 'board/appended':
       case 'board/updated': {
         const row = (payload as KernelEvents['board/appended']).event;
         const key = presentationKeyOf(row.kind, row.payload);
-        if (row.kind === 'review_request' || row.kind === 'review_verdict' ||
-            key === 'handoff:assign' || key === 'agent_message:report_done' || key === 'gate:review_escalation' ||
-            key === 'system:review_escalation_decision' || key === 'system:integration_conflict') this.touch(row.taskId);
+        if (
+          row.kind === 'review_request' ||
+          row.kind === 'review_verdict' ||
+          key === 'handoff:assign' ||
+          key === 'agent_message:report_done' ||
+          key === 'gate:review_escalation' ||
+          key === 'system:review_escalation_decision' ||
+          key === 'system:integration_conflict' ||
+          key === 'system:assignment_cancelled'
+        )
+          this.touch(row.taskId);
         break;
       }
     }
   }
 
-  forTask(taskId: TaskId): SeatPlanView[] {
-    const state = this.ensureLoaded(taskId);
-    const { seats, seatById, asgsBySeat, endedBySeat } = this.loadContext(taskId);
+  forTask(taskId: TaskId, rows?: { seats: Seat[]; assignments: Assignment[] }): SeatPlanView[] {
+    const context = this.loadContext(taskId, rows?.seats, rows?.assignments);
+    const state = this.ensureLoaded(taskId, context);
+    const { seats, seatById, asgsBySeat, endedBySeat } = context;
     const out: SeatPlanView[] = [];
     for (const plan of state.plans.values()) {
       const seat = seatById.get(plan.seatId);
@@ -132,35 +213,54 @@ export class SeatPlans {
     if (this.closed || this.ctx.isClosed()) return;
     const cleaned = rawEntries
       .map((e) => ({ content: e.content.replace(/\s+/g, ' ').trim().slice(0, MAX_STEP_CHARS), status: e.status }))
-      .filter((e) => e.content.length > 0).slice(0, MAX_PLAN_STEPS);
+      .filter((e) => e.content.length > 0)
+      .slice(0, MAX_PLAN_STEPS);
     if (cleaned.length === 0) {
       if (!clear) return;
-      const state = this.ensureLoaded(taskId), prev = state.plans.get(seatId);
+      const state = this.ensureLoaded(taskId),
+        prev = state.plans.get(seatId);
       if (!prev) return;
       this.ctx.store.seatPlans.delete(taskId, seatId);
       state.plans.delete(seatId);
       if (state.published.delete(seatId)) this.ctx.emit('seatPlan/updated', { taskId, seatId, plan: null });
       return;
     }
-    const state = this.ensureLoaded(taskId), { seats, seatById, asgsBySeat, endedBySeat } = this.loadContext(taskId);
+    const context = this.loadContext(taskId);
+    const state = this.ensureLoaded(taskId, context),
+      { seats, seatById, asgsBySeat, endedBySeat } = context;
     const seat = seatById.get(seatId);
     if (!seat || (seat.role === 'member' && seat.lifecycle === 'dismissed')) return;
-    const now = this.ctx.now(), prev = state.plans.get(seatId), prevByKey = new Map((prev?.steps ?? []).map((s) => [s.key, s]));
-    const candidates = seat.role === 'lead' ? sortSeats(seats) : [], usedKeys = new Set<string>();
+    const now = this.ctx.now(),
+      prev = state.plans.get(seatId),
+      prevByKey = new Map((prev?.steps ?? []).map((s) => [s.key, s]));
+    const candidates = seat.role === 'lead' ? sortSeats(seats) : [],
+      usedKeys = new Set<string>();
     const steps: StoredPlanStep[] = cleaned.map((entry) => {
       const parsed = seat.role === 'lead' ? parseMentions(entry.content, candidates) : { title: entry.content, members: [] };
-      const key = normalizeStepKey(parsed.title, usedKeys), prevStep = prevByKey.get(key);
-      const startedAt: EpochMs | null = entry.status === 'pending' ? null
-        : entry.status === 'in_progress' ? (prevStep?.status === 'in_progress' ? (prevStep.startedAt ?? now) : now) : (prevStep?.startedAt ?? now);
-      const completedAt: EpochMs | null = entry.status === 'completed' ? (prevStep?.status === 'completed' ? (prevStep.completedAt ?? now) : now) : null;
+      const key = normalizeStepKey(parsed.title, usedKeys),
+        prevStep = prevByKey.get(key);
+      const startedAt: EpochMs | null =
+        entry.status === 'pending'
+          ? null
+          : entry.status === 'in_progress'
+            ? prevStep?.status === 'in_progress'
+              ? (prevStep.startedAt ?? now)
+              : now
+            : (prevStep?.startedAt ?? now);
+      const completedAt: EpochMs | null =
+        entry.status === 'completed' ? (prevStep?.status === 'completed' ? (prevStep.completedAt ?? now) : now) : null;
       let members: StoredPlanMember[] | undefined;
       if (seat.role === 'lead' && parsed.members.length > 0) {
-        const deduped: StoredPlanMember[] = [], seenIds = new Set<string>();
+        const deduped: StoredPlanMember[] = [],
+          seenIds = new Set<string>();
         for (const m of parsed.members) {
           const inherited = m.seatId === null ? prevStep?.members?.find((pm) => pm.seatId !== null && pm.label === m.label) : undefined;
           const resolved: StoredPlanMember = inherited ? { seatId: inherited.seatId, label: m.label } : m;
           const k = resolved.seatId ? `id:${resolved.seatId}` : `raw:${resolved.label}`;
-          if (!seenIds.has(k)) { seenIds.add(k); deduped.push(resolved); }
+          if (!seenIds.has(k)) {
+            seenIds.add(k);
+            deduped.push(resolved);
+          }
         }
         members = deduped;
       }
@@ -184,7 +284,10 @@ export class SeatPlans {
     this.touchScheduled = true;
     queueMicrotask(() => {
       this.touchScheduled = false;
-      if (this.closed || this.ctx.isClosed()) { this.pendingTouch.clear(); return; }
+      if (this.closed || this.ctx.isClosed()) {
+        this.pendingTouch.clear();
+        return;
+      }
       const batch = [...this.pendingTouch];
       this.pendingTouch.clear();
       for (const tid of batch) this.reconcileTask(tid);
@@ -192,7 +295,11 @@ export class SeatPlans {
   }
 
   private reconcileTask(taskId: TaskId): void {
-    if (!this.ctx.store.tasks.getTask(taskId)) return;
+    const task = this.ctx.store.tasks.getTask(taskId);
+    if (!task || task.status === 'archived') {
+      this.cache.delete(taskId);
+      return;
+    }
     const state = this.ensureLoaded(taskId);
     if (state.plans.size === 0 && state.published.size === 0) return;
     const { seatById, asgsBySeat, endedBySeat } = this.loadContext(taskId);
@@ -203,7 +310,8 @@ export class SeatPlans {
         if (state.published.delete(seatId)) this.ctx.emit('seatPlan/updated', { taskId, seatId, plan: null });
         continue;
       }
-      const view = this.buildView(plan, seat, seatById, asgsBySeat, endedBySeat), json = JSON.stringify(view);
+      const view = this.buildView(plan, seat, seatById, asgsBySeat, endedBySeat),
+        json = JSON.stringify(view);
       if (state.published.get(seatId) === json) continue;
       state.published.set(seatId, json);
       this.ctx.emit('seatPlan/updated', { taskId, seatId, plan: view });
@@ -216,26 +324,47 @@ export class SeatPlans {
   }
 
   private buildView(
-    plan: CachedSeatPlan, seat: Seat, seatById: Map<SeatId, Seat>,
-    asgsBySeat: Map<SeatId, Assignment[]>, endedBySeat: Map<SeatId, EpochMs>,
+    plan: CachedSeatPlan,
+    seat: Seat,
+    seatById: Map<SeatId, Seat>,
+    asgsBySeat: Map<SeatId, Assignment[]>,
+    endedBySeat: Map<SeatId, EpochMs>,
   ): SeatPlanView {
     const steps: PlanStepView[] = plan.steps.map((step) => {
-      const members: PlanStepMember[] | undefined = seat.role === 'lead' && step.members
-        ? step.members.map((m) => ({
-            seatId: m.seatId, label: (m.seatId ? seatById.get(m.seatId)?.handle : undefined) ?? m.label,
-            state: deriveMemberState(m, step, plan.firstSeenAt, seatById, asgsBySeat, endedBySeat),
-          }))
-        : undefined;
-      return { key: step.key, title: step.title, status: step.status, startedAt: step.startedAt, completedAt: step.completedAt, ...(members ? { members } : {}) };
+      const members: PlanStepMember[] | undefined =
+        seat.role === 'lead' && step.members
+          ? step.members.map((m) => ({
+              seatId: m.seatId,
+              label: (m.seatId ? seatById.get(m.seatId)?.handle : undefined) ?? m.label,
+              state: deriveMemberState(m, step, plan.firstSeenAt, seatById, asgsBySeat, endedBySeat),
+            }))
+          : undefined;
+      return {
+        key: step.key,
+        title: step.title,
+        status: step.status,
+        startedAt: step.startedAt,
+        completedAt: step.completedAt,
+        ...(members ? { members } : {}),
+      };
     });
-    return { seatId: plan.seatId, backend: seat.model.backend, steps, updatedAt: plan.updatedAt, stale: this.isStale(seat, plan.updatedAt, asgsBySeat) };
+    return {
+      seatId: plan.seatId,
+      backend: seat.model.backend,
+      steps,
+      updatedAt: plan.updatedAt,
+      stale: this.isStale(seat, plan.updatedAt, asgsBySeat),
+    };
   }
 
-  private loadContext(taskId: TaskId) {
-    const seats = this.ctx.store.tasks.listSeats(taskId);
+  private loadContext(
+    taskId: TaskId,
+    seats = this.ctx.store.tasks.listSeats(taskId),
+    assignments = this.ctx.store.workflow.assignmentsOf(taskId),
+  ) {
     const seatById = new Map(seats.map((s) => [s.id, s]));
     const asgsBySeat = new Map<SeatId, Assignment[]>();
-    for (const a of this.ctx.store.workflow.assignmentsOf(taskId)) {
+    for (const a of assignments) {
       const list = asgsBySeat.get(a.seatId) ?? [];
       list.push(a);
       asgsBySeat.set(a.seatId, list);
@@ -243,17 +372,22 @@ export class SeatPlans {
     return { seats, seatById, asgsBySeat, endedBySeat: this.ctx.store.execution.latestTurnEndedAtBySeat(taskId) };
   }
 
-  private ensureLoaded(taskId: TaskId): TaskPlanState {
+  private ensureLoaded(taskId: TaskId, context?: ReturnType<SeatPlans['loadContext']>): TaskPlanState {
     const existing = this.cache.get(taskId);
     if (existing) return existing;
     const state: TaskPlanState = { plans: new Map(), published: new Map() };
-    const { seatById, asgsBySeat, endedBySeat } = this.loadContext(taskId);
+    const { seatById, asgsBySeat, endedBySeat } = context ?? this.loadContext(taskId);
     for (const row of this.ctx.store.seatPlans.list<StoredPlanStep>(taskId)) {
       if (row.steps.length === 0) continue;
-      const planSeatId = row.seatId, seat = seatById.get(planSeatId);
+      const planSeatId = row.seatId,
+        seat = seatById.get(planSeatId);
       if (!seat || (seat.role === 'member' && seat.lifecycle === 'dismissed')) continue;
       const plan: CachedSeatPlan = {
-        seatId: planSeatId, backend: seat.model.backend, steps: row.steps, updatedAt: row.updatedAt, firstSeenAt: row.firstSeenAt,
+        seatId: planSeatId,
+        backend: seat.model.backend,
+        steps: row.steps,
+        updatedAt: row.updatedAt,
+        firstSeenAt: row.firstSeenAt,
       };
       state.plans.set(planSeatId, plan);
       state.published.set(planSeatId, JSON.stringify(this.buildView(plan, seat, seatById, asgsBySeat, endedBySeat)));

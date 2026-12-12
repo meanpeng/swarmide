@@ -1,14 +1,36 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { cn } from '@/lib/utils';
 import {
-  Badge, Button, Input, Textarea,
-  Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription,
-  Sheet, SheetTrigger, SheetContent, SheetHeader, SheetTitle, SheetDescription,
-  Tabs, TabsList, TabsTrigger, TabsContent,
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-  TooltipProvider, Tooltip, TooltipTrigger, TooltipContent,
+  Badge,
+  Button,
+  Input,
+  Textarea,
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  Sheet,
+  SheetTrigger,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  TooltipProvider,
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
 } from './index';
 
 describe('components/ui primitives', () => {
@@ -20,8 +42,12 @@ describe('components/ui primitives', () => {
 
     render(
       <TooltipProvider delayDuration={0}>
-        <Button variant="outline" size="sm" onClick={onClick}>提交</Button>
-        <Button asChild><a href="#details">详情链接</a></Button>
+        <Button variant="outline" size="sm" onClick={onClick}>
+          提交
+        </Button>
+        <Button asChild>
+          <a href="#details">详情链接</a>
+        </Button>
         <Input aria-label="默认输入" />
         <Textarea aria-label="默认文本域" />
         <Badge variant="destructive">错误</Badge>
@@ -37,7 +63,9 @@ describe('components/ui primitives', () => {
           <TabsContent value="logs">日志内容</TabsContent>
         </Tabs>
         <Tooltip defaultOpen>
-          <TooltipTrigger asChild><Button>悬停按钮</Button></TooltipTrigger>
+          <TooltipTrigger asChild>
+            <Button>悬停按钮</Button>
+          </TooltipTrigger>
           <TooltipContent>快捷键 ⌘K</TooltipContent>
         </Tooltip>
       </TooltipProvider>,
@@ -64,16 +92,34 @@ describe('components/ui primitives', () => {
     render(
       <>
         <Dialog>
-          <DialogTrigger asChild><Button>打开弹窗</Button></DialogTrigger>
-          <DialogContent><DialogHeader><DialogTitle>确认操作</DialogTitle><DialogDescription>说明</DialogDescription></DialogHeader></DialogContent>
+          <DialogTrigger asChild>
+            <Button>打开弹窗</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>确认操作</DialogTitle>
+              <DialogDescription>说明</DialogDescription>
+            </DialogHeader>
+          </DialogContent>
         </Dialog>
         <Sheet>
-          <SheetTrigger asChild><Button>打开抽屉</Button></SheetTrigger>
-          <SheetContent side="right"><SheetHeader><SheetTitle>岗位诊断</SheetTitle><SheetDescription>配置</SheetDescription></SheetHeader></SheetContent>
+          <SheetTrigger asChild>
+            <Button>打开抽屉</Button>
+          </SheetTrigger>
+          <SheetContent side="right">
+            <SheetHeader>
+              <SheetTitle>岗位诊断</SheetTitle>
+              <SheetDescription>配置</SheetDescription>
+            </SheetHeader>
+          </SheetContent>
         </Sheet>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button>更多操作</Button></DropdownMenuTrigger>
-          <DropdownMenuContent><DropdownMenuItem onSelect={onSelect}>导出报告</DropdownMenuItem></DropdownMenuContent>
+          <DropdownMenuTrigger asChild>
+            <Button>更多操作</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={onSelect}>导出报告</DropdownMenuItem>
+          </DropdownMenuContent>
         </DropdownMenu>
       </>,
     );
@@ -91,5 +137,39 @@ describe('components/ui primitives', () => {
     await user.click(screen.getByRole('button', { name: '更多操作' }));
     await user.click(await screen.findByRole('menuitem', { name: '导出报告' }));
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens DropdownMenu on a mouse click that arrives without pointerdown (stuck mouse button state)', async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button>非受控菜单</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>项目A</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu open={false} onOpenChange={onOpenChange}>
+          <DropdownMenuTrigger asChild>
+            <Button>受控菜单</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>项目B</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </>,
+    );
+
+    const trigger = screen.getByRole('button', { name: '非受控菜单' });
+    fireEvent.mouseDown(trigger, { button: 0, buttons: 9 });
+    fireEvent.mouseUp(trigger, { button: 0, buttons: 8 });
+    fireEvent.click(trigger, { button: 0, detail: 1 });
+    expect(await screen.findByRole('menuitem', { name: '项目A' })).toBeInTheDocument();
+    expect(trigger).toHaveAttribute('data-state', 'open');
+
+    fireEvent.click(screen.getByRole('button', { name: '受控菜单', hidden: true }), { button: 0, detail: 1 });
+    expect(onOpenChange).toHaveBeenCalledWith(true);
   });
 });

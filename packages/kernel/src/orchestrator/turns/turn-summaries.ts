@@ -1,6 +1,16 @@
 import type {
-  AutoApprovalSummaryPayload, BoardRecord, BoardSeq, ExperienceId, ExperienceRecalledEventPayload,
-  ExperienceSystemEventPayload, KernelTurnId, NormEvent, PersistedTurnStep, TaskId, ToolKind, TurnFiles,
+  AutoApprovalSummaryPayload,
+  BoardRecord,
+  BoardSeq,
+  ExperienceId,
+  ExperienceRecalledEventPayload,
+  ExperienceSystemEventPayload,
+  KernelTurnId,
+  NormEvent,
+  PersistedTurnStep,
+  TaskId,
+  ToolKind,
+  TurnFiles,
   TurnSummary,
 } from '@swarmide/shared';
 import type { Store } from '../../db/store';
@@ -23,7 +33,11 @@ export function turnSteps(events: readonly BoardRecord[]): PersistedTurnStep[] {
  * (segments interleave with still-running tools), never over a truncated "up to max itemId" prefix.
  */
 export function buildTurnSummary(
-  store: Store, turn: ActiveTurnState, end: Extract<NormEvent, { type: 'turn_end' }> | null, files: TurnFiles, now: number,
+  store: Store,
+  turn: ActiveTurnState,
+  end: Extract<NormEvent, { type: 'turn_end' }> | null,
+  files: TurnFiles,
+  now: number,
 ): TurnSummary {
   const events = store.board.eventsOfKernelTurn(turn.taskId, turn.kernelTurnId);
   const persistedSteps = turnSteps(events);
@@ -58,8 +72,8 @@ export function buildTurnSummary(
     } else if (ev.kind === 'agent_message' && ev.from.kind === 'seat' && ev.body.trim()) answerSeq = ev.seq;
   }
   const endedAt = end?.at ?? now;
-  const durationMs = typeof end?.durationMs === 'number' && Number.isFinite(end.durationMs)
-    ? end.durationMs : Math.max(0, endedAt - turn.startedAt);
+  const durationMs =
+    typeof end?.durationMs === 'number' && Number.isFinite(end.durationMs) ? end.durationMs : Math.max(0, endedAt - turn.startedAt);
   return {
     taskId: turn.taskId,
     kernelTurnId: turn.kernelTurnId as KernelTurnId,

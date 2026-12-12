@@ -37,18 +37,29 @@ function useVisibleTurns(items: TurnMinimapItem[], scrollRef: RefObject<HTMLElem
       if (current === null && visible.size > 0) current = Math.min(...visible);
       setView({ visible, current });
     };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
     measure();
     scroller.addEventListener('scroll', schedule, { passive: true });
     const ro = new ResizeObserver(schedule);
     ro.observe(scroller);
-    return () => { scroller.removeEventListener('scroll', schedule); ro.disconnect(); if (frame) cancelAnimationFrame(frame); };
+    return () => {
+      scroller.removeEventListener('scroll', schedule);
+      ro.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ids, scrollRef]);
   return view;
 }
 
-export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
+export function TurnMinimap({
+  items,
+  scrollRef,
+  onJumpItem,
+  currentHint,
+}: {
   items: TurnMinimapItem[];
   scrollRef: RefObject<HTMLElement | null>;
   onJumpItem?: (item: TurnMinimapItem, index: number) => void;
@@ -83,7 +94,7 @@ export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
   const marks: number[][] = Array.from({ length: markCount }, () => []);
   items.forEach((_, i) => marks[markIdxFor(i, items.length, markCount)]?.push(i));
   const activeMark = activeIndex === null ? null : markIdxFor(activeIndex, items.length, markCount);
-  const active = activeIndex === null ? null : items[activeIndex] ?? null;
+  const active = activeIndex === null ? null : (items[activeIndex] ?? null);
   const prevIdx = current !== null && current > 0 ? current - 1 : null;
   const nextIdx = current !== null && current < items.length - 1 ? current + 1 : null;
   const getPtr = (e: MouseEvent<HTMLElement>) => {
@@ -110,7 +121,11 @@ export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
 
   return (
     <div data-testid="turn-minimap" className="group/minimap pointer-events-none absolute inset-y-0 left-0 z-20 w-10 select-none">
-      <div ref={railRef} className="pointer-events-auto absolute left-2 top-1/2 w-7 -translate-y-1/2" style={{ height: `min(${Math.max(1, (items.length - 1) * 8)}px, max(4rem, calc(100% - 10rem)))` }}>
+      <div
+        ref={railRef}
+        className="pointer-events-auto absolute left-2 top-1/2 w-7 -translate-y-1/2"
+        style={{ height: `min(${Math.max(1, (items.length - 1) * 8)}px, max(4rem, calc(100% - 10rem)))` }}
+      >
         {navBtn(true, prevIdx === null, () => prevIdx !== null && jump(prevIdx))}
         <button
           type="button"
@@ -125,10 +140,14 @@ export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
               e.preventDefault();
               setActiveIndex((i) => Math.max(0, Math.min(items.length - 1, (i ?? current ?? 0) + (e.key === 'ArrowDown' ? 1 : -1))));
             } else if ((e.key === 'Enter' || e.key === ' ') && activeIndex !== null) {
-              e.preventDefault(); jump(activeIndex);
+              e.preventDefault();
+              jump(activeIndex);
             }
           }}
-          onClick={(e) => { const i = getPtr(e); if (i !== null) jump(i); }}
+          onClick={(e) => {
+            const i = getPtr(e);
+            if (i !== null) jump(i);
+          }}
         >
           {marks.map((members, m) => {
             const dist = activeMark === null ? null : Math.abs(m - activeMark);
@@ -140,7 +159,13 @@ export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
                 className={cn(
                   'pointer-events-none absolute left-0 h-0.5 w-5 origin-left -translate-y-1/2 rounded-full transition-[transform,background-color] duration-150',
                   dist === 0 ? 'bg-foreground-secondary' : inView ? 'bg-muted-foreground' : 'bg-faint-foreground',
-                  dist === null || dist === 0 ? 'scale-x-100' : dist === 1 ? 'scale-x-[0.7]' : dist === 2 ? 'scale-x-[0.45]' : 'scale-x-[0.35]',
+                  dist === null || dist === 0
+                    ? 'scale-x-100'
+                    : dist === 1
+                      ? 'scale-x-[0.7]'
+                      : dist === 2
+                        ? 'scale-x-[0.45]'
+                        : 'scale-x-[0.35]',
                   activeMark === null && !inView && 'scale-x-[0.6]',
                 )}
                 style={{ top: `${topPct(m, markCount)}%` }}
@@ -148,10 +173,15 @@ export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
             );
           })}
           {active && (
-            <span className="pointer-events-none absolute left-8 z-30 w-80 -translate-y-1/2" style={{ top: `${topPct(activeIndex ?? 0, items.length)}%` }}>
+            <span
+              className="pointer-events-none absolute left-8 z-30 w-80 -translate-y-1/2"
+              style={{ top: `${topPct(activeIndex ?? 0, items.length)}%` }}
+            >
               <span className="block rounded-xl border border-border bg-popover/95 p-3 text-left shadow-lg backdrop-blur">
                 <span className="block truncate text-ui font-medium text-foreground">{active.userText || '（图片或附件）'}</span>
-                {active.assistantText && <span className="mt-1 line-clamp-3 text-xs leading-5 text-muted-foreground">{active.assistantText}</span>}
+                {active.assistantText && (
+                  <span className="mt-1 line-clamp-3 text-xs leading-5 text-muted-foreground">{active.assistantText}</span>
+                )}
               </span>
             </span>
           )}
@@ -163,4 +193,11 @@ export function TurnMinimap({ items, scrollRef, onJumpItem, currentHint }: {
 }
 
 export const previewText = (markdown: string, max = 220): string =>
-  markdown.replace(/```[\s\S]*?```/g, ' ').replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[`*_#>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+  markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_#>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);

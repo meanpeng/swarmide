@@ -47,7 +47,7 @@ export function MarkdownImage({ src, alt, localPath }: { src: string | null; alt
       type="button"
       data-testid="markdown-image"
       data-viewer-image=""
-      data-viewer-src={localPath ? '' : src ?? ''}
+      data-viewer-src={localPath ? '' : (src ?? '')}
       data-viewer-path={localPath ?? ''}
       data-viewer-name={name}
       onClick={open}

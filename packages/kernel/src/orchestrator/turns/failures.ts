@@ -9,9 +9,11 @@ import type { BackendKind } from '@swarmide/shared';
 
 export type FailureClass = 'quota' | 'transient' | 'content_policy' | 'other';
 
-const CONTENT_POLICY = /flagged for possible cybersecurity risk|\b(?:content_filter(?:ed)?|safety_policy(?:_violation)?|content_policy_violation)\b|blocked by (?:the )?(?:content filter|safety policy)/i;
+const CONTENT_POLICY =
+  /flagged for possible cybersecurity risk|\b(?:content_filter(?:ed)?|safety_policy(?:_violation)?|content_policy_violation)\b|blocked by (?:the )?(?:content filter|safety policy)/i;
 const QUOTA = /quota|rate.?limit|5-hour|usage limit|insufficient_quota/i;
-const TRANSIENT = /\b(503|529|502|504)\b|no capacity|capacity (?:is )?(?:un)?available|unavailable|overloaded|server is busy|temporarily|try again later|ECONNRESET|ETIMEDOUT|socket hang up/i;
+const TRANSIENT =
+  /\b(503|529|502|504)\b|no capacity|capacity (?:is )?(?:un)?available|unavailable|overloaded|server is busy|temporarily|try again later|ECONNRESET|ETIMEDOUT|socket hang up/i;
 
 /** Prefix of `Seat.statusReason` for transient outages (contract 0.3.0). */
 export const TRANSIENT_REASON_PREFIX = '[服务暂不可用]';

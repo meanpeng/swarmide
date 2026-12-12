@@ -1,22 +1,51 @@
 import { describe, expect, it } from 'vitest';
 import {
-  COMMAND_DEFS, comboFromEvent, conflictsFor, findConflicts, formatCombo, loadBindingOverrides,
-  matchCommand, normalizeCombo, resolveBindings, saveBindingOverrides, KEYBINDINGS_STORAGE_KEY,
+  COMMAND_DEFS,
+  comboFromEvent,
+  conflictsFor,
+  findConflicts,
+  formatCombo,
+  loadBindingOverrides,
+  matchCommand,
+  normalizeCombo,
+  resolveBindings,
+  saveBindingOverrides,
+  KEYBINDINGS_STORAGE_KEY,
 } from './keybindings';
 
-const ev = (o: Partial<{ key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) =>
-  ({ key: 'a', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...o });
+const ev = (o: Partial<{ key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({
+  key: 'a',
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...o,
+});
 
 function memStorage(initial: Record<string, string> = {}) {
   const m = new Map(Object.entries(initial));
-  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+    m,
+  };
 }
 
 describe('normalizeCombo', () => {
   it.each<[string, string | null]>([
-    ['shift+cmd+p', 'Mod+Shift+P'], ['Ctrl+Alt+k', 'Mod+Alt+K'], ['Mod+esc', 'Mod+Escape'], ['Mod+,', 'Mod+,'], ['Mod++', 'Mod++'],
-    ['K', null], ['Mod', null], ['Mod+A+B', null], ['', null],
-  ])('normalizeCombo(%j) -> %j', (input, expected) => { expect(normalizeCombo(input)).toBe(expected); });
+    ['shift+cmd+p', 'Mod+Shift+P'],
+    ['Ctrl+Alt+k', 'Mod+Alt+K'],
+    ['Mod+esc', 'Mod+Escape'],
+    ['Mod+,', 'Mod+,'],
+    ['Mod++', 'Mod++'],
+    ['K', null],
+    ['Mod', null],
+    ['Mod+A+B', null],
+    ['', null],
+  ])('normalizeCombo(%j) -> %j', (input, expected) => {
+    expect(normalizeCombo(input)).toBe(expected);
+  });
 });
 
 describe('comboFromEvent / matchCommand', () => {
@@ -27,10 +56,13 @@ describe('comboFromEvent / matchCommand', () => {
     [{ key: 'k' }, null],
     [{ key: 'Shift', shiftKey: true }, null],
     [{ key: '˚', code: 'KeyK', altKey: true, metaKey: true }, 'Mod+Alt+K'],
-  ])('comboFromEvent(%j) -> %j', (input, expected) => { expect(comboFromEvent(ev(input))).toBe(expected); });
+  ])('comboFromEvent(%j) -> %j', (input, expected) => {
+    expect(comboFromEvent(ev(input))).toBe(expected);
+  });
 
   it('matches default bindings and custom overrides', () => {
-    const b = resolveBindings(), custom = resolveBindings({ 'search.open': 'Mod+J' });
+    const b = resolveBindings(),
+      custom = resolveBindings({ 'search.open': 'Mod+J' });
     expect(matchCommand(b, ev({ key: 'k', metaKey: true }))).toBe('search.open');
     expect(matchCommand(b, ev({ key: 'P', metaKey: true, shiftKey: true }))).toBe('palette.open');
     expect(matchCommand(b, ev({ key: 'x', metaKey: true }))).toBeNull();

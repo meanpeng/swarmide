@@ -18,11 +18,7 @@ export function initExperienceRepo(dir: string, file: string, content: string) {
   git('commit', '-q', '-m', 'init');
 }
 
-export async function experienceFixture(
-  t: TestContext,
-  prefix: string,
-  { title = '经验测试', withGit = false } = {},
-) {
+export async function experienceFixture(t: TestContext, prefix: string, { title = '经验测试', withGit = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const dataDir = path.join(base, 'data');
   const projectDir = path.join(base, 'repo');
@@ -40,12 +36,17 @@ export async function experienceFixture(
 
   const adapters = makeFakeAdapters();
   kernel = await createKernel({
-    dataDir, dbPath: path.join(dataDir, 'kernel.sqlite'), startMcp: false, adapters,
+    dataDir,
+    dbPath: path.join(dataDir, 'kernel.sqlite'),
+    startMcp: false,
+    adapters,
     orchestrator: { experienceMirrorEnabled: true },
   });
   const snap = await kernel.orchestrator.createTask({
-    title, projectDir,
-    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+    title,
+    projectDir,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'auto_edit',
   });
   return { base, dataDir, projectDir, k: kernel, adapters, taskId: snap.task.id, lead: snap.seats[0]! };
 }

@@ -1,9 +1,14 @@
 import { type AbsPath, type ExperienceEntry, type ExperienceId, type Seat, type Task, type TaskId } from '@swarmide/shared';
 import type { Store } from '../db/store';
 import {
-  DEFAULT_RECALL_LIMIT, EXPERIENCE_PRIORITY_NOTE, MAX_RECALL_LIMIT,
-  extractRecallKeywords, extractRelativePathsFromText, formatRecalledExperiences,
-  normalizeRecallPath, scorePathOverlap,
+  DEFAULT_RECALL_LIMIT,
+  EXPERIENCE_PRIORITY_NOTE,
+  MAX_RECALL_LIMIT,
+  extractRecallKeywords,
+  extractRelativePathsFromText,
+  formatRecalledExperiences,
+  normalizeRecallPath,
+  scorePathOverlap,
 } from './recall';
 import { resolveExperienceWorkspace } from './workspace';
 
@@ -18,7 +23,7 @@ export interface RecallTurnParams {
   autoCommit?: boolean;
 }
 
-export interface RecalledExperienceEntry {
+interface RecalledExperienceEntry {
   entry: ExperienceEntry;
   matchedBy: 'path' | 'fts';
 }
@@ -68,15 +73,17 @@ export class ExperiencePromptRecall {
     const memberId = params.seat.memberId;
     const matchedItems: RecalledExperienceEntry[] = [];
     if (contextPaths.length > 0) {
-      const scored = this.store.experience.listActiveVisibleWithPaths(normDir, visibleHandle, excludeIds, repoKey, memberId)
+      const scored = this.store.experience
+        .listActiveVisibleWithPaths(normDir, visibleHandle, excludeIds, repoKey, memberId)
         .map((entry) => ({ entry, score: scorePathOverlap(contextPaths, entry.paths) }))
         .filter((x) => x.score > 0)
-        .sort((a, b) => (
-          b.score - a.score
-          || (a.entry.pinned !== b.entry.pinned ? (a.entry.pinned ? -1 : 1) : 0)
-          || b.entry.updatedAt - a.entry.updatedAt
-          || a.entry.id.localeCompare(b.entry.id)
-        ));
+        .sort(
+          (a, b) =>
+            b.score - a.score ||
+            (a.entry.pinned !== b.entry.pinned ? (a.entry.pinned ? -1 : 1) : 0) ||
+            b.entry.updatedAt - a.entry.updatedAt ||
+            a.entry.id.localeCompare(b.entry.id),
+        );
       for (const item of scored.slice(0, limit)) matchedItems.push({ entry: item.entry, matchedBy: 'path' });
     }
 
@@ -84,15 +91,21 @@ export class ExperiencePromptRecall {
       const keywords = extractRecallKeywords(params.text);
       if (keywords.length > 0) {
         const ftsHits = this.store.experience.searchRecallFts({
-          projectDir: normDir, repoKey, seatHandle: visibleHandle, memberId, keywords,
-          excludeIds: [...excludeIds, ...matchedItems.map((x) => x.entry.id)], limit: limit - matchedItems.length,
+          projectDir: normDir,
+          repoKey,
+          seatHandle: visibleHandle,
+          memberId,
+          keywords,
+          excludeIds: [...excludeIds, ...matchedItems.map((x) => x.entry.id)],
+          limit: limit - matchedItems.length,
         });
         for (const entry of ftsHits) matchedItems.push({ entry, matchedBy: 'fts' });
       }
     }
 
     if (!matchedItems.length) return null;
-    const matched = matchedItems.map((x) => x.entry), matchedIds = matched.map((e) => e.id);
+    const matched = matchedItems.map((x) => x.entry),
+      matchedIds = matched.map((e) => e.id);
     const text = formatRecalledExperiences(matched);
     if (!text) return null;
 
@@ -101,7 +114,8 @@ export class ExperiencePromptRecall {
       if (committed) return false;
       committed = true;
       if (opts?.trackSession !== false) {
-        const sessionSet = this.sessionRecalled.get(params.sessionId) ?? this.sessionRecalled.set(params.sessionId, new Set()).get(params.sessionId)!;
+        const sessionSet =
+          this.sessionRecalled.get(params.sessionId) ?? this.sessionRecalled.set(params.sessionId, new Set()).get(params.sessionId)!;
         for (const id of matchedIds) sessionSet.add(id);
       }
       return true;

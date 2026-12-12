@@ -11,13 +11,19 @@ const PROBE_TIMEOUT_MS = 3_000;
 const MAX_UNTRACKED_FILES = 500;
 const MAX_COUNTED_BYTES = 1024 * 1024;
 
-interface Observable { dir: string; beforeRef: string; afterRef: string }
+interface Observable {
+  dir: string;
+  beforeRef: string;
+  afterRef: string;
+}
 
 class ProbeTimeout extends Error {}
 
 const withDeadline = <T>(work: Promise<T>, ms: number): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ProbeTimeout()), ms); });
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ProbeTimeout()), ms);
+  });
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
 };
 
@@ -129,23 +135,29 @@ export class TurnFileObserver {
   observe(turn: ActiveTurnState, seat: Seat): TurnFiles | Promise<TurnFiles> {
     const target = this.observable(turn, seat);
     if ('status' in target) return target;
-    return withDeadline(this.diff(turn, target), PROBE_TIMEOUT_MS).catch((err: unknown): TurnFiles =>
-      ({ status: 'unavailable', reason: err instanceof ProbeTimeout ? 'timeout' : 'no_checkpoint' }));
+    return withDeadline(this.diff(turn, target), PROBE_TIMEOUT_MS).catch((err: unknown): TurnFiles => ({
+      status: 'unavailable',
+      reason: err instanceof ProbeTimeout ? 'timeout' : 'no_checkpoint',
+    }));
   }
 
   private async diff(turn: ActiveTurnState, { dir, beforeRef, afterRef }: Observable): Promise<TurnFiles> {
-    const tracked = await gitExec(dir, ['diff', '--numstat', '-z', '--no-renames', `${beforeRef}^{tree}`, `${afterRef}^{tree}`], PROBE_TIMEOUT_MS);
+    const tracked = await gitExec(
+      dir,
+      ['diff', '--numstat', '-z', '--no-renames', `${beforeRef}^{tree}`, `${afterRef}^{tree}`],
+      PROBE_TIMEOUT_MS,
+    );
     if (tracked.code !== 0) return { status: 'unavailable', reason: 'no_checkpoint' };
     const baseline = this.baselines.get(turn);
     if (!baseline) return { status: 'unavailable', reason: 'timeout' };
     for (const [rel, before] of baseline) {
-      if (before === null || await fileStamp(path.join(dir, rel)) !== before) {
+      if (before === null || (await fileStamp(path.join(dir, rel))) !== before) {
         return { status: 'unavailable', reason: 'untracked_changed' };
       }
     }
     // A pre-existing untracked file can enter the checkpoint tree when staged, with no content change.
     const items = parseNumstat(tracked.stdout).filter((f) => !baseline.has(f.path) && !isLocalCredentialPath(f.path));
-    const added = [...await listUntracked(dir)].filter((rel) => !baseline.has(rel));
+    const added = [...(await listUntracked(dir))].filter((rel) => !baseline.has(rel));
     if (added.length > MAX_UNTRACKED_FILES) return { status: 'unavailable', reason: 'timeout' };
     for (const rel of added.sort()) {
       items.push({ path: rel, additions: await countLines(path.join(dir, rel)), deletions: 0, untracked: true });

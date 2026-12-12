@@ -1,12 +1,25 @@
+import { deriveCandidatesFromSeats } from '@swarmide/shared';
 import type {
-  AbsPath, BoardRecord, CreatedTaskSnapshot, MemberId, MentionCandidate, ModelRef, PermissionProfile,
-  ProjectId, Seat, SeatId, Task, TaskId, TaskSummary, WorktreeInfo,
+  AbsPath,
+  BoardRecord,
+  CreatedTaskSnapshot,
+  MemberId,
+  MentionCandidate,
+  ModelRef,
+  PermissionProfile,
+  ProjectId,
+  Seat,
+  SeatId,
+  Task,
+  TaskId,
+  TaskSummary,
+  WorktreeInfo,
 } from '@swarmide/shared';
 import { emptyCharter } from '../../db/store';
 import { KernelError } from '../../errors';
 import { newId } from '../../util/ids';
 import type { GitCheckpoint } from '../../worktree/checkpoints';
-import type { CheckpointForkOrigin } from '../turns/checkpoints';
+import type { CheckpointForkOrigin } from '../turns/checkpoint-history';
 import { emitSeat, emitTask, requireTask, type OrchestratorContext } from '../context';
 import { makeSeat, resolveCheckTargets, type RosterServiceDeps } from './roster-shared';
 import type { WorkspaceRosterSyncPort } from './workspace-roster-sync';
@@ -38,48 +51,72 @@ export class TaskLifecycle {
     const now = this.ctx.now();
     const taskId = newId('tsk') as TaskId;
     const leadSeat = makeSeat({
-      taskId, handle: '主控', role: 'lead',
+      taskId,
+      handle: '主控',
+      role: 'lead',
       charter: { ...emptyCharter(), responsibility: '任务主理：理解目标、决定单聊或按需定岗雇佣、跨模型分工与验收把关' },
-      model: params.lead, permission: params.permission, access: 'write', lifecycle: 'active', createdAt: now,
+      model: params.lead,
+      permission: params.permission,
+      access: 'write',
+      lifecycle: 'active',
+      createdAt: now,
     });
     const title = params.title?.trim() || '新任务';
     let inherited: [MemberId, Seat][] = [];
 
     let forkEvent: BoardRecord | undefined;
-    const register = (worktree?: WorktreeInfo) => store.tx(() => {
-      // Re-read the workspace roster inside the registration transaction so forked tasks never inherit stale members.
-      const roster = params.projectDir ? store.tasks.workspaceMembers(params.projectDir).filter((m) => m.handle !== leadSeat.handle) : [];
-      inherited = roster.map((m): [MemberId, Seat] => [m.id, this.workspaceSync.rosterSeat(taskId, m, now)]);
-      const projectId = params.projectDir
-        ? store.tasks.upsertProject(newId('prj') as ProjectId, proj?.repoRoot ?? params.projectDir, proj?.repoHash ?? null, now)
-        : null;
-      store.tasks.insertTask({ id: taskId, title, projectId, projectDir: params.projectDir, status: 'active', leadSeatId: leadSeat.id, createdAt: now, updatedAt: now });
-      store.tasks.insertSeat(leadSeat);
-      for (const [, seat] of inherited) store.tasks.insertSeat(seat, { inheritedFromRoster: true });
-      const idsByHandle = new Map(inherited.map(([, s]) => [s.handle, s.id]));
-      for (const m of roster) {
-        const checkerId = idsByHandle.get(m.handle)!;
-        const checks = resolveCheckTargets(m.checksHandles, idsByHandle, checkerId);
-        if (checks.length) store.tasks.setChecks(taskId, checkerId, checks);
-      }
-      if (proj) store.tasks.updateTaskExt(taskId, { repoRoot: proj.repoRoot, targetBranch: proj.targetBranch, nonGit: !proj.isGit, mainDirtyAtStart: proj.dirty });
-      store.board.reindexTaskTitle(taskId, title);
-      if (worktree) {
-        store.tasks.updateTask(taskId, { integrationBranch: worktree.branch, baseSha: worktree.baseSha }, now);
-        store.runtime.insertWorktree(worktree);
-      }
-      if (fork) {
-        forkEvent = store.board.appendEvent({
-          taskId, kind: 'system', from: { kind: 'kernel' }, createdAt: now,
-          body: `从历史任务第 #${fork.origin.sourceTurnSeq} 回合${fork.origin.phase === 'after' ? '结束后' : '开始前'}分叉${worktree ? '，已建立独立工作树' : ''}。`,
-          payload: fork.origin,
+    const register = (worktree?: WorktreeInfo) =>
+      store.tx(() => {
+        // Re-read the workspace roster inside the registration transaction so forked tasks never inherit stale members.
+        const roster = params.projectDir ? store.tasks.workspaceMembers(params.projectDir).filter((m) => m.handle !== leadSeat.handle) : [];
+        inherited = roster.map((m): [MemberId, Seat] => [m.id, this.workspaceSync.rosterSeat(taskId, m, now)]);
+        const projectId = params.projectDir
+          ? store.tasks.upsertProject(newId('prj') as ProjectId, proj?.repoRoot ?? params.projectDir, proj?.repoHash ?? null, now)
+          : null;
+        store.tasks.insertTask({
+          id: taskId,
+          title,
+          projectId,
+          projectDir: params.projectDir,
+          status: 'active',
+          leadSeatId: leadSeat.id,
+          createdAt: now,
+          updatedAt: now,
         });
-      }
-    });
+        store.tasks.insertSeat(leadSeat);
+        for (const [, seat] of inherited) store.tasks.insertSeat(seat, { inheritedFromRoster: true });
+        const idsByHandle = new Map(inherited.map(([, s]) => [s.handle, s.id]));
+        for (const m of roster) {
+          const checkerId = idsByHandle.get(m.handle)!;
+          const checks = resolveCheckTargets(m.checksHandles, idsByHandle, checkerId);
+          if (checks.length) store.tasks.setChecks(taskId, checkerId, checks);
+        }
+        if (proj)
+          store.tasks.updateTaskExt(taskId, {
+            repoRoot: proj.repoRoot,
+            targetBranch: proj.targetBranch,
+            nonGit: !proj.isGit,
+            mainDirtyAtStart: proj.dirty,
+          });
+        store.board.reindexTaskTitle(taskId, title);
+        if (worktree) {
+          store.tasks.updateTask(taskId, { integrationBranch: worktree.branch, baseSha: worktree.baseSha }, now);
+          store.runtime.insertWorktree(worktree);
+        }
+        if (fork) {
+          forkEvent = store.board.appendEvent({
+            taskId,
+            kind: 'system',
+            from: { kind: 'kernel' },
+            createdAt: now,
+            body: `从历史任务第 #${fork.origin.sourceTurnSeq} 回合${fork.origin.phase === 'after' ? '结束后' : '开始前'}分叉${worktree ? '，已建立独立工作树' : ''}。`,
+            payload: fork.origin,
+          });
+        }
+      });
     if (fork?.checkpoint && proj?.repoRoot !== fork.repo) throw new KernelError('conflict', '源任务的工作区已离开检查点所在的仓库');
-    const forkWorktree = fork?.checkpoint && proj
-      ? await this.ctx.worktrees.createForkIntegration(taskId, proj, fork.checkpoint, register)
-      : null;
+    const forkWorktree =
+      fork?.checkpoint && proj ? await this.ctx.worktrees.createForkIntegration(taskId, proj, fork.checkpoint, register) : null;
     if (!forkWorktree) register();
 
     emitTask(this.ctx, taskId);
@@ -92,7 +129,11 @@ export class TaskLifecycle {
       emitSeat(this.ctx, taskId, seat.id);
     }
     if (proj?.isGit && proj.dirty && !fork) {
-      this.ctx.emit('kernel/notice', { level: 'info', message: '主工作区存在未提交改动；后续写岗工作树将从当前 HEAD 拉出，不包含这些未提交改动。', taskId });
+      this.ctx.emit('kernel/notice', {
+        level: 'info',
+        message: '主工作区存在未提交改动；后续写岗工作树将从当前 HEAD 拉出，不包含这些未提交改动。',
+        taskId,
+      });
     }
     return { taskId, inheritedSeatIds };
   }
@@ -119,7 +160,13 @@ export class TaskLifecycle {
     this.deps.sessions.revokeTaskMcp(taskId);
     for (const turn of this.deps.turns.cancelPendingStartupTurns(taskId)) {
       this.deps.steer.clear(turn.seatId);
-      store.board.setDeliveryState(taskId, turn.seatId, turn.deliveredSeqs, turn.launchState === 'sending' ? 'unknown_outcome' : 'pending', this.ctx.now());
+      store.board.setDeliveryState(
+        taskId,
+        turn.seatId,
+        turn.deliveredSeqs,
+        turn.launchState === 'sending' ? 'unknown_outcome' : 'pending',
+        this.ctx.now(),
+      );
       store.tasks.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
       emitSeat(this.ctx, taskId, turn.seatId);
     }
@@ -136,15 +183,18 @@ export class TaskLifecycle {
 
   mentionCandidates(taskId: TaskId): MentionCandidate[] {
     requireTask(this.ctx.store, taskId);
-    return this.ctx.store.tasks.listSeats(taskId)
-      .filter((s) => s.role === 'member' && s.lifecycle === 'active')
-      .map((s) => ({ taskId: s.taskId, seatId: s.id, handle: s.handle, backend: s.model.backend, modelId: s.model.modelId, effort: s.model.effort, runtime: s.runtime }));
+    return deriveCandidatesFromSeats(taskId, this.ctx.store.tasks.listSeats(taskId));
   }
 
   workspaceMentionCandidates(projectDir: AbsPath): MentionCandidate[] {
     return this.ctx.store.tasks.workspaceMembers(projectDir).map((s) => ({
-      taskId: 'workspace' as TaskId, seatId: workspaceMentionId(s.id), handle: s.handle,
-      backend: s.model.backend, modelId: s.model.modelId, effort: s.model.effort, runtime: 'idle',
+      taskId: 'workspace' as TaskId,
+      seatId: workspaceMentionId(s.id),
+      handle: s.handle,
+      backend: s.model.backend,
+      modelId: s.model.modelId,
+      effort: s.model.effort,
+      runtime: 'idle',
     }));
   }
 }

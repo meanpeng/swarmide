@@ -8,7 +8,12 @@ import { hashWorkingTreeFile } from './workspace';
 
 const GIT_ID = ['-c', 'user.name=SwarmIDE Kernel', '-c', 'user.email=kernel@swarmide.local'];
 const GIT_RAW_BYTES = ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false'];
-export type GitExecFn = (cwd: string, args: string[], timeoutMs?: number, options?: { env?: NodeJS.ProcessEnv; input?: string | Buffer }) => Promise<GitResult>;
+export type GitExecFn = (
+  cwd: string,
+  args: string[],
+  timeoutMs?: number,
+  options?: { env?: NodeJS.ProcessEnv; input?: string | Buffer },
+) => Promise<GitResult>;
 
 export const mergeStashRef = (intentId: string): string => `refs/swarmide/merge-stash/${intentId}`;
 export const syncStashRef = (syncId: string): string => `refs/swarmide/sync-stash/${syncId}`;
@@ -62,7 +67,12 @@ export async function createPrivateStash(
 ): Promise<CreatePrivateStashResult> {
   const runGit = opts.runGit ?? gitExec;
   const fail = (err: string, collidingPaths: string[] = []): CreatePrivateStashResult => ({
-    ok: false, sha: null, ref, capturedUntracked: [], collidingPaths, err,
+    ok: false,
+    sha: null,
+    ref,
+    capturedUntracked: [],
+    collidingPaths,
+    err,
   });
 
   const [headRes, idxPathRes, headTreeRes, indexListRes, untrackedRes, ignoredRes] = await Promise.all([
@@ -105,9 +115,19 @@ export async function createPrivateStash(
 
   // 1. Index commit (parent = HEAD)
   const iTreeRes = await runGit(dir, ['write-tree']);
-  if (iTreeRes.code !== 0 || !iTreeRes.stdout.trim()) return fail(`git write-tree 失败：${(iTreeRes.stderr || iTreeRes.stdout).trim().slice(0, 200)}`);
-  const iCommitRes = await runGit(dir, [...GIT_ID, 'commit-tree', iTreeRes.stdout.trim(), '-p', head, '-m', `index on ${head.slice(0, 7)}`]);
-  if (iCommitRes.code !== 0 || !iCommitRes.stdout.trim()) return fail(`创建 index 暂存对象失败：${(iCommitRes.stderr || iCommitRes.stdout).trim().slice(0, 200)}`);
+  if (iTreeRes.code !== 0 || !iTreeRes.stdout.trim())
+    return fail(`git write-tree 失败：${(iTreeRes.stderr || iTreeRes.stdout).trim().slice(0, 200)}`);
+  const iCommitRes = await runGit(dir, [
+    ...GIT_ID,
+    'commit-tree',
+    iTreeRes.stdout.trim(),
+    '-p',
+    head,
+    '-m',
+    `index on ${head.slice(0, 7)}`,
+  ]);
+  if (iCommitRes.code !== 0 || !iCommitRes.stdout.trim())
+    return fail(`创建 index 暂存对象失败：${(iCommitRes.stderr || iCommitRes.stdout).trim().slice(0, 200)}`);
   const iCommit = iCommitRes.stdout.trim();
 
   // 2. Optional 3rd parent: ONLY colliding untracked files, verified with exact pre/post-capture digests
@@ -130,13 +150,25 @@ export async function createPrivateStash(
       const drifted = preDigests.filter((f) => hashWorkingTreeFile(path.resolve(root, f.relPath)) !== f.digest).map((f) => f.relPath);
       if (drifted.length > 0) return fail(`未跟踪文件在暂存期间发生变更（${drifted.slice(0, 3).join(', ')}），已中止操作`, drifted);
       const uTreeRes = await runGit(dir, ['write-tree'], 30_000, { env: uEnv });
-      if (uTreeRes.code !== 0 || !uTreeRes.stdout.trim()) return fail(`写入未跟踪文件树失败：${(uTreeRes.stderr || uTreeRes.stdout).trim().slice(0, 200)}`);
-      const uCommitRes = await runGit(dir, [...GIT_ID, 'commit-tree', uTreeRes.stdout.trim(), '-m', `untracked files on ${head.slice(0, 7)}`]);
-      if (uCommitRes.code !== 0 || !uCommitRes.stdout.trim()) return fail(`创建未跟踪文件暂存对象失败：${(uCommitRes.stderr || uCommitRes.stdout).trim().slice(0, 200)}`);
+      if (uTreeRes.code !== 0 || !uTreeRes.stdout.trim())
+        return fail(`写入未跟踪文件树失败：${(uTreeRes.stderr || uTreeRes.stdout).trim().slice(0, 200)}`);
+      const uCommitRes = await runGit(dir, [
+        ...GIT_ID,
+        'commit-tree',
+        uTreeRes.stdout.trim(),
+        '-m',
+        `untracked files on ${head.slice(0, 7)}`,
+      ]);
+      if (uCommitRes.code !== 0 || !uCommitRes.stdout.trim())
+        return fail(`创建未跟踪文件暂存对象失败：${(uCommitRes.stderr || uCommitRes.stdout).trim().slice(0, 200)}`);
       uCommit = uCommitRes.stdout.trim();
       capturedUntracked.push(...preDigests);
     } finally {
-      try { fs.rmSync(uIdx, { force: true }); } catch { /* ignore */ }
+      try {
+        fs.rmSync(uIdx, { force: true });
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -149,10 +181,15 @@ export async function createPrivateStash(
     const updRes = await runGit(dir, ['add', '-u'], 30_000, { env: wEnv });
     if (updRes.code !== 0) return fail(`暂存工作区跟踪改动失败：${(updRes.stderr || updRes.stdout).trim().slice(0, 200)}`);
     const wTreeRes = await runGit(dir, ['write-tree'], 30_000, { env: wEnv });
-    if (wTreeRes.code !== 0 || !wTreeRes.stdout.trim()) return fail(`写入工作区树失败：${(wTreeRes.stderr || wTreeRes.stdout).trim().slice(0, 200)}`);
+    if (wTreeRes.code !== 0 || !wTreeRes.stdout.trim())
+      return fail(`写入工作区树失败：${(wTreeRes.stderr || wTreeRes.stdout).trim().slice(0, 200)}`);
     wTree = wTreeRes.stdout.trim();
   } finally {
-    try { fs.rmSync(wIdx, { force: true }); } catch { /* ignore */ }
+    try {
+      fs.rmSync(wIdx, { force: true });
+    } catch {
+      /* ignore */
+    }
   }
 
   // 4. Assemble stash commit and pin to isolated private ref
@@ -206,20 +243,32 @@ export async function cleanWorktreeAfterPrivateStash(
   for (const { relPath } of capturedUntracked) {
     const abs = path.resolve(root, relPath);
     if (abs === root || !abs.startsWith(root + path.sep)) continue;
-    try { fs.rmSync(abs, { force: true }); mutated = true; } catch { /* ignore */ }
+    try {
+      fs.rmSync(abs, { force: true });
+      mutated = true;
+    } catch {
+      /* ignore */
+    }
     let parent = path.dirname(abs);
     while (parent !== root && parent.startsWith(root + path.sep)) {
       try {
         if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
         else break;
-      } catch { break; }
+      } catch {
+        break;
+      }
       parent = path.dirname(parent);
     }
   }
   const reset = await runGit(dir, ['reset', '--hard', 'HEAD']);
   return reset.code === 0
     ? { ok: true, mutated: true, driftedPaths: [], err: '' }
-    : { ok: false, mutated: mutated || true, driftedPaths: [], err: (reset.stderr || reset.stdout).trim().slice(0, 200) || 'git reset --hard HEAD 失败' };
+    : {
+        ok: false,
+        mutated: mutated || true,
+        driftedPaths: [],
+        err: (reset.stderr || reset.stdout).trim().slice(0, 200) || 'git reset --hard HEAD 失败',
+      };
 }
 
 /** Apply a private stash strictly by its immutable commit SHA (never touches `refs/stash` or `stash@{n}`). */
@@ -232,17 +281,15 @@ export async function applyPrivateStash(
   let res = await runGit(dir, [...GIT_RAW_BYTES, 'stash', 'apply', '--index', sha]);
   if (res.code !== 0 && allowFallback) res = await runGit(dir, [...GIT_RAW_BYTES, 'stash', 'apply', sha]);
   if (res.code === 0) return { ok: true, conflictFiles: [], err: '' };
-  const unmerged = (await runGit(dir, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+  const unmerged = (await runGit(dir, ['diff', '--name-only', '--diff-filter=U'])).stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
   return { ok: false, conflictFiles: unmerged, err: (res.stderr || res.stdout).trim().slice(0, 300) };
 }
 
 /** Atomically CAS-delete only our private stash ref when it still points to `sha`. */
-export async function deletePrivateStashRef(
-  dir: AbsPath,
-  ref: string,
-  sha: string,
-  runGit: GitExecFn = gitExec,
-): Promise<boolean> {
+export async function deletePrivateStashRef(dir: AbsPath, ref: string, sha: string, runGit: GitExecFn = gitExec): Promise<boolean> {
   return (await runGit(dir, ['update-ref', '-d', ref, sha])).code === 0;
 }
 
@@ -285,10 +332,14 @@ export async function syncWorktreeWithPrivateStash(params: {
     else await deletePrivateStashRef(seatPath, ref, s.sha);
     return { ok: false, kind: 'skipped', conflictFiles: cleaned.driftedPaths, reason: `无法清理同步工作区：${cleaned.err}` };
   }
-  const res = await gitExec(seatPath, ff ? ['merge', '--ff-only', intHead] : [...GIT_ID, 'merge', '--no-ff', intHead, '-m', `Sync ${intBranch} into ${seatBranch}`]);
+  const res = await gitExec(
+    seatPath,
+    ff ? ['merge', '--ff-only', intHead] : [...GIT_ID, 'merge', '--no-ff', intHead, '-m', `Sync ${intBranch} into ${seatBranch}`],
+  );
   if (res.code !== 0) {
     const conflictFiles = await unmergedFiles(seatPath);
-    if ((await gitExec(seatPath, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0) await gitExec(seatPath, ['merge', '--abort']);
+    if ((await gitExec(seatPath, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0)
+      await gitExec(seatPath, ['merge', '--abort']);
     const applied = await applyPrivateStash(seatPath, s.sha, true);
     if (applied.ok) await deletePrivateStashRef(seatPath, ref, s.sha);
     return { ok: false, kind: 'conflict', conflictFiles, reason: (res.stderr || res.stdout).trim().slice(0, 300) || '' };
@@ -296,7 +347,12 @@ export async function syncWorktreeWithPrivateStash(params: {
   const applied = await applyPrivateStash(seatPath, s.sha, false);
   if (!applied.ok) {
     await restorePrivateStashOnFailure(seatPath, seatHead, ref, s.sha);
-    return { ok: false, kind: 'conflict', conflictFiles: applied.conflictFiles, reason: `暂存改动恢复时与集成分支冲突，已无损回滚至同步前状态${applied.err ? `（${applied.err}）` : ''}` };
+    return {
+      ok: false,
+      kind: 'conflict',
+      conflictFiles: applied.conflictFiles,
+      reason: `暂存改动恢复时与集成分支冲突，已无损回滚至同步前状态${applied.err ? `（${applied.err}）` : ''}`,
+    };
   }
   await deletePrivateStashRef(seatPath, ref, s.sha);
   return { ok: true, stashed: true };

@@ -7,7 +7,9 @@ import type { AttachedConnection } from './rpc/dispatcher';
 (process as { noAsar?: boolean }).noAsar = true;
 
 interface MessagePortLike {
-  postMessage(message: unknown): void; start?: () => void; close?: () => void;
+  postMessage(message: unknown): void;
+  start?: () => void;
+  close?: () => void;
   on(event: 'message', listener: (ev: { data?: unknown } | unknown) => void): void;
   on(event: 'close', listener: () => void): void;
 }
@@ -22,10 +24,12 @@ if (!parentPort || typeof parentPort.on !== 'function') {
   process.exit(1);
 }
 
-const activeConnections = new Set<AttachedConnection>(), queuedPorts: MessagePortLike[] = [];
+const activeConnections = new Set<AttachedConnection>(),
+  queuedPorts: MessagePortLike[] = [];
 const inflight = new Set<Promise<void>>();
 const startingKernel = createKernel();
-let kernel: KernelInstance | null = null, shuttingDown = false;
+let kernel: KernelInstance | null = null,
+  shuttingDown = false;
 
 function attachPort(k: KernelInstance, port: MessagePortLike): void {
   const conn = k.rpc.attach((frame: RpcFrame) => port.postMessage(frame));
@@ -33,15 +37,20 @@ function attachPort(k: KernelInstance, port: MessagePortLike): void {
   port.on('message', (ev) => {
     if (shuttingDown) return;
     const frame = ev && typeof ev === 'object' && 'data' in (ev as Record<string, unknown>) ? (ev as { data: unknown }).data : ev;
-    const pending = conn.handleFrame(frame).finally(() => { inflight.delete(pending); });
+    const pending = conn.handleFrame(frame).finally(() => {
+      inflight.delete(pending);
+    });
     inflight.add(pending);
   });
-  port.on('close', () => { conn.detach(); activeConnections.delete(conn); });
+  port.on('close', () => {
+    conn.detach();
+    activeConnections.delete(conn);
+  });
   port.start?.();
 }
 
 function fatal(err: unknown): never {
-  process.stderr.write(`[swarmide-kernel:electron] fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+  process.stderr.write(`[swarmide-kernel:electron] fatal: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
   process.exit(1);
 }
 
@@ -53,20 +62,31 @@ async function shutdown(): Promise<void> {
   for (const c of activeConnections) c.detach();
   activeConnections.clear();
   for (const port of queuedPorts.splice(0)) port.close?.();
-  try { await (kernel ?? await startingKernel).close(Promise.allSettled(inflight)); } catch (err) { fatal(err); }
+  try {
+    await (kernel ?? (await startingKernel)).close(Promise.allSettled(inflight));
+  } catch (err) {
+    fatal(err);
+  }
   process.exit(0);
 }
 
 parentPort.on('message', (ev) => {
-  if ((ev?.data as { type?: unknown } | null)?.type === 'shutdown') { void shutdown(); return; }
+  if ((ev?.data as { type?: unknown } | null)?.type === 'shutdown') {
+    void shutdown();
+    return;
+  }
   if (shuttingDown) return;
-  for (const port of Array.isArray(ev?.ports) ? ev.ports : []) if (kernel) attachPort(kernel, port); else queuedPorts.push(port);
+  for (const port of Array.isArray(ev?.ports) ? ev.ports : [])
+    if (kernel) attachPort(kernel, port);
+    else queuedPorts.push(port);
 });
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 
-void startingKernel.then((k) => {
-  if (shuttingDown) return;
-  kernel = k;
-  for (const port of queuedPorts.splice(0)) attachPort(k, port);
-}).catch(fatal);
+void startingKernel
+  .then((k) => {
+    if (shuttingDown) return;
+    kernel = k;
+    for (const port of queuedPorts.splice(0)) attachPort(k, port);
+  })
+  .catch(fatal);

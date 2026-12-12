@@ -16,5 +16,8 @@ export function buildLineCommentMessage(input: LineCommentInput): { text: string
   const code = input.lineText.length > 200 ? `${input.lineText.slice(0, 200)}…` : input.lineText;
   const quoted = code.trim() ? `\n> ${code.replace(/\r?\n/g, ' ')}` : '';
   const text = `${mention} 对 \`${input.filePath}\` 第 ${input.line} 行的评论：${quoted}\n\n${input.comment.trim()}`;
-  return { text, mentions: [{ seatId: input.authorSeatId as DraftMention['seatId'], handle: input.authorHandle, start: 0, end: mention.length }] };
+  return {
+    text,
+    mentions: [{ seatId: input.authorSeatId as DraftMention['seatId'], handle: input.authorHandle, start: 0, end: mention.length }],
+  };
 }

@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import {
-  absPathSchema, boardSeqSchema, emptyParamsSchema, experienceCategorySchema, experienceIdSchema,
-  experienceScopeSchema, experienceStatusSchema,
+  absPathSchema,
+  boardSeqSchema,
+  emptyParamsSchema,
+  experienceCategorySchema,
+  experienceIdSchema,
+  experienceScopeSchema,
+  experienceStatusSchema,
+  memberIdSchema,
   taskIdSchema,
 } from './shared';
 
@@ -11,6 +17,7 @@ export const KNOWLEDGE_RPC_SCHEMAS = {
     projectDir: absPathSchema,
     scope: experienceScopeSchema.optional(),
     seatHandle: z.string().nullable().optional(),
+    memberId: memberIdSchema.nullable().optional(),
     status: z.union([experienceStatusSchema, z.literal('all')]).optional(),
     category: experienceCategorySchema.optional(),
     query: z.string().optional(),

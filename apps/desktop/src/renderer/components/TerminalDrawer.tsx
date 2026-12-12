@@ -63,7 +63,10 @@ export function TerminalDrawer() {
 
   const adopt = useCallback((session: TerminalSession): TermView => {
     const term = new Terminal({
-      cursorBlink: true, scrollback: 5000, fontSize: 12.5, lineHeight: 1.15,
+      cursorBlink: true,
+      scrollback: 5000,
+      fontSize: 12.5,
+      lineHeight: 1.15,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       theme: { background: '#0b0b0c', foreground: '#e5e5e5' },
     });
@@ -76,36 +79,56 @@ export function TerminalDrawer() {
   }, []);
 
   const feed = useCallback((v: TermView, chunk: QueuedChunk) => {
-    if (v.queue) { v.queue.push(chunk); return; }
-    if (chunk.raw) { v.term.write(chunk.data); return; }
+    if (v.queue) {
+      v.queue.push(chunk);
+      return;
+    }
+    if (chunk.raw) {
+      v.term.write(chunk.data);
+      return;
+    }
     const next = unseenTerminalChunk(v.cursor, chunk);
     v.cursor = next.cursor;
     if (next.data) v.term.write(next.data);
   }, []);
 
   // Wire user input / size changes of a terminal to the kernel. Created once per view.
-  const bind = useCallback((view: TermView) => {
-    if (!client) return;
-    const id = view.session.id;
-    view.term.onData((data) => { void ctl.terminal.write({ terminalId: id, data }).catch(() => undefined); });
-    view.term.onResize(({ cols, rows }) => { void ctl.terminal.resize({ terminalId: id, cols, rows }).catch(() => undefined); });
-  }, [client, ctl]);
+  const bind = useCallback(
+    (view: TermView) => {
+      if (!client) return;
+      const id = view.session.id;
+      view.term.onData((data) => {
+        void ctl.terminal.write({ terminalId: id, data }).catch(() => undefined);
+      });
+      view.term.onResize(({ cols, rows }) => {
+        void ctl.terminal.resize({ terminalId: id, cols, rows }).catch(() => undefined);
+      });
+    },
+    [client, ctl],
+  );
 
   /**
    * One snapshot path for new and re-attached terminals: live output queues (adopt starts with a queue)
    * until the history snapshot is written, then the cursor drops already-replayed characters.
    */
-  const loadHistory = useCallback(async (v: TermView) => {
-    if (!client) return;
-    let history: { data: string; endOffset?: number } = { data: '' };
-    try { history = await ctl.terminal.history({ terminalId: v.session.id }); } catch { /* replay what streams live */ }
-    if (v.disposed) return;
-    if (history.data) v.term.write(history.data);
-    v.cursor = history.endOffset ?? null;
-    const queued = v.queue ?? [];
-    v.queue = null;
-    for (const chunk of queued) feed(v, chunk);
-  }, [client, ctl, feed]);
+  const loadHistory = useCallback(
+    async (v: TermView) => {
+      if (!client) return;
+      let history: { data: string; endOffset?: number } = { data: '' };
+      try {
+        history = await ctl.terminal.history({ terminalId: v.session.id });
+      } catch {
+        /* replay what streams live */
+      }
+      if (v.disposed) return;
+      if (history.data) v.term.write(history.data);
+      v.cursor = history.endOffset ?? null;
+      const queued = v.queue ?? [];
+      v.queue = null;
+      for (const chunk of queued) feed(v, chunk);
+    },
+    [client, ctl, feed],
+  );
 
   /** Attaches every kernel session of the task that is not shown yet (initial load and reopen resync). */
   const syncSessions = async () => {
@@ -114,12 +137,20 @@ export function TerminalDrawer() {
     try {
       const sessions = await ctl.terminal.list({ taskId });
       if (epoch !== scopeEpoch.current) return;
-      const fresh = sessions.filter((s) => !views.current.has(s.id)).map((s) => { const v = adopt(s); bind(v); return v; });
+      const fresh = sessions
+        .filter((s) => !views.current.has(s.id))
+        .map((s) => {
+          const v = adopt(s);
+          bind(v);
+          return v;
+        });
       if (fresh.length === 0) return;
       setOrder((o) => [...o, ...fresh.map((v) => v.session.id).filter((id) => !o.includes(id))]);
       setActiveId((cur) => cur ?? fresh[0]!.session.id);
       await Promise.all(fresh.map(loadHistory));
-    } catch { /* kernel without terminal support: drawer just stays empty */ }
+    } catch {
+      /* kernel without terminal support: drawer just stays empty */
+    }
   };
   const syncRef = useRef(syncSessions);
   syncRef.current = syncSessions;
@@ -145,9 +176,14 @@ export function TerminalDrawer() {
       bump((n) => n + 1);
     });
     for (const id of [...views.current.keys()]) dispose(id);
-    setOrder([]); setActiveId(null);
+    setOrder([]);
+    setActiveId(null);
     void syncRef.current();
-    return () => { scopeEpoch.current++; offOut(); offExit(); };
+    return () => {
+      scopeEpoch.current++;
+      offOut();
+      offExit();
+    };
   }, [client, ctl, taskId, dispose, feed]);
 
   // Collapsing invalidates in-flight `terminal/open` replies; reopening re-lists so such sessions are attached here.
@@ -155,10 +191,19 @@ export function TerminalDrawer() {
   useEffect(() => {
     if (open && !wasOpen.current) void syncRef.current();
     wasOpen.current = open;
-    if (open) return () => { shownEpoch.current++; };
+    if (open)
+      return () => {
+        shownEpoch.current++;
+      };
   }, [open]);
 
-  useEffect(() => () => { scopeEpoch.current++; for (const id of [...views.current.keys()]) dispose(id); }, [dispose]);
+  useEffect(
+    () => () => {
+      scopeEpoch.current++;
+      for (const id of [...views.current.keys()]) dispose(id);
+    },
+    [dispose],
+  );
 
   const estimateSize = () => {
     const el = areaRef.current;
@@ -187,18 +232,29 @@ export function TerminalDrawer() {
 
   const close = async (id: string) => {
     if (!client) return;
-    try { await ctl.terminal.close({ terminalId: id }); } catch { /* already gone */ }
+    try {
+      await ctl.terminal.close({ terminalId: id });
+    } catch {
+      /* already gone */
+    }
     dispose(id);
     setOrder((o) => o.filter((x) => x !== id));
-    setActiveId((cur) => (cur === id ? order.find((x) => x !== id) ?? null : cur));
+    setActiveId((cur) => (cur === id ? (order.find((x) => x !== id) ?? null) : cur));
   };
 
-  const fitActive = useCallback((focus = false) => {
-    const v = activeId ? views.current.get(activeId) : null;
-    if (!v?.opened) return;
-    try { v.fit.fit(); } catch { /* hidden or not laid out yet */ }
-    if (focus) v.term.focus();
-  }, [activeId]);
+  const fitActive = useCallback(
+    (focus = false) => {
+      const v = activeId ? views.current.get(activeId) : null;
+      if (!v?.opened) return;
+      try {
+        v.fit.fit();
+      } catch {
+        /* hidden or not laid out yet */
+      }
+      if (focus) v.term.focus();
+    },
+    [activeId],
+  );
 
   // Mount xterm into its host once the host exists, and keep the active terminal fitted + focused.
   useEffect(() => {
@@ -206,7 +262,10 @@ export function TerminalDrawer() {
     for (const id of order) {
       const v = views.current.get(id);
       const host = hosts.current.get(id);
-      if (v && host && !v.opened) { v.term.open(host); v.opened = true; }
+      if (v && host && !v.opened) {
+        v.term.open(host);
+        v.opened = true;
+      }
     }
     fitActive(true);
   }, [open, order, fitActive]);
@@ -220,14 +279,22 @@ export function TerminalDrawer() {
   }, [open, fitActive]);
 
   const seatOptions = useMemo(
-    () => (snapshot?.seats ?? []).filter((s) => s.role === 'member' && s.lifecycle === 'active' && snapshot?.worktrees.some((w) => w.seatId === s.id)),
+    () =>
+      (snapshot?.seats ?? []).filter(
+        (s) => s.role === 'member' && s.lifecycle === 'active' && snapshot?.worktrees.some((w) => w.seatId === s.id),
+      ),
     [snapshot],
   );
 
   // Collapsing only hides the drawer: unmounting would orphan the xterm instances' DOM hosts while the views stay alive.
   if (!taskId) return null;
   return (
-    <section data-testid="terminal-drawer" aria-label="内置终端" hidden={!open} className={cn('h-[300px] shrink-0 flex-col border-t border-border bg-background', open && 'flex')}>
+    <section
+      data-testid="terminal-drawer"
+      aria-label="内置终端"
+      hidden={!open}
+      className={cn('h-[300px] shrink-0 flex-col border-t border-border bg-background', open && 'flex')}
+    >
       <div className="flex items-center gap-1 border-b border-border px-2 py-1 text-xs">
         <SquareTerminal className="size-3.5 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
@@ -236,30 +303,85 @@ export function TerminalDrawer() {
             if (!t) return null;
             const seat = snapshot?.seats.find((s) => s.id === t.session.seatId);
             return (
-              <span key={id} className={cn('inline-flex items-center gap-1 rounded-md px-2 py-0.5', id === activeId ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent')}>
-                <button type="button" data-testid={`terminal-tab-${id}`} onClick={() => setActiveId(id)} title={t.session.cwd} className="cursor-pointer">
-                  {seat ? `${seat.handle}` : '主工作区'} #{i + 1}{t.session.exited ? '（已退出）' : ''}
+              <span
+                key={id}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-2 py-0.5',
+                  id === activeId ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent',
+                )}
+              >
+                <button
+                  type="button"
+                  data-testid={`terminal-tab-${id}`}
+                  onClick={() => setActiveId(id)}
+                  title={t.session.cwd}
+                  className="cursor-pointer"
+                >
+                  {seat ? `${seat.handle}` : '主工作区'} #{i + 1}
+                  {t.session.exited ? '（已退出）' : ''}
                 </button>
-                <button type="button" aria-label="关闭终端" data-testid={`terminal-close-${id}`} onClick={() => void close(id)} className="cursor-pointer opacity-70 hover:opacity-100"><X className="size-3" /></button>
+                <button
+                  type="button"
+                  aria-label="关闭终端"
+                  data-testid={`terminal-close-${id}`}
+                  onClick={() => void close(id)}
+                  className="cursor-pointer opacity-70 hover:opacity-100"
+                >
+                  <X className="size-3" />
+                </button>
               </span>
             );
           })}
         </div>
         {seatOptions.length > 0 && (
-          <select aria-label="终端工作树" data-testid="terminal-cwd-select" value={seatChoice} onChange={(e) => setSeatChoice(e.target.value)} className="h-6 rounded-md border border-border bg-background px-1 text-xs">
+          <select
+            aria-label="终端工作树"
+            data-testid="terminal-cwd-select"
+            value={seatChoice}
+            onChange={(e) => setSeatChoice(e.target.value)}
+            className="h-6 rounded-md border border-border bg-background px-1 text-xs"
+          >
             <option value="">主工作区</option>
-            {seatOptions.map((s) => <option key={s.id} value={s.id}>{s.handle} 的工作树</option>)}
+            {seatOptions.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.handle} 的工作树
+              </option>
+            ))}
           </select>
         )}
-        <Button type="button" variant="ghost" size="sm" data-testid="terminal-new-btn" disabled={!hasProject} title={hasProject ? '新建终端' : '纯对话任务没有项目目录'} onClick={() => void create()} className="h-6 px-2 text-xs"><Plus className="size-3" />新建</Button>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="收起终端" onClick={() => terminalDrawer.set(false)} className="size-6"><X className="size-3.5" /></Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="terminal-new-btn"
+          disabled={!hasProject}
+          title={hasProject ? '新建终端' : '纯对话任务没有项目目录'}
+          onClick={() => void create()}
+          className="h-6 px-2 text-xs"
+        >
+          <Plus className="size-3" />
+          新建
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="收起终端"
+          onClick={() => terminalDrawer.set(false)}
+          className="size-6"
+        >
+          <X className="size-3.5" />
+        </Button>
       </div>
       <div ref={areaRef} className="relative min-h-0 flex-1 bg-[#0b0b0c] p-1.5">
         {order.map((id) => (
           <div
             key={id}
             data-testid={id === activeId ? 'terminal-output' : undefined}
-            ref={(el) => { if (el) hosts.current.set(id, el); else hosts.current.delete(id); }}
+            ref={(el) => {
+              if (el) hosts.current.set(id, el);
+              else hosts.current.delete(id);
+            }}
             className={cn('h-full w-full', id === activeId ? 'block' : 'hidden')}
           />
         ))}

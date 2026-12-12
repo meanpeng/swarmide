@@ -1,7 +1,14 @@
 import { createExternalStore } from './utils';
 
-export interface FileMenuTarget { path: string; line?: number; isDir?: boolean }
-export interface FileMenuState extends FileMenuTarget { x: number; y: number }
+export interface FileMenuTarget {
+  path: string;
+  line?: number;
+  isDir?: boolean;
+}
+interface FileMenuState extends FileMenuTarget {
+  x: number;
+  y: number;
+}
 
 type InAppOpener = (target: { path: string; line?: number }) => boolean;
 let inApp: InAppOpener | null = null;
@@ -9,7 +16,9 @@ const menuStore = createExternalStore<FileMenuState | null>(null);
 
 export function registerInAppFileOpener(fn: InAppOpener | null): () => void {
   inApp = fn;
-  return () => { if (inApp === fn) inApp = null; };
+  return () => {
+    if (inApp === fn) inApp = null;
+  };
 }
 
 export const openExternally = (path: string, line?: number): Promise<{ ok: boolean; error?: string }> =>

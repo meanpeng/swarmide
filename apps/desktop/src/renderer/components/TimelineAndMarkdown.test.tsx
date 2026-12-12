@@ -22,10 +22,17 @@ import { isMainlineTimelineEvent } from './TimelineView';
 const asSeq = (n: number) => n as BoardSeq;
 
 describe('Timeline activity modes, progressive tool disclosure, Markdown & fallback rendering', () => {
-  beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
 
   it('MarkdownContent renders GFM tables, TimelineView keeps persisted steps, and slow models/quota never block startup', async () => {
-    render(<MarkdownContent content={'## 排查摘要\n\n| 后端 | 状态 |\n| --- | --- |\n| Claude Code | 正常 |\n\n```ts\nexport const ok = true;\n```'} />);
+    render(
+      <MarkdownContent
+        content={'## 排查摘要\n\n| 后端 | 状态 |\n| --- | --- |\n| Claude Code | 正常 |\n\n```ts\nexport const ok = true;\n```'}
+      />,
+    );
     expect(screen.getByRole('table')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument();
 
@@ -38,13 +45,39 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
       if (m === 'quota/refresh') throw new Error('RPC timeout: quota/refresh');
       if (m === 'board/page') {
         const page = (await fb()) as BoardEvent[];
-        return [...page, feed.event({
-          taskId: (params as CommandParams<'board/page'>).taskId as TaskId, seq: asSeq(998), kind: 'agent_message', kernelTurnId: null,
-          from: { kind: 'seat', seatId: seed.leadId }, to: [], body: '前置段落\n\n收尾总结', refs: [],
-          fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-          payload: { steps: [{ kind: 'thought', text: '先检查' }, { kind: 'text', text: '前置段落' }, { kind: 'tool', toolCallId: 'tc-1', name: 'Read', toolKind: 'read', title: '读取 persisted-config.json', status: 'completed', output: '{"ok":true}' }, { kind: 'text', text: '收尾总结' }], turnEnd: { stopReason: 'end_turn', durationMs: 3000 } },
-          turnId: 'lead-turn' as TurnId, createdAt: Date.now(),
-        })] as CommandResult<typeof m>;
+        return [
+          ...page,
+          feed.event({
+            taskId: (params as CommandParams<'board/page'>).taskId as TaskId,
+            seq: asSeq(998),
+            kind: 'agent_message',
+            kernelTurnId: null,
+            from: { kind: 'seat', seatId: seed.leadId },
+            to: [],
+            body: '前置段落\n\n收尾总结',
+            refs: [],
+            fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+            payload: {
+              steps: [
+                { kind: 'thought', text: '先检查' },
+                { kind: 'text', text: '前置段落' },
+                {
+                  kind: 'tool',
+                  toolCallId: 'tc-1',
+                  name: 'Read',
+                  toolKind: 'read',
+                  title: '读取 persisted-config.json',
+                  status: 'completed',
+                  output: '{"ok":true}',
+                },
+                { kind: 'text', text: '收尾总结' },
+              ],
+              turnEnd: { stopReason: 'end_turn', durationMs: 3000 },
+            },
+            turnId: 'lead-turn' as TurnId,
+            createdAt: Date.now(),
+          }),
+        ] as CommandResult<typeof m>;
       }
       return fb();
     });
@@ -62,7 +95,9 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
     const user = userEvent.setup();
     render(
       <MarkdownContent
-        content={'请 @ui-eng 和 @审查官 看看，联系 dev@example.com。\n\n```ts\nconst handle = "@not_a_mention";\nexport const ready = true;'}
+        content={
+          '请 @ui-eng 和 @审查官 看看，联系 dev@example.com。\n\n```ts\nconst handle = "@not_a_mention";\nexport const ready = true;'
+        }
         streaming
       />,
     );
@@ -79,17 +114,110 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
     const shellLines = Array.from({ length: 20 }, (_, i) => `log-line-${i + 1}`).join('\n');
     const bigBody = Array.from({ length: 60 }, (_, i) => `const secretLine_${i + 1} = ${i + 1};`).join('\n');
     const leadSteps: TurnStep[] = [
-      { kind: 'tool', toolCallId: 'tc-r', name: 'read_file', toolKind: 'read', title: 'read_file', input: { Path: '/repo/src/App.tsx', StartLine: 10, EndLine: 50 }, output: bigBody, status: 'completed', startedAt: 1000, endedAt: 1450 },
-      { kind: 'tool', toolCallId: 'tc-g', name: 'grep', toolKind: 'search', title: 'grep', input: { pattern: 'WorkLogFold', path: '/repo/src' }, output: 'a:1\nb:2\nc:3', status: 'completed', startedAt: 1500, endedAt: 1620 },
-      { kind: 'tool', toolCallId: 'tc-e', name: 'edit_file', toolKind: 'edit', title: 'edit_file', input: { Path: '/repo/src/Multi.ts', Edits: [{ Target: 'const a = 1;', Replacement: 'const a = 10;' }, { Target: 'const b = 2;', Replacement: 'const b = 20;' }] }, status: 'completed', startedAt: 2000, endedAt: 2300 },
-      { kind: 'tool', toolCallId: 'tc-s', name: 'run_command', toolKind: 'execute', title: 'npm test', input: { CommandLine: 'npm run test -- --run' }, output: shellLines, status: 'completed', startedAt: 3000, endedAt: 5200 },
-      { kind: 'tool', toolCallId: 'tc-m1', name: 'mcp_swarm_propose_staffing', toolKind: 'mcp', title: 'propose_staffing', input: { rationale: '拆分', rows: [{ handle: 'ui-eng' }, { handle: 'reviewer' }] }, output: '{"ok":true,"proposalSeq":7}', status: 'completed', startedAt: 6000, endedAt: 6150 },
-      { kind: 'tool', toolCallId: 'tc-m2', name: 'mcp_swarm_propose_staffing', toolKind: 'mcp', title: 'propose_staffing', input: { rationale: '重试', rows: [{ handle: 'ui-eng' }, { handle: 'reviewer' }] }, error: 'quota exhausted', status: 'failed', startedAt: 6200, endedAt: 6300 },
-      { kind: 'tool', toolCallId: 'tc-m3', name: 'swarm.seat_context', toolKind: 'mcp', title: 'seat_context', input: {}, output: '{"ok":true}', status: 'completed', startedAt: 6400, endedAt: 6450 },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-r',
+        name: 'read_file',
+        toolKind: 'read',
+        title: 'read_file',
+        input: { Path: '/repo/src/App.tsx', StartLine: 10, EndLine: 50 },
+        output: bigBody,
+        status: 'completed',
+        startedAt: 1000,
+        endedAt: 1450,
+      },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-g',
+        name: 'grep',
+        toolKind: 'search',
+        title: 'grep',
+        input: { pattern: 'WorkLogFold', path: '/repo/src' },
+        output: 'a:1\nb:2\nc:3',
+        status: 'completed',
+        startedAt: 1500,
+        endedAt: 1620,
+      },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-e',
+        name: 'edit_file',
+        toolKind: 'edit',
+        title: 'edit_file',
+        input: {
+          Path: '/repo/src/Multi.ts',
+          Edits: [
+            { Target: 'const a = 1;', Replacement: 'const a = 10;' },
+            { Target: 'const b = 2;', Replacement: 'const b = 20;' },
+          ],
+        },
+        status: 'completed',
+        startedAt: 2000,
+        endedAt: 2300,
+      },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-s',
+        name: 'run_command',
+        toolKind: 'execute',
+        title: 'npm test',
+        input: { CommandLine: 'npm run test -- --run' },
+        output: shellLines,
+        status: 'completed',
+        startedAt: 3000,
+        endedAt: 5200,
+      },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-m1',
+        name: 'mcp_swarm_propose_staffing',
+        toolKind: 'mcp',
+        title: 'propose_staffing',
+        input: { rationale: '拆分', rows: [{ handle: 'ui-eng' }, { handle: 'reviewer' }] },
+        output: '{"ok":true,"proposalSeq":7}',
+        status: 'completed',
+        startedAt: 6000,
+        endedAt: 6150,
+      },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-m2',
+        name: 'mcp_swarm_propose_staffing',
+        toolKind: 'mcp',
+        title: 'propose_staffing',
+        input: { rationale: '重试', rows: [{ handle: 'ui-eng' }, { handle: 'reviewer' }] },
+        error: 'quota exhausted',
+        status: 'failed',
+        startedAt: 6200,
+        endedAt: 6300,
+      },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-m3',
+        name: 'swarm.seat_context',
+        toolKind: 'mcp',
+        title: 'seat_context',
+        input: {},
+        output: '{"ok":true}',
+        status: 'completed',
+        startedAt: 6400,
+        endedAt: 6450,
+      },
       { kind: 'text', text: '已完成全部排查与改动。' },
     ];
     const memberSteps: TurnStep[] = [
-      { kind: 'tool', toolCallId: 'tc-mr', name: 'read_file', toolKind: 'read', title: 'read_file', input: { Path: '/repo/src/server.ts' }, output: 'export const port = 3000;', status: 'completed', startedAt: 8000, endedAt: 9500 },
+      {
+        kind: 'tool',
+        toolCallId: 'tc-mr',
+        name: 'read_file',
+        toolKind: 'read',
+        title: 'read_file',
+        input: { Path: '/repo/src/server.ts' },
+        output: 'export const port = 3000;',
+        status: 'completed',
+        startedAt: 8000,
+        endedAt: 9500,
+      },
       { kind: 'text', text: '后端契约检查完毕' },
     ];
 
@@ -101,8 +229,32 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
         const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
         return [
           ...page,
-          feed.event(makeBoardEvent({ taskId, seq: 990, kind: 'agent_message', from: { kind: 'seat', seatId: 'seat-t1-lead' as SeatId }, body: '已完成全部排查与改动。', fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' }, payload: { steps: leadSteps, turnEnd: { stopReason: 'end_turn', durationMs: 6000 } }, turnId: 'lead-turn' as TurnId, createdAt: Date.now() })),
-          feed.event(makeBoardEvent({ taskId, seq: 991, kind: 'agent_message', from: { kind: 'seat', seatId: 'seat-t1-backend' as SeatId }, body: '后端契约检查完毕', fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' }, payload: { steps: memberSteps, turnEnd: { stopReason: 'end_turn', durationMs: 1500 } }, turnId: 'member-turn' as TurnId, createdAt: Date.now() + 10 })),
+          feed.event(
+            makeBoardEvent({
+              taskId,
+              seq: 990,
+              kind: 'agent_message',
+              from: { kind: 'seat', seatId: 'seat-t1-lead' as SeatId },
+              body: '已完成全部排查与改动。',
+              fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+              payload: { steps: leadSteps, turnEnd: { stopReason: 'end_turn', durationMs: 6000 } },
+              turnId: 'lead-turn' as TurnId,
+              createdAt: Date.now(),
+            }),
+          ),
+          feed.event(
+            makeBoardEvent({
+              taskId,
+              seq: 991,
+              kind: 'agent_message',
+              from: { kind: 'seat', seatId: 'seat-t1-backend' as SeatId },
+              body: '后端契约检查完毕',
+              fromSnapshot: { handle: '后端大师', modelId: 'gpt-6.2-astra', backend: 'codex' },
+              payload: { steps: memberSteps, turnEnd: { stopReason: 'end_turn', durationMs: 1500 } },
+              turnId: 'member-turn' as TurnId,
+              createdAt: Date.now() + 10,
+            }),
+          ),
         ] as CommandResult<typeof m>;
       }
       return fb();
@@ -162,8 +314,14 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
     const backendId = 'seat-t1-backend' as SeatId;
     const mkEv = (taskId: TaskId, seq: number, fromSeat: SeatId, to: SeatId[], body: string, handle: string) =>
       makeBoardEvent({
-        taskId, seq, kind: 'agent_message', from: { kind: 'seat', seatId: fromSeat }, to, body,
-        fromSnapshot: { handle, modelId: 'gpt-6.2-astra', backend: 'codex' }, createdAt: Date.now() + seq,
+        taskId,
+        seq,
+        kind: 'agent_message',
+        from: { kind: 'seat', seatId: fromSeat },
+        to,
+        body,
+        fromSnapshot: { handle, modelId: 'gpt-6.2-astra', backend: 'codex' },
+        createdAt: Date.now() + seq,
       });
     const leadPost = mkEv('task-ui-polish' as TaskId, 960, leadId, [backendId], '[派活 -> @后端大师] 请实现契约', '主理');
     const leadReply = mkEv('task-ui-polish' as TaskId, 961, leadId, [], '主理正常回复用户的结论_961', '主理');
@@ -171,15 +329,19 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
     expect(isMainlineTimelineEvent(leadPost, leadId)).toBe(false);
     expect(isMainlineTimelineEvent(leadReply, leadId)).toBe(true);
 
-    const makeClient = () => wrapKernelClient(h.client, async (m, params, fb) => {
-      if (m === 'board/page') {
-        const page = (await fb()) as BoardEvent[];
-        const tid = (params as CommandParams<'board/page'>).taskId as TaskId;
-        if (tid === ('task-ui-polish' as TaskId)) return [...page, memMsg, leadPost, leadReply] as CommandResult<typeof m>;
-        if (tid === ('task-solo-cache' as TaskId)) return [...page, mkEv(tid, 962, 'seat-t2-helper' as SeatId, [], '任务B协作成员消息_962', '排查助手')] as CommandResult<typeof m>;
-      }
-      return fb();
-    }).client;
+    const makeClient = () =>
+      wrapKernelClient(h.client, async (m, params, fb) => {
+        if (m === 'board/page') {
+          const page = (await fb()) as BoardEvent[];
+          const tid = (params as CommandParams<'board/page'>).taskId as TaskId;
+          if (tid === ('task-ui-polish' as TaskId)) return [...page, memMsg, leadPost, leadReply] as CommandResult<typeof m>;
+          if (tid === ('task-solo-cache' as TaskId))
+            return [...page, mkEv(tid, 962, 'seat-t2-helper' as SeatId, [], '任务B协作成员消息_962', '排查助手')] as CommandResult<
+              typeof m
+            >;
+        }
+        return fb();
+      }).client;
 
     const user = userEvent.setup();
     const { unmount } = render(<App injectedClient={makeClient()} />);
@@ -222,7 +384,8 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
       { type: 'roster_change', status: 'pending', rationale: 'x', seatIds: [], items: [], fingerprints: [] },
       { type: 'review_escalation', round: 2 },
       { type: 'field_record', record: { id: 'fr', seatHandle: 'a', summary: 's', confirmedByUser: false, metrics: {} } },
-    ]) expect(parseGatePayload(raw)).toBeNull();
+    ])
+      expect(parseGatePayload(raw)).toBeNull();
 
     const h = createKernelTestHarness();
     await seedStandardWorkspace(h, { withoutPendingItems: true });
@@ -233,16 +396,30 @@ describe('Timeline activity modes, progressive tool disclosure, Markdown & fallb
           ...snap,
           sessions: snap.sessions.map((s) => ({
             ...s,
-            context: { usedTokens: 0, windowTokens: 1_000_000, fraction: 0, usedProvenance: 'reported' as const, windowProvenance: 'reported' as const, updatedAt: Date.now() },
+            context: {
+              usedTokens: 0,
+              windowTokens: 1_000_000,
+              fraction: 0,
+              usedProvenance: 'reported' as const,
+              windowProvenance: 'reported' as const,
+              updatedAt: Date.now(),
+            },
           })),
         } as CommandResult<typeof m>;
       }
       if (m === 'board/page') {
         const page = (await fb()) as BoardEvent[];
-        return [...page, makeBoardEvent({
-          taskId: (params as CommandParams<'board/page'>).taskId, seq: 999, kind: 'gate',
-          body: '畸形历史载荷回退文本', payload: { type: 'staffing_proposal' }, createdAt: Date.now(),
-        })] as CommandResult<typeof m>;
+        return [
+          ...page,
+          makeBoardEvent({
+            taskId: (params as CommandParams<'board/page'>).taskId,
+            seq: 999,
+            kind: 'gate',
+            body: '畸形历史载荷回退文本',
+            payload: { type: 'staffing_proposal' },
+            createdAt: Date.now(),
+          }),
+        ] as CommandResult<typeof m>;
       }
       return fb();
     });

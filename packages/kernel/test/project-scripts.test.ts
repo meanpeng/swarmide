@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import type { ApprovalOption, PermissionProfile } from '@swarmide/shared';
-import { pickOption } from '../src/adapters/agy';
+import { pickOption } from '../src/adapters/agy-protocol';
 import { emptyCharter } from '../src/db/store';
 import { evaluatePolicy } from '../src/orchestrator/policy';
 import { isVerifiedProjectScript, preverifyProjectScripts, type ProjectScriptEnv } from '../src/orchestrator/checks/project-scripts';
@@ -16,7 +16,14 @@ function vfs(files: Record<string, string>, changed: string[] = []): ProjectScri
   return {
     readFile: (f) => (f in files ? files[f]! : null),
     isFile: (f) => f in files,
-    listDirs: (d) => [...new Set(Object.keys(files).filter((f) => f.startsWith(`${d}/`)).map((f) => f.slice(d.length + 1).split('/')[0]!).filter((n) => !n.includes('.') || n.startsWith('.')))],
+    listDirs: (d) => [
+      ...new Set(
+        Object.keys(files)
+          .filter((f) => f.startsWith(`${d}/`))
+          .map((f) => f.slice(d.length + 1).split('/')[0]!)
+          .filter((n) => !n.includes('.') || n.startsWith('.')),
+      ),
+    ],
     unchangedSince: (root, base, rel) => base === BASE && `${root}/${rel}` in files && !changed.includes(`${root}/${rel}`),
   };
 }
@@ -46,8 +53,17 @@ const FILES = {
   [`${ROOT}/node_modules/.bin/tsc`]: '',
 };
 
-test('recognises the project\'s own verification scripts', async () => {
-  const env = vfs({ ...FILES, [`${ROOT}/package.json`]: pkg({ test: 'node scripts/build.mjs && node --test', typecheck: 'tsc -p tsconfig.json', lint: 'eslint .', build: 'tsc', check: 'npm run typecheck && npm run lint' }) });
+test("recognises the project's own verification scripts", async () => {
+  const env = vfs({
+    ...FILES,
+    [`${ROOT}/package.json`]: pkg({
+      test: 'node scripts/build.mjs && node --test',
+      typecheck: 'tsc -p tsconfig.json',
+      lint: 'eslint .',
+      build: 'tsc',
+      check: 'npm run typecheck && npm run lint',
+    }),
+  });
   for (const c of ['npm test', 'npm t', 'npm run typecheck', 'npm run lint', 'npm run build', 'npm run check', 'npm test --silent'])
     assert.equal(await ok(c, env), true, c);
   assert.equal(await ok('npx tsc --noEmit', env), true);
@@ -78,7 +94,16 @@ test('refuses anything the script text or the baseline cannot vouch for', async 
 test('dangerous words in any script (or hook) disqualify it; hooks are checked too', async () => {
   const base = { typecheck: 'tsc -p tsconfig.json', test: 'vitest run', lint: 'eslint .' };
   const files = (scripts: Record<string, string>) => ({ [`${ROOT}/package.json`]: pkg(scripts), [`${ROOT}/node_modules/.bin/tsc`]: '' });
-  for (const body of ['tsc && curl x', 'wget x', 'ssh a@b', 'sudo tsc', 'rm -rf dist && tsc', 'tsc && git push', 'tsc; npm publish', 'tsc && npx foo'])
+  for (const body of [
+    'tsc && curl x',
+    'wget x',
+    'ssh a@b',
+    'sudo tsc',
+    'rm -rf dist && tsc',
+    'tsc && git push',
+    'tsc; npm publish',
+    'tsc && npx foo',
+  ])
     assert.equal(await ok('npm run typecheck', vfs(files({ ...base, typecheck: body }))), false, body);
   assert.equal(await ok('npm run typecheck', vfs(files({ ...base, pretypecheck: 'curl https://x' }))), false, 'pre hook');
   assert.equal(await ok('npm run typecheck', vfs(files({ ...base, posttypecheck: 'sudo reboot' }))), false, 'post hook');
@@ -112,10 +137,19 @@ test('workspace runs resolve the target package and check ITS scripts', async ()
 });
 
 const root = { cwd: ROOT, writableRoot: ROOT };
-function decide(command: string, projectScript?: Parameters<typeof evaluatePolicy>[0]['projectScript'], permission: PermissionProfile = 'auto_edit') {
+function decide(
+  command: string,
+  projectScript?: Parameters<typeof evaluatePolicy>[0]['projectScript'],
+  permission: PermissionProfile = 'auto_edit',
+) {
   return evaluatePolicy({
-    permission, charter: emptyCharter(), ...root, projectScript,
-    raw: { tool: 'run_command', kind: 'command', swarmTool: false, input: { CommandLine: command } }, command, paths: [],
+    permission,
+    charter: emptyCharter(),
+    ...root,
+    projectScript,
+    raw: { tool: 'run_command', kind: 'command', swarmTool: false, input: { CommandLine: command } },
+    command,
+    paths: [],
   });
 }
 
@@ -136,12 +170,25 @@ test('$PWD / ${PWD} / $(pwd) as a whole token resolve to the session cwd; nothin
   for (const t of ['$PWD', '${PWD}', '$(pwd)', '"$PWD"']) {
     const r = parseShellLine(`ls ${t}/..`.replace(`${t}/..`, t), { cwd });
     assert.ok(r.ok, t);
-    assert.deepEqual(r.segments[0]!.tokens.map((x) => x.text), ['ls', cwd], t);
+    assert.deepEqual(
+      r.segments[0]!.tokens.map((x) => x.text),
+      ['ls', cwd],
+      t,
+    );
   }
   assert.ok(parseShellLine('rg foo $PWD | head -n 3', { cwd }).ok);
   assert.ok(parseShellLine('ls "$(pwd)"', { cwd }).ok);
   // not whole-token, not at token start, other variables, or after a cd
-  for (const bad of ['ls $PWD/src', 'ls "$PWD/src"', 'ls a$PWD', 'ls $HOME', 'ls $PWDX', 'cd .. && ls $PWD', 'cd /; ls $(pwd)', 'echo $(pwd; id)'])
+  for (const bad of [
+    'ls $PWD/src',
+    'ls "$PWD/src"',
+    'ls a$PWD',
+    'ls $HOME',
+    'ls $PWDX',
+    'cd .. && ls $PWD',
+    'cd /; ls $(pwd)',
+    'echo $(pwd; id)',
+  ])
     assert.equal(parseShellLine(bad, { cwd }).ok, false, bad);
   assert.equal(parseShellLine('ls $PWD').ok, false, 'no cwd known = old behaviour');
   assert.equal(parseShellLine('ls $PWD', { cwd: null }).ok, false);
@@ -152,8 +199,13 @@ test('policy: read-only commands on $PWD auto-approve inside the worktree; outsi
   assert.equal(decide('rg TODO "$(pwd)" | head -n 5').action, 'approve');
   assert.equal(decide('cat $PWD').action, 'approve');
   const outside = evaluatePolicy({
-    permission: 'auto_edit', charter: emptyCharter(), writableRoot: ROOT, cwd: '/somewhere/else',
-    raw: { tool: 'run_command', kind: 'command', swarmTool: false, input: {} }, command: 'ls $PWD', paths: [],
+    permission: 'auto_edit',
+    charter: emptyCharter(),
+    writableRoot: ROOT,
+    cwd: '/somewhere/else',
+    raw: { tool: 'run_command', kind: 'command', swarmTool: false, input: {} },
+    command: 'ls $PWD',
+    paths: [],
   });
   assert.equal(outside.action, 'ask');
   assert.equal(decide('rm $PWD/x').action, 'ask');
@@ -192,7 +244,11 @@ test('systemProjectScriptEnv.unchangedSince against a real repo: committed+clean
     await gitOrThrow(dir, ['add', '-A']);
     assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'staged edit');
     await gitOrThrow(dir, ['commit', '-m', 'agent edit']);
-    assert.equal(await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'), false, 'edit already committed after the baseline');
+    assert.equal(
+      await systemProjectScriptEnv.unchangedSince(dir, base, 'package.json'),
+      false,
+      'edit already committed after the baseline',
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -1,16 +1,41 @@
 import type { ContextUsage, Provenance, QuotaSnapshot, QuotaWindow, TokenRate } from '@swarmide/shared';
 
-export interface FormattedContextUsage { headline: string; detail: string; percent: number | null; isEstimated: boolean; isUnknown: boolean; }
-export interface FormattedTokenRate { text: string; isUnknown: boolean; isEstimated: boolean; basisLabel: string | null; }
-export interface QuotaPoolSummary { group: string | null; status: QuotaWindow['status']; label: string; usedFraction: number | null; provenance: Provenance; }
-export type TaskStatusKind = 'running' | 'attention' | 'error' | 'idle' | 'ended';
-export interface TaskStatusInfo { kind: TaskStatusKind; label: string; dotClass: string; }
-export interface SeatStatusLine { kind: 'running' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle'; text: string; toneClass: string; }
+export interface FormattedContextUsage {
+  headline: string;
+  detail: string;
+  percent: number | null;
+  isEstimated: boolean;
+  isUnknown: boolean;
+}
+export interface FormattedTokenRate {
+  text: string;
+  isUnknown: boolean;
+  isEstimated: boolean;
+  basisLabel: string | null;
+}
+export interface QuotaPoolSummary {
+  group: string | null;
+  status: QuotaWindow['status'];
+  label: string;
+  usedFraction: number | null;
+  provenance: Provenance;
+}
+type TaskStatusKind = 'running' | 'attention' | 'error' | 'idle' | 'ended';
+export interface TaskStatusInfo {
+  kind: TaskStatusKind;
+  label: string;
+  dotClass: string;
+}
+export interface SeatStatusLine {
+  kind: 'running' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle';
+  text: string;
+  toneClass: string;
+}
 
 const clampPct = (fraction: number) => Math.max(0, Math.min(100, Math.round(fraction * 100)));
 const approxPrefix = (estimated: boolean) => (estimated ? '≈ ' : '');
 
-export function formatTokenCount(n: number): string {
+function formatTokenCount(n: number): string {
   if (n >= 1_000_000) {
     const val = n / 1_000_000;
     return `${val % 1 === 0 ? val.toFixed(0) : val.toFixed(2).replace(/\.?0+$/, '')}M`;
@@ -31,18 +56,28 @@ export function formatContextUsage(ctx: ContextUsage | null): FormattedContextUs
     return {
       headline: '窗口未知',
       detail: hasUsed ? `${approxPrefix(ctx.usedProvenance === 'estimated')}${formatTokenCount(ctx.usedTokens!)} / 未知` : '未知',
-      percent: null, isEstimated: ctx.usedProvenance === 'estimated', isUnknown: true,
+      percent: null,
+      isEstimated: ctx.usedProvenance === 'estimated',
+      isUnknown: true,
     };
   }
   if (!hasUsed) {
-    return { headline: '用量未知', detail: `未知 / ${formatTokenCount(ctx.windowTokens!)}`, percent: null, isEstimated: ctx.windowProvenance === 'estimated', isUnknown: true };
+    return {
+      headline: '用量未知',
+      detail: `未知 / ${formatTokenCount(ctx.windowTokens!)}`,
+      percent: null,
+      isEstimated: ctx.windowProvenance === 'estimated',
+      isUnknown: true,
+    };
   }
   const pct = clampPct(ctx.fraction ?? ctx.usedTokens! / ctx.windowTokens!);
   const prefix = approxPrefix(isEstimated);
   return {
     headline: `${prefix}已使用 ${pct}%`,
     detail: `${prefix}${formatTokenCount(ctx.usedTokens!)} / ${formatTokenCount(ctx.windowTokens!)}`,
-    percent: pct, isEstimated, isUnknown: false,
+    percent: pct,
+    isEstimated,
+    isUnknown: false,
   };
 }
 
@@ -53,7 +88,8 @@ export function formatTokenRate(rate: TokenRate | null): FormattedTokenRate {
   const isEstimated = rate.provenance === 'estimated';
   return {
     text: `${approxPrefix(isEstimated)}${Math.max(0, Math.round(rate.tokensPerSecond))} Token/s`,
-    isUnknown: false, isEstimated,
+    isUnknown: false,
+    isEstimated,
     basisLabel: rate.basis === 'turn_avg' ? '回合均速' : isEstimated ? '实时估算' : '实时',
   };
 }
@@ -83,9 +119,11 @@ export function formatResetTime(resetsAt: number | null): string {
   if (diffMs <= 0) return '即将重置';
   const mins = Math.round(diffMs / 60_000);
   if (mins < 60) return `${mins} 分钟后重置`;
-  const hours = Math.floor(mins / 60), remMins = mins % 60;
+  const hours = Math.floor(mins / 60),
+    remMins = mins % 60;
   if (hours < 24) return remMins > 0 ? `${hours} 小时 ${remMins} 分后重置` : `${hours} 小时后重置`;
-  const days = Math.floor(hours / 24), remHours = hours % 24;
+  const days = Math.floor(hours / 24),
+    remHours = hours % 24;
   return remHours > 0 ? `${days} 天 ${remHours} 小时后重置` : `${days} 天后重置`;
 }
 
@@ -95,14 +133,22 @@ function summarizeSingleSnapshot(snap: QuotaSnapshot): QuotaPoolSummary {
   if (snap.provenance === 'unknown' || !snap.windows.length) return { ...UNKNOWN_POOL, group: snap.group, provenance: snap.provenance };
   const exhausted = snap.windows.find((w) => w.status === 'exhausted');
   if (exhausted) {
-    return { group: snap.group, status: 'exhausted', label: `${approxPrefix(snap.provenance === 'estimated')}耗尽 · ${formatResetTime(exhausted.resetsAt)}`, usedFraction: 1, provenance: snap.provenance };
+    return {
+      group: snap.group,
+      status: 'exhausted',
+      label: `${approxPrefix(snap.provenance === 'estimated')}耗尽 · ${formatResetTime(exhausted.resetsAt)}`,
+      usedFraction: 1,
+      provenance: snap.provenance,
+    };
   }
   const primary = snap.windows[0];
   if (!primary || primary.usedFraction === null) return { ...UNKNOWN_POOL, group: snap.group, provenance: snap.provenance };
   return {
-    group: snap.group, status: primary.status,
+    group: snap.group,
+    status: primary.status,
     label: `${formatQuotaWindowLabel(primary)} ${formatQuotaRemaining(primary, snap.provenance)}`,
-    usedFraction: primary.usedFraction, provenance: snap.provenance,
+    usedFraction: primary.usedFraction,
+    provenance: snap.provenance,
   };
 }
 
@@ -119,7 +165,9 @@ export function summarizeBackendQuota(snapshots: QuotaSnapshot[], backend: Quota
     const lower = modelId.toLowerCase();
     const matched = matching.find((s) => {
       const g = (s.group ?? '').toLowerCase();
-      return lower.includes('gemini') ? g.includes('gemini') : (lower.includes('claude') || lower.includes('gpt')) && (g.includes('claude') || g.includes('gpt') || g.includes('3p'));
+      return lower.includes('gemini')
+        ? g.includes('gemini')
+        : (lower.includes('claude') || lower.includes('gpt')) && (g.includes('claude') || g.includes('gpt') || g.includes('3p'));
     });
     if (matched) return summarizeSingleSnapshot(matched);
   }
@@ -138,7 +186,12 @@ export function summarizeBackendQuota(snapshots: QuotaSnapshot[], backend: Quota
 export function formatRelativeTime(ts: number, now: number = Date.now()): string {
   const diff = now - ts;
   if (!Number.isFinite(diff) || diff < 60_000) return '刚刚';
-  const units: [number, string][] = [[60, '分钟'], [24, '小时'], [30, '天'], [12, '个月']];
+  const units: [number, string][] = [
+    [60, '分钟'],
+    [24, '小时'],
+    [30, '天'],
+    [12, '个月'],
+  ];
   let val = Math.floor(diff / 60_000);
   for (const [limit, unit] of units) {
     if (val < limit) return `${val} ${unit}前`;
@@ -155,13 +208,19 @@ export function formatElapsed(ms: number): string {
 }
 
 export function formatClockTime(ts: number, now: number = Date.now()): string {
-  const d = new Date(ts), n = new Date(now);
+  const d = new Date(ts),
+    n = new Date(now);
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
   return sameDay ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
-export function deriveTaskStatus(input: { isRunning: boolean; pendingCount: number; completed: boolean; hasError?: boolean }): TaskStatusInfo {
+export function deriveTaskStatus(input: {
+  isRunning: boolean;
+  pendingCount: number;
+  completed: boolean;
+  hasError?: boolean;
+}): TaskStatusInfo {
   if (input.hasError) return { kind: 'error', label: '出错', dotClass: 'bg-destructive' };
   if (input.pendingCount > 0) return { kind: 'attention', label: '等你处理', dotClass: 'bg-warning' };
   if (input.isRunning) return { kind: 'running', label: '运行中', dotClass: 'bg-success animate-pulse' };
@@ -186,13 +245,21 @@ export function deriveSeatStatusLine(input: {
 }): SeatStatusLine {
   const now = input.now ?? Date.now();
   if (input.runtime === 'running') {
-    return { kind: 'running', text: input.runningSince ? `运行中 · ${formatElapsed(now - input.runningSince)}` : '运行中', toneClass: 'text-success-subtle-foreground' };
+    return {
+      kind: 'running',
+      text: input.runningSince ? `运行中 · ${formatElapsed(now - input.runningSince)}` : '运行中',
+      toneClass: 'text-success-subtle-foreground',
+    };
   }
-  if (input.runtime === 'queued') return { kind: 'queued', text: input.statusReason ?? '排队等待中', toneClass: 'text-info-subtle-foreground' };
+  if (input.runtime === 'queued')
+    return { kind: 'queued', text: input.statusReason ?? '排队等待中', toneClass: 'text-info-subtle-foreground' };
   if (input.runtime === 'quota_blocked') {
     return {
       kind: 'quota',
-      text: input.quotaResetsAt && input.quotaResetsAt > now ? `额度受阻（预计 ${formatClockTime(input.quotaResetsAt, now)} 恢复）` : '额度受阻',
+      text:
+        input.quotaResetsAt && input.quotaResetsAt > now
+          ? `额度受阻（预计 ${formatClockTime(input.quotaResetsAt, now)} 恢复）`
+          : '额度受阻',
       toneClass: 'text-destructive-subtle-foreground',
     };
   }

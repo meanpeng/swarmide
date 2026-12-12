@@ -3,14 +3,15 @@ import type { ReviewBlocker } from '../assignment';
 import type { MergePreviewResult, ReviewEscalationDecision, StaffingRow } from '../decisions';
 import type { AskUserGatePayload } from './ask-user';
 import type { DecisionOwner } from './gate-state';
-import type { RosterChangeGatePayload } from './roster-change';
-import type { Links, Severity } from './common';
+import type { Links, Placement, Severity } from './common';
 
 export interface StaffingProposalPayload extends DecisionOwner {
   type: 'staffing_proposal';
   status: 'pending' | 'approved' | 'rejected';
   rationale?: string;
   rows: StaffingRow[];
+  /** Chronological decision receipt, when one was recorded. */
+  receiptSeq?: BoardSeq;
 }
 
 export interface ReviewEscalationPayload extends DecisionOwner {
@@ -29,7 +30,10 @@ export interface ReviewEscalationPayload extends DecisionOwner {
   suggestions: string[];
 }
 
-export interface MergeGatePayload extends Pick<MergePreviewResult, 'targetBranch' | 'targetHead' | 'candidateSha' | 'diffStat' | 'checks' | 'mainDirty' | 'mainDirtyOverlap'> {
+export interface MergeGatePayload extends Pick<
+  MergePreviewResult,
+  'targetBranch' | 'targetHead' | 'candidateSha' | 'diffStat' | 'checks' | 'mainDirty' | 'mainDirtyOverlap'
+> {
   type: 'merge_preview';
   status: 'ready' | 'stale' | 'merged' | 'conflict';
   mergedSha?: string | null;
@@ -53,28 +57,15 @@ export interface QuotaBlockedGatePayload extends DecisionOwner {
 
 export type QuotaBlockedPayload = QuotaBlockedGatePayload;
 
-export type GatePayload =
-  | QuotaBlockedPayload | StaffingProposalPayload | RosterChangeGatePayload
-  | ReviewEscalationPayload | MergeGatePayload | AskUserGatePayload;
+export type GatePayload = QuotaBlockedPayload | StaffingProposalPayload | ReviewEscalationPayload | MergeGatePayload | AskUserGatePayload;
 
-/** Author's dispute of review blockers; lead-owned, shown as a process row under its assignment. */
-export interface DisputePayload {
+/** A dispute row displays the board body. The durable blocker snapshot is used by arbitration. */
+export interface DisputePayload extends Placement<{ task: true } | { assignment: AssignmentId }> {
   type: 'dispute';
-  item: string;
-  reason: string;
-  assignmentId: AssignmentId;
-  round?: number;
-  blockerIndices?: number[];
-  disputedBlockers?: ReviewBlocker[];
 }
 
 /** Ping-pong circuit breaker notice (stored through the gate table today). */
-export interface PingpongPausedPayload {
-  type: 'pingpong_paused';
-  count: number;
-  limit: number;
-}
 
-export type GateEventPayload = (GatePayload | DisputePayload | PingpongPausedPayload) & { links?: Links; severity?: Severity };
+export type GateEventPayload = (GatePayload | DisputePayload) & { links?: Links; severity?: Severity };
 
 export type GateEventType = GateEventPayload['type'];

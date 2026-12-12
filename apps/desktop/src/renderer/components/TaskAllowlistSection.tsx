@@ -14,22 +14,39 @@ export function TaskAllowlistSection({ seatId }: { seatId: SeatId }) {
   const [entries, setEntries] = useState<TaskAllowEntry[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pendingKey = attentionApprovals(snapshot?.attention).map((a) => a.id).join(',');
+  const pendingKey = attentionApprovals(snapshot?.attention)
+    .map((a) => a.id)
+    .join(',');
 
   useEffect(() => {
     if (!client || !taskId) return;
     let cancelled = false;
-    void ctl.settings.listTaskAllowlist({ taskId }).then((list) => { if (!cancelled) setEntries(list.filter((e) => e.seatId === seatId)); }).catch(() => undefined);
-    return () => { cancelled = true; };
+    void ctl.settings
+      .listTaskAllowlist({ taskId })
+      .then((list) => {
+        if (!cancelled) setEntries(list.filter((e) => e.seatId === seatId));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [client, ctl, taskId, seatId, pendingKey]);
 
-  const revoke = useCallback(async (pattern: string) => {
-    if (!client || !taskId) return;
-    setBusy(pattern); setError(null);
-    try { setEntries((await ctl.settings.revokeTaskAllowlist({ taskId, seatId, pattern })).filter((e) => e.seatId === seatId)); }
-    catch (err) { setError(errorMessage(err)); }
-    finally { setBusy(null); }
-  }, [client, ctl, taskId, seatId]);
+  const revoke = useCallback(
+    async (pattern: string) => {
+      if (!client || !taskId) return;
+      setBusy(pattern);
+      setError(null);
+      try {
+        setEntries((await ctl.settings.revokeTaskAllowlist({ taskId, seatId, pattern })).filter((e) => e.seatId === seatId));
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [client, ctl, taskId, seatId],
+  );
 
   return (
     <div data-testid="task-allowlist" className="space-y-2 text-xs">
@@ -42,16 +59,34 @@ export function TaskAllowlistSection({ seatId }: { seatId: SeatId }) {
       ) : (
         <ul className="space-y-1.5">
           {entries.map((e) => (
-            <li key={e.pattern} className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5">
-              <code className="min-w-0 truncate font-mono text-xs text-foreground" title={e.display}>{e.display}</code>
-              <Button type="button" variant="ghost" size="sm" disabled={busy === e.pattern} onClick={() => void revoke(e.pattern)} aria-label={`撤销 ${e.display}`} className="h-6 shrink-0 gap-0.5 px-1.5 text-2xs text-muted-foreground hover:text-destructive-subtle-foreground">
-                <X className="size-3" />撤销
+            <li
+              key={e.pattern}
+              className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5"
+            >
+              <code className="min-w-0 truncate font-mono text-xs text-foreground" title={e.display}>
+                {e.display}
+              </code>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy === e.pattern}
+                onClick={() => void revoke(e.pattern)}
+                aria-label={`撤销 ${e.display}`}
+                className="h-6 shrink-0 gap-0.5 px-1.5 text-2xs text-muted-foreground hover:text-destructive-subtle-foreground"
+              >
+                <X className="size-3" />
+                撤销
               </Button>
             </li>
           ))}
         </ul>
       )}
-      {error && <p role="alert" className="text-2xs text-destructive-subtle-foreground">{error}</p>}
+      {error && (
+        <p role="alert" className="text-2xs text-destructive-subtle-foreground">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

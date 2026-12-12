@@ -35,8 +35,20 @@ export interface TaskSnapshot {
 }
 
 export const TASK_SNAPSHOT_FIELDS = [
-  'task', 'seats', 'sessions', 'worktrees', 'headSeq', 'asOfEventSeq', 'activeTurns', 'queue',
-  'attention', 'assignments', 'turnSummaries', 'seatPlans', 'seatSessionHints', 'idleRosterSeatIds',
+  'task',
+  'seats',
+  'sessions',
+  'worktrees',
+  'headSeq',
+  'asOfEventSeq',
+  'activeTurns',
+  'queue',
+  'attention',
+  'assignments',
+  'turnSummaries',
+  'seatPlans',
+  'seatSessionHints',
+  'idleRosterSeatIds',
 ] as const satisfies readonly (keyof TaskSnapshot)[];
 
 export interface TaskSummary {

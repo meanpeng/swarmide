@@ -4,11 +4,20 @@
  * members, verdicts or sequence numbers — must leave every classification unchanged.
  */
 import { describe, expect, it } from 'vitest';
-import { presentationKeyOf, type BoardEvent, type SeatId } from '@swarmide/shared';
+import { presentationKeyOf, type AssignmentId, type BoardEvent, type KernelTurnId, type SeatId } from '@swarmide/shared';
+import { makeBoardEvent } from '../../test/componentTestHelpers';
 import { fixtureEvents, fixtureSeats } from '../../test/fixtures/contractV5';
 import {
-  assignmentOf, askUserReceiptGateSeq, computeTurnTriggers, eventInvolvesSeat, groupTimelineItems, isDirectedSeatMessage,
-  isImportantNotice, isMainlineTimelineEvent, isSilentTimelineEvent, timelineGap,
+  assignmentOf,
+  askUserReceiptGateSeq,
+  computeTurnTriggers,
+  eventInvolvesSeat,
+  groupTimelineItems,
+  isDirectedSeatMessage,
+  isImportantNotice,
+  isMainlineTimelineEvent,
+  isSilentTimelineEvent,
+  timelineGap,
 } from './mainline';
 
 const LEAD = fixtureSeats.find((s) => s.role === 'lead')!.id;
@@ -24,10 +33,11 @@ const rewritten = (events: BoardEvent[]): BoardEvent[] =>
   events.map((ev, i) => (ev.body.trim() ? { ...ev, body: MISLEADING[i % MISLEADING.length]! } : ev));
 
 /** Grouping result with events reduced to their seq, so two runs over differently-worded events compare equal. */
-const shape = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => {
-  if (v && typeof v === 'object' && 'seq' in v && 'kind' in v && 'body' in v) return (v as BoardEvent).seq;
-  return v instanceof Map ? [...v.entries()] : v;
-});
+const shape = (value: unknown): string =>
+  JSON.stringify(value, (_k, v: unknown) => {
+    if (v && typeof v === 'object' && 'seq' in v && 'kind' in v && 'body' in v) return (v as BoardEvent).seq;
+    return v instanceof Map ? [...v.entries()] : v;
+  });
 
 function classify(events: BoardEvent[]) {
   const silentCtx = { decidedProposalSeqs: new Set<number>(), escalationGateSeqs: new Set<number>() };
@@ -65,5 +75,42 @@ describe('classification ignores message text', () => {
       expect(SEATS.filter((id) => eventInvolvesSeat(ev, id))).toEqual(SEATS.filter((id) => eventInvolvesSeat(plain, id)));
       expect(presentationKeyOf(ev.kind, ev.payload)).toBe(presentationKeyOf(plain.kind, plain.payload));
     }
+  });
+});
+
+describe('grouping follows the anchor', () => {
+  it('keeps unrelated folds separate even when their participants and links match', () => {
+    const member = SEATS.find((seat) => seat !== LEAD)!;
+    const assignment = 'canonical-assignment' as AssignmentId;
+    const turnA = 'turn-a' as KernelTurnId;
+    const turnB = 'turn-b' as KernelTurnId;
+    const from = { kind: 'seat', seatId: member } as const;
+    const events = [
+      makeBoardEvent({ seq: 1, kind: 'agent_message', from, to: [LEAD] }),
+      makeBoardEvent({ seq: 2, kind: 'agent_message', from, to: [LEAD], kernelTurnId: turnA }),
+      makeBoardEvent({ seq: 3, kind: 'agent_message', from, to: [LEAD], kernelTurnId: turnB }),
+      makeBoardEvent({
+        seq: 4,
+        kind: 'review_request',
+        from,
+        to: [LEAD],
+        payload: { anchor: { assignment }, links: { turn: turnA, assignment: 'misleading-assignment' } },
+      }),
+      makeBoardEvent({
+        seq: 5,
+        kind: 'review_verdict',
+        from,
+        to: [LEAD],
+        payload: { anchor: { assignment }, assignmentId: 'misleading-assignment', links: { turn: turnB } },
+      }),
+      makeBoardEvent({ seq: 6, kind: 'agent_message', from, to: [LEAD], kernelTurnId: turnA }),
+    ];
+    expect(groupTimelineItems(events, LEAD).map((item) => (item.type === 'collab' ? item.events.map((ev) => ev.seq) : []))).toEqual([
+      [1],
+      [2, 6],
+      [3],
+      [4, 5],
+    ]);
+    expect(events.map(assignmentOf)).toEqual([null, null, null, assignment, assignment, null]);
   });
 });

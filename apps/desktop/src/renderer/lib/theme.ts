@@ -50,7 +50,12 @@ export function initTheme(): void {
   }
 }
 
-function subscribe(cb: () => void) { listeners.add(cb); return () => { listeners.delete(cb); }; }
+function subscribe(cb: () => void) {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
 
 export function useThemePreference(): ThemePreference {
   return useSyncExternalStore(subscribe, getThemePreference, getThemePreference);

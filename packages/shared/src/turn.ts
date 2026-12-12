@@ -23,16 +23,15 @@ export type TurnStep =
       input?: unknown;
       output?: string;
       error?: string;
-    } & TurnStepIdentity & TurnStepTiming);
+    } & TurnStepIdentity &
+      TurnStepTiming);
 
 export function isRunningToolStatus(status: string): boolean {
   return status === 'pending' || status === 'awaiting_approval' || status === 'in_progress';
 }
 
 export function finalizeToolSteps(steps: TurnStep[]): TurnStep[] {
-  return steps.map((step) => step.kind === 'tool' && isRunningToolStatus(step.status)
-    ? { ...step, status: 'unconfirmed' }
-    : step);
+  return steps.map((step) => (step.kind === 'tool' && isRunningToolStatus(step.status) ? { ...step, status: 'unconfirmed' } : step));
 }
 
 export interface ActiveTurnSnapshot {
@@ -49,7 +48,12 @@ export interface ActiveTurnSnapshot {
 }
 
 export interface TurnWorkCounts {
-  read: number; edit: number; shell: number; other: number; failed: number; thought: boolean;
+  read: number;
+  edit: number;
+  shell: number;
+  other: number;
+  failed: number;
+  thought: boolean;
 }
 
 /** Positions in the message body and the step array for this board event. */

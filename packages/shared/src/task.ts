@@ -6,8 +6,7 @@ export interface TaskContract {
   doneCriteria: string[];
   constraints: string[];
   outOfScope: string[];
-  integrationChecks?: string[];
-  /** Root npm checks that run on each Git delivery before review. */
+  /** Root npm checks that run on Git delivery and integration candidates. */
   deliveryChecks?: string[];
 }
 

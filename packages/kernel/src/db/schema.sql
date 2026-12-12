@@ -1,4 +1,4 @@
--- SwarmIDE kernel SQLite schema v7.
+-- SwarmIDE kernel SQLite schema v9.
 -- Single writer: the kernel. Opened with: PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 -- Hard rule: every seat reference inside a task is the composite (task_id, seat_id),
 -- so a message / assignment / approval can never point at another task's seat.
@@ -32,8 +32,6 @@ CREATE TABLE IF NOT EXISTS tasks (
   non_git                INTEGER NOT NULL DEFAULT 0,
   non_git_writer_seat_id TEXT,         -- single write seat holding the write lock in non-git projects
   main_dirty_at_start    INTEGER NOT NULL DEFAULT 0,
-  pingpong_count         INTEGER NOT NULL DEFAULT 0,
-  stall_stage            INTEGER NOT NULL DEFAULT 0,  -- 0 none, 1 lead pinged, 2 user notified
   mcp_calls              INTEGER NOT NULL DEFAULT 0,  -- authorized, parsed swarm MCP tool calls
   mcp_knowledge_reads    INTEGER NOT NULL DEFAULT 0,  -- experience_get / experience_search / model_scorecard_get
   mcp_knowledge_writes   INTEGER NOT NULL DEFAULT 0,  -- experience writes
@@ -49,6 +47,7 @@ CREATE TABLE IF NOT EXISTS seats (
   task_id               TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   handle                TEXT NOT NULL,
   role                  TEXT NOT NULL CHECK (role IN ('lead','member')),
+  role_category         TEXT NOT NULL CHECK (role_category IN ('impl','review','design','verify','debug','lead')),
   charter_json          TEXT NOT NULL,
   backend               TEXT NOT NULL CHECK (backend IN ('claude-code','codex','antigravity')),
   model_id              TEXT NOT NULL,
@@ -72,7 +71,8 @@ CREATE TABLE IF NOT EXISTS seats (
   PRIMARY KEY (task_id, id),
   UNIQUE (id),
   CHECK (member_id IS NULL OR (role = 'member' AND ephemeral = 0)),
-  CHECK (roster_inherited = 0 OR member_id IS NOT NULL)
+  CHECK (roster_inherited = 0 OR member_id IS NOT NULL),
+  CHECK ((role = 'lead' AND role_category = 'lead') OR (role = 'member' AND role_category <> 'lead'))
 );
 -- handle unique among non-dismissed seats of a task (dismissed handles may be reused by a re-hire)
 CREATE UNIQUE INDEX IF NOT EXISTS seats_handle_live ON seats(task_id, handle) WHERE lifecycle <> 'dismissed';
@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS members (
   project_dir    TEXT NOT NULL,
   repo_key       TEXT,
   handle         TEXT NOT NULL,
+  role_category  TEXT NOT NULL CHECK (role_category IN ('impl','review','design','verify','debug')),
   charter_json   TEXT NOT NULL,
   backend        TEXT NOT NULL,
   model_id       TEXT NOT NULL,
@@ -320,9 +321,11 @@ CREATE TABLE IF NOT EXISTS assignments (
   seat_id           TEXT NOT NULL,
   title             TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 60),
   brief             TEXT NOT NULL,
-  state             TEXT NOT NULL CHECK (state IN ('briefed','working','in_review','changes_requested','accepted','escalated','cancelled')),
+  state             TEXT NOT NULL CHECK (state IN ('working','verifying','in_review','changes_requested','arbitrating','needs_user','accepted','cancelled')),
   review_round      INTEGER NOT NULL DEFAULT 0,
   round_limit       INTEGER,         -- NULL = orchestrator default (maxReviewRounds)
+  reopen_count      INTEGER NOT NULL DEFAULT 0,   -- arbitration reopens used (cap 2)
+  arbitration_nudges INTEGER NOT NULL DEFAULT 0,  -- lead turns ended while arbitrating (2nd -> needs_user)
   delivery_sha      TEXT,
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER NOT NULL,
@@ -543,4 +546,4 @@ CREATE TABLE IF NOT EXISTS seat_plans (
   FOREIGN KEY (task_id, seat_id) REFERENCES seats(task_id, id) ON DELETE CASCADE
 );
 
-INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '7');
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '9');

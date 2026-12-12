@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionOpenOptions } from '@swarmide/shared';
-import { buildClaudeArgs, ClaudeCodeAdapter } from '../src/adapters/claude';
+import { ClaudeCodeAdapter } from '../src/adapters/claude';
+import { buildClaudeArgs } from '../src/adapters/claude-launch';
 import { ClaudePlanReducer } from '../src/adapters/claude-plan';
 import { isApprovalRaw } from '../src/adapters/approval-raw';
 import { collect, ofType, openOpts, replayRig } from './helpers/adapters';
+import { dig } from './helpers/json';
 import { Clock, loadFixture, ReplayTransport, type Frame } from './helpers/replay';
 
 async function rig(name: string, open: Partial<SessionOpenOptions> = {}, skippable: string[] = []) {
@@ -28,7 +30,10 @@ test('claude-stream: streaming, usage/context window, rate-limit quota, multi-tu
   await transport.idle();
   assert.equal(ofType(evs, 'session_ready').length, 1);
   assert.equal(ofType(evs, 'session_ready')[0]!.modelId, 'claude-sonnet-5-5');
-  assert.deepEqual(ofType(evs, 'text_delta').map((e) => e.text), ['OK']);
+  assert.deepEqual(
+    ofType(evs, 'text_delta').map((e) => e.text),
+    ['OK'],
+  );
   assert.equal(lastMessage(evs), 'OK');
   const usage = ofType(evs, 'usage');
   // first reading (assistant message) has no window yet -> fraction must be unknown, never 0
@@ -43,7 +48,13 @@ test('claude-stream: streaming, usage/context window, rate-limit quota, multi-tu
   assert.equal(fin.turnTotals?.outputTokens, 4);
   const quota = ofType(evs, 'quota')[0]!.snapshot;
   assert.equal(quota.backend, 'claude-code');
-  assert.deepEqual(quota.windows.map((w) => [w.name, w.windowMinutes, w.usedFraction, w.status]), [['five_hour', 300, 0.35, 'allowed'], ['seven_day', 10080, 0.13, 'allowed']]);
+  assert.deepEqual(
+    quota.windows.map((w) => [w.name, w.windowMinutes, w.usedFraction, w.status]),
+    [
+      ['five_hour', 300, 0.35, 'allowed'],
+      ['seven_day', 10080, 0.13, 'allowed'],
+    ],
+  );
   assert.equal(quota.windows[0]!.resetsAt, 1796300400 * 1000);
   const end = ofType(evs, 'turn_end')[0]!;
   assert.equal(end.stopReason, 'end_turn');
@@ -73,14 +84,17 @@ test('claude-permission: can_use_tool -> allow with original input / deny with m
   assert.ok(isApprovalRaw(write.rawInput) && write.rawInput.kind === 'file_change' && write.rawInput.tool === 'Write');
   await a.respondApproval(h, write.nativeRequestId, { decision: 'allow', scope: 'once' });
   const allowFrame = transport.written.at(-1);
-  assert.equal(allowFrame.response.response.behavior, 'allow');
-  assert.deepEqual(allowFrame.response.response.updatedInput, { file_path: '/tmp/swarmide-spike-XXXX/allowed.txt', content: 'yes' });
+  assert.equal(dig(allowFrame, 'response', 'response', 'behavior'), 'allow');
+  assert.deepEqual(dig(allowFrame, 'response', 'response', 'updatedInput'), {
+    file_path: '/tmp/swarmide-spike-XXXX/allowed.txt',
+    content: 'yes',
+  });
   await transport.idle();
   const bash = ofType(evs, 'approval_request')[1]!;
   assert.equal(bash.command, 'touch denied.txt');
   assert.ok(isApprovalRaw(bash.rawInput) && bash.rawInput.kind === 'command');
   await a.respondApproval(h, bash.nativeRequestId, { decision: 'deny', message: 'User denied this action.' });
-  assert.deepEqual(transport.written.at(-1).response.response, { behavior: 'deny', message: 'User denied this action.' });
+  assert.deepEqual(dig(transport.written.at(-1), 'response', 'response'), { behavior: 'deny', message: 'User denied this action.' });
   await transport.idle();
   const denied = ofType(evs, 'tool_update').filter((u) => u.toolCallId === bash.toolCallId && u.status === 'denied');
   assert.equal(denied.length, 1);
@@ -97,7 +111,17 @@ test('claude-permission-hostonly-autodeny: without --permission-prompt-tool the 
   assert.ok(d && /haven't granted/.test(d.error ?? ''));
   assert.equal(transport.skipped.filter((f) => f.dir === 'out').length, 1, 'only the probe-specific initialize request is skipped');
   // The adapter always passes BOTH flags, which is what avoids this failure mode.
-  const args = buildClaudeArgs({ modelId: 'sonnet', effort: null, permission: 'ask', systemAppend: null, mcpServers: [], trimUserExtensions: false, addDirs: [], nativeId: 'x', resume: false });
+  const args = buildClaudeArgs({
+    modelId: 'sonnet',
+    effort: null,
+    permission: 'ask',
+    systemAppend: null,
+    mcpServers: [],
+    trimUserExtensions: false,
+    addDirs: [],
+    nativeId: 'x',
+    resume: false,
+  });
   assert.ok(args.includes('--permission-prompt-tool') && args[args.indexOf('--permission-prompt-tool') + 1] === 'stdio');
 });
 
@@ -111,11 +135,13 @@ test('claude-interrupt: control_request interrupt -> interrupted turn, tool canc
   assert.equal(a.isTurnActive(h), true);
   await a.interrupt(h);
   const req = transport.written.find((w) => w.type === 'control_request');
-  assert.deepEqual(req.request, { subtype: 'interrupt' });
+  assert.deepEqual(req?.request, { subtype: 'interrupt' });
   await transport.idle();
   const end = ofType(evs, 'turn_end')[0]!;
   assert.equal(end.stopReason, 'interrupted');
-  const toolEnd = ofType(evs, 'tool_update').filter((u) => u.toolCallId === ap.toolCallId).at(-1)!;
+  const toolEnd = ofType(evs, 'tool_update')
+    .filter((u) => u.toolCallId === ap.toolCallId)
+    .at(-1)!;
   assert.equal(toolEnd.status, 'cancelled');
   await a.send(h, { text: 'Reply with just: STILL-HERE' });
   await transport.idle();
@@ -142,7 +168,7 @@ test('claude-compact: /compact -> compact_boundary pre/post tokens, context rese
   await a.send(h, { text: 'ORCHID paragraph' });
   await transport.idle();
   await a.compact(h);
-  assert.equal(transport.written.at(-1).message.content[0].text, '/compact');
+  assert.equal(dig(transport.written.at(-1), 'message', 'content', 0, 'text'), '/compact');
   await transport.idle();
   const c = ofType(evs, 'compacted')[0]!;
   assert.deepEqual([c.preTokens, c.postTokens, c.native], [28956, 9373, true]);
@@ -156,7 +182,10 @@ test('claude-compact: /compact -> compact_boundary pre/post tokens, context rese
 });
 
 test('claude-mcp: injected stdio MCP connected, swarm tool approval classified as swarm tool', async () => {
-  const { a, h, evs, transport, spawns } = await rig('claude-mcp', { mcpServers: [{ name: 'swarm', command: '/usr/local/bin/node', args: ['shim.js'], env: {} }], trimUserExtensions: true });
+  const { a, h, evs, transport, spawns } = await rig('claude-mcp', {
+    mcpServers: [{ name: 'swarm', command: '/usr/local/bin/node', args: ['shim.js'], env: {} }],
+    trimUserExtensions: true,
+  });
   const args = spawns[0]!.args;
   assert.ok(args.includes('--mcp-config') && args.includes('--strict-mcp-config'));
   assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]!).mcpServers.swarm.type, 'stdio');
@@ -220,7 +249,9 @@ test('claude: crash mid-turn -> error(crash) + turn_end(error) + session_closed'
 
 test('claude-plan: TodoWrite / TaskCreate / TaskUpdate / deleted / is_error / subagent / rebuild reset', async () => {
   const reducer = new ClaudePlanReducer();
-  assert.deepEqual(reducer.onToolUse('tu_w', 'TodoWrite', { todos: [{ content: 'Read', status: 'completed' }] }), [{ content: 'Read', status: 'completed' }]);
+  assert.deepEqual(reducer.onToolUse('tu_w', 'TodoWrite', { todos: [{ content: 'Read', status: 'completed' }] }), [
+    { content: 'Read', status: 'completed' },
+  ]);
   assert.equal(reducer.onToolUse('tu_c1', 'TaskCreate', { subject: 'API设计' }), null);
   assert.deepEqual(reducer.onToolResult('tu_c1', 'Task #2 created successfully', false), [{ content: 'API设计', status: 'pending' }]);
   assert.equal(reducer.onToolUse('tu_c2', 'TaskCreate', { subject: 'Broken' }), null);
@@ -235,17 +266,28 @@ test('claude-plan: TodoWrite / TaskCreate / TaskUpdate / deleted / is_error / su
   const stream = loadFixture('claude', 'claude-stream');
   const initFrame = stream[1]!;
   const resFrame = stream.find((f) => f.msg?.type === 'result')!;
-  const sid = initFrame.msg.session_id;
+  const sid = initFrame.msg?.session_id;
   const asst = (content: unknown[], parent_tool_use_id: string | null = null): Frame => ({
-    dir: 'in', msg: { type: 'assistant', parent_tool_use_id, session_id: sid, message: { role: 'assistant', content } },
+    dir: 'in',
+    msg: { type: 'assistant', parent_tool_use_id, session_id: sid, message: { role: 'assistant', content } },
   });
   const userRes = (tool_use_id: string, content: unknown, is_error = false, parent_tool_use_id: string | null = null): Frame => ({
-    dir: 'in', msg: { type: 'user', parent_tool_use_id, session_id: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] } },
+    dir: 'in',
+    msg: {
+      type: 'user',
+      parent_tool_use_id,
+      session_id: sid,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, content, is_error }] },
+    },
   });
   const frames1: Frame[] = [
-    stream[0]!, initFrame,
+    stream[0]!,
+    initFrame,
     asst([{ type: 'tool_use', id: 'tu1', name: 'TodoWrite', input: { todos: [{ content: 'Initial step', status: 'in_progress' }] } }]),
-    asst([{ type: 'tool_use', id: 'tu_sub', name: 'TodoWrite', input: { todos: [{ content: 'Subagent noise', status: 'pending' }] } }], 'parent_sub_1'),
+    asst(
+      [{ type: 'tool_use', id: 'tu_sub', name: 'TodoWrite', input: { todos: [{ content: 'Subagent noise', status: 'pending' }] } }],
+      'parent_sub_1',
+    ),
     asst([{ type: 'tool_use', id: 'tu2', name: 'TaskCreate', input: { subject: 'Build UI' } }]),
     userRes('tu2', 'Task #7 created successfully'),
     asst([{ type: 'tool_use', id: 'tu_err', name: 'TaskUpdate', input: { taskId: '7', status: 'completed' } }]),
@@ -262,7 +304,8 @@ test('claude-plan: TodoWrite / TaskCreate / TaskUpdate / deleted / is_error / su
     resFrame,
   ];
   const frames3: Frame[] = [
-    stream[0]!, { dir: 'in', msg: { ...initFrame.msg, session_id: '00000000-0000-4000-8000-000000000099' } },
+    stream[0]!,
+    { dir: 'in', msg: { ...initFrame.msg, session_id: '00000000-0000-4000-8000-000000000099' } },
     asst([{ type: 'tool_use', id: 'tu5', name: 'TaskUpdate', input: { taskId: '7', status: 'completed' } }]),
     userRes('tu5', 'ok', false),
     resFrame,

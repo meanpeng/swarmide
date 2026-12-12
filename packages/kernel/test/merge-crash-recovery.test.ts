@@ -8,6 +8,7 @@ import type { AbsPath } from '@swarmide/shared';
 import { createKernel } from '../src/kernel';
 import { gitExec, gitOrThrow } from '../src/worktree/git';
 import { mergeStashRef, readPrivateStashSha } from '../src/worktree/merge-apply';
+import { waitFor } from './helpers/adapters';
 import { hireSeats, makeFakeAdapters } from './helpers/flow';
 
 function initTempRepo(dir: string): void {
@@ -19,6 +20,86 @@ function initTempRepo(dir: string): void {
   execFileSync('git', ['add', 'README.md'], { cwd: dir });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
 }
+
+test('a merged task can continue chatting with its lead without starting member work', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-merge-chat-'));
+  const repoDir = path.join(base, 'repo') as AbsPath;
+  const dataDir = path.join(base, 'data') as AbsPath;
+  const adapters = makeFakeAdapters();
+  let kernel: Awaited<ReturnType<typeof createKernel>> | undefined;
+  t.after(async () => {
+    await kernel?.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  initTempRepo(repoDir);
+  const k = await createKernel({
+    dataDir,
+    worktreeRoot: path.join(dataDir, 'worktrees') as AbsPath,
+    startMcp: false,
+    adapters,
+  });
+  kernel = k;
+  const { task } = await k.orchestrator.createTask({
+    title: '合入后继续对话',
+    projectDir: repoDir,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'auto_edit',
+  });
+  const { id: taskId, leadSeatId } = task;
+  const [dev] = await hireSeats(k.orchestrator, taskId, leadSeatId, [
+    { handle: '开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+  ]);
+  const worktree = await k.worktrees.createSeatWorktree(taskId, dev!);
+  assert.ok(worktree);
+  fs.writeFileSync(path.join(worktree.path, 'feature.txt'), 'merged change\n');
+  await k.worktrees.commitSeatWork(taskId, dev!, 'add feature');
+  await k.worktrees.integrateSeatBranch(taskId, dev!.id);
+  const preview = await k.orchestrator.mergePreview(taskId);
+  const result = await k.orchestrator.mergeApply(taskId, preview.targetHead, preview.candidateSha);
+  assert.equal(result.status, 'merged');
+  const receipt = k.store.board.lastSystemEvent(taskId, 'merge_applied');
+  assert.ok(receipt);
+
+  const notification = k.store.board.appendEvent({
+    taskId,
+    kind: 'agent_message',
+    from: { kind: 'seat', seatId: dev!.id },
+    body: '旧任务通知',
+    createdAt: Date.now(),
+  });
+  k.store.board.insertDelivery(taskId, notification.seq, leadSeatId, 'lead');
+  await waitFor(() => k.store.tasks.getSeat(taskId, leadSeatId)?.runtime === 'idle', 'lead is idle');
+  const lead = adapters['claude-code'];
+  lead.autoFinish = false;
+  const send = (text: string, focusSeatId: typeof leadSeatId | null = null) =>
+    k.rpc.call('composer/send', { taskId, clientMessageId: text, text, mentions: [], focusSeatId, followUpMode: 'queue' });
+  await assert.rejects(() => send('继续派活', dev!.id), /请把后续消息发给主控/);
+  const first = await send('合入后请确认版本');
+  assert.ok(first.ok && first.seq);
+  const firstTurn = () => lead.sent.find(({ input }) => input.text.includes('合入后请确认版本'));
+  await waitFor(() => firstTurn() !== undefined, 'lead receives post-merge message');
+  assert.doesNotMatch(firstTurn()!.input.text, /旧任务通知/);
+
+  const followUp = await send('再确认一次');
+  assert.ok(followUp.ok && followUp.delivery === 'queued');
+  lead.text(firstTurn()!.handle, '合入版本已确认');
+  lead.finish(firstTurn()!.handle);
+  const secondTurn = () => lead.sent.find(({ input }) => input.text.includes('再确认一次'));
+  await waitFor(() => secondTurn() !== undefined, 'lead receives queued follow-up');
+  lead.text(secondTurn()!.handle, '再次确认');
+  lead.finish(secondTurn()!.handle);
+  await waitFor(
+    () => k.store.board.page(taskId, undefined, 100).some((event) => event.kind === 'agent_message' && event.body === '再次确认'),
+    'lead reply is persisted',
+  );
+
+  assert.equal(k.store.tasks.getTask(taskId)?.status, 'completed');
+  assert.equal(k.store.board.lastSystemEvent(taskId, 'merge_applied')?.seq, receipt.seq);
+  assert.deepEqual(
+    k.store.board.deliveriesFor(taskId, leadSeatId, ['pending']).map((delivery) => delivery.seq),
+    [notification.seq],
+  );
+});
 
 test('merge/apply crash consistency: restart after git merge (pre-DB) and after DB commit (pre-cleanup) preserves unique receipt, SHA & local edits', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-merge-crash-'));
@@ -33,7 +114,11 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
 
       let crashedBeforeDb = false;
       const k1 = await createKernel({
-        dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir,
+        dbPath,
+        worktreeRoot: wtRoot,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterGitMerge: () => {
@@ -44,8 +129,10 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
         },
       });
       const snap = await k1.orchestrator.createTask({
-        title: '崩溃一致测试A', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '崩溃一致测试A',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const taskId = snap.task.id;
       const lead = snap.seats[0]!;
@@ -53,16 +140,23 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
         { handle: '开发A', access: 'write', backend: 'codex', modelId: 'gpt-5' },
         { handle: '审查A', access: 'read', backend: 'antigravity', modelId: 'gemini-3' },
       ]);
-      const asg = await k1.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', { title: '测试派活',
-        seatHandle: '开发A', brief: '新增 feature-a.txt', checkers: ['审查A'],
-      }) as { assignmentId: string };
+      const asg = (await k1.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', {
+        title: '测试派活',
+        seatHandle: '开发A',
+        brief: '新增 feature-a.txt',
+        checkers: ['审查A'],
+      })) as { assignmentId: string };
       const devWt = k1.store.runtime.worktree(taskId, dev!.id)!;
       fs.writeFileSync(path.join(devWt.path, 'feature-a.txt'), 'hello A\n', 'utf8');
-      const sub = await k1.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
-        assignmentId: asg.assignmentId, summary: 'add feature-a',
-      }) as { deliverySha: string };
+      const sub = (await k1.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
+        assignmentId: asg.assignmentId,
+        summary: 'add feature-a',
+      })) as { deliverySha: string };
       await k1.orchestrator.handleMcpTool({ taskId, seatId: rev!.id, role: 'member' }, 'review_verdict', {
-        assignmentId: asg.assignmentId, round: 1, reviewedSha: sub.deliverySha, verdict: 'approve',
+        assignmentId: asg.assignmentId,
+        round: 1,
+        reviewedSha: sub.deliverySha,
+        verdict: 'approve',
       });
       await k1.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'accept_and_merge', {
         assignmentId: asg.assignmentId,
@@ -93,9 +187,9 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
         assert.equal(intents[0]!.cleanupPending, false);
         assert.equal(k2.store.tasks.getTask(taskId)?.status, 'completed');
 
-        const receipts = k2.store.board.page(taskId, undefined, 100).filter(
-          (e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'merge_applied',
-        );
+        const receipts = k2.store.board
+          .page(taskId, undefined, 100)
+          .filter((e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'merge_applied');
         assert.equal(receipts.length, 1, 'must have exactly ONE merge_applied receipt');
         assert.equal((receipts[0]!.payload as { mergedSha?: string }).mergedSha, realMergedSha);
         assert.equal(fs.readFileSync(path.join(repoDir, 'feature-a.txt'), 'utf8'), 'hello A\n');
@@ -115,16 +209,24 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
       initTempRepo(repoDir);
 
       const k1 = await createKernel({
-        dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir,
+        dbPath,
+        worktreeRoot: wtRoot,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
-            onAfterDbCommit: () => { throw new Error('SIMULATED_CRASH_BEFORE_CLEANUP'); },
+            onAfterDbCommit: () => {
+              throw new Error('SIMULATED_CRASH_BEFORE_CLEANUP');
+            },
           },
         },
       });
       const snap = await k1.orchestrator.createTask({
-        title: '崩溃一致测试B', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '崩溃一致测试B',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const taskId = snap.task.id;
       const lead = snap.seats[0]!;
@@ -132,16 +234,23 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
         { handle: '开发B', access: 'write', backend: 'codex', modelId: 'gpt-5' },
         { handle: '审查B', access: 'read', backend: 'antigravity', modelId: 'gemini-3' },
       ]);
-      const asg = await k1.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', { title: '测试派活',
-        seatHandle: '开发B', brief: '新增 feature-b.txt', checkers: ['审查B'],
-      }) as { assignmentId: string };
+      const asg = (await k1.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'assign', {
+        title: '测试派活',
+        seatHandle: '开发B',
+        brief: '新增 feature-b.txt',
+        checkers: ['审查B'],
+      })) as { assignmentId: string };
       const devWt = k1.store.runtime.worktree(taskId, dev!.id)!;
       fs.writeFileSync(path.join(devWt.path, 'feature-b.txt'), 'hello B\n', 'utf8');
-      const sub = await k1.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
-        assignmentId: asg.assignmentId, summary: 'add feature-b',
-      }) as { deliverySha: string };
+      const sub = (await k1.orchestrator.handleMcpTool({ taskId, seatId: dev!.id, role: 'member' }, 'submit_for_review', {
+        assignmentId: asg.assignmentId,
+        summary: 'add feature-b',
+      })) as { deliverySha: string };
       await k1.orchestrator.handleMcpTool({ taskId, seatId: rev!.id, role: 'member' }, 'review_verdict', {
-        assignmentId: asg.assignmentId, round: 1, reviewedSha: sub.deliverySha, verdict: 'approve',
+        assignmentId: asg.assignmentId,
+        round: 1,
+        reviewedSha: sub.deliverySha,
+        verdict: 'approve',
       });
       await k1.orchestrator.handleMcpTool({ taskId, seatId: lead.id, role: 'lead' }, 'accept_and_merge', {
         assignmentId: asg.assignmentId,
@@ -163,9 +272,9 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
       const k2 = await createKernel({ dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
       try {
         assert.equal(k2.store.runtime.listMergeIntentsNeedingCleanup().length, 0);
-        const receipts = k2.store.board.page(taskId, undefined, 100).filter(
-          (e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'merge_applied',
-        );
+        const receipts = k2.store.board
+          .page(taskId, undefined, 100)
+          .filter((e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'merge_applied');
         assert.equal(receipts.length, 1, 'restart cleanup must NOT duplicate merge_applied receipt');
         assert.equal((receipts[0]!.payload as { mergedSha?: string }).mergedSha, realMergedSha);
         assert.equal(fs.existsSync(devWt.path), false, 'worktree cleaned on restart');
@@ -185,8 +294,10 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
 
       const k1 = await createKernel({ dataDir, dbPath, startMcp: false, adapters: makeFakeAdapters() });
       const snap = await k1.orchestrator.createTask({
-        title: '分叉待对账测试C', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '分叉待对账测试C',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const taskId = snap.task.id;
       k1.store.runtime.insertMergeIntent({
@@ -249,7 +360,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       let crashedMergedSha = '';
       let crashedStashSha = '';
       const k1 = await createKernel({
-        dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir,
+        dbPath,
+        worktreeRoot: wtRoot,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterGitMergeBeforeStashPop: ({ intentId, mergedSha, stashSha }) => {
@@ -262,8 +377,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         },
       });
       const snap = await k1.orchestrator.createTask({
-        title: '暂存合入中断恢复测试A', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '暂存合入中断恢复测试A',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const taskId = snap.task.id;
       const [dev] = await hireSeats(k1.orchestrator, taskId, snap.task.leadSeatId, [
@@ -301,11 +418,17 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         assert.equal(fs.readFileSync(path.join(repoDir, 'staged-local.txt'), 'utf8'), 'staged content must survive\n');
         const stagedNames = (await gitOrThrow(repoDir, ['diff', '--cached', '--name-only'])).trim().split('\n').filter(Boolean);
         assert.ok(stagedNames.includes('staged-local.txt'), 'staged status must be restored via --index');
-        assert.equal((await gitOrThrow(repoDir, ['show', ':staged-local.txt'])), 'staged content must survive\n');
-        assert.equal(await readPrivateStashSha(repoDir, mergeStashRef(crashedIntentId)), null, 'private merge stash ref must be atomically deleted');
+        assert.equal(await gitOrThrow(repoDir, ['show', ':staged-local.txt']), 'staged content must survive\n');
+        assert.equal(
+          await readPrivateStashSha(repoDir, mergeStashRef(crashedIntentId)),
+          null,
+          'private merge stash ref must be atomically deleted',
+        );
         assert.equal((await gitOrThrow(repoDir, ['stash', 'list'])).trim(), '', 'shared refs/stash must never be polluted');
 
-        const receipts = k2.store.board.page(taskId, undefined, 50).filter((e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'merge_applied');
+        const receipts = k2.store.board
+          .page(taskId, undefined, 50)
+          .filter((e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'merge_applied');
         assert.equal(receipts.length, 1, 'must produce exactly one merge_applied receipt');
         assert.equal((receipts[0]!.payload as { mergedSha?: string }).mergedSha, crashedMergedSha);
         assert.equal(k2.store.tasks.getTask(taskId)?.status, 'completed');
@@ -328,7 +451,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       let crashedIntentId = '';
       let crashedStashRef = '';
       const k1 = await createKernel({
-        dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir,
+        dbPath,
+        worktreeRoot: wtRoot,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterGitMergeBeforeStashPop: ({ intentId, stashRef }) => {
@@ -340,8 +467,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         },
       });
       const snap = await k1.orchestrator.createTask({
-        title: '暂存丢失待对账测试B', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '暂存丢失待对账测试B',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const taskId = snap.task.id;
       const [dev] = await hireSeats(k1.orchestrator, taskId, snap.task.leadSeatId, [
@@ -394,7 +523,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
 
       let siblingStashSha = '';
       const k = await createKernel({
-        dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir,
+        dbPath,
+        worktreeRoot: wtRoot,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterGitMergeBeforeStashPop: () => {
@@ -409,8 +542,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       });
       try {
         const snap = await k.orchestrator.createTask({
-          title: '并发工作树暂存隔离测试C', projectDir: repoDir,
-          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+          title: '并发工作树暂存隔离测试C',
+          projectDir: repoDir,
+          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+          permission: 'auto_edit',
         });
         const taskId = snap.task.id;
         const [dev] = await hireSeats(k.orchestrator, taskId, snap.task.leadSeatId, [
@@ -430,10 +565,14 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
 
         // Main workspace MUST have staged-a.txt (staged) and NEVER sibling-b.txt!
         assert.equal(fs.readFileSync(path.join(repoDir, 'staged-a.txt'), 'utf8'), 'main staged A\n');
-        assert.equal((await gitOrThrow(repoDir, ['show', ':staged-a.txt'])), 'main staged A\n');
+        assert.equal(await gitOrThrow(repoDir, ['show', ':staged-a.txt']), 'main staged A\n');
         assert.equal(fs.existsSync(path.join(repoDir, 'sibling-b.txt')), false, 'foreign stash B must NEVER be applied to main workspace');
         // Foreign stash B MUST remain untouched at refs/stash!
-        assert.equal((await gitOrThrow(repoDir, ['rev-parse', 'refs/stash'])).trim(), siblingStashSha, 'foreign stash B must stay intact in refs/stash');
+        assert.equal(
+          (await gitOrThrow(repoDir, ['rev-parse', 'refs/stash'])).trim(),
+          siblingStashSha,
+          'foreign stash B must stay intact in refs/stash',
+        );
 
         // Also verify syncSeatWorktreeFromIntegration uses isolated private refs and NEVER touches shared refs/stash [B, C, D]
         for (const label of ['D', 'C', 'B']) {
@@ -443,8 +582,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         }
         const stashListBeforeSync = (await gitOrThrow(repoDir, ['stash', 'list', '--format=%H %gs'])).trim();
         const sSync = await k.orchestrator.createTask({
-          title: '成员同步私有暂存隔离', projectDir: repoDir,
-          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+          title: '成员同步私有暂存隔离',
+          projectDir: repoDir,
+          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+          permission: 'auto_edit',
         });
         const [dev1, dev2] = await hireSeats(k.orchestrator, sSync.task.id, sSync.task.leadSeatId, [
           { handle: '同步甲', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -464,8 +605,16 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         assert.equal(fs.readFileSync(path.join(wt2.path, 'upstream.ts'), 'utf8'), 'export const up = 1;\n');
         assert.equal(fs.readFileSync(path.join(wt2.path, 'README.md'), 'utf8'), 'local dirty wt2\n');
         assert.equal(fs.readFileSync(path.join(wt2.path, 'untracked-wt2.txt'), 'utf8'), 'untracked bytes wt2\n');
-        assert.equal((await gitOrThrow(repoDir, ['stash', 'list', '--format=%H %gs'])).trim(), stashListBeforeSync, 'shared refs/stash [B, C, D] must remain 100% untouched');
-        assert.equal((await gitOrThrow(repoDir, ['for-each-ref', 'refs/swarmide/sync-stash/'])).trim(), '', 'private sync-stash ref must be CAS-deleted');
+        assert.equal(
+          (await gitOrThrow(repoDir, ['stash', 'list', '--format=%H %gs'])).trim(),
+          stashListBeforeSync,
+          'shared refs/stash [B, C, D] must remain 100% untouched',
+        );
+        assert.equal(
+          (await gitOrThrow(repoDir, ['for-each-ref', 'refs/swarmide/sync-stash/'])).trim(),
+          '',
+          'private sync-stash ref must be CAS-deleted',
+        );
       } finally {
         await k.close();
       }
@@ -487,8 +636,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       const k = await createKernel({ dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
       try {
         const snap = await k.orchestrator.createTask({
-          title: '删文件建同名目录未跟踪保留测试E', projectDir: repoDir,
-          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+          title: '删文件建同名目录未跟踪保留测试E',
+          projectDir: repoDir,
+          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+          permission: 'auto_edit',
         });
         const taskId = snap.task.id;
         const [dev] = await hireSeats(k.orchestrator, taskId, snap.task.leadSeatId, [
@@ -509,12 +660,20 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         const res = await k.orchestrator.mergeApply(taskId, preview.targetHead, preview.candidateSha);
         assert.equal(res.status, 'merged');
         assert.equal(fs.readFileSync(path.join(repoDir, 'docs.txt'), 'utf8'), 'docs v2\n');
-        assert.equal(fs.readFileSync(path.join(repoDir, 'config', 'settings.json'), 'utf8'), settingsBytes, 'untracked config/settings.json bytes MUST survive merge/apply');
-        const stOut = (await gitOrThrow(repoDir, ['status', '--porcelain', '-uall']));
+        assert.equal(
+          fs.readFileSync(path.join(repoDir, 'config', 'settings.json'), 'utf8'),
+          settingsBytes,
+          'untracked config/settings.json bytes MUST survive merge/apply',
+        );
+        const stOut = await gitOrThrow(repoDir, ['status', '--porcelain', '-uall']);
         assert.match(stOut, /^D  config$/m, 'staged deletion of config MUST be preserved');
         assert.match(stOut, /^\?\? config\/settings\.json$/m, 'untracked config/settings.json MUST remain untracked');
         assert.equal((await gitOrThrow(repoDir, ['stash', 'list'])).trim(), '', 'shared refs/stash must stay empty');
-        assert.equal((await gitOrThrow(repoDir, ['for-each-ref', 'refs/swarmide/merge-stash/'])).trim(), '', 'private merge-stash ref must be cleaned up');
+        assert.equal(
+          (await gitOrThrow(repoDir, ['for-each-ref', 'refs/swarmide/merge-stash/'])).trim(),
+          '',
+          'private merge-stash ref must be cleaned up',
+        );
 
         // Also verify ignored-file path collision refuses merge BEFORE any reset --hard, keeping ignored file intact
         const repoIgn = path.join(base, 'repo-e-ign') as AbsPath;
@@ -525,8 +684,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         execFileSync('git', ['add', '.gitignore', 'cfg', 'doc.txt'], { cwd: repoIgn });
         execFileSync('git', ['commit', '-q', '-m', 'init ign'], { cwd: repoIgn });
         const sIgn = await k.orchestrator.createTask({
-          title: '忽略路径碰撞拦截测试', projectDir: repoIgn,
-          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+          title: '忽略路径碰撞拦截测试',
+          projectDir: repoIgn,
+          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+          permission: 'auto_edit',
         });
         const [devIgn] = await hireSeats(k.orchestrator, sIgn.task.id, sIgn.task.leadSeatId, [
           { handle: '开发Ign', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -541,8 +702,12 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         const prevIgn = await k.orchestrator.mergePreview(sIgn.task.id);
         const resIgn = await k.orchestrator.mergeApply(sIgn.task.id, prevIgn.targetHead, prevIgn.candidateSha);
         assert.equal(resIgn.status, 'conflict', 'ignored-file prefix collision must refuse merge before reset --hard');
-        assert.equal(fs.readFileSync(path.join(repoIgn, 'cfg', 'local.secret'), 'utf8'), 'TOP_SECRET_IGNORED\n', 'ignored file bytes must remain intact');
-        assert.match((await gitOrThrow(repoIgn, ['status', '--porcelain'])), /^D  cfg$/m, 'staged deletion must remain untouched');
+        assert.equal(
+          fs.readFileSync(path.join(repoIgn, 'cfg', 'local.secret'), 'utf8'),
+          'TOP_SECRET_IGNORED\n',
+          'ignored file bytes must remain intact',
+        );
+        assert.match(await gitOrThrow(repoIgn, ['status', '--porcelain']), /^D  cfg$/m, 'staged deletion must remain untouched');
       } finally {
         await k.close();
       }
@@ -559,7 +724,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       let intentIdD = '';
       let pinnedShaD = '';
       const k1 = await createKernel({
-        dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir,
+        dbPath,
+        worktreeRoot: wtRoot,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterStashPinnedBeforeDbRecord: ({ intentId, stashSha }) => {
@@ -571,8 +740,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         },
       });
       const snap = await k1.orchestrator.createTask({
-        title: '暂存落库前中断测试D', projectDir: repoDir,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '暂存落库前中断测试D',
+        projectDir: repoDir,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const taskId = snap.task.id;
       const [dev] = await hireSeats(k1.orchestrator, taskId, snap.task.leadSeatId, [
@@ -591,8 +762,16 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         () => k1.orchestrator.mergeApply(taskId, preview.targetHead, preview.candidateSha),
         /SIMULATED_CRASH_BEFORE_DB_STASH_RECORD/,
       );
-      assert.equal(k1.store.runtime.getMergeIntent(intentIdD)!.stashSha, null, 'DB stashSha must still be null before recordMergeIntentStash');
-      assert.equal(await readPrivateStashSha(repoDir, mergeStashRef(intentIdD)), pinnedShaD, 'private ref must be discoverable from intentId');
+      assert.equal(
+        k1.store.runtime.getMergeIntent(intentIdD)!.stashSha,
+        null,
+        'DB stashSha must still be null before recordMergeIntentStash',
+      );
+      assert.equal(
+        await readPrivateStashSha(repoDir, mergeStashRef(intentIdD)),
+        pinnedShaD,
+        'private ref must be discoverable from intentId',
+      );
       // Simulate that git reset + merge completed on disk while DB stashSha remained null
       execFileSync('git', ['reset', '--hard', 'HEAD'], { cwd: repoDir });
       execFileSync('git', ['merge', '--no-ff', preview.candidateSha, '-m', 'simulated merge D'], { cwd: repoDir });
@@ -604,7 +783,7 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       try {
         assert.equal((await gitOrThrow(repoDir, ['rev-parse', 'HEAD'])).trim(), mergedShaD);
         assert.equal(fs.readFileSync(path.join(repoDir, 'staged-d.txt'), 'utf8'), 'staged D before db\n');
-        assert.equal((await gitOrThrow(repoDir, ['show', ':staged-d.txt'])), 'staged D before db\n');
+        assert.equal(await gitOrThrow(repoDir, ['show', ':staged-d.txt']), 'staged D before db\n');
         assert.equal(await readPrivateStashSha(repoDir, mergeStashRef(intentIdD)), null);
         const intentAfter = k2.store.runtime.getMergeIntent(intentIdD)!;
         assert.equal(intentAfter.state, 'completed');
@@ -623,7 +802,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       const wtF1 = path.join(base, 'wt-f1') as AbsPath;
       initTempRepo(repoF1);
       const kF1 = await createKernel({
-        dataDir: dataF1, dbPath: path.join(dataF1, 'kernel.sqlite'), worktreeRoot: wtF1, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir: dataF1,
+        dbPath: path.join(dataF1, 'kernel.sqlite'),
+        worktreeRoot: wtF1,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterStashPinnedBeforeDbRecord: () => {
@@ -635,8 +818,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       });
       try {
         const snap = await kF1.orchestrator.createTask({
-          title: '未跟踪并发更新保留测试F1', projectDir: repoF1,
-          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+          title: '未跟踪并发更新保留测试F1',
+          projectDir: repoF1,
+          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+          permission: 'auto_edit',
         });
         const [dev] = await hireSeats(kF1.orchestrator, snap.task.id, snap.task.leadSeatId, [
           { handle: '开发F1', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -653,7 +838,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         const prev = await kF1.orchestrator.mergePreview(snap.task.id);
         const res = await kF1.orchestrator.mergeApply(snap.task.id, prev.targetHead, prev.candidateSha);
         assert.equal(res.status, 'merged');
-        assert.equal(fs.readFileSync(path.join(repoF1, 'user-notes.txt'), 'utf8'), 'CONTENT_B_MUST_WIN\n', 'unrelated untracked file updated to B must never be overwritten by A');
+        assert.equal(
+          fs.readFileSync(path.join(repoF1, 'user-notes.txt'), 'utf8'),
+          'CONTENT_B_MUST_WIN\n',
+          'unrelated untracked file updated to B must never be overwritten by A',
+        );
       } finally {
         await kF1.close();
       }
@@ -667,7 +856,11 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       execFileSync('git', ['add', 'config'], { cwd: repoF2 });
       execFileSync('git', ['commit', '-q', '-m', 'add config'], { cwd: repoF2 });
       const kF2 = await createKernel({
-        dataDir: dataF2, dbPath: path.join(dataF2, 'kernel.sqlite'), worktreeRoot: wtF2, startMcp: false, adapters: makeFakeAdapters(),
+        dataDir: dataF2,
+        dbPath: path.join(dataF2, 'kernel.sqlite'),
+        worktreeRoot: wtF2,
+        startMcp: false,
+        adapters: makeFakeAdapters(),
         worktree: {
           mergeTestHooks: {
             onAfterStashPinnedBeforeDbRecord: () => {
@@ -679,8 +872,10 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
       });
       try {
         const snap = await kF2.orchestrator.createTask({
-          title: '碰撞未跟踪并发漂移拒停测试F2', projectDir: repoF2,
-          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+          title: '碰撞未跟踪并发漂移拒停测试F2',
+          projectDir: repoF2,
+          lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+          permission: 'auto_edit',
         });
         const [dev] = await hireSeats(kF2.orchestrator, snap.task.id, snap.task.leadSeatId, [
           { handle: '开发F2', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -697,9 +892,17 @@ test('merge/apply crash between git merge and stash pop (hasStaged=true): restar
         const prev = await kF2.orchestrator.mergePreview(snap.task.id);
         const res = await kF2.orchestrator.mergeApply(snap.task.id, prev.targetHead, prev.candidateSha);
         assert.equal(res.status, 'conflict', 'drifted colliding untracked file must abort before any deletion or reset');
-        assert.equal(fs.readFileSync(path.join(repoF2, 'config', 'settings.json'), 'utf8'), '{"ver":"B_NEWER"}\n', 'newer colliding untracked content B must be preserved untouched');
-        assert.match((await gitOrThrow(repoF2, ['status', '--porcelain'])), /^D  config$/m, 'staged deletion must remain untouched');
-        assert.equal((await gitOrThrow(repoF2, ['for-each-ref', 'refs/swarmide/merge-stash/'])).trim(), '', 'aborted private stash ref must be cleaned up');
+        assert.equal(
+          fs.readFileSync(path.join(repoF2, 'config', 'settings.json'), 'utf8'),
+          '{"ver":"B_NEWER"}\n',
+          'newer colliding untracked content B must be preserved untouched',
+        );
+        assert.match(await gitOrThrow(repoF2, ['status', '--porcelain']), /^D  config$/m, 'staged deletion must remain untouched');
+        assert.equal(
+          (await gitOrThrow(repoF2, ['for-each-ref', 'refs/swarmide/merge-stash/'])).trim(),
+          '',
+          'aborted private stash ref must be cleaned up',
+        );
       } finally {
         await kF2.close();
       }
@@ -721,8 +924,10 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
 
     const k1 = await createKernel({ dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
     const snap = await k1.orchestrator.createTask({
-      title: '清理失败重试测试', projectDir: repoDir,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      title: '清理失败重试测试',
+      projectDir: repoDir,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
     });
     const taskId = snap.task.id;
     const [dev] = await hireSeats(k1.orchestrator, taskId, snap.task.leadSeatId, [
@@ -736,7 +941,9 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
 
     // Inject recoverable exception into cleanupTaskWorktrees on first mergeApply
     const origCleanup = k1.worktrees.cleanupTaskWorktrees.bind(k1.worktrees);
-    k1.worktrees.cleanupTaskWorktrees = async () => { throw new Error('TRANSIENT_CLEANUP_IO_ERROR'); };
+    k1.worktrees.cleanupTaskWorktrees = async () => {
+      throw new Error('TRANSIENT_CLEANUP_IO_ERROR');
+    };
     const preview = await k1.orchestrator.mergePreview(taskId);
     const applyRes = await k1.orchestrator.mergeApply(taskId, preview.targetHead, preview.candidateSha);
     assert.equal(applyRes.status, 'merged');
@@ -753,7 +960,11 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
 
     // Restart 1: git worktree remove fails -> must land in failed (NOT clear cleanup_pending!)
     const k2 = await createKernel({ dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
-    assert.equal(k2.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending, true, 'cleanup_pending must stay true when git worktree remove returns non-zero');
+    assert.equal(
+      k2.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending,
+      true,
+      'cleanup_pending must stay true when git worktree remove returns non-zero',
+    );
     assert.equal(fs.existsSync(devWt.path), true, 'locked worktree still present');
     await k2.close();
 
@@ -762,33 +973,55 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
 
     // Restart 2a: inject exit code 128 on target ref `rev-parse` -> MUST keep cleanup_pending=true & worktree intact!
     const k2a = await createKernel({
-      dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+      dataDir,
+      dbPath,
+      worktreeRoot: wtRoot,
+      startMcp: false,
+      adapters: makeFakeAdapters(),
       worktree: {
-        gitRunner: (cwd, args) => args[0] === 'rev-parse' && args.includes('refs/heads/main')
-          ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: simulated rev-parse failure', enoent: false })
-          : gitExec(cwd, args),
+        gitRunner: (cwd, args) =>
+          args[0] === 'rev-parse' && args.includes('refs/heads/main')
+            ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: simulated rev-parse failure', enoent: false })
+            : gitExec(cwd, args),
       },
     });
-    assert.equal(k2a.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending, true, 'target ref rev-parse failure must keep cleanup_pending=true');
+    assert.equal(
+      k2a.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending,
+      true,
+      'target ref rev-parse failure must keep cleanup_pending=true',
+    );
     assert.equal(k2a.store.runtime.worktrees(taskId).length >= 1, true, 'worktree must remain tracked for retry');
     await k2a.close();
 
     // Restart 2b: inject exit code 128 on `for-each-ref` -> MUST keep cleanup_pending=true so branch cleanup retries!
     const k2b = await createKernel({
-      dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters(),
+      dataDir,
+      dbPath,
+      worktreeRoot: wtRoot,
+      startMcp: false,
+      adapters: makeFakeAdapters(),
       worktree: {
-        gitRunner: (cwd, args) => args[0] === 'for-each-ref'
-          ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: simulated for-each-ref failure', enoent: false })
-          : gitExec(cwd, args),
+        gitRunner: (cwd, args) =>
+          args[0] === 'for-each-ref'
+            ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: simulated for-each-ref failure', enoent: false })
+            : gitExec(cwd, args),
       },
     });
-    assert.equal(k2b.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending, true, 'for-each-ref failure must keep cleanup_pending=true');
+    assert.equal(
+      k2b.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending,
+      true,
+      'for-each-ref failure must keep cleanup_pending=true',
+    );
     await k2b.close();
 
     // Restart 3 (healthy Git) -> retry finishes cleanup and clears cleanup_pending!
     const k3 = await createKernel({ dataDir, dbPath, worktreeRoot: wtRoot, startMcp: false, adapters: makeFakeAdapters() });
     try {
-      assert.equal(k3.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending, false, 'cleanup_pending must clear once retry succeeds');
+      assert.equal(
+        k3.store.runtime.getMergeIntent(intentAfterThrow.id)!.cleanupPending,
+        false,
+        'cleanup_pending must clear once retry succeeds',
+      );
       assert.equal(fs.existsSync(devWt.path), false, 'worktree must be removed after recovery');
       assert.equal(k3.store.runtime.worktrees(taskId).length, 0, 'all task worktrees cleaned');
     } finally {
@@ -797,12 +1030,19 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
 
     // Entry check: missing repoRoot with tracked worktrees must report failed (not empty report)
     const missingRepo = path.join(base, 'repo-missing') as AbsPath;
-    const kMiss = await createKernel({ dbPath: ':memory:', worktreeRoot: path.join(base, 'wt-miss') as AbsPath, startMcp: false, adapters: makeFakeAdapters() });
+    const kMiss = await createKernel({
+      dbPath: ':memory:',
+      worktreeRoot: path.join(base, 'wt-miss') as AbsPath,
+      startMcp: false,
+      adapters: makeFakeAdapters(),
+    });
     try {
       initTempRepo(missingRepo);
       const sMiss = await kMiss.orchestrator.createTask({
-        title: '仓库暂不可用测试', projectDir: missingRepo,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '仓库暂不可用测试',
+        projectDir: missingRepo,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const [devM] = await hireSeats(kMiss.orchestrator, sMiss.task.id, sMiss.task.leadSeatId, [
         { handle: '开发M', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -820,11 +1060,19 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
     const data2 = path.join(base, 'data-retain') as AbsPath;
     const wt2 = path.join(base, 'wt-retain') as AbsPath;
     initTempRepo(repo2);
-    const kRet = await createKernel({ dataDir: data2, dbPath: path.join(data2, 'kernel.sqlite'), worktreeRoot: wt2, startMcp: false, adapters: makeFakeAdapters() });
+    const kRet = await createKernel({
+      dataDir: data2,
+      dbPath: path.join(data2, 'kernel.sqlite'),
+      worktreeRoot: wt2,
+      startMcp: false,
+      adapters: makeFakeAdapters(),
+    });
     try {
       const s2 = await kRet.orchestrator.createTask({
-        title: '保留未合入工作树测试', projectDir: repo2,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: '保留未合入工作树测试',
+        projectDir: repo2,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       const [devA, devB] = await hireSeats(kRet.orchestrator, s2.task.id, s2.task.leadSeatId, [
         { handle: '开发甲', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -844,7 +1092,11 @@ test('merge cleanup distinguishes retryable failures (thrown error & git worktre
       assert.equal(res2.cleanup?.failed?.length ?? 0, 0, 'intentional retention must not be classified as failure');
       assert.ok((res2.cleanup?.retained.length ?? 0) >= 1, 'dirty worktree must be reported in retained');
       assert.equal(fs.existsSync(wtB.path), true, 'dirty worktree must be preserved');
-      assert.equal(kRet.store.runtime.listMergeIntentsOfTask(s2.task.id)[0]!.cleanupPending, false, 'cleanup_pending clears when only intentional retentions remain');
+      assert.equal(
+        kRet.store.runtime.listMergeIntentsOfTask(s2.task.id)[0]!.cleanupPending,
+        false,
+        'cleanup_pending clears when only intentional retentions remain',
+      );
     } finally {
       await kRet.close();
     }

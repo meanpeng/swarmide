@@ -9,9 +9,17 @@ const HASH_CHUNK_BYTES = 64 * 1024;
 
 export function hashWorkingTreeFile(absPath: string): string {
   let st: fs.Stats;
-  try { st = fs.lstatSync(absPath); } catch { return 'missing'; }
+  try {
+    st = fs.lstatSync(absPath);
+  } catch {
+    return 'missing';
+  }
   if (st.isSymbolicLink()) {
-    try { return `symlink:${fs.readlinkSync(absPath)}`; } catch { return 'symlink:unreadable'; }
+    try {
+      return `symlink:${fs.readlinkSync(absPath)}`;
+    } catch {
+      return 'symlink:unreadable';
+    }
   }
   if (st.isDirectory()) return `dir:${Math.trunc(st.mtimeMs)}`;
   if (!st.isFile()) return `other:${st.mode}:${st.size}:${Math.trunc(st.mtimeMs)}`;
@@ -27,7 +35,9 @@ export function hashWorkingTreeFile(absPath: string): string {
         if (n <= 0) break;
         h.update(n === HASH_CHUNK_BYTES ? buf : buf.subarray(0, n));
       }
-    } finally { fs.closeSync(fd); }
+    } finally {
+      fs.closeSync(fd);
+    }
   }
   const execBit = (st.mode & 0o111) !== 0 ? 'x' : 'r';
   return `file:${execBit}:${st.size}:${h.digest('hex')}`;
@@ -42,9 +52,10 @@ async function inspectWorkspaceFile(
   runGit: GitRunner = git,
 ): Promise<{ fingerprint: string; tracked: boolean }> {
   const absPath = assertSafePathInside(root, relPath);
-  const headSha = precomputed && 'headSha' in precomputed
-    ? (precomputed.headSha ?? 'no-head')
-    : ((await runGit(root, ['rev-parse', 'HEAD'])).stdout.trim() || 'no-head');
+  const headSha =
+    precomputed && 'headSha' in precomputed
+      ? (precomputed.headSha ?? 'no-head')
+      : (await runGit(root, ['rev-parse', 'HEAD'])).stdout.trim() || 'no-head';
 
   let statusCode = precomputed?.statusCode;
   if (statusCode === undefined) {
@@ -59,7 +70,8 @@ async function inspectWorkspaceFile(
   // so no await separates content verification from subsequent untracked deletion / checkout.
   const worktreeDigest = hashWorkingTreeFile(absPath);
 
-  const hash = crypto.createHash('sha256')
+  const hash = crypto
+    .createHash('sha256')
     .update(JSON.stringify([headSha, statusCode, indexEntry, worktreeDigest]))
     .digest('hex')
     .slice(0, 32);
@@ -70,7 +82,7 @@ async function inspectWorkspaceFile(
  * Compute a deterministic fingerprint for a single file in a Git workspace based on
  * HEAD, porcelain XY status, index blob entry, and full working-tree content.
  */
-export async function computeWorkspaceFileFingerprint(
+async function computeWorkspaceFileFingerprint(
   projectDir: AbsPath,
   relPath: string,
   precomputed?: { headSha?: string | null; statusCode?: string },
@@ -78,7 +90,21 @@ export async function computeWorkspaceFileFingerprint(
   return (await inspectWorkspaceFile(path.resolve(projectDir), relPath, precomputed)).fingerprint;
 }
 
-const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.cache', 'coverage', 'target', '.venv', 'venv', '__pycache__', '.turbo']);
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  '.next',
+  '.nuxt',
+  '.cache',
+  'coverage',
+  'target',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.turbo',
+]);
 
 function assertSafePathInside(rootDir: string, relPath: string): AbsPath {
   const root = path.resolve(rootDir);
@@ -93,20 +119,30 @@ export async function listWorkspaceFiles(projectDir: AbsPath, limit = 1500): Pro
   if (!fs.existsSync(root)) return [];
   const gitRes = await git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
   if (gitRes.code === 0 && gitRes.stdout.length > 0) {
-    return gitRes.stdout.split('\0').filter(Boolean).slice(0, cap).map((rel) => ({ path: rel, absPath: path.join(root, rel) as AbsPath }));
+    return gitRes.stdout
+      .split('\0')
+      .filter(Boolean)
+      .slice(0, cap)
+      .map((rel) => ({ path: rel, absPath: path.join(root, rel) as AbsPath }));
   }
-  const out: WorkspaceFileEntry[] = [], queue = [''];
+  const out: WorkspaceFileEntry[] = [],
+    queue = [''];
   while (queue.length > 0 && out.length < cap) {
     const relDir = queue.shift()!;
     let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(relDir ? path.join(root, relDir) : root, { withFileTypes: true }); } catch { continue; }
+    try {
+      entries = fs.readdirSync(relDir ? path.join(root, relDir) : root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
       if (out.length >= cap) break;
       if (ent.name === '.DS_Store') continue;
       const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
-      if (ent.isDirectory()) { if (!IGNORED_DIRS.has(ent.name) && queue.length < 400) queue.push(rel); }
-      else if (ent.isFile()) out.push({ path: rel, absPath: path.join(root, rel) as AbsPath });
+      if (ent.isDirectory()) {
+        if (!IGNORED_DIRS.has(ent.name) && queue.length < 400) queue.push(rel);
+      } else if (ent.isFile()) out.push({ path: rel, absPath: path.join(root, rel) as AbsPath });
     }
   }
   return out;
@@ -120,9 +156,17 @@ function makeSyntheticUntrackedDiff(relPath: string, absPath: string): { diff: s
     if (buf.includes(0)) return { diff: null, additions: null };
     const lines = buf.toString('utf8').split('\n');
     if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-    const header = [`diff --git a/${relPath} b/${relPath}`, 'new file mode 100644', '--- /dev/null', `+++ b/${relPath}`, `@@ -0,0 +1,${Math.max(lines.length, 1)} @@`];
+    const header = [
+      `diff --git a/${relPath} b/${relPath}`,
+      'new file mode 100644',
+      '--- /dev/null',
+      `+++ b/${relPath}`,
+      `@@ -0,0 +1,${Math.max(lines.length, 1)} @@`,
+    ];
     return { diff: [...header, ...lines.map((l) => `+${l}`)].join('\n'), additions: lines.length };
-  } catch { return { diff: null, additions: null }; }
+  } catch {
+    return { diff: null, additions: null };
+  }
 }
 
 export async function getGitWorkspaceStatus(projectDir: AbsPath): Promise<GitWorkspaceStatus> {
@@ -131,8 +175,10 @@ export async function getGitWorkspaceStatus(projectDir: AbsPath): Promise<GitWor
     return { isGitRepo: false, branch: null, headSha: null, files: [], rawDiffStat: '' };
   }
   const [branchRes, headRes, statusRes, statRes] = await Promise.all([
-    git(root, ['rev-parse', '--abbrev-ref', 'HEAD']), git(root, ['rev-parse', 'HEAD']),
-    git(root, ['status', '--porcelain=v1', '-uall', '-z']), git(root, ['diff', 'HEAD', '--stat']),
+    git(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    git(root, ['rev-parse', 'HEAD']),
+    git(root, ['status', '--porcelain=v1', '-uall', '-z']),
+    git(root, ['diff', 'HEAD', '--stat']),
   ]);
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() : null;
   const headSha = headRes.code === 0 ? headRes.stdout.trim() : null;
@@ -145,39 +191,81 @@ export async function getGitWorkspaceStatus(projectDir: AbsPath): Promise<GitWor
     if (e.length < 4) continue;
     const [x, y] = [e[0]!, e[1]!];
     if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
-    const status: GitStatusFile['status'] = x === '?' && y === '?' ? 'untracked' : x === 'A' || y === 'A' ? 'added' : x === 'D' || y === 'D' ? 'deleted' : x === 'R' || y === 'R' ? 'renamed' : 'modified';
+    const status: GitStatusFile['status'] =
+      x === '?' && y === '?'
+        ? 'untracked'
+        : x === 'A' || y === 'A'
+          ? 'added'
+          : x === 'D' || y === 'D'
+            ? 'deleted'
+            : x === 'R' || y === 'R'
+              ? 'renamed'
+              : 'modified';
     parsed.push({ path: e.slice(3), status, staged: x !== ' ' && x !== '?', statusCode: `${x}${y}` });
   }
 
-  const files: GitStatusFile[] = await Promise.all(parsed.slice(0, 60).map(async (item): Promise<GitStatusFile> => {
-    const fingerprint = await computeWorkspaceFileFingerprint(root as AbsPath, item.path, { headSha, statusCode: item.statusCode });
-    if (item.status === 'untracked') {
-      const syn = makeSyntheticUntrackedDiff(item.path, path.join(root, item.path));
-      return { path: item.path, status: 'untracked', staged: false, additions: syn.additions, deletions: syn.additions !== null ? 0 : null, unifiedDiff: syn.diff, fingerprint };
-    }
-    const diffRes = await git(root, headSha ? ['diff', 'HEAD', '--no-color', '--', item.path] : ['diff', '--cached', '--no-color', '--', item.path]);
-    const raw = diffRes.code === 0 ? diffRes.stdout.trimEnd() : '';
-    if (!raw) return { path: item.path, status: item.status, staged: item.staged, additions: null, deletions: null, unifiedDiff: null, fingerprint };
-    const trimmed = raw.length > 240_000 ? `${raw.slice(0, 240_000)}\n... (diff 已截断)` : raw;
-    let additions = 0, deletions = 0;
-    for (const l of trimmed.split('\n')) {
-      if (l.startsWith('+++') || l.startsWith('---')) continue;
-      if (l.startsWith('+')) additions++; else if (l.startsWith('-')) deletions++;
-    }
-    return { path: item.path, status: item.status, staged: item.staged, additions, deletions, unifiedDiff: trimmed, fingerprint };
-  }));
+  const files: GitStatusFile[] = await Promise.all(
+    parsed.slice(0, 60).map(async (item): Promise<GitStatusFile> => {
+      const fingerprint = await computeWorkspaceFileFingerprint(root as AbsPath, item.path, { headSha, statusCode: item.statusCode });
+      if (item.status === 'untracked') {
+        const syn = makeSyntheticUntrackedDiff(item.path, path.join(root, item.path));
+        return {
+          path: item.path,
+          status: 'untracked',
+          staged: false,
+          additions: syn.additions,
+          deletions: syn.additions !== null ? 0 : null,
+          unifiedDiff: syn.diff,
+          fingerprint,
+        };
+      }
+      const diffRes = await git(
+        root,
+        headSha ? ['diff', 'HEAD', '--no-color', '--', item.path] : ['diff', '--cached', '--no-color', '--', item.path],
+      );
+      const raw = diffRes.code === 0 ? diffRes.stdout.trimEnd() : '';
+      if (!raw)
+        return {
+          path: item.path,
+          status: item.status,
+          staged: item.staged,
+          additions: null,
+          deletions: null,
+          unifiedDiff: null,
+          fingerprint,
+        };
+      const trimmed = raw.length > 240_000 ? `${raw.slice(0, 240_000)}\n... (diff 已截断)` : raw;
+      let additions = 0,
+        deletions = 0;
+      for (const l of trimmed.split('\n')) {
+        if (l.startsWith('+++') || l.startsWith('---')) continue;
+        if (l.startsWith('+')) additions++;
+        else if (l.startsWith('-')) deletions++;
+      }
+      return { path: item.path, status: item.status, staged: item.staged, additions, deletions, unifiedDiff: trimmed, fingerprint };
+    }),
+  );
   return { isGitRepo: true, branch, headSha, files, rawDiffStat };
 }
 
-export async function commitWorkspace(projectDir: AbsPath, message: string, paths?: string[]): Promise<{ sha: string; branch: string | null; summary: string }> {
+export async function commitWorkspace(
+  projectDir: AbsPath,
+  message: string,
+  paths?: string[],
+): Promise<{ sha: string; branch: string | null; summary: string }> {
   const root = path.resolve(projectDir);
   const cleanMsg = message.trim();
   if (!cleanMsg) throw new KernelError('bad_request', '提交说明不能为空');
-  if (paths?.length) { for (const p of paths) assertSafePathInside(root, p); await gitOrThrow(root, ['add', '--', ...paths]); }
-  else await gitOrThrow(root, ['add', '-A']);
+  if (paths?.length) {
+    for (const p of paths) assertSafePathInside(root, p);
+    await gitOrThrow(root, ['add', '--', ...paths]);
+  } else await gitOrThrow(root, ['add', '-A']);
   if ((await git(root, ['diff', '--cached', '--quiet'])).code === 0) throw new KernelError('conflict', '当前没有可提交的变更');
   await gitOrThrow(root, ['commit', '-m', cleanMsg]);
-  const [shaOut, branchOut] = await Promise.all([gitOrThrow(root, ['rev-parse', 'HEAD']), git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])]);
+  const [shaOut, branchOut] = await Promise.all([
+    gitOrThrow(root, ['rev-parse', 'HEAD']),
+    git(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
+  ]);
   const sha = shaOut.trim();
   return { sha, branch: branchOut.code === 0 ? branchOut.stdout.trim() : null, summary: `${sha.slice(0, 7)} ${cleanMsg.split('\n')[0]}` };
 }
@@ -195,7 +283,9 @@ export async function revertWorkspaceFile(
     const inspected = await inspectWorkspaceFile(root, relPath, undefined, runGit);
     if (inspected.fingerprint !== expectedFingerprint) {
       throw new KernelError('conflict', `文件 ${relPath} 在查看后已发生变化，请刷新状态后重试撤回`, {
-        path: relPath, expectedFingerprint, actualFingerprint: inspected.fingerprint,
+        path: relPath,
+        expectedFingerprint,
+        actualFingerprint: inspected.fingerprint,
       });
     }
     tracked = inspected.tracked;
@@ -214,7 +304,19 @@ export function listSlashCommands(): SlashCommandItem[] {
     { name: 'new', description: '新建任务（⌘N）', source: 'builtin', action: 'ui' },
     { name: 'diff', description: '打开 Diff：查看改动并提交', source: 'builtin', action: 'ui' },
     { name: 'board', description: '打开看板：按进度查看交付', source: 'builtin', action: 'ui' },
-    { name: 'hire', description: '请主控评估分工，提出招聘计划', source: 'builtin', action: 'prompt', promptTemplate: '请评估这个任务的复杂度，按需拆分岗位并用 propose_staffing 提出招聘计划：' },
-    { name: 'review', description: '审查未提交改动中的风险与 Bug', source: 'builtin', action: 'prompt', promptTemplate: '请审查当前工作区的所有未提交改动，重点排查逻辑漏洞、边界竞态和遗漏测试，给出具体文件与行号：' },
+    {
+      name: 'hire',
+      description: '请主控评估分工，提出招聘计划',
+      source: 'builtin',
+      action: 'prompt',
+      promptTemplate: '请评估这个任务的复杂度，按需拆分岗位并用 propose_staffing 提出招聘计划：',
+    },
+    {
+      name: 'review',
+      description: '审查未提交改动中的风险与 Bug',
+      source: 'builtin',
+      action: 'prompt',
+      promptTemplate: '请审查当前工作区的所有未提交改动，重点排查逻辑漏洞、边界竞态和遗漏测试，给出具体文件与行号：',
+    },
   ];
 }

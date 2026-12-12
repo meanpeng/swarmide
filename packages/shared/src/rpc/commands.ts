@@ -1,5 +1,16 @@
 import type {
-  AbsPath, ApprovalId, AssignmentId, BackendKind, BoardSeq, Effort, ExperienceId, ModelRef, PermissionProfile, QueuedMessageId, SeatId, TaskId,
+  AbsPath,
+  ApprovalId,
+  AssignmentId,
+  BackendKind,
+  BoardSeq,
+  Effort,
+  ExperienceId,
+  ModelRef,
+  PermissionProfile,
+  QueuedMessageId,
+  SeatId,
+  TaskId,
 } from '../core';
 import type { ApprovalRequest } from '../approval';
 import type { Assignment } from '../assignment';
@@ -15,7 +26,17 @@ import type { EngineCapabilities, ApprovalDecision } from '../engine';
 import type { QuotaSnapshot, TaskMetrics } from '../metrics';
 import type { DeliveryDiffResult, DeliverySummary } from '../delivery';
 import type {
-  ExperienceCleanupParams, ExperienceCleanupResult, ExperienceCreateParams, ExperienceEntry, ExperienceExportParams, ExperienceExportResult, ExperienceListParams, ExperienceListResult, ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch,
+  ExperienceCleanupParams,
+  ExperienceCleanupResult,
+  ExperienceCreateParams,
+  ExperienceEntry,
+  ExperienceExportParams,
+  ExperienceExportResult,
+  ExperienceListParams,
+  ExperienceListResult,
+  ExperienceStatus,
+  ExperienceUndoResult,
+  ExperienceUpdatePatch,
 } from '../experience';
 import type { ModelScorecard } from '../talent';
 
@@ -42,19 +63,14 @@ export interface MergeApplyResult {
 export interface AnswerAskUserParams {
   taskId: TaskId;
   gateSeq: BoardSeq;
-  /** 单题调用方可提交回答文本；传 `answers` 时可省略。 */
-  answer?: string;
-  selectedOption?: string | null;
   /** 结构化批量回答（每题一项，未列出的题视为跳过）。 */
-  answers?: AskUserQuestionAnswer[];
+  answers: AskUserQuestionAnswer[];
 }
 
 export interface AnswerAskUserResult {
   gateSeq: BoardSeq;
   receiptSeq: BoardSeq;
-  answer: string;
-  selectedOption: string | null;
-  answers?: AskUserQuestionAnswer[];
+  answers: AskUserQuestionAnswer[];
   resolvedBy?: AskUserResolvedBy;
 }
 
@@ -73,27 +89,6 @@ export interface CancelAskUserResult {
 
 export interface CreatedTaskSnapshot extends TaskSnapshot {
   inheritedSeatIds: Partial<Record<SeatId, SeatId>>;
-}
-
-export interface RosterChangeAppliedItem {
-  seatId: SeatId;
-  handle: string;
-  kind: 'patch' | 'dismiss';
-  summary: string[];
-  promoted?: boolean;
-  mergeInto?: string;
-  migratedExperiences?: number;
-  deduplicatedExperiences?: number;
-  skippedCopyTasks?: Array<{ taskId: TaskId; title: string; reason: string }>;
-}
-
-export interface RosterChangeDecisionResult {
-  gateSeq: BoardSeq;
-  status: 'approved' | 'rejected' | 'superseded';
-  receiptSeq: BoardSeq;
-  applied?: RosterChangeAppliedItem[];
-  auditSeq?: BoardSeq;
-  reason?: string;
 }
 
 export interface SearchHit {
@@ -144,9 +139,27 @@ export interface SlashCommandItem {
 }
 
 export interface RpcCommands {
-  'kernel/hello': { params: { uiVersion: string; contractVersion: string }; result: { kernelVersion: string; contractVersion: string; backends: EngineCapabilities[] } };
+  'kernel/hello': {
+    params: { uiVersion: string; contractVersion: string };
+    result: { kernelVersion: string; contractVersion: string; backends: EngineCapabilities[] };
+  };
   'task/list': { params: { query?: string; includeArchived?: boolean }; result: TaskSummary[] };
-  'task/create': { params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile }; result: CreatedTaskSnapshot };
+  'task/create': {
+    params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile };
+    result: CreatedTaskSnapshot;
+  };
+  'attention/batch': {
+    params: { taskIds: TaskId[] };
+    result: {
+      asOfEventSeq: number;
+      tasks: {
+        taskId: TaskId;
+        attention: TaskSnapshot['attention'];
+        seats: Pick<TaskSnapshot['seats'][number], 'id' | 'handle'>[];
+        integrationHead: string | null;
+      }[];
+    };
+  };
   'task/get': { params: { taskId: TaskId }; result: TaskSnapshot };
   'task/metrics': { params: { taskId: TaskId }; result: TaskMetrics };
   'task/rename': { params: { taskId: TaskId; title: string }; result: Task };
@@ -164,22 +177,33 @@ export interface RpcCommands {
   };
   'queue/remove': { params: { taskId: TaskId; queueId: QueuedMessageId }; result: { ok: true; removed: boolean } };
   'queue/sendNow': { params: { taskId: TaskId; queueId: QueuedMessageId; strategy?: 'steer' | 'interrupt' }; result: QueueSendNowResult };
-  'staffing/decide': { params: { taskId: TaskId; proposalSeq: BoardSeq; decision: 'approve' | 'reject'; rows?: StaffingRow[] }; result: { seats: Seat[] } };
-  'seat/decideRosterChange': { params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' }; result: RosterChangeDecisionResult };
+  'staffing/decide': {
+    params: { taskId: TaskId; proposalSeq: BoardSeq; decision: 'approve' | 'reject'; rows?: StaffingRow[] };
+    result: { seats: Seat[] };
+  };
   'review/decideEscalation': {
     params: { taskId: TaskId; gateSeq: BoardSeq; decision: ReviewEscalationDecision };
     result: { gateSeq: BoardSeq; decision: ReviewEscalationDecision; assignment: Assignment; receiptSeq: BoardSeq };
   };
-  'gate/decideQuotaBlocked': { params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'wait' }; result: { gateSeq: BoardSeq; decision: 'wait'; receiptSeq: BoardSeq } };
+  'gate/decideQuotaBlocked': {
+    params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'wait' };
+    result: { gateSeq: BoardSeq; decision: 'wait'; receiptSeq: BoardSeq };
+  };
   'gate/answerAskUser': { params: AnswerAskUserParams; result: AnswerAskUserResult };
   'gate/pauseAskUserTimeout': { params: { taskId: TaskId; gateSeq: BoardSeq }; result: PauseAskUserTimeoutResult };
   'gate/cancelAskUser': { params: { taskId: TaskId; gateSeq: BoardSeq }; result: CancelAskUserResult };
   'seat/retry': { params: { taskId: TaskId; seatId: SeatId }; result: { seat: Seat; requeued: BoardSeq[] } };
-  'seat/rename': { params: { taskId: TaskId; seatId: SeatId; handle: string }; result: { seat: Seat; migratedExperiences: number; renamedSeatIds: SeatId[] } };
-  'seat/dismiss': { params: { taskId: TaskId; seatId: SeatId; discardUnmergedWork: boolean; cascadeWorkspaceRoster?: boolean }; result: Seat };
+  'seat/rename': { params: { taskId: TaskId; seatId: SeatId; handle: string }; result: { seat: Seat; renamedSeatIds: SeatId[] } };
+  'seat/dismiss': {
+    params: { taskId: TaskId; seatId: SeatId; discardUnmergedWork: boolean; cascadeWorkspaceRoster?: boolean };
+    result: Seat;
+  };
   'seat/clearIdleRoster': { params: { taskId: TaskId; seatIds: SeatId[] }; result: ClearIdleRosterResult };
   'seat/setModel': { params: { taskId: TaskId; seatId: SeatId; model: ModelRef }; result: Seat };
-  'seat/setPermission': { params: { taskId: TaskId; seatId: SeatId; permission: PermissionProfile; confirmFullAccess?: boolean }; result: Seat };
+  'seat/setPermission': {
+    params: { taskId: TaskId; seatId: SeatId; permission: PermissionProfile; confirmFullAccess?: boolean };
+    result: Seat;
+  };
   'session/interrupt': { params: { taskId: TaskId; seatId: SeatId }; result: { ok: boolean } };
   'session/compact': { params: { taskId: TaskId; seatId: SeatId }; result: { mode: 'native' | 'summary_relay' } };
   'session/reset': { params: { taskId: TaskId; seatId: SeatId }; result: { ok: true } };
@@ -189,11 +213,14 @@ export interface RpcCommands {
   'merge/check': { params: { taskId: TaskId; expectedTargetHead: string; expectedCandidateSha: string }; result: { status: 'running' } };
   'merge/apply': { params: { taskId: TaskId; expectedTargetHead: string; expectedCandidateSha: string }; result: MergeApplyResult };
   'merge/resolveReconcile': { params: { taskId: TaskId; intentId: string; note?: string }; result: { status: 'resolved' } };
-  'delivery/list': { params: { taskId: TaskId }; result: DeliverySummary[] };
+  'delivery/list': { params: { taskId: TaskId; summaryOnly?: boolean }; result: DeliverySummary[] };
   'delivery/diff': { params: { taskId: TaskId; assignmentId: AssignmentId }; result: DeliveryDiffResult };
   'workspace/files': { params: { projectDir: AbsPath; limit?: number }; result: WorkspaceFileEntry[] };
   'git/status': { params: { projectDir: AbsPath }; result: GitWorkspaceStatus };
-  'git/commit': { params: { projectDir: AbsPath; message: string; paths?: string[] }; result: { sha: string; branch: string | null; summary: string } };
+  'git/commit': {
+    params: { projectDir: AbsPath; message: string; paths?: string[] };
+    result: { sha: string; branch: string | null; summary: string };
+  };
   'git/revert': { params: { projectDir: AbsPath; path: string; expectedFingerprint?: string }; result: { ok: true } };
   'slash/list': { params: { projectDir?: AbsPath | null; backend?: BackendKind }; result: SlashCommandItem[] };
   'quota/refresh': { params: { backend?: BackendKind }; result: QuotaSnapshot[] };
@@ -230,7 +257,10 @@ export interface RpcCommands {
   'terminal/resize': { params: { terminalId: TerminalId; cols: number; rows: number }; result: { ok: true } };
   'terminal/close': { params: { terminalId: TerminalId }; result: { ok: true } };
   'git/push': { params: { projectDir: AbsPath; remote?: string }; result: GitPushResult };
-  'git/prCreate': { params: { projectDir: AbsPath; title: string; body?: string; base?: string; draft?: boolean }; result: GitPrCreateResult };
+  'git/prCreate': {
+    params: { projectDir: AbsPath; title: string; body?: string; base?: string; draft?: boolean };
+    result: GitPrCreateResult;
+  };
   'git/checks': { params: { projectDir: AbsPath }; result: GitChecksResult };
   // ---- 体验补全：文件预览（只读，路径限制在项目目录内）----
   'workspace/readFile': { params: { projectDir: AbsPath; path: string }; result: WorkspaceFilePreview };
@@ -247,8 +277,16 @@ export interface RpcCommands {
   };
 }
 
-export interface WorkspaceDirEntry { name: string; kind: 'dir' | 'file'; sizeBytes?: number }
-export interface WorkspaceDirListing { path: string; entries: WorkspaceDirEntry[]; truncated: boolean }
+export interface WorkspaceDirEntry {
+  name: string;
+  kind: 'dir' | 'file';
+  sizeBytes?: number;
+}
+export interface WorkspaceDirListing {
+  path: string;
+  entries: WorkspaceDirEntry[];
+  truncated: boolean;
+}
 
 /** 体验补全：文件预览结果。path 为项目内相对路径。 */
 export interface WorkspaceFilePreview {
@@ -283,7 +321,10 @@ export interface GitPushResult {
   output: string;
 }
 
-export interface GitPrCreateResult { url: string; output: string }
+export interface GitPrCreateResult {
+  url: string;
+  output: string;
+}
 
 export type GitCheckBucket = 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel';
 

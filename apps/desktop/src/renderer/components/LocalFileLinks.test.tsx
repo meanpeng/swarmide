@@ -17,7 +17,9 @@ vi.mock('../store/SwarmContext', () => ({
   useSwarmSelector: (sel: (s: unknown) => unknown) => sel(boardState.value),
 }));
 
-afterEach(() => { delete window.swarmDesktop; });
+afterEach(() => {
+  delete window.swarmDesktop;
+});
 
 describe('local file links in markdown', () => {
   const href = 'file:///Users/xxx/swarmIDE/packages/kernel/src/orchestrator/orchestrator.ts#L1341-L1362';
@@ -61,8 +63,13 @@ describe('local file links in markdown', () => {
 
   it('parses line anchors', () => {
     for (const [raw, expected] of [
-      ['#L12', 12], ['#L12-L30', 12], ['#L12C3-L14C1', 12], ['#section', undefined], ['#L0', undefined],
-    ] as const) expect(parseLineAnchor(raw)).toBe(expected);
+      ['#L12', 12],
+      ['#L12-L30', 12],
+      ['#L12C3-L14C1', 12],
+      ['#section', undefined],
+      ['#L0', undefined],
+    ] as const)
+      expect(parseLineAnchor(raw)).toBe(expected);
     for (const [hrefIn, expected] of [
       ['file:///a/b.ts#L5-L9', { path: '/a/b.ts', line: 5 }],
       ['/a/b.ts', { path: '/a/b.ts' }],
@@ -70,7 +77,8 @@ describe('local file links in markdown', () => {
       ['https://x.com/a', null],
       ['relative/a.ts', null],
       ['file://evil-host/a.ts', null],
-    ] as const) expect(parseLocalFileLink(hrefIn)).toEqual(expected);
+    ] as const)
+      expect(parseLocalFileLink(hrefIn)).toEqual(expected);
   });
 });
 
@@ -89,10 +97,17 @@ describe('BoardEventLog markdown body', () => {
   it('renders event bodies as markdown', () => {
     boardState.value = {
       snapshot: { seats: [] },
-      boardEvents: [{
-        seq: 1, kind: 'agent_message', from: { kind: 'system' }, to: [], refs: [], createdAt: Date.now(),
-        body: '### 标题\n\n**加粗** 见 [x.ts](file:///Users/x/x.ts#L2)',
-      }],
+      boardEvents: [
+        {
+          seq: 1,
+          kind: 'agent_message',
+          from: { kind: 'system' },
+          to: [],
+          refs: [],
+          createdAt: Date.now(),
+          body: '### 标题\n\n**加粗** 见 [x.ts](file:///Users/x/x.ts#L2)',
+        },
+      ],
       highlightedSeq: null,
       jumpToSeq: vi.fn(),
     };

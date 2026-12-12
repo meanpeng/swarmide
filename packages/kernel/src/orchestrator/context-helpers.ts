@@ -1,11 +1,21 @@
 import fs from 'node:fs';
-import type { BoardRecord, BoardSeq, EngineSession, EngineSessionId, PermissionProfile, Seat, SeatId, TaskId } from '@swarmide/shared';
+import type {
+  Assignment,
+  AssignmentId,
+  BoardRecord,
+  BoardSeq,
+  EngineSession,
+  EngineSessionId,
+  PermissionProfile,
+  Seat,
+  SeatId,
+  TaskId,
+} from '@swarmide/shared';
 import type { ContextResetRow } from '../db/board-queue-repo';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import { gitExec } from '../worktree/git';
 import type { OrchestratorContext } from './ports';
-import { isProjectCheckName } from './checks/project-scripts';
 
 export const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'denied', 'cancelled']);
@@ -57,10 +67,15 @@ export function writeJsonMeta<T>(store: Store, key: string, value: T): T {
   return value;
 }
 
-export function supersededGatePayload(payload: Record<string, unknown> & { type: string }, note: string, now: number, includeStaffingDecidedAt = false): Record<string, unknown> {
-  if (payload.type === 'staffing_proposal') return { ...payload, status: 'rejected', resolution: note, ...(includeStaffingDecidedAt ? { decidedAt: now } : {}) };
-  if (payload.type === 'roster_change') return { ...payload, status: 'superseded', resolution: note, decidedAt: now };
-  if (payload.type === 'ask_user') return { ...payload, status: 'resolved', answer: note, selectedOption: null, decidedAt: now, superseded: true, autoResolveAt: null };
+export function supersededGatePayload(
+  payload: Record<string, unknown> & { type: string },
+  note: string,
+  now: number,
+  includeStaffingDecidedAt = false,
+): Record<string, unknown> {
+  if (payload.type === 'staffing_proposal')
+    return { ...payload, status: 'rejected', resolution: note, ...(includeStaffingDecidedAt ? { decidedAt: now } : {}) };
+  if (payload.type === 'ask_user') return { ...payload, status: 'resolved', resolution: note, decidedAt: now, autoResolveAt: null };
   return { ...payload, status: 'resolved', decision: 'superseded', resolution: note, decidedAt: now };
 }
 
@@ -71,49 +86,113 @@ export function notifyLeadSystem(
   body: string,
   opts: { refs?: BoardSeq[]; payload?: Record<string, unknown> | null; createdAt?: number; drain?: boolean } = {},
 ): BoardRecord {
-  const event = ctx.store.tx(() => {
+  // Safe inside a caller's transaction: the push and the drain wait for the outermost commit.
+  return ctx.store.tx(() => {
     const ev = ctx.store.board.appendEvent({
-      taskId, kind: 'system', from: { kind: 'kernel' }, body,
-      refs: opts.refs ?? [], payload: opts.payload ?? null, createdAt: opts.createdAt ?? ctx.now(),
+      taskId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body,
+      refs: opts.refs ?? [],
+      payload: opts.payload ?? null,
+      createdAt: opts.createdAt ?? ctx.now(),
     });
     if (leadSeatId) ctx.store.board.insertDelivery(taskId, ev.seq, leadSeatId, 'lead');
-    return ctx.store.board.getEvent(taskId, ev.seq)!;
+    const event = ctx.store.board.getEvent(taskId, ev.seq)!;
+    ctx.store.afterCommit(() => {
+      ctx.emit('board/appended', { event });
+      if (opts.drain) ctx.drainQueue();
+    });
+    return event;
   });
-  ctx.emit('board/appended', { event });
-  if (opts.drain) ctx.drainQueue();
-  return event;
 }
 
-export function parseIntegrationCheckNames(raw: unknown, errMessage = '请填写 1 至 8 个已有的 npm 检查脚本名，例如 test 或 typecheck。'): string[] {
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 8 || !raw.every((n) => typeof n === 'string' && isProjectCheckName(n))) {
-    throw new KernelError('bad_request', errMessage);
-  }
-  return [...new Set(raw as string[])];
-}
-
-export function effectiveSeatPermission(seat: Seat, leadFullAccess: boolean): PermissionProfile {
+/** The permission a seat actually runs with. A member is `read_only` or `auto_edit`, whatever an older row says. */
+export function effectiveSeatPermission(seat: Pick<Seat, 'role' | 'permission' | 'access'>): PermissionProfile {
   if (seat.permission === 'read_only' || seat.access === 'read') return 'read_only';
-  return leadFullAccess ? 'full_access' : seat.permission;
+  return seat.role === 'member' ? 'auto_edit' : seat.permission;
+}
+
+/** Only the lead's own `full_access` skips confirmation; members never inherit it. */
+export function isUnattendedLead(seat: Seat): boolean {
+  return seat.role === 'lead' && seat.permission === 'full_access';
 }
 
 export function assertLead(role: string): void {
   if (role !== 'lead') throw new KernelError('bad_request', 'forbidden: lead role required');
 }
 
+/**
+ * Resolves a seat by id or handle. Mail headers read `来自 handle · model`, so agents also write the whole label or
+ * just the model id: both resolve when they name exactly one active seat. A miss lists who can be addressed.
+ */
 export function resolveActiveSeat(store: Store, taskId: TaskId, handleOrId: string): Seat {
   const clean = handleOrId.replace(/^@/, '').trim();
   const byId = store.tasks.getSeat(taskId, clean as SeatId);
   if (byId && byId.lifecycle === 'active') return byId;
-  const byHandle = store.tasks.seatByHandle(taskId, clean);
+  const handle = clean.split(' · ')[0]!.trim();
+  const byHandle = store.tasks.seatByHandle(taskId, handle);
   if (byHandle && byHandle.lifecycle === 'active') return byHandle;
-  throw new KernelError('mention_rejected', `target seat '${handleOrId}' is not active in task ${taskId}`);
+  const all = store.tasks.listSeats(taskId),
+    active = all.filter((s) => s.lifecycle === 'active');
+  const byModel = active.filter((s) => s.model.modelId === clean);
+  if (!byHandle && byModel.length === 1) return byModel[0]!;
+  const names = active.map((s) => `@${s.handle}`).join('、') || '（无）';
+  const known = byHandle ?? all.filter((s) => s.handle === handle).at(-1);
+  const why = known
+    ? `@${known.handle} ${known.lifecycle === 'provisioning' ? '正在初始化，就绪后才能联系' : known.lifecycle === 'failed_provisioning' ? '初始化失败' : '已离岗'}`
+    : byModel.length > 1
+      ? `'${clean}' 是模型名，有多位成员在用`
+      : `本任务没有名为 '${handle}' 的成员`;
+  throw new KernelError(
+    'mention_rejected',
+    `target seat '${handleOrId}' is not active in task ${taskId}：${why}。请用成员名称，当前在岗：${names}`,
+  );
 }
 
-/** Mail of a seat stuck after a failed / interrupted turn (after its read cursor). */
+/** Appended to "not your assignment" errors: the ids the caller can actually use. */
+export function openAssignmentsHint(own: readonly Pick<Assignment, 'id' | 'state' | 'title'>[]): string {
+  const open = own.filter((a) => a.state !== 'accepted' && a.state !== 'cancelled');
+  return open.length
+    ? `；你名下未结束的派工单：${open.map((a) => `${a.id}（${a.state} · ${a.title}）`).join('、')}`
+    : '；你名下没有未结束的派工单';
+}
+
+/**
+ * Whether `seatId` still owes a verdict on this review request: its assignment is still `in_review` on the same round and
+ * delivery, the seat is still one of its checkers, and it has not reported yet.
+ */
+function reviewRequestOpenFor(store: Store, event: BoardRecord, seatId: SeatId): boolean {
+  const p = event.payload as { assignmentId?: AssignmentId; round?: number; deliverySha?: string } | null;
+  const a = p?.assignmentId ? store.workflow.getAssignment(event.taskId, p.assignmentId) : null;
+  return (
+    !!a &&
+    a.state === 'in_review' &&
+    a.reviewRound === p?.round &&
+    a.deliverySha === p.deliverySha &&
+    a.checkerSeatIds.includes(seatId) &&
+    !store.workflow.verdicts(event.taskId, a.id, a.reviewRound).some((v) => v.checkerSeatId === seatId && v.reviewedSha === a.deliverySha)
+  );
+}
+
+/**
+ * Mail of a seat stuck after a failed / interrupted turn (after its read cursor). A `failed` row may also be a kernel
+ * decision rather than a delivery error (a review stopped early or disputed withdraws its request), and a request whose
+ * round has moved on is stale however it failed: review requests count only while the seat still owes that verdict.
+ */
 export function stuckMailOfSeat(store: Store, taskId: TaskId, seatId: SeatId): BoardSeq[] {
-  const cursor = Math.max(store.tasks.getSeat(taskId, seatId)?.lastReadSeq ?? 0,
-    store.board.lastCheckpointRollback(taskId, seatId, (store.board.headSeq(taskId) ?? 0) + 1)?.seq ?? 0);
-  return store.board.stuckDeliveries(taskId, seatId).filter((s) => s > cursor);
+  const cursor = Math.max(
+    store.tasks.getSeat(taskId, seatId)?.lastReadSeq ?? 0,
+    store.board.lastCheckpointRollback(taskId, seatId, (store.board.headSeq(taskId) ?? 0) + 1)?.seq ?? 0,
+  );
+  const stuck = store.board.stuckDeliveries(taskId, seatId).filter((s) => s > cursor);
+  const stale = new Set(
+    store.board
+      .eventsBySeqs(taskId, stuck)
+      .filter((e) => e.kind === 'review_request' && !reviewRequestOpenFor(store, e, seatId))
+      .map((e) => e.seq),
+  );
+  return stuck.filter((s) => !stale.has(s));
 }
 
 /** The single recovery path: stuck mail back to `pending` (so it runs exactly once more) and a fresh crash budget. */
@@ -125,11 +204,20 @@ export function requeueStuckMail(store: Store, taskId: TaskId, seatId: SeatId, n
 }
 
 export const deriveTitle = (text: string): string | null => {
-  const first = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0)?.replace(/\s+/g, ' ').trim();
+  const first = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0)
+    ?.replace(/\s+/g, ' ')
+    .trim();
   return !first ? null : first.length > 28 ? `${first.slice(0, 28)}…` : first;
 };
 
-export interface SeatWorktreeSummary { dirty: boolean; files: string[]; summary: string }
+export interface SeatWorktreeSummary {
+  dirty: boolean;
+  files: string[];
+  summary: string;
+}
 
 export function hasSeatWorktreeDir(store: Store, taskId: TaskId, seatId: SeatId): boolean {
   const wt = store.runtime.worktree(taskId, seatId);
@@ -143,7 +231,12 @@ export async function summarizeSeatWorktree(store: Store, taskId: TaskId, seatId
   try {
     const res = await gitExec(wt.path, ['status', '--porcelain'], 1_500);
     if (res.code !== 0) return null;
-    const files = res.stdout.split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line.length >= 4).map((line) => line.slice(3).trim()).filter(Boolean);
+    const files = res.stdout
+      .split('\n')
+      .map((line) => line.replace(/\r$/, ''))
+      .filter((line) => line.length >= 4)
+      .map((line) => line.slice(3).trim())
+      .filter(Boolean);
     if (files.length === 0) return { dirty: false, files: [], summary: '工作树干净（无未提交改动）' };
     const shown = files.slice(0, 5);
     const preview = files.length > 5 ? `${shown.join('、')} 等 ${files.length} 个文件` : shown.join('、');

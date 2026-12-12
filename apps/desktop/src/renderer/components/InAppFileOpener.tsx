@@ -7,12 +7,16 @@ import { registerInAppFileOpener } from '../lib/localFileOpener';
 export function InAppFileOpener() {
   const { requestOpenFile } = useSwarmActions();
   const getState = useSwarmStoreState();
-  useEffect(() => registerInAppFileOpener(({ path, line }) => {
-    const st = getState();
-    const rel = toProjectRelative(st.snapshot?.task.projectDir, path);
-    if (!st.activeTaskId || !rel) return false;
-    requestOpenFile({ path: rel, abs: path, line });
-    return true;
-  }), [getState, requestOpenFile]);
+  useEffect(
+    () =>
+      registerInAppFileOpener(({ path, line }) => {
+        const st = getState();
+        const rel = toProjectRelative(st.snapshot?.task.projectDir, path);
+        if (!st.activeTaskId || !rel) return false;
+        requestOpenFile({ path: rel, abs: path, line });
+        return true;
+      }),
+    [getState, requestOpenFile],
+  );
   return null;
 }

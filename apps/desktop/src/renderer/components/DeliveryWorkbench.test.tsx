@@ -33,30 +33,46 @@ let sharedRepo: SharedRepo | null = null;
 
 function ensureSharedRepo(): SharedRepo {
   if (sharedRepo) return sharedRepo;
-  const lines = (mod: boolean) => Array.from({ length: 145 }, (_, i) => {
-    const n = i + 1;
-    if (n === 134) return mod ? '    throw new ConflictError("Stale revision");' : '    const next = { ...prev, ...patch };';
-    if (n === 140) return mod ? '    this.emitDelta(id, next); this.states.set(id, next);' : '    this.states.set(id, next);';
-    return `  // line ${n}`;
-  }).join('\n') + '\n';
+  const lines = (mod: boolean) =>
+    Array.from({ length: 145 }, (_, i) => {
+      const n = i + 1;
+      if (n === 134) return mod ? '    throw new ConflictError("Stale revision");' : '    const next = { ...prev, ...patch };';
+      if (n === 140) return mod ? '    this.emitDelta(id, next); this.states.set(id, next);' : '    this.states.set(id, next);';
+      return `  // line ${n}`;
+    }).join('\n') + '\n';
 
-  const repo = createTempGitRepo({
-    'src/server/motionState.ts': lines(false),
-    'src/ui/CardMotion.tsx': 'export function CardMotion() { return null; }\n',
-    'src/server/cache.ts': 'export const TTL = 30;\nexport const MAX = 100;\n',
-    'src/server/api.ts': 'export function handle(req: unknown) { return req; }\n',
-    'packages/kernel/src/policy.ts': 'export function matchAllowlist(cmd: string) { return cmd.length > 0; }\n',
-  }, { autoCleanup: false });
+  const repo = createTempGitRepo(
+    {
+      'src/server/motionState.ts': lines(false),
+      'src/ui/CardMotion.tsx': 'export function CardMotion() { return null; }\n',
+      'src/server/cache.ts': 'export const TTL = 30;\nexport const MAX = 100;\n',
+      'src/server/api.ts': 'export function handle(req: unknown) { return req; }\n',
+      'packages/kernel/src/policy.ts': 'export function matchAllowlist(cmd: string) { return cmd.length > 0; }\n',
+    },
+    { autoCleanup: false },
+  );
 
   const shaMerged = repo.commitFile('src/server/cache.ts', 'export const TTL = 300;\nexport const MAX = 100;\n', 'feat: cache TTL');
   repo.git('checkout', '-b', 'delivery/ui-1', 'main');
   const shaChangesReq = repo.commitFile('src/server/motionState.ts', lines(true), 'feat: motionState');
   repo.git('checkout', '-b', 'delivery/ui-2', 'main');
-  const shaInReview = repo.commitFile('src/ui/CardMotion.tsx', 'export function CardMotion({ open }: { open: boolean }) { return open ? "open" : "closed"; }\n', 'feat: motion');
+  const shaInReview = repo.commitFile(
+    'src/ui/CardMotion.tsx',
+    'export function CardMotion({ open }: { open: boolean }) { return open ? "open" : "closed"; }\n',
+    'feat: motion',
+  );
   repo.git('checkout', '-b', 'delivery/ui-3', 'main');
-  const shaAccepted = repo.commitFile('src/server/api.ts', 'export function handle(req: unknown) { if (!req) throw new Error(); return req; }\n', 'feat: api');
+  const shaAccepted = repo.commitFile(
+    'src/server/api.ts',
+    'export function handle(req: unknown) { if (!req) throw new Error(); return req; }\n',
+    'feat: api',
+  );
   repo.git('checkout', '-b', 'delivery/rr-1', 'main');
-  const shaRr1 = repo.commitFile('packages/kernel/src/policy.ts', 'export function matchAllowlist(cmd: string) { return cmd.trim().length > 0; }\n', 'fix: policy');
+  const shaRr1 = repo.commitFile(
+    'packages/kernel/src/policy.ts',
+    'export function matchAllowlist(cmd: string) { return cmd.trim().length > 0; }\n',
+    'fix: policy',
+  );
   repo.git('checkout', 'main');
   const integrationPath = `${repo.repoDir}/.swarm-integration-wt`;
   repo.git('worktree', 'add', '-b', 'swarm/ui/_integration', integrationPath, 'delivery/ui-3');
@@ -65,25 +81,56 @@ function ensureSharedRepo(): SharedRepo {
   return (sharedRepo = { repo, shaMerged, shaChangesReq, shaInReview, shaAccepted, shaRr1, integrationPath, candidateSha });
 }
 
-afterAll(() => { sharedRepo?.repo.cleanup(); sharedRepo = null; });
+afterAll(() => {
+  sharedRepo?.repo.cleanup();
+  sharedRepo = null;
+});
 
 async function seedRealDeliveryWorkspace(opts: { includeReviewReplay?: boolean } = {}) {
   const { repo, shaMerged, shaChangesReq, shaInReview, shaAccepted, shaRr1, integrationPath, candidateSha } = ensureSharedRepo();
   const h = createKernelTestHarness();
-  const seed = await seedStandardWorkspace(h, { projectDir: repo.repoDir, includeReviewReplay: opts.includeReviewReplay, withoutPendingItems: true });
+  const seed = await seedStandardWorkspace(h, {
+    projectDir: repo.repoDir,
+    includeReviewReplay: opts.includeReviewReplay,
+    withoutPendingItems: true,
+  });
   const now = Date.now();
   const db = databaseForTest(h.store);
   h.store.tx(() => {
     h.store.tasks.updateTask(seed.taskUiId, { baseSha: shaMerged, integrationBranch: 'swarm/ui/_integration' }, now);
     h.store.tasks.updateTaskExt(seed.taskUiId, { nonGit: false, repoRoot: repo.repoDir, targetBranch: 'main' });
     db.run('DELETE FROM worktrees WHERE task_id = ? AND seat_id IS NULL', seed.taskUiId);
-    h.store.runtime.insertWorktree({ taskId: seed.taskUiId, seatId: null, repoRoot: repo.repoDir, path: integrationPath as never, branch: 'swarm/ui/_integration', baseSha: shaMerged, headSha: candidateSha, dirty: false, clonedDeps: [], state: 'ready', createdAt: now - 3600_000 });
+    h.store.runtime.insertWorktree({
+      taskId: seed.taskUiId,
+      seatId: null,
+      repoRoot: repo.repoDir,
+      path: integrationPath as never,
+      branch: 'swarm/ui/_integration',
+      baseSha: shaMerged,
+      headSha: candidateSha,
+      dirty: false,
+      clonedDeps: [],
+      state: 'ready',
+      createdAt: now - 3600_000,
+    });
     db.run('DELETE FROM assignments WHERE task_id = ? AND id = ?', seed.taskUiId, 'asg-backend-motion');
     h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-1' as AssignmentId, { deliverySha: shaChangesReq }, now - 6 * 60_000);
     db.run('UPDATE review_verdicts SET reviewed_sha = ? WHERE task_id = ? AND assignment_id = ?', shaChangesReq, seed.taskUiId, 'asg-ui-1');
     h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { deliverySha: shaInReview }, now - 3 * 60_000);
     h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-3' as AssignmentId, { deliverySha: shaAccepted }, now - 20 * 60_000);
-    h.store.workflow.insertAssignment({ title: '缓存 TTL 调整', id: 'asg-ui-4' as AssignmentId, taskId: seed.taskUiId, seatId: seed.backendId, brief: '缓存 TTL 调整', state: 'accepted', reviewRound: 1, checkerSeatIds: [seed.reviewerId], deliverySha: shaMerged, createdAt: now - 120 * 60_000, updatedAt: now - 90 * 60_000 });
+    h.store.workflow.insertAssignment({
+      title: '缓存 TTL 调整',
+      id: 'asg-ui-4' as AssignmentId,
+      taskId: seed.taskUiId,
+      seatId: seed.backendId,
+      brief: '缓存 TTL 调整',
+      state: 'accepted',
+      reviewRound: 1,
+      checkerSeatIds: [seed.reviewerId],
+      deliverySha: shaMerged,
+      createdAt: now - 120 * 60_000,
+      updatedAt: now - 90 * 60_000,
+    });
     if (seed.taskReplayId) {
       h.store.tasks.updateTask(seed.taskReplayId, { baseSha: shaMerged }, now - 30_000);
       h.store.tasks.updateTaskExt(seed.taskReplayId, { nonGit: false, repoRoot: repo.repoDir, targetBranch: 'main' });
@@ -97,10 +144,25 @@ const getViewTab = (name: 'Diff' | '看板') => screen.queryByRole('tab', { name
 
 describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & MergePreviewCard', () => {
   it('delivery helpers, sidebar failed status & member card brief work accurately', async () => {
-    expect(deliveryColumnOf('escalated')).toBe('changes_requested');
-    const mk = (id: string, status: DeliverySummary['status'], updatedAt: number) => ({ assignmentId: id, status, updatedAt }) as DeliverySummary;
-    expect(groupDeliveries([mk('a', 'working', 1), mk('b', 'escalated', 2), mk('c', 'changes_requested', 5)]).changes_requested.map((d) => d.assignmentId)).toEqual(['c', 'b']);
-    expect(deriveSeatDoing({ id: 's1', runtime: 'idle' } as Seat, undefined, { authorSeatId: 's1', assignmentId: 'a1', title: '实现登录', state: 'in_review', reviewRound: 2, updatedAt: 1 } as never)).toBe('实现登录 · 第 2 轮审查中');
+    expect(deliveryColumnOf('arbitrating')).toBe('changes_requested');
+    expect(deliveryColumnOf('needs_user')).toBe('changes_requested');
+    const mk = (id: string, status: DeliverySummary['status'], updatedAt: number) =>
+      ({ assignmentId: id, status, updatedAt }) as DeliverySummary;
+    expect(
+      groupDeliveries([mk('a', 'working', 1), mk('b', 'needs_user', 2), mk('c', 'changes_requested', 5)]).changes_requested.map(
+        (d) => d.assignmentId,
+      ),
+    ).toEqual(['c', 'b']);
+    expect(
+      deriveSeatDoing({ id: 's1', runtime: 'idle' } as Seat, undefined, {
+        authorSeatId: 's1',
+        assignmentId: 'a1',
+        title: '实现登录',
+        state: 'in_review',
+        reviewRound: 2,
+        updatedAt: 1,
+      } as never),
+    ).toBe('实现登录 · 第 2 轮审查中');
 
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
@@ -108,14 +170,21 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     render(<App injectedClient={h.client} />);
     const row = await screen.findByTestId(`sidebar-task-${seed.taskSoloId}`);
     await waitFor(() => expect(within(row).getByTestId(`sidebar-task-status-${seed.taskSoloId}`)).toHaveAttribute('data-status', 'error'));
-    await waitFor(() => expect(screen.getByTestId(`seat-doing-${seed.backendId}`)).toHaveTextContent('motionState 增加乐观并发校验 · 第 1 轮被退回，待修改'));
+    await waitFor(() =>
+      expect(screen.getByTestId(`seat-doing-${seed.backendId}`)).toHaveTextContent('motionState 增加乐观并发校验 · 第 1 轮被退回，待修改'),
+    );
   });
 
   it('DiffView groups deliveries, switches diffs, locates blocker line notes, and handles missing files', async () => {
     const user = userEvent.setup();
     const { h, candidateSha } = await seedRealDeliveryWorkspace();
     const client = withRpcOverrides(h.client, {
-      'delivery/list': (list) => list.map((d) => d.assignmentId === 'asg-ui-1' ? { ...d, blockers: [...d.blockers, { file: 'docs/elsewhere.md', line: 3, why: '文档没同步', repro: '读文档' }] } : d),
+      'delivery/list': (list) =>
+        list.map((d) =>
+          d.assignmentId === 'asg-ui-1'
+            ? { ...d, blockers: [...d.blockers, { file: 'docs/elsewhere.md', line: 3, why: '文档没同步', repro: '读文档' }] }
+            : d,
+        ),
     });
     render(<App injectedClient={client} />);
     await screen.findByTestId('context-headline');
@@ -145,10 +214,10 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     await waitFor(() => expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent(candidateSha.slice(0, 7)), { timeout: 4000 });
   }, 15_000);
 
-  it('BoardView renders 5 columns (escalated in 需修改), jumps to Diff on card click, and toggles EventLog', async () => {
+  it('BoardView renders 5 columns (arbitrating in 需修改), jumps to Diff on card click, and toggles EventLog', async () => {
     const user = userEvent.setup();
     const { h, seed } = await seedRealDeliveryWorkspace();
-    h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { state: 'escalated' }, Date.now());
+    h.store.workflow.updateAssignment(seed.taskUiId, 'asg-ui-2' as AssignmentId, { state: 'arbitrating' }, Date.now());
     render(<App injectedClient={h.client} />);
     await screen.findByTestId('context-headline', {}, { timeout: 5000 });
     await user.click(getViewTab('看板'));
@@ -156,7 +225,7 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     const col = (id: string) => screen.getByTestId(`board-column-${id}`);
     await screen.findByTestId('delivery-card-asg-ui-1', {}, { timeout: 5000 });
     expect(within(col('working')).getByTestId('delivery-card-asg-ui-5')).toBeInTheDocument();
-    expect(within(col('changes_requested')).getByTestId('delivery-card-asg-ui-2')).toHaveTextContent('已升级');
+    expect(within(col('changes_requested')).getByTestId('delivery-card-asg-ui-2')).toHaveTextContent('主控仲裁中');
     expect(within(col('merged')).getByTestId('delivery-card-asg-ui-4')).toBeInTheDocument();
 
     await user.click(await screen.findByRole('button', { name: '事件日志' }));
@@ -172,7 +241,11 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     const { h, seed } = await seedRealDeliveryWorkspace();
     const spy = vi.spyOn(h.client, 'call');
     const previews = () => spy.mock.calls.filter(([m]) => m === 'merge/preview').length;
-    const tree = (key: string) => <SwarmProvider injectedClient={h.client}><MergePreviewCard taskId={seed.taskUiId} autoRefresh refreshKey={key} /></SwarmProvider>;
+    const tree = (key: string) => (
+      <SwarmProvider injectedClient={h.client}>
+        <MergePreviewCard taskId={seed.taskUiId} autoRefresh refreshKey={key} />
+      </SwarmProvider>
+    );
     const { rerender, unmount } = render(tree('0:0'));
     await waitFor(() => expect(previews()).toBe(1));
     rerender(tree('0:0'));
@@ -190,7 +263,11 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
   it('CodeDiffViewer: expands past 600-row cap for lineNotes, preserves unchanged middle context in LCS edits, and highlights Go & lazy Ruby', async () => {
     const lines650 = Array.from({ length: 650 }, (_, i) => `+const line${i + 1} = ${i + 1};`).join('\n');
     const { unmount } = render(
-      <CodeDiffViewer filePath="src/big.ts" unifiedDiff={`@@ -0,0 +1,650 @@\n${lines650}`} lineNotes={[{ line: 640, text: '第 640 行阻断' }]} />,
+      <CodeDiffViewer
+        filePath="src/big.ts"
+        unifiedDiff={`@@ -0,0 +1,650 @@\n${lines650}`}
+        lineNotes={[{ line: 640, text: '第 640 行阻断' }]}
+      />,
     );
     const note640 = screen.getByTestId('diff-line-note-640');
     expect(note640).toHaveTextContent('第 640 行阻断');
@@ -201,7 +278,9 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
     const new501 = [...old501];
     new501[0] = 'const row_1 = 999;';
     new501[500] = 'const row_501 = 999;';
-    const { container: c2, unmount: u2 } = render(<CodeDiffViewer filePath="src/edit501.ts" oldContent={old501.join('\n')} newContent={new501.join('\n')} />);
+    const { container: c2, unmount: u2 } = render(
+      <CodeDiffViewer filePath="src/edit501.ts" oldContent={old501.join('\n')} newContent={new501.join('\n')} />,
+    );
     const ctxRows = Array.from(c2.querySelectorAll('[data-diff-kind="ctx"]')).map((el) => el.textContent);
     const delRows = Array.from(c2.querySelectorAll('[data-diff-kind="del"]')).map((el) => el.textContent);
     expect(ctxRows.some((t) => t?.includes('row_3 = 3;'))).toBe(true);

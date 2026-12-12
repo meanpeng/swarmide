@@ -4,9 +4,17 @@ import type { DomainHandlers } from './types';
 
 type KnowledgeCommands =
   | 'model/scorecards'
-  | 'experience/list' | 'experience/get' | 'experience/create' | 'experience/update'
-  | 'experience/setPinned' | 'experience/setStatus' | 'experience/delete'
-  | 'experience/promote' | 'experience/undo' | 'experience/cleanup' | 'experience/export';
+  | 'experience/list'
+  | 'experience/get'
+  | 'experience/create'
+  | 'experience/update'
+  | 'experience/setPinned'
+  | 'experience/setStatus'
+  | 'experience/delete'
+  | 'experience/promote'
+  | 'experience/undo'
+  | 'experience/cleanup'
+  | 'experience/export';
 
 export function createKnowledgeHandlers(o: Coordinator): DomainHandlers<KnowledgeCommands> {
   return {

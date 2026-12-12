@@ -13,9 +13,9 @@ it('connects the desktop approval, old question, and recovery cards to the real 
   try {
     const { taskId, leadId } = await newTask(env, 'claude-code');
     const lead = { taskId, seatId: leadId, role: 'lead' as const };
-    const { seq: gateSeq } = await env.orch.handleMcpTool(lead, 'ask_user', {
-      question: '发布目标？', options: ['测试环境', '本地'],
-    }) as { seq: Parameters<typeof env.store.board.getEvent>[1] };
+    const { seq: gateSeq } = (await env.orch.handleMcpTool(lead, 'ask_user', {
+      questions: [{ question: '发布目标？', options: ['测试环境', '本地'] }],
+    })) as { seq: Parameters<typeof env.store.board.getEvent>[1] };
     for (let i = 0; i < 201; i++) {
       await env.orch.handleMcpTool(lead, 'board_post', { silent: true, text: `历史记录 ${i}` });
     }
@@ -24,8 +24,17 @@ it('connects the desktop approval, old question, and recovery cards to the real 
     await waitFor(() => expect(env.claude.sent).toHaveLength(1));
     const { handle, turnId } = env.claude.sent[0]!;
     env.claude.emitNorm({
-      type: 'approval_request', sessionId: handle.sessionId, turnId, backend: handle.backend, at: Date.now(),
-      nativeRequestId: 'build', toolCallId: null, title: '运行构建', command: 'npm run build', paths: [], options: [],
+      type: 'approval_request',
+      sessionId: handle.sessionId,
+      turnId,
+      backend: handle.backend,
+      at: Date.now(),
+      nativeRequestId: 'build',
+      toolCallId: null,
+      title: '运行构建',
+      command: 'npm run build',
+      paths: [],
+      options: [],
       rawInput: { tool: 'Bash', kind: 'command', swarmTool: false, input: { command: 'npm run build' } },
     });
 
@@ -47,7 +56,11 @@ it('connects the desktop approval, old question, and recovery cards to the real 
         expect.objectContaining({ params: { taskId, gateSeq, answers: [{ questionIndex: 0, selectedOptions: ['本地'] }] } }),
       ]);
       const gate = env.store.board.getEvent(taskId, gateSeq)!.payload as AskUserGatePayload;
-      const repeated = await client.call('gate/answerAskUser', { taskId, gateSeq, answer: '', selectedOption: '本地' });
+      const repeated = await client.call('gate/answerAskUser', {
+        taskId,
+        gateSeq,
+        answers: [{ questionIndex: 0, selectedOptions: ['本地'] }],
+      });
       expect(repeated.receiptSeq).toBe(gate.receiptSeq);
       expect(env.orch.getTaskSnapshot(taskId).attention.filter((item) => item.lane === 'decision' && item.source === 'gate')).toEqual([]);
       await waitFor(() => expect(env.claude.steered).toHaveLength(1));
@@ -61,23 +74,29 @@ it('connects the desktop approval, old question, and recovery cards to the real 
       expect(requests('seat/retry')).toHaveLength(1);
       expect(original.ok).toBe(true);
 
-      await act(async () => { await env.orch.handleMcpTool(lead, 'ask_user', { question: '发布说明？' }); });
+      await act(async () => {
+        await env.orch.handleMcpTool(lead, 'ask_user', { questions: [{ question: '发布说明？' }] });
+      });
       const customPanel = within(await screen.findByTestId('ask-user-panel'));
       await user.type(customPanel.getByPlaceholderText('输入你的回答…'), '只跑冒烟');
       await user.click(customPanel.getByRole('button', { name: /提交回答/ }));
-      await waitFor(() => expect(env.orch.getTaskSnapshot(taskId).attention.filter((item) => item.lane === 'decision' && item.source === 'gate')).toEqual([]));
-      await waitFor(() => expect(screen.getAllByTestId('ask-user-receipt').map((r) => r.textContent)).toEqual(
-        expect.arrayContaining([expect.stringContaining('只跑冒烟')]),
-      ));
+      await waitFor(() =>
+        expect(env.orch.getTaskSnapshot(taskId).attention.filter((item) => item.lane === 'decision' && item.source === 'gate')).toEqual([]),
+      );
+      await waitFor(() =>
+        expect(screen.getAllByTestId('ask-user-receipt').map((r) => r.textContent)).toEqual(
+          expect.arrayContaining([expect.stringContaining('只跑冒烟')]),
+        ),
+      );
 
       let multiSeq = 0;
       await act(async () => {
-        ({ seq: multiSeq } = await env.orch.handleMcpTool(lead, 'ask_user', {
+        ({ seq: multiSeq } = (await env.orch.handleMcpTool(lead, 'ask_user', {
           questions: [
             { question: '部署区域？', options: ['华东', '华北'], recommendedIndex: 1 },
             { question: '需要哪些检查？', options: ['单测', 'E2E', '构建'], multiSelect: true },
           ],
-        }) as { seq: number });
+        })) as { seq: number });
       });
       const multiPanel = within(await screen.findByTestId('ask-user-panel'));
       await user.click(multiPanel.getByRole('radio', { name: /华东/ }));
@@ -85,20 +104,26 @@ it('connects the desktop approval, old question, and recovery cards to the real 
       await user.click(multiPanel.getByRole('checkbox', { name: /单测/ }));
       await user.click(multiPanel.getByRole('checkbox', { name: /构建/ }));
       await user.click(multiPanel.getByRole('button', { name: /提交回答/ }));
-      await waitFor(() => expect((env.store.board.getEvent(taskId, multiSeq as never)!.payload as AskUserGatePayload).answers).toEqual([
-        { questionIndex: 0, selectedOptions: ['华东'] },
-        { questionIndex: 1, selectedOptions: ['单测', '构建'] },
-      ]));
+      await waitFor(() =>
+        expect((env.store.board.getEvent(taskId, multiSeq as never)!.payload as AskUserGatePayload).answers).toEqual([
+          { questionIndex: 0, selectedOptions: ['华东'] },
+          { questionIndex: 1, selectedOptions: ['单测', '构建'] },
+        ]),
+      );
 
       let cancelSeq = 0;
       await act(async () => {
-        ({ seq: cancelSeq } = await env.orch.handleMcpTool(lead, 'ask_user', { question: '还要继续吗？', options: ['继续', '停止'] }) as { seq: number });
+        ({ seq: cancelSeq } = (await env.orch.handleMcpTool(lead, 'ask_user', {
+          questions: [{ question: '还要继续吗？', options: ['继续', '停止'] }],
+        })) as { seq: number });
       });
       await user.click(await screen.findByTestId('ask-user-close'));
       await waitFor(() => expect(env.store.tasks.getTask(taskId)!.status).toBe('paused'));
       expect((env.store.board.getEvent(taskId, cancelSeq as never)!.payload as AskUserGatePayload).resolvedBy).toBe('cancelled');
       expect(requests('gate/cancelAskUser')).toHaveLength(1);
-      await waitFor(() => expect(screen.getAllByTestId('ask-user-receipt').some((r) => r.textContent?.includes('已取消提问并暂停任务'))).toBe(true));
+      await waitFor(() =>
+        expect(screen.getAllByTestId('ask-user-receipt').some((r) => r.textContent?.includes('已取消提问并暂停任务'))).toBe(true),
+      );
       expect(screen.queryAllByTestId('system-notice').filter((n) => /关闭提问|回答了/.test(n.textContent ?? ''))).toHaveLength(0);
       expect(screen.queryByTestId('ask-user-panel')).toBeNull();
     } finally {

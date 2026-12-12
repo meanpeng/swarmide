@@ -1,12 +1,15 @@
-import type { RoleCategory, Seat } from '@swarmide/shared';
+import type { MemberRoleCategory, RoleCategory, Seat } from '@swarmide/shared';
 
-/** Classifies the seat configuration when an execution segment starts. */
-export function roleCategoryOf(seat: Pick<Seat, 'role' | 'access' | 'handle' | 'charter'>): RoleCategory {
+export function defaultMemberRoleCategory(access: Seat['access']): MemberRoleCategory {
+  return access === 'write' ? 'impl' : 'review';
+}
+
+export function memberRoleCategoryOf(seat: Pick<Seat, 'access'> & { roleCategory?: RoleCategory }): MemberRoleCategory {
+  return seat.roleCategory && seat.roleCategory !== 'lead' ? seat.roleCategory : defaultMemberRoleCategory(seat.access);
+}
+
+/** Resolves the explicit role category for a seat (never guessed from handle or charter prose). */
+export function roleCategoryOf(seat: Pick<Seat, 'role' | 'access'> & { roleCategory?: RoleCategory }): RoleCategory {
   if (seat.role === 'lead') return 'lead';
-  const text = `${seat.handle} ${seat.charter.responsibility}`.toLowerCase();
-  if (/审查|审核|评审|review|audit/.test(text)) return 'review';
-  if (/验证|测试|验收|\bqa\b|test|verify/.test(text)) return 'verify';
-  if (/排障|调试|故障|debug|triage/.test(text)) return 'debug';
-  if (/设计|架构|方案|调研|研究|design|architect|research/.test(text)) return 'design';
-  return seat.access === 'write' ? 'impl' : 'review';
+  return memberRoleCategoryOf(seat);
 }

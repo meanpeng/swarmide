@@ -25,9 +25,12 @@ export const WORKSPACE_RPC_SCHEMAS = {
     cols: z.number().optional(),
     rows: z.number().optional(),
   }),
-  'terminal/list': z.object({
-    taskId: taskIdSchema.optional(),
-  }).optional().transform((v) => v ?? {}),
+  'terminal/list': z
+    .object({
+      taskId: taskIdSchema.optional(),
+    })
+    .optional()
+    .transform((v) => v ?? {}),
   'terminal/history': z.object({
     terminalId: terminalIdSchema,
   }),

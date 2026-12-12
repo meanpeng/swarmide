@@ -3,14 +3,14 @@ import type { DraftAttachment, RpcFrame } from '@swarmide/shared';
 import type { DesktopNotificationClick, DesktopRuntimeInfo, SwarmDesktopApi } from '../shared/desktopApi';
 import { isTrustedPreloadLocation } from '../shared/originTrust';
 
-const trusted = isTrustedPreloadLocation(
-  window.location,
-  Boolean(process.isMainFrame),
-  process.env.VITE_DEV_SERVER_URL ?? null,
-);
+const trusted = isTrustedPreloadLocation(window.location, Boolean(process.isMainFrame), process.env.VITE_DEV_SERVER_URL ?? null);
 
 const safeClose = (port: MessagePort | null) => {
-  try { port?.close(); } catch { /* ignore */ }
+  try {
+    port?.close();
+  } catch {
+    /* ignore */
+  }
 };
 
 if (trusted) {
@@ -76,16 +76,34 @@ if (trusted) {
             portWaiters.delete(expectedToken);
             resolve(Boolean(activePort && activePortToken >= expectedToken));
           }, 5000);
-          portWaiters.set(expectedToken, () => { clearTimeout(timer); resolve(true); });
+          portWaiters.set(expectedToken, () => {
+            clearTimeout(timer);
+            resolve(true);
+          });
         });
         if (!landed) return { ok: false, error: '等待内核 MessagePort 通道就绪超时' };
       }
       return { ok: true };
     },
     sendKernelFrame: (frame) => (activePort ? activePort.postMessage(frame) : void queuedOutboundFrames.push(frame)),
-    onKernelFrame: (listener) => { frameListeners.add(listener); return () => { frameListeners.delete(listener); }; },
-    onKernelStatus: (listener) => { statusListeners.add(listener); return () => { statusListeners.delete(listener); }; },
-    onNotificationClick: (listener) => { notificationClickListeners.add(listener); return () => { notificationClickListeners.delete(listener); }; },
+    onKernelFrame: (listener) => {
+      frameListeners.add(listener);
+      return () => {
+        frameListeners.delete(listener);
+      };
+    },
+    onKernelStatus: (listener) => {
+      statusListeners.add(listener);
+      return () => {
+        statusListeners.delete(listener);
+      };
+    },
+    onNotificationClick: (listener) => {
+      notificationClickListeners.add(listener);
+      return () => {
+        notificationClickListeners.delete(listener);
+      };
+    },
     consumePendingNotificationClick: () => ipcRenderer.invoke('desktop:consumePendingNotificationClick'),
     selectDirectory: (defaultPath) => ipcRenderer.invoke('desktop:selectDirectory', defaultPath),
     openInFinder: (targetPath) => ipcRenderer.invoke('desktop:openInFinder', targetPath),
@@ -98,7 +116,11 @@ if (trusted) {
     readImageDataUrl: (filePath): Promise<string | null> => ipcRenderer.invoke('desktop:readImageDataUrl', filePath),
     setThemeSource: (source) => ipcRenderer.invoke('desktop:setThemeSource', source),
     getPathForFile: (file) => {
-      try { return webUtils.getPathForFile(file) || null; } catch { return null; }
+      try {
+        return webUtils.getPathForFile(file) || null;
+      } catch {
+        return null;
+      }
     },
   };
 

@@ -173,10 +173,8 @@ async function inspectMergeIntentOnDisk(intent: MergeIntent): Promise<DiskInspec
   }
 
   const stashRef = mergeStashRef(intent.id);
-  const pinnedSha = intent.stashRestored ? null : (intent.stashSha ?? await readPrivateStashSha(intent.repoRoot, stashRef));
-  const stashNote = pinnedSha
-    ? `；另有未恢复的私有暂存 ${stashRef}（${pinnedSha.slice(0, 7)}）`
-    : '';
+  const pinnedSha = intent.stashRestored ? null : (intent.stashSha ?? (await readPrivateStashSha(intent.repoRoot, stashRef)));
+  const stashNote = pinnedSha ? `；另有未恢复的私有暂存 ${stashRef}（${pinnedSha.slice(0, 7)}）` : '';
   if (currentHead === intent.expectedTargetHead) {
     return {
       kind: 'uncertain',
@@ -276,16 +274,11 @@ export async function reconcileMergeIntentsOnStartup(
 /**
  * Resolve a `needs_reconcile` merge intent after manual repository verification so future merges are unblocked.
  */
-export function resolveMergeReconcileIntent(
-  store: Store,
-  taskId: TaskId,
-  intentId: string,
-  now: number,
-  note?: string,
-): MergeIntent {
+export function resolveMergeReconcileIntent(store: Store, taskId: TaskId, intentId: string, now: number, note?: string): MergeIntent {
   const intent = store.runtime.getMergeIntent(intentId);
   if (!intent || intent.taskId !== taskId) throw new KernelError('not_found', `未找到合入意图：${intentId}`);
-  if (intent.state !== 'needs_reconcile') throw new KernelError('conflict', `合入意图 ${intentId} 当前状态为 ${intent.state}，无需人工对账解除`);
+  if (intent.state !== 'needs_reconcile')
+    throw new KernelError('conflict', `合入意图 ${intentId} 当前状态为 ${intent.state}，无需人工对账解除`);
   store.runtime.updateMergeIntentState(intentId, 'aborted', now, note ?? '已人工核实仓库状态并解除待对账阻塞');
   return store.runtime.getMergeIntent(intentId)!;
 }

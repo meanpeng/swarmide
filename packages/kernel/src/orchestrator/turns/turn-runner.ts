@@ -1,10 +1,28 @@
 import type { SteerRequests } from '../mailbox/steer-requests';
 import { recordTurnRecall } from './turn-recall';
-import { clipPayloadText, type ContextPaths, type EngineSession, type EngineSessionId, type NormEvent, type Seat, type SeatId, type TaskId, type TurnFiles } from '@swarmide/shared';
+import {
+  clipPayloadText,
+  type ContextPaths,
+  type EngineSession,
+  type EngineSessionId,
+  type NormEvent,
+  type Seat,
+  type SeatId,
+  type TaskId,
+  type TurnFiles,
+} from '@swarmide/shared';
 import type { ExperienceService, RecallTurnResult } from '../../experience/service';
 import type { AutoApprovalLedger } from '../auto-approval-ledger';
 import type { TurnCheckpoints } from './checkpoints';
-import { emitSeat, hasSeatWorktreeDir, isLeadFullAccess, notifyLeadSystem, summarizeSeatWorktree, type ActiveTurnState, type OrchestratorContext, type SeatWorktreeSummary } from '../context';
+import {
+  emitSeat,
+  hasSeatWorktreeDir,
+  notifyLeadSystem,
+  summarizeSeatWorktree,
+  type ActiveTurnState,
+  type OrchestratorContext,
+  type SeatWorktreeSummary,
+} from '../context';
 import { classifyFailure, contentPolicyReason, transientReason } from './failures';
 import type { DecisionGates } from '../gates';
 import { formatMailboxBatch } from '../prompts';
@@ -35,19 +53,43 @@ export class TurnRunner {
   private readonly pendingRecalls = new WeakMap<ActiveTurnState, RecallTurnResult>();
   private readonly turnFiles: TurnFileObserver;
 
-  constructor(private readonly ctx: OrchestratorContext, private readonly deps: TurnRunnerDeps, private readonly sessions: SessionLifecycle) {
+  constructor(
+    private readonly ctx: OrchestratorContext,
+    private readonly deps: TurnRunnerDeps,
+    private readonly sessions: SessionLifecycle,
+  ) {
     this.turnFiles = new TurnFileObserver(ctx);
   }
 
-  finishing(seatId: SeatId): Promise<void> | undefined { return this.turnFinishes.get(seatId); }
-  async settleFinishes(): Promise<void> { await Promise.allSettled(this.turnFinishes.values()); }
+  finishing(seatId: SeatId): Promise<void> | undefined {
+    return this.turnFinishes.get(seatId);
+  }
+  async settleFinishes(): Promise<void> {
+    await Promise.allSettled(this.turnFinishes.values());
+  }
 
   private notifyLeadOfMemberFailure(seat: Seat, reason: string): boolean {
     const task = this.ctx.store.tasks.getTask(seat.taskId);
-    if (!task || seat.id === task.leadSeatId || !isLeadFullAccess(this.ctx.store, task.id)) return false;
-    notifyLeadSystem(this.ctx, task.id, task.leadSeatId,
-      `@${seat.handle} 执行失败：${reason}。请主控检查原因，选择 retry_seat、switch_model 或改派。`,
-      { payload: { type: 'member_failure', seatId: seat.id, reason: clipPayloadText(reason, 4096) } });
+    if (!task || seat.id === task.leadSeatId) return false;
+    const open = this.ctx.store.workflow
+      .assignmentsOf(task.id, seat.id)
+      .filter((a) => a.state === 'working' || a.state === 'changes_requested');
+    notifyLeadSystem(
+      this.ctx,
+      task.id,
+      task.leadSeatId,
+      `@${seat.handle} 回合未能启动：${reason}。${open.length ? `名下派工单 ${open.map((a) => a.id).join('、')} 仍未交付。` : ''}请主控决定换模型（switch_model）或改派。`,
+      {
+        payload: {
+          type: 'member_stopped',
+          seatId: seat.id,
+          assignmentIds: open.map((a) => a.id),
+          stopReason: 'launch_failed',
+          reason: clipPayloadText(reason, 1024),
+          pendingCommandRequests: 0,
+        },
+      },
+    );
     return true;
   }
 
@@ -62,28 +104,49 @@ export class TurnRunner {
     emitSeat(this.ctx, taskId, seatId);
   }
 
-  private async buildTurnExperienceRecall(seat: Seat, sessionId: EngineSessionId, deliveredSeqs: readonly number[]): Promise<RecallTurnResult | null> {
+  private async buildTurnExperienceRecall(
+    seat: Seat,
+    sessionId: EngineSessionId,
+    deliveredSeqs: readonly number[],
+  ): Promise<RecallTurnResult | null> {
     const task = this.ctx.store.tasks.getTask(seat.taskId);
     if (!task?.projectDir) return null;
-    const triggerEvents = this.ctx.store.board.eventsBySeqs(seat.taskId, [...deliveredSeqs]).filter((e) =>
-      e.kind === 'user_message' || e.kind === 'review_request' || (e.kind === 'handoff' && (e.payload as { type?: string } | null)?.type === 'assign'));
+    const triggerEvents = this.ctx.store.board
+      .eventsBySeqs(seat.taskId, [...deliveredSeqs])
+      .filter(
+        (e) =>
+          e.kind === 'user_message' ||
+          e.kind === 'review_request' ||
+          (e.kind === 'handoff' && (e.payload as { type?: string } | null)?.type === 'assign'),
+      );
     if (!triggerEvents.length) return null;
-    const textParts: string[] = [], extraPaths: string[] = [];
+    const textParts: string[] = [],
+      extraPaths: string[] = [];
     for (const ev of triggerEvents) {
       if (ev.body) textParts.push(ev.body);
-      const payload = ev.payload as { ownedPaths?: ContextPaths; changedPaths?: ContextPaths; attachments?: Array<{ relativePath?: unknown }> } | null;
+      const payload = ev.payload as {
+        ownedPaths?: ContextPaths;
+        changedPaths?: ContextPaths;
+        attachments?: Array<{ relativePath?: unknown }>;
+      } | null;
       extraPaths.push(...(payload?.changedPaths?.paths ?? payload?.ownedPaths?.paths ?? []));
       for (const att of Array.isArray(payload?.attachments) ? payload.attachments : []) {
         if (typeof att?.relativePath === 'string' && att.relativePath.trim()) extraPaths.push(att.relativePath.trim());
       }
     }
     return this.deps.experience.recallForTurn({
-      task, seat: this.ctx.store.tasks.getSeat(seat.taskId, seat.id) ?? seat, sessionId,
-      text: textParts.join('\n'), paths: extraPaths, autoCommit: false,
+      task,
+      seat: this.ctx.store.tasks.getSeat(seat.taskId, seat.id) ?? seat,
+      sessionId,
+      text: textParts.join('\n'),
+      paths: extraPaths,
+      autoCommit: false,
     });
   }
 
-  hasCancelledLaunch(seatId: SeatId): boolean { return this.cancelledLaunches.has(seatId); }
+  hasCancelledLaunch(seatId: SeatId): boolean {
+    return this.cancelledLaunches.has(seatId);
+  }
 
   /** 取消了 launchState 为 sending 的回合后调用：阻止同一岗位在旧 send 收口前重用该会话。 */
   holdCancelledLaunch(turn: ActiveTurnState): void {
@@ -109,7 +172,8 @@ export class TurnRunner {
       }
       if (this.ctx.isClosed()) return;
       if (!this.deps.turns.isCurrent(seat.id, turnState)) {
-        if (store.tasks.getTask(seat.taskId)?.status === 'archived') await this.sessions.dropSeatSession(store.tasks.getSeat(seat.taskId, seat.id)!);
+        if (store.tasks.getTask(seat.taskId)?.status === 'archived')
+          await this.sessions.dropSeatSession(store.tasks.getSeat(seat.taskId, seat.id)!);
         return;
       }
       turnState.sessionId = handle.sessionId;
@@ -142,7 +206,10 @@ export class TurnRunner {
         if (held?.turn === turnState && !held.ended) {
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, 5_000).unref();
-            held.onEnded = () => { clearTimeout(timer); resolve(); };
+            held.onEnded = () => {
+              clearTimeout(timer);
+              resolve();
+            };
           });
         }
       }
@@ -150,16 +217,23 @@ export class TurnRunner {
       this.pendingRecalls.delete(turnState);
       if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState) || this.turnFinishes.has(seat.id)) return;
       if (turnState.checkpoint || turnState.launchState === 'sending') {
-        try { await this.finishClosedTurn(turnState, seat, 'error'); }
-        catch (error) {
+        try {
+          await this.finishClosedTurn(turnState, seat, 'error');
+        } catch (error) {
           console.error('回合启动失败后的收口写入失败', error);
           this.ctx.emit('kernel/notice', { taskId: seat.taskId, level: 'error', message: '无法保存回合结束记录。' });
         }
       }
       if (this.ctx.isClosed() || !this.deps.turns.cancelIfCurrent(seat.id, turnState)) return;
-      const msg = classifyFailure(turnState.lastError) === 'content_policy' ? turnState.lastError! : err instanceof Error ? err.message : String(err);
+      const msg =
+        classifyFailure(turnState.lastError) === 'content_policy' ? turnState.lastError! : err instanceof Error ? err.message : String(err);
       const cls = classifyFailure(msg);
-      const statusReason = cls === 'content_policy' ? contentPolicyReason(msg) : cls === 'transient' ? transientReason(seat.model.backend, seat.model.modelId, msg) : msg;
+      const statusReason =
+        cls === 'content_policy'
+          ? contentPolicyReason(msg)
+          : cls === 'transient'
+            ? transientReason(seat.model.backend, seat.model.modelId, msg)
+            : msg;
       store.board.setDeliveryState(seat.taskId, seat.id, turnState.deliveredSeqs, 'failed', this.ctx.now());
       if (store.tasks.getSeat(seat.taskId, seat.id)?.lifecycle === 'failed_provisioning') {
         this.notifyLeadOfMemberFailure(seat, statusReason);
@@ -168,12 +242,24 @@ export class TurnRunner {
       }
       store.tasks.updateSeat(seat.taskId, seat.id, { runtime: cls === 'quota' ? 'quota_blocked' : 'failed', statusReason });
       this.ctx.emit('seat/updated', { seat: store.tasks.getSeat(seat.taskId, seat.id)! });
-      if (cls === 'quota') this.deps.gates.raiseQuotaBlocked(seat.taskId, seat, this.deps.gates.quotaResetsAt(seat.model.backend), this.ctx.now(), await summarizeSeatWorktree(store, seat.taskId, seat.id));
-      const delegated = cls === 'quota' ? seat.role === 'member' && isLeadFullAccess(store, seat.taskId) : this.notifyLeadOfMemberFailure(seat, statusReason);
-      if (!delegated) this.ctx.emit('kernel/notice', {
-        level: cls === 'other' ? 'error' : 'warn', taskId: seat.taskId,
-        message: cls === 'quota' ? `@${seat.handle}（${seat.model.backend}）额度耗尽：${msg}（不做跨后端回退，请等待重置或手动换人）` : `@${seat.handle} 回合启动失败：${statusReason}`,
-      });
+      if (cls === 'quota')
+        this.deps.gates.raiseQuotaBlocked(
+          seat.taskId,
+          seat,
+          this.deps.gates.quotaResetsAt(seat.model.backend),
+          this.ctx.now(),
+          await summarizeSeatWorktree(store, seat.taskId, seat.id),
+        );
+      const delegated = cls === 'quota' ? seat.role === 'member' : this.notifyLeadOfMemberFailure(seat, statusReason);
+      if (!delegated)
+        this.ctx.emit('kernel/notice', {
+          level: cls === 'other' ? 'error' : 'warn',
+          taskId: seat.taskId,
+          message:
+            cls === 'quota'
+              ? `@${seat.handle}（${seat.model.backend}）额度耗尽：${msg}（不做跨后端回退，请等待重置或手动换人）`
+              : `@${seat.handle} 回合启动失败：${statusReason}`,
+        });
       this.ctx.drainQueue();
     } finally {
       this.releaseCancelledLaunch(turnState);
@@ -194,7 +280,11 @@ export class TurnRunner {
 
   notifyCancelledTurnEnded(seatId: SeatId, ev: Extract<NormEvent, { type: 'turn_end' }>): void {
     const held = this.cancelledLaunches.get(seatId);
-    if (held && held.turn.sessionId === ev.sessionId && (held.turn.turnId === null || ev.turnId === null || held.turn.turnId === ev.turnId)) {
+    if (
+      held &&
+      held.turn.sessionId === ev.sessionId &&
+      (held.turn.turnId === null || ev.turnId === null || held.turn.turnId === ev.turnId)
+    ) {
       held.ended = true;
       held.onEnded?.();
     }
@@ -205,7 +295,13 @@ export class TurnRunner {
     if (!turn || turn.sessionId !== ev.sessionId || turn.launchState === 'preparing') return;
     // The adapter can exit before it has a native turn id and emit no turn_end.
     this.handleTurnEnd(taskId, seatId, {
-      ...ev, type: 'turn_end', turnId: turn.turnId, stopReason: 'error', totals: null, durationMs: null, sessionExited: true,
+      ...ev,
+      type: 'turn_end',
+      turnId: turn.turnId,
+      stopReason: 'error',
+      totals: null,
+      durationMs: null,
+      sessionExited: true,
     });
   }
 
@@ -215,7 +311,7 @@ export class TurnRunner {
     if (this.turnFinishes.has(seatId) || (turn && !this.deps.turns.matchesTurnIdentity(turn, ev))) return;
     const seat = this.ctx.store.tasks.getSeat(taskId, seatId);
     const steer = turn ? this.deps.steer.get(seatId) : undefined;
-    const capture = () => turn && seat ? this.deps.checkpoints.captureAfter(turn, seat) : undefined;
+    const capture = () => (turn && seat ? this.deps.checkpoints.captureAfter(turn, seat) : undefined);
     const basePending = steer ? steer.then(capture) : capture();
     const observeFiles = (): TurnFiles | Promise<TurnFiles> => (turn && seat ? this.turnFiles.observe(turn, seat) : NO_FILES);
     const needsWtSummary = ev.stopReason === 'quota_exhausted' && hasSeatWorktreeDir(this.ctx.store, taskId, seatId);
@@ -237,37 +333,73 @@ export class TurnRunner {
   finishClosedTurn(turn: ActiveTurnState, seat: Seat, stopReason: 'interrupted' | 'error'): Promise<void> {
     const pending = this.turnFinishes.get(seat.id);
     if (pending) return pending;
-    const finish = Promise.resolve(this.deps.checkpoints.captureAfter(turn, seat)).then(() => this.turnFiles.observe(turn, seat)).then((files) => {
-      const end = {
-        type: 'turn_end' as const, sessionId: turn.sessionId, backend: turn.backend, turnId: turn.turnId,
-        stopReason, at: this.ctx.now(), totals: null, durationMs: null,
-      };
-      const { records, approvalSummary, approvalWriteFailed, summary } = this.ctx.store.tx(() => {
-        const records = this.deps.turns.appendFinalRecords(turn, seat, end);
-        return { records, ...persistTurnSummary(this.ctx, this.deps.ledger, turn, seat, end, files) };
-      });
-      for (const event of records) this.ctx.emit('board/appended', { event });
-      if (approvalSummary) this.ctx.emit('board/appended', { event: approvalSummary });
-      this.ctx.emit('turn/summary', { taskId: turn.taskId, summary });
-      if (approvalWriteFailed) this.ctx.emit('kernel/notice', {
-        taskId: turn.taskId, level: 'warn', message: '自动审批摘要写入失败，回合结果已保存。',
-      });
-    }).finally(() => this.turnFinishes.delete(seat.id));
+    const finish = Promise.resolve(this.deps.checkpoints.captureAfter(turn, seat))
+      .then(() => this.turnFiles.observe(turn, seat))
+      .then((files) => {
+        const end = {
+          type: 'turn_end' as const,
+          sessionId: turn.sessionId,
+          backend: turn.backend,
+          turnId: turn.turnId,
+          stopReason,
+          at: this.ctx.now(),
+          totals: null,
+          durationMs: null,
+        };
+        const { records, approvalSummary, approvalWriteFailed, summary } = this.ctx.store.tx(() => {
+          const records = this.deps.turns.appendFinalRecords(turn, seat, end);
+          return { records, ...persistTurnSummary(this.ctx, this.deps.ledger, turn, seat, end, files) };
+        });
+        for (const event of records) this.ctx.emit('board/appended', { event });
+        if (approvalSummary) this.ctx.emit('board/appended', { event: approvalSummary });
+        this.ctx.emit('turn/summary', { taskId: turn.taskId, summary });
+        if (approvalWriteFailed)
+          this.ctx.emit('kernel/notice', {
+            taskId: turn.taskId,
+            level: 'warn',
+            message: '自动审批摘要写入失败，回合结果已保存。',
+          });
+      })
+      .finally(() => this.turnFinishes.delete(seat.id));
     this.turnFinishes.set(seat.id, finish);
     return finish;
   }
 
-  private finalizeTurnEnd(taskId: TaskId, seatId: SeatId, ev: TurnEnd, worktreeSummary: SeatWorktreeSummary | null, rate: EngineSession['rate'] = null, allowDuringShutdown = false, files: TurnFiles = NO_FILES): void {
-    finalizeTurnEndAtomic({
-      ctx: this.ctx, turns: this.deps.turns, gates: this.deps.gates, ledger: this.deps.ledger,
-      maxCrashRestarts: this.deps.maxCrashRestarts,
-      steer: this.deps.steer,
-      checkStall: (tid) => this.deps.checkStall(tid),
-      takePendingRecall: (t) => { const r = this.pendingRecalls.get(t); if (r) this.pendingRecalls.delete(t); return r; },
-      hasLiveHandle: (sid) => this.sessions.hasHandle(sid),
-      dropSeatSession: (s) => this.sessions.dropSeatSession(s),
-      checkForeignCommit: (tid, s, id) => this.checkForeignCommit(tid, s, id),
-    }, taskId, seatId, ev, worktreeSummary, rate, allowDuringShutdown, files);
+  private finalizeTurnEnd(
+    taskId: TaskId,
+    seatId: SeatId,
+    ev: TurnEnd,
+    worktreeSummary: SeatWorktreeSummary | null,
+    rate: EngineSession['rate'] = null,
+    allowDuringShutdown = false,
+    files: TurnFiles = NO_FILES,
+  ): void {
+    finalizeTurnEndAtomic(
+      {
+        ctx: this.ctx,
+        turns: this.deps.turns,
+        gates: this.deps.gates,
+        ledger: this.deps.ledger,
+        maxCrashRestarts: this.deps.maxCrashRestarts,
+        steer: this.deps.steer,
+        checkStall: (tid) => this.deps.checkStall(tid),
+        takePendingRecall: (t) => {
+          const r = this.pendingRecalls.get(t);
+          if (r) this.pendingRecalls.delete(t);
+          return r;
+        },
+        hasLiveHandle: (sid) => this.sessions.hasHandle(sid),
+        dropSeatSession: (s) => this.sessions.dropSeatSession(s),
+        checkForeignCommit: (tid, s, id) => this.checkForeignCommit(tid, s, id),
+      },
+      taskId,
+      seatId,
+      ev,
+      worktreeSummary,
+      rate,
+      allowDuringShutdown,
+      files,
+    );
   }
 
   private async checkForeignCommit(taskId: TaskId, seat: Seat, kernelTurnId: string | null): Promise<void> {
@@ -276,7 +408,19 @@ export class TurnRunner {
       if (!moved) return;
       const message = `@${seat.handle} 私自执行了 git commit（HEAD ${moved.from.slice(0, 7)} → ${moved.to.slice(0, 7)}）。内核会在交付时代提交，不会自动回滚；请检查该提交是否符合预期。`;
       this.ctx.emit('kernel/notice', { level: 'warn', message, taskId });
-      this.ctx.emit('board/appended', { event: this.ctx.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: message, kernelTurnId, payload: { type: 'foreign_commit', seatId: seat.id, from: moved.from, to: moved.to }, createdAt: this.ctx.now() }) });
-    } catch (error) { console.error('无法检查或记录成员私自提交', error); }
+      this.ctx.emit('board/appended', {
+        event: this.ctx.store.board.appendEvent({
+          taskId,
+          kind: 'system',
+          from: { kind: 'kernel' },
+          body: message,
+          kernelTurnId,
+          payload: { type: 'foreign_commit', seatId: seat.id, from: moved.from, to: moved.to },
+          createdAt: this.ctx.now(),
+        }),
+      });
+    } catch (error) {
+      console.error('无法检查或记录成员私自提交', error);
+    }
   }
 }

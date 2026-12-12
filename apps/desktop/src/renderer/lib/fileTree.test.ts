@@ -1,20 +1,42 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceDirEntry } from '@swarmide/shared';
 import {
-  FILE_TREE_STORAGE_KEY, MAX_PATHS_PER_PROJECT, MAX_REMEMBERED_PROJECTS, MAX_TREE_WIDTH, MIN_TREE_WIDTH,
-  ancestorDirs, clampTreeWidth, emptyMemory, flattenTree, getRememberedExpanded, loadFileTreeMemory,
-  pruneExpanded, rememberExpanded, saveFileTreeMemory, toProjectRelative,
+  FILE_TREE_STORAGE_KEY,
+  MAX_PATHS_PER_PROJECT,
+  MAX_REMEMBERED_PROJECTS,
+  MAX_TREE_WIDTH,
+  MIN_TREE_WIDTH,
+  ancestorDirs,
+  clampTreeWidth,
+  emptyMemory,
+  flattenTree,
+  getRememberedExpanded,
+  loadFileTreeMemory,
+  pruneExpanded,
+  rememberExpanded,
+  saveFileTreeMemory,
+  toProjectRelative,
 } from './fileTree';
 
-const mem = () => { const m = new Map<string, string>(); return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) }; };
+const mem = () => {
+  const m = new Map<string, string>();
+  return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+};
 
 describe('toProjectRelative', () => {
   it.each<[string | null, string, string | null]>([
-    ['/p/app', '/p/app/src/a.ts', 'src/a.ts'], ['/p/app/', '/p/app//src/./a.ts', 'src/a.ts'],
-    ['/p/app', '/p/app/src/../b.ts', 'b.ts'], ['/p/app', '/p/app', null],
-    ['/p/app', '/p/app2/a.ts', null], ['/p/app', '/p/app/../other/a.ts', null],
-    ['/p/app', 'src/a.ts', null], [null, '/p/app/a.ts', null], ['/p/app', '/p/app/a\0b', null],
-  ])('toProjectRelative(%j, %j) -> %j', (root, abs, expected) => { expect(toProjectRelative(root, abs)).toBe(expected); });
+    ['/p/app', '/p/app/src/a.ts', 'src/a.ts'],
+    ['/p/app/', '/p/app//src/./a.ts', 'src/a.ts'],
+    ['/p/app', '/p/app/src/../b.ts', 'b.ts'],
+    ['/p/app', '/p/app', null],
+    ['/p/app', '/p/app2/a.ts', null],
+    ['/p/app', '/p/app/../other/a.ts', null],
+    ['/p/app', 'src/a.ts', null],
+    [null, '/p/app/a.ts', null],
+    ['/p/app', '/p/app/a\0b', null],
+  ])('toProjectRelative(%j, %j) -> %j', (root, abs, expected) => {
+    expect(toProjectRelative(root, abs)).toBe(expected);
+  });
 });
 
 describe('flattenTree / ancestorDirs', () => {
@@ -58,7 +80,10 @@ describe('expansion memory', () => {
     saveFileTreeMemory({ width: 9999, projects: [{ dir: '/p', expanded: ['src'] }] }, s);
     expect(loadFileTreeMemory(s)).toEqual({ width: MAX_TREE_WIDTH, projects: [{ dir: '/p', expanded: ['src'] }] });
     expect(clampTreeWidth(10)).toBe(MIN_TREE_WIDTH);
-    s.m.set(FILE_TREE_STORAGE_KEY, JSON.stringify({ width: 'x', projects: [{ dir: '/p', expanded: ['/abs', '../up', 'ok', 5] }, { nope: 1 }] }));
+    s.m.set(
+      FILE_TREE_STORAGE_KEY,
+      JSON.stringify({ width: 'x', projects: [{ dir: '/p', expanded: ['/abs', '../up', 'ok', 5] }, { nope: 1 }] }),
+    );
     expect(loadFileTreeMemory(s).projects).toEqual([{ dir: '/p', expanded: ['ok'] }]);
     s.m.set(FILE_TREE_STORAGE_KEY, '{bad');
     expect(loadFileTreeMemory(s)).toEqual(emptyMemory());

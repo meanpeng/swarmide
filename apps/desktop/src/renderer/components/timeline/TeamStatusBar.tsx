@@ -36,7 +36,7 @@ export function useBottomBarMode({ allSeats, focusSeatId, leadSeatId, enabled }:
 }
 
 /** 一句话描述成员此刻在做什么：运行中取正在执行的步骤或最后一行输出，否则取运行态文案。 */
-export function describeSeatActivity(seat: Seat, streams: Record<string, LiveSeatStream>, taskId: TaskId): string {
+function describeSeatActivity(seat: Seat, streams: Record<string, LiveSeatStream>, taskId: TaskId): string {
   const stream = streams[seat.id];
   const live = stream && stream.taskId === taskId ? stream : null;
   const rt = formatRuntimeLabel(seat.runtime);
@@ -48,8 +48,18 @@ export function describeSeatActivity(seat: Seat, streams: Record<string, LiveSea
 /**
  * 时间线底部的计划与状态容器。成员的实时输出不进主线信息流，这里写他此刻在做什么，点击打开成员详情。
  */
-export function TeamStatusBar({ taskId, allSeats, focusSeatId, leadSeatId, onOpenSeat }: {
-  taskId: TaskId; allSeats: readonly Seat[]; focusSeatId: SeatId | null; leadSeatId: SeatId; onOpenSeat: (seatId: SeatId) => void;
+export function TeamStatusBar({
+  taskId,
+  allSeats,
+  focusSeatId,
+  leadSeatId,
+  onOpenSeat,
+}: {
+  taskId: TaskId;
+  allSeats: readonly Seat[];
+  focusSeatId: SeatId | null;
+  leadSeatId: SeatId;
+  onOpenSeat: (seatId: SeatId) => void;
 }) {
   const streams = useActiveLiveStreams();
   const memberFocus = focusSeatId !== null && focusSeatId !== leadSeatId;
@@ -68,8 +78,16 @@ export function TeamStatusBar({ taskId, allSeats, focusSeatId, leadSeatId, onOpe
   return <TeamStatusBarView taskId={taskId} seats={activeSeats} streams={streams} onOpenSeat={onOpenSeat} />;
 }
 
-export function TeamStatusBarView({ taskId, seats, streams, onOpenSeat }: {
-  taskId: TaskId; seats: readonly Seat[]; streams: Record<string, LiveSeatStream>; onOpenSeat: (seatId: SeatId) => void;
+export function TeamStatusBarView({
+  taskId,
+  seats,
+  streams,
+  onOpenSeat,
+}: {
+  taskId: TaskId;
+  seats: readonly Seat[];
+  streams: Record<string, LiveSeatStream>;
+  onOpenSeat: (seatId: SeatId) => void;
 }) {
   if (seats.length === 0) return null;
   return (
@@ -87,7 +105,9 @@ export function TeamStatusBarView({ taskId, seats, streams, onOpenSeat }: {
             <SeatAvatar handle={seat.handle} size={16} runtime={seat.runtime} />
             <span className="shrink-0 font-medium text-foreground-secondary">@{seat.handle}</span>
             {seat.ephemeral && <EphemeralTag />}
-            <span className={seat.runtime === 'running' ? 'min-w-0 truncate activity-shimmer' : 'min-w-0 truncate'}>{describeSeatActivity(seat, streams, taskId)}</span>
+            <span className={seat.runtime === 'running' ? 'min-w-0 truncate activity-shimmer' : 'min-w-0 truncate'}>
+              {describeSeatActivity(seat, streams, taskId)}
+            </span>
           </button>
         ))}
       </div>

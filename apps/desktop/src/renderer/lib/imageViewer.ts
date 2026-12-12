@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { parseLocalFileLink } from './localFileLink';
 import { createExternalStore } from './utils';
 
 export interface ViewerImage {
@@ -39,13 +38,6 @@ export const useImageViewerState = viewerStore.use;
 const dataUrlCache = new Map<string, string>();
 const failedPaths = new Set<string>();
 
-export const cacheImageDataUrl = (filePath: string, dataUrl: string): void => {
-  dataUrlCache.set(filePath, dataUrl);
-};
-
-export const localImagePath = (src: string | undefined | null): string | null =>
-  (src ? parseLocalFileLink(src)?.path ?? null : null);
-
 function resolveSync(src: string | null, path: string | null): ImageLoadState {
   if (src) return { status: 'ready', src };
   if (!path) return { status: 'failed' };
@@ -81,7 +73,9 @@ export function useResolvedImage(src: string | null, path: string | null): Image
         if (!cancelled) setResult({ status: 'failed' });
       },
     );
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [src, path]);
 
   return result;

@@ -8,7 +8,10 @@ import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTe
 import { expandActionDock } from './actionDockTestUtils';
 import { bootStandardApp } from '../test/componentTestHelpers';
 
-beforeEach(() => { cleanup(); window.localStorage.clear(); });
+beforeEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});
 
 describe('待你处理 inbox', () => {
   it('is a thin bar by default (count + most urgent item + primary action), expands to a ~30vh scroll area and remembers per task', async () => {

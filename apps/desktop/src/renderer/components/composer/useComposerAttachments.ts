@@ -29,76 +29,115 @@ async function saveImageFile(file: File, prefix: 'clip' | 'drop'): Promise<Draft
         } as DraftAttachment);
     if (saved) cacheAttachmentPreview(saved.path, dataUrl);
     return saved ?? null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export function useComposerAttachments({
-  draftVersionRef, setSendError, setAddMenuOpen, effectiveProjectDir, activeTaskId, pushNotice,
+  draftVersionRef,
+  setSendError,
+  setAddMenuOpen,
+  effectiveProjectDir,
+  activeTaskId,
+  pushNotice,
 }: UseComposerAttachmentsParams) {
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
 
-  const appendAttachments = useCallback((incoming: DraftAttachment[]) => {
-    if (incoming.length === 0) return;
-    draftVersionRef.current++;
-    setSendError(null);
-    setAttachments((prev) => {
-      const seen = new Set(prev.map((a) => a.path));
-      const next = [...prev];
-      for (const item of incoming) if (!seen.has(item.path)) { seen.add(item.path); next.push(item); }
-      return next;
-    });
-  }, [draftVersionRef, setSendError]);
+  const appendAttachments = useCallback(
+    (incoming: DraftAttachment[]) => {
+      if (incoming.length === 0) return;
+      draftVersionRef.current++;
+      setSendError(null);
+      setAttachments((prev) => {
+        const seen = new Set(prev.map((a) => a.path));
+        const next = [...prev];
+        for (const item of incoming)
+          if (!seen.has(item.path)) {
+            seen.add(item.path);
+            next.push(item);
+          }
+        return next;
+      });
+    },
+    [draftVersionRef, setSendError],
+  );
 
-  const removeAttachment = useCallback((id: string) => {
-    draftVersionRef.current++;
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
-  }, [draftVersionRef]);
+  const removeAttachment = useCallback(
+    (id: string) => {
+      draftVersionRef.current++;
+      setAttachments((prev) => prev.filter((a) => a.id !== id));
+    },
+    [draftVersionRef],
+  );
 
-  const handlePaste = useCallback(async (e: React.ClipboardEvent<HTMLDivElement>) => {
-    const imageItems = Array.from(e.clipboardData?.items ?? []).filter((it) => it.kind === 'file' && it.type.startsWith('image/'));
-    if (imageItems.length === 0) return;
-    e.preventDefault();
-    const added: DraftAttachment[] = [];
-    for (const item of imageItems) {
-      const file = item.getAsFile();
-      const saved = file ? await saveImageFile(file, 'clip') : null;
-      if (saved) added.push(saved);
-    }
-    appendAttachments(added);
-  }, [appendAttachments]);
-
-  const handleDrop = useCallback(async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragOver(false);
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (files.length === 0) return;
-    const added: DraftAttachment[] = [];
-    for (const file of files) {
-      const nativePath = window.swarmDesktop?.getPathForFile?.(file) ?? null;
-      const isImg = file.type.startsWith('image/') || IMAGE_EXT_RE.test(file.name);
-      if (nativePath) {
-        added.push({
-          id: `drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          kind: isImg ? 'image' : 'file', name: file.name, path: nativePath as AbsPath,
-          mimeType: file.type || undefined, sizeBytes: file.size || undefined,
-        });
-      } else if (isImg) {
-        const saved = await saveImageFile(file, 'drop');
+  const handlePaste = useCallback(
+    async (e: React.ClipboardEvent<HTMLDivElement>) => {
+      const imageItems = Array.from(e.clipboardData?.items ?? []).filter((it) => it.kind === 'file' && it.type.startsWith('image/'));
+      if (imageItems.length === 0) return;
+      e.preventDefault();
+      const added: DraftAttachment[] = [];
+      for (const item of imageItems) {
+        const file = item.getAsFile();
+        const saved = file ? await saveImageFile(file, 'clip') : null;
         if (saved) added.push(saved);
       }
-    }
-    appendAttachments(added);
-  }, [appendAttachments]);
+      appendAttachments(added);
+    },
+    [appendAttachments],
+  );
 
-  const handlePickNativeFiles = useCallback(async (imagesOnly: boolean) => {
-    setAddMenuOpen(false);
-    if (!window.swarmDesktop?.pickFiles) {
-      pushNotice('info', '原生文件选择器仅在桌面应用模式下可用（也可以直接拖拽或粘贴截图）', activeTaskId);
-      return;
-    }
-    appendAttachments(await window.swarmDesktop.pickFiles({ imagesOnly, defaultPath: effectiveProjectDir ?? undefined }));
-  }, [activeTaskId, appendAttachments, effectiveProjectDir, pushNotice, setAddMenuOpen]);
+  const handleDrop = useCallback(
+    async (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setDragOver(false);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      const added: DraftAttachment[] = [];
+      for (const file of files) {
+        const nativePath = window.swarmDesktop?.getPathForFile?.(file) ?? null;
+        const isImg = file.type.startsWith('image/') || IMAGE_EXT_RE.test(file.name);
+        if (nativePath) {
+          added.push({
+            id: `drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: isImg ? 'image' : 'file',
+            name: file.name,
+            path: nativePath as AbsPath,
+            mimeType: file.type || undefined,
+            sizeBytes: file.size || undefined,
+          });
+        } else if (isImg) {
+          const saved = await saveImageFile(file, 'drop');
+          if (saved) added.push(saved);
+        }
+      }
+      appendAttachments(added);
+    },
+    [appendAttachments],
+  );
 
-  return { attachments, setAttachments, dragOver, setDragOver, appendAttachments, removeAttachment, handlePaste, handleDrop, handlePickNativeFiles };
+  const handlePickNativeFiles = useCallback(
+    async (imagesOnly: boolean) => {
+      setAddMenuOpen(false);
+      if (!window.swarmDesktop?.pickFiles) {
+        pushNotice('info', '原生文件选择器仅在桌面应用模式下可用（也可以直接拖拽或粘贴截图）', activeTaskId);
+        return;
+      }
+      appendAttachments(await window.swarmDesktop.pickFiles({ imagesOnly, defaultPath: effectiveProjectDir ?? undefined }));
+    },
+    [activeTaskId, appendAttachments, effectiveProjectDir, pushNotice, setAddMenuOpen],
+  );
+
+  return {
+    attachments,
+    setAttachments,
+    dragOver,
+    setDragOver,
+    appendAttachments,
+    removeAttachment,
+    handlePaste,
+    handleDrop,
+    handlePickNativeFiles,
+  };
 }

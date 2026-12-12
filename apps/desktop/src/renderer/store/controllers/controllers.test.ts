@@ -6,15 +6,22 @@ function fakeClient() {
   const calls: { method: string; params: unknown }[] = [];
   const listeners = new Map<string, Set<(p: unknown, seq: number) => void>>();
   const client = {
-    call: vi.fn(async (method: string, params: unknown) => { calls.push({ method, params }); return { method }; }),
+    call: vi.fn(async (method: string, params: unknown) => {
+      calls.push({ method, params });
+      return { method };
+    }),
     on: (event: string, fn: (p: unknown, seq: number) => void) => {
       const set = listeners.get(event) ?? new Set();
       set.add(fn);
       listeners.set(event, set);
-      return () => { set.delete(fn); };
+      return () => {
+        set.delete(fn);
+      };
     },
   } as unknown as KernelClient;
-  const emit = (event: string, payload: unknown) => { for (const fn of listeners.get(event) ?? []) fn(payload, 1); };
+  const emit = (event: string, payload: unknown) => {
+    for (const fn of listeners.get(event) ?? []) fn(payload, 1);
+  };
   return { client, calls, emit, listenerCount: (e: string) => listeners.get(e)?.size ?? 0 };
 }
 
@@ -48,8 +55,8 @@ describe('SwarmStore feature controllers', () => {
   it('exposes a wrapper for every command the feature views used to call directly', () => {
     const { controllers: ctl } = new SwarmStore({ batchMode: 'sync' });
     const count = Object.values(ctl).reduce((n, group) => n + Object.keys(group).length, 0);
-    // 12 settings + 7 workspace + 11 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history + 2 scorecards
-    expect(count).toBe(45);
+    // 12 settings + 7 workspace + 12 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history + 2 scorecards
+    expect(count).toBe(46);
   });
 
   it('resolves the client at call time, never a client captured at creation', async () => {
@@ -67,7 +74,9 @@ describe('SwarmStore feature controllers', () => {
       for (const [name, fn] of Object.entries(methods)) {
         if (name.startsWith('on')) continue;
         let p: Promise<unknown> | undefined;
-        expect(() => { p = (fn as (x?: unknown) => Promise<unknown>)({}); }, `${group}.${name}`).not.toThrow();
+        expect(() => {
+          p = (fn as (x?: unknown) => Promise<unknown>)({});
+        }, `${group}.${name}`).not.toThrow();
         await expect(p, `${group}.${name}`).rejects.toThrow();
       }
     }
@@ -87,7 +96,9 @@ describe('SwarmStore feature controllers', () => {
     f.emit('terminal/exit', { terminalId: 't1', exitCode: 0 });
     f.emit('merge/checkUpdated', { taskId: tid });
     expect(seen).toEqual([{ terminalId: 't1', data: 'hi' }, { terminalId: 't1', exitCode: 0 }, { taskId: tid }]);
-    off(); offExit(); offMerge();
+    off();
+    offExit();
+    offMerge();
     expect(f.listenerCount('terminal/output') + f.listenerCount('terminal/exit') + f.listenerCount('merge/checkUpdated')).toBe(0);
   });
 });

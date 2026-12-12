@@ -4,11 +4,11 @@
  * Field shapes mirror what the kernel writes today; the six body-only writes and `seat_plan` are resolved as noted.
  */
 import type { AssignmentId, BoardSeq, SeatId, TaskId } from '../core';
+import type { AssignmentState, ReviewBlocker } from '../assignment';
 import type { AutoApprovalSummaryPayload } from '../approval';
 import type { ExperienceRecalledEventPayload, ExperienceSystemEventPayload } from '../experience';
-import type { ReviewCheckResult, ReviewCheckResultPayload } from '../delivery';
+import type { ReviewCheckResult } from '../delivery';
 import type { AskUserAnswerPayload } from './ask-user';
-import type { SeatRevisedPayload } from './roster-change';
 import type { CheckpointPhase, ReviewEscalationDecisionPayload } from '../decisions';
 import type { Anchor, KernelTurnId, Placement } from './common';
 
@@ -18,6 +18,9 @@ type TurnA = { turn: KernelTurnId };
 type AsgA = { assignment: AssignmentId };
 type GateA = { gate: BoardSeq };
 type TaskA = { task: true };
+export type ArbitrationDecision = 'accept' | 'demote' | 'reopen' | 'reassign' | 'escalate';
+/** completed: ran once · denied: lead refused · refused: kernel would not run it (limits, state) · unknown: interrupted by a restart, never re-run. */
+export type CommandOutcome = 'completed' | 'denied' | 'refused' | 'unknown';
 
 export type SystemPayload =
   // ── turn-scoped bookkeeping (counted on the turn's process row) ──
@@ -25,36 +28,149 @@ export type SystemPayload =
   | Sys<'experience_recorded', TurnA | TaskA, From<ExperienceSystemEventPayload>>
   | Sys<'auto_approval_summary', TurnA, From<AutoApprovalSummaryPayload>>
   // ── assignment lifecycle ──
-  | Sys<'delivery_check_prepared', AsgA, { assignmentId: AssignmentId; round: number; baseSha: string; deliverySha: string; worktree: string }>
-  | Sys<'review_check_result', AsgA, From<ReviewCheckResultPayload>>
-  | Sys<'review_arbitration', AsgA, { assignmentId: AssignmentId; round: number; reviewedSha: string; demotedCount: number; remainingBlockers: number; nextState: string; rationale: string }>
+  | Sys<'delivery_verification_interrupted', AsgA, { assignmentId: AssignmentId }>
+  | Sys<'delivery_verification_started', AsgA, { assignmentId: AssignmentId; deliverySha: string; previousDeliverySha: string | null }>
   | Sys<'integration_conflict', AsgA, { seatId: SeatId; assignmentId: AssignmentId; conflictFiles: string[] }>
   // ── gate receipts ──
   | Sys<'review_escalation_decision', GateA, From<ReviewEscalationDecisionPayload>>
+  // ── lead arbitration (plan C §4) ──
+  | Sys<
+      'arbitration_pending',
+      AsgA,
+      {
+        assignmentId: AssignmentId;
+        authorSeatId: SeatId;
+        round: number;
+        reviewedSha: string | null;
+        cause: 'round_limit' | 'dispute' | 'check_failures';
+        blockers: ReviewBlocker[];
+        suggestions: string[];
+      }
+    >
+  | Sys<
+      'arbitration_decision',
+      AsgA,
+      {
+        assignmentId: AssignmentId;
+        round: number;
+        reviewedSha: string | null;
+        decision: ArbitrationDecision;
+        rationale: string;
+        nextState: AssignmentState;
+        reopenCount: number;
+        demotedCount?: number;
+        remainingBlockers?: number;
+        newAssignmentId?: AssignmentId;
+      }
+    >
+  | Sys<'assignment_cancelled', AsgA, { assignmentId: AssignmentId; seatId: SeatId; reason: string }>
+  | Sys<'assignment_checkers_bound', AsgA, { assignmentId: AssignmentId; seatId: SeatId; checkerSeatIds: SeatId[] }>
+  | Sys<'arbitration_overdue', AsgA, { assignmentId: AssignmentId; nudge: number; nextState: AssignmentState }>
   | Sys<'staffing_decision', GateA, { proposalSeq: BoardSeq; decision: 'approve' | 'reject'; seatIds?: SeatId[] }>
-  | Sys<'roster_change_decision', GateA, { gateSeq: BoardSeq; decision: 'approve' | 'reject' | 'superseded'; reason?: string; auditSeq?: BoardSeq }>
   | Sys<'quota_blocked_decision', GateA, { gateSeq: BoardSeq; seatId: SeatId; decision: 'wait' }>
   | Sys<'ask_user_answer', GateA, From<AskUserAnswerPayload>>
   | Sys<'ask_user_cancelled', GateA, { gateSeq: BoardSeq; askerSeatId: SeatId }>
   // ── task-level facts ──
   | Sys<'integration_check_result', TaskA, { targetHead: string; candidateSha: string; scripts: string[]; results: ReviewCheckResult[] }>
   | Sys<'merge_applied', TaskA, { mergedSha: string; candidateSha: string }>
-  | Sys<'merge_needs_reconcile', TaskA, { intentId: string; targetRef: string; expectedTargetHead: string; candidateSha: string; currentHead: string | null; stashSha: string | null }>
-  | Sys<'checkpoint_rollback', TaskA, { seatId: SeatId; contextBeforeSeq: BoardSeq; recoveryRef: string | null; seatIds?: SeatId[]; recoveryRefs?: { seatId: SeatId | null; ref: string }[]; dismissalFailures?: SeatId[] }>
-  | Sys<'checkpoint_fork', TaskA, { sourceTaskId: TaskId; sourceTurnSeq: BoardSeq; seatId: SeatId; phase: CheckpointPhase; contextBeforeSeq: number; isolatedWorktree?: boolean }>
-  | Sys<'seat_revised', TaskA, From<SeatRevisedPayload>>
-  | Sys<'seat_renamed', TaskA, { seatId: SeatId; oldHandle: string; newHandle: string; migratedExperiences: number; renamedSeatIds: SeatId[] }>
-  | Sys<'request_staff', TaskA, { reason: string; suggestedRole: string | null }>
+  | Sys<
+      'merge_needs_reconcile',
+      TaskA,
+      {
+        intentId: string;
+        targetRef: string;
+        expectedTargetHead: string;
+        candidateSha: string;
+        currentHead: string | null;
+        stashSha: string | null;
+      }
+    >
+  | Sys<
+      'checkpoint_rollback',
+      TaskA,
+      {
+        seatId: SeatId;
+        contextBeforeSeq: BoardSeq;
+        recoveryRef: string | null;
+        seatIds?: SeatId[];
+        recoveryRefs?: { seatId: SeatId | null; ref: string }[];
+        dismissalFailures?: SeatId[];
+      }
+    >
+  | Sys<
+      'checkpoint_fork',
+      TaskA,
+      {
+        sourceTaskId: TaskId;
+        sourceTurnSeq: BoardSeq;
+        seatId: SeatId;
+        phase: CheckpointPhase;
+        contextBeforeSeq: number;
+        isolatedWorktree?: boolean;
+      }
+    >
+  | Sys<'seat_renamed', TaskA, { seatId: SeatId; oldHandle: string; newHandle: string; renamedSeatIds: SeatId[] }>
   | Sys<'context_reset', TaskA, { seatId: SeatId; requestedBy: 'lead' | 'user'; previousSessionId: string | null }>
-  | Sys<'member_failure', TaskA, { seatId: SeatId; reason: string }>
+  | Sys<
+      'member_stopped',
+      TaskA,
+      { seatId: SeatId; assignmentIds: AssignmentId[]; stopReason: string; reason: string | null; pendingCommandRequests: number }
+    >
+  // ── member command requests (plan C §8; command-requests.ts) ──
+  | Sys<
+      'command_request',
+      AsgA,
+      {
+        requestId: string;
+        seatId: SeatId;
+        assignmentId: AssignmentId;
+        command: string;
+        cwd: string;
+        reason: string;
+        review: { minScore: number | null; scores: Record<string, number> | null; note: string };
+      }
+    >
+  | Sys<
+      'command_claim',
+      AsgA,
+      {
+        requestId: string;
+        requestSeq: BoardSeq;
+        seatId: SeatId;
+        assignmentId: AssignmentId;
+        approverSeatId: SeatId;
+        network: boolean;
+        reason: string;
+      }
+    >
+  | Sys<
+      'command_response',
+      AsgA,
+      {
+        requestId: string;
+        requestSeq: BoardSeq;
+        seatId: SeatId;
+        assignmentId: AssignmentId;
+        approverSeatId: SeatId;
+        decision: 'allow' | 'deny';
+        outcome: CommandOutcome;
+        network: boolean;
+        reason: string;
+        exitCode: number | null;
+        timedOut: boolean;
+        output: string;
+      }
+    >
   | Sys<'stall', TaskA, { stage: 1; pendingWork: string }>
   // ── previously body-only writes; payloads added in contract v5 stage 2A-6 ──
-  | Sys<'foreign_commit', TurnA | TaskA, { seatId: SeatId; from: string; to: string }>          // turn-runner.ts
-  | Sys<'context_compact_requested', TaskA, { seatId: SeatId; mode: 'native' | 'summary_relay'; hadSession: boolean }> // session-pool.ts
-  | Sys<'lead_full_access_handover', TaskA, { movedGateSeqs: BoardSeq[]; collaborationPaused: boolean; leadRunning: boolean }> // gates.ts
-  | Sys<'quota_retry_failed', GateA, { gateSeq: BoardSeq; seatId: SeatId; error: string }>        // gates.ts
-  | Sys<'workspace_member_dismissed', TaskA, { seatId: SeatId; handle: string; sourceTaskId: TaskId; reason: string }> // workspace-roster-sync.ts
-  | Sys<'workspace_member_revised', TaskA, { handle: string; sourceTaskId: TaskId; changes: string[]; reason: string }>; // workspace-roster-sync.ts
+  | Sys<'foreign_commit', TurnA | TaskA, { seatId: SeatId; from: string; to: string }> // turn-runner.ts
+  | Sys<
+      'context_compact_requested',
+      TaskA,
+      { seatId: SeatId; mode: 'native' | 'summary_relay'; hadSession: boolean; previousSessionId: string | null }
+    > // session-pool.ts
+  | Sys<'quota_retry_failed', GateA, { gateSeq: BoardSeq; seatId: SeatId; error: string }> // gates.ts
+  | Sys<'workspace_member_dismissed', TaskA, { seatId: SeatId; handle: string; sourceTaskId: TaskId; reason: string }>; // workspace-roster-sync.ts
 // `seat_plan` is no longer a board event in v5: plans live in the `seat_plans` table (SeatPlanView projection).
 
 export type SystemPayloadType = SystemPayload['type'];

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,15 +15,41 @@ import { ghChecks, ghPrCreate, gitPush, redact, remoteOwner, type GhRunner } fro
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const taskA = 'task_a' as TaskId;
 
-function fakeSpawner(): { spawner: PtySpawner; ptys: Array<PtyProcess & { written: string[]; killed: boolean; sizes: Array<[number, number]>; emit(d: string): void; exit(c: number | null): void }> } {
+function fakeSpawner(): {
+  spawner: PtySpawner;
+  ptys: Array<
+    PtyProcess & { written: string[]; killed: boolean; sizes: Array<[number, number]>; emit(d: string): void; exit(c: number | null): void }
+  >;
+} {
   const ptys: ReturnType<typeof fakeSpawner>['ptys'] = [];
   const spawner: PtySpawner = () => {
-    const data: Array<(d: string) => void> = [], exits: Array<(c: number | null) => void> = [];
+    const data: Array<(d: string) => void> = [],
+      exits: Array<(c: number | null) => void> = [];
     const p = {
-      written: [] as string[], killed: false,
-      write(d: string) { p.written.push(d); }, resize(c: number, r: number) { p.sizes.push([c, r]); }, sizes: [] as Array<[number, number]>, kill() { p.killed = true; },
-      onData(cb: (d: string) => void) { data.push(cb); }, onExit(cb: (c: number | null) => void) { exits.push(cb); },
-      emit(d: string) { data.forEach((c) => c(d)); }, exit(c: number | null) { exits.forEach((x) => x(c)); },
+      written: [] as string[],
+      killed: false,
+      write(d: string) {
+        p.written.push(d);
+      },
+      resize(c: number, r: number) {
+        p.sizes.push([c, r]);
+      },
+      sizes: [] as Array<[number, number]>,
+      kill() {
+        p.killed = true;
+      },
+      onData(cb: (d: string) => void) {
+        data.push(cb);
+      },
+      onExit(cb: (c: number | null) => void) {
+        exits.push(cb);
+      },
+      emit(d: string) {
+        data.forEach((c) => c(d));
+      },
+      exit(c: number | null) {
+        exits.forEach((x) => x(c));
+      },
     };
     ptys.push(p);
     return p;
@@ -33,7 +60,9 @@ function fakeSpawner(): { spawner: PtySpawner; ptys: Array<PtyProcess & { writte
 test('terminal manager: open/write/history/exit/close lifecycle and per-task cap (fake pty)', async () => {
   const events: Array<[string, unknown]> = [];
   const { spawner, ptys } = fakeSpawner();
-  const m = new TerminalManager((e, p) => { events.push([e, p]); }, spawner);
+  const m = new TerminalManager((e, p) => {
+    events.push([e, p]);
+  }, spawner);
   const cwd = tmp('term-cwd-') as AbsPath;
   const t = m.open({ taskId: taskA, seatId: null, cwd });
   assert.equal(t.exited, false);
@@ -66,18 +95,32 @@ test('terminal manager: archive/shutdown join an in-flight close instead of retu
   const gates: Array<() => void> = [];
   let ptyKills = 0;
   const spawner: PtySpawner = () => ({
-    write() {}, resize() {}, onData() {}, onExit() {},
-    kill: () => { ptyKills++; return new Promise<void>((r) => gates.push(r)); },
+    write() {},
+    resize() {},
+    onData() {},
+    onExit() {},
+    kill: () => {
+      ptyKills++;
+      return new Promise<void>((r) => gates.push(r));
+    },
   });
   const m = new TerminalManager(() => {}, spawner);
   const cwd = tmp('term-join-') as AbsPath;
   const t = m.open({ taskId: taskA, seatId: null, cwd });
   const closing = m.close(t.id);
   assert.equal(m.list(taskA).length, 0, 'hidden from the UI while closing');
-  let taskDone = false, shutDone = false, closeDone = false;
-  const p1 = m.closeTask(taskA).then(() => { taskDone = true; });
-  const p2 = m.shutdown().then(() => { shutDone = true; });
-  const p3 = m.close(t.id).then(() => { closeDone = true; });
+  let taskDone = false,
+    shutDone = false,
+    closeDone = false;
+  const p1 = m.closeTask(taskA).then(() => {
+    taskDone = true;
+  });
+  const p2 = m.shutdown().then(() => {
+    shutDone = true;
+  });
+  const p3 = m.close(t.id).then(() => {
+    closeDone = true;
+  });
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual([taskDone, shutDone, closeDone], [false, false, false]);
   gates[0]!();
@@ -111,15 +154,29 @@ test('terminal manager: exited records are capped per task and their history tri
   assert.ok(m.list(taskA).some((t) => t.id === live.id));
 });
 
-const hasPty = (() => { try { createRequire(import.meta.url).resolve('node-pty'); return true; } catch { return false; } })();
-
+const hasPty = (() => {
+  try {
+    createRequire(import.meta.url).resolve('node-pty');
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 test('terminal manager: real node-pty PTY runs interactive shell in cwd and handles Ctrl-C', { skip: !hasPty }, async () => {
   const cwd = fs.realpathSync(tmp('term-real-'));
   let out = '';
-  const m = new TerminalManager((e, p) => { if (e === 'terminal/output') out += (p as RpcEvents['terminal/output']).data; });
+  const m = new TerminalManager((e, p) => {
+    if (e === 'terminal/output') out += (p as RpcEvents['terminal/output']).data;
+  });
   const t = m.open({ taskId: taskA, seatId: null, cwd: cwd as AbsPath, shell: '/bin/sh' });
-  const waitFor = async (re: RegExp) => { for (let i = 0; i < 100; i++) { if (re.test(out)) return; await new Promise((r) => setTimeout(r, 50)); } assert.fail(`timeout waiting ${re}; got ${JSON.stringify(out)}`); };
+  const waitFor = async (re: RegExp) => {
+    for (let i = 0; i < 100; i++) {
+      if (re.test(out)) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.fail(`timeout waiting ${re}; got ${JSON.stringify(out)}`);
+  };
   try {
     m.write(t.id, 'pwd; echo M$((1+2))K\n');
     await waitFor(/M3K/);
@@ -132,35 +189,70 @@ test('terminal manager: real node-pty PTY runs interactive shell in cwd and hand
     m.write(t.id, '\x03');
     m.write(t.id, 'echo AFTER$((2+2))\n');
     await waitFor(/AFTER4/);
-  } finally { await m.close(t.id); }
-});
-
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-
-test('terminal close/shutdown kills the whole shell session, including jobs that ignore HUP', { skip: !hasPty }, async () => {
-  const cwd = fs.realpathSync(tmp('term-orphan-'));
-  const pidFile = path.join(cwd, 'job.pid');
-  for (const mode of ['close', 'shutdown'] as const) {
-    fs.rmSync(pidFile, { force: true });
-    const m = new TerminalManager(() => {});
-    const t = m.open({ taskId: taskA, seatId: null, cwd: cwd as AbsPath, shell: '/bin/sh' });
-    m.write(t.id, `sh -c 'trap "" HUP; echo $$ > job.pid; exec sleep 300' &\n`);
-    m.write(t.id, `sh -c 'trap "" HUP; echo $$ > fg.pid; exec sleep 300'\n`);
-    for (let i = 0; i < 100 && !(fs.existsSync(pidFile) && fs.existsSync(path.join(cwd, 'fg.pid'))); i++) await new Promise((r) => setTimeout(r, 50));
-    const bg = Number(fs.readFileSync(pidFile, 'utf8').trim()), fg = Number(fs.readFileSync(path.join(cwd, 'fg.pid'), 'utf8').trim());
-    assert.ok(alive(bg) && alive(fg) && bg !== fg);
-    if (mode === 'close') await m.close(t.id); else await m.shutdown();
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(alive(bg), false, `${mode}: background job gone`);
-    assert.equal(alive(fg), false, `${mode}: foreground job gone`);
-    fs.rmSync(path.join(cwd, 'fg.pid'), { force: true });
+  } finally {
+    await m.close(t.id);
   }
 });
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** Finding jobs that left the shell's process group needs `ps`; sandboxes such as Codex's deny running it. */
+const psUsable = spawnSync('/bin/ps', ['-o', 'pid=', '-p', String(process.pid)]).status === 0;
+
+test(
+  'terminal close/shutdown kills the whole shell session, including jobs that ignore HUP',
+  { skip: !hasPty ? 'node-pty missing' : !psUsable && '/bin/ps cannot run here (sandbox)' },
+  async (tc) => {
+    const cwd = fs.realpathSync(tmp('term-orphan-'));
+    const pidFile = path.join(cwd, 'job.pid');
+    const managers: TerminalManager[] = [];
+    const jobs: number[] = [];
+    // A failed assertion must not leave the shell or its HUP-immune jobs behind.
+    tc.after(async () => {
+      await Promise.allSettled(managers.map((m) => m.shutdown()));
+      for (const pid of jobs) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          /* gone */
+        }
+      }
+      fs.rmSync(cwd, { recursive: true, force: true });
+    });
+    for (const mode of ['close', 'shutdown'] as const) {
+      fs.rmSync(pidFile, { force: true });
+      const m = new TerminalManager(() => {});
+      managers.push(m);
+      const t = m.open({ taskId: taskA, seatId: null, cwd: cwd as AbsPath, shell: '/bin/sh' });
+      m.write(t.id, `sh -c 'trap "" HUP; echo $$ > job.pid; exec sleep 300' &\n`);
+      m.write(t.id, `sh -c 'trap "" HUP; echo $$ > fg.pid; exec sleep 300'\n`);
+      for (let i = 0; i < 100 && !(fs.existsSync(pidFile) && fs.existsSync(path.join(cwd, 'fg.pid'))); i++)
+        await new Promise((r) => setTimeout(r, 50));
+      const bg = Number(fs.readFileSync(pidFile, 'utf8').trim()),
+        fg = Number(fs.readFileSync(path.join(cwd, 'fg.pid'), 'utf8').trim());
+      jobs.push(bg, fg);
+      assert.ok(alive(bg) && alive(fg) && bg !== fg);
+      if (mode === 'close') await m.close(t.id);
+      else await m.shutdown();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(alive(bg), false, `${mode}: background job gone`);
+      assert.equal(alive(fg), false, `${mode}: foreground job gone`);
+      fs.rmSync(path.join(cwd, 'fg.pid'), { force: true });
+    }
+  },
+);
 
 async function repoWithRemote(t: TestContext) {
   const base = tmp('git-remote-');
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const bare = path.join(base, 'bare.git'), work = path.join(base, 'work');
+  const bare = path.join(base, 'bare.git'),
+    work = path.join(base, 'work');
   fs.mkdirSync(work);
   await gitOrThrow(base, ['init', '--bare', '-b', 'main', bare]);
   await gitOrThrow(work, ['init', '-b', 'main']);
@@ -178,7 +270,10 @@ test('git push: sets upstream first time, plain push afterwards, refuses missing
   await gitOrThrow(work, ['remote', 'add', 'origin', bare]);
   await assert.rejects(gitPush(work, '--evil'), /非法远端名/);
   const first = await gitPush(work);
-  assert.deepEqual({ remote: first.remote, branch: first.branch, setUpstream: first.setUpstream }, { remote: 'origin', branch: 'main', setUpstream: true });
+  assert.deepEqual(
+    { remote: first.remote, branch: first.branch, setUpstream: first.setUpstream },
+    { remote: 'origin', branch: 'main', setUpstream: true },
+  );
   assert.equal((await gitOrThrow(bare, ['rev-parse', 'main'])).trim(), (await gitOrThrow(work, ['rev-parse', 'HEAD'])).trim());
   fs.writeFileSync(path.join(work, 'b.txt'), '2\n');
   await gitOrThrow(work, ['add', '-A']);
@@ -215,7 +310,8 @@ test('gh pr create: explicit REST coordinates from the real push target and the 
   let baseRepo = 'o/r';
   let defaultBranch = 'trunk';
   const ok: GhRunner = async (_c, args) => {
-    if (args[0] === 'repo') return res({ stdout: baseRepo ? `${baseRepo}\n` : '', stderr: baseRepo ? '' : 'no default repository has been set' });
+    if (args[0] === 'repo')
+      return res({ stdout: baseRepo ? `${baseRepo}\n` : '', stderr: baseRepo ? '' : 'no default repository has been set' });
     if (args[0] === 'api' && args[1] !== '-X') return res({ stdout: `${defaultBranch}\n` });
     posts.push(args);
     return res({ stdout: 'https://github.com/o/r/pull/7\n' });
@@ -243,7 +339,26 @@ test('gh pr create: explicit REST coordinates from the real push target and the 
   baseRepo = 'up/stream';
   const r = await ghPrCreate(work, { title: ' Add x ', body: '@why', draft: true }, ok);
   assert.equal(r.url, 'https://github.com/o/r/pull/7');
-  assert.deepEqual(lastPost(), ['api', '-X', 'POST', '--hostname', 'github.com', 'repos/up/stream/pulls', '-f', 'title=Add x', '-f', 'body=@why', '-f', 'head=me:feature', '-f', 'base=trunk', '-F', 'draft=true', '--jq', '.html_url']);
+  assert.deepEqual(lastPost(), [
+    'api',
+    '-X',
+    'POST',
+    '--hostname',
+    'github.com',
+    'repos/up/stream/pulls',
+    '-f',
+    'title=Add x',
+    '-f',
+    'body=@why',
+    '-f',
+    'head=me:feature',
+    '-f',
+    'base=trunk',
+    '-F',
+    'draft=true',
+    '--jq',
+    '.html_url',
+  ]);
   // explicit base branch wins and no default-branch lookup is needed
   await ghPrCreate(work, { title: 't', base: 'release' }, ok);
   assert.ok(lastPost().includes('base=release') && lastPost().includes('draft=false'));
@@ -282,10 +397,30 @@ test('gh pr create: explicit REST coordinates from the real push target and the 
   // failures are surfaced, never swallowed into a guessed head
   await assert.rejects(ghPrCreate(work, { title: '  ' }, ok), /标题不能为空/);
   await assert.rejects(ghPrCreate(work, { title: 't', base: '--web' }, ok), /非法目标分支/);
-  await assert.rejects(ghPrCreate(work, { title: 't' }, async () => res({ code: 1, enoent: true })), /没有找到 gh/);
-  await assert.rejects(ghPrCreate(work, { title: 't' }, async (_c, a) => (a[0] === 'repo' ? res({ stdout: 'up/stream' }) : res({ code: 1, stderr: 'HTTP 404 Not Found' }))), /读取目标仓库默认分支失败.*404/);
-  await assert.rejects(ghPrCreate(work, { title: 't', base: 'main' }, async (_c, a) => (a[0] === 'repo' ? res({ stdout: 'up/stream' }) : res({ code: 1, stderr: 'To get started with GitHub CLI, please run: gh auth login' }))), /gh auth login/);
-  await assert.rejects(ghPrCreate(work, { title: 't', base: 'main' }, async (_c, a) => (a[0] === 'repo' ? res({ stdout: 'up/stream' }) : res({ code: 1, stderr: 'HTTP 422: A pull request already exists for me:feature.' }))), /already exists/);
+  await assert.rejects(
+    ghPrCreate(work, { title: 't' }, async () => res({ code: 1, enoent: true })),
+    /没有找到 gh/,
+  );
+  await assert.rejects(
+    ghPrCreate(work, { title: 't' }, async (_c, a) =>
+      a[0] === 'repo' ? res({ stdout: 'up/stream' }) : res({ code: 1, stderr: 'HTTP 404 Not Found' }),
+    ),
+    /读取目标仓库默认分支失败.*404/,
+  );
+  await assert.rejects(
+    ghPrCreate(work, { title: 't', base: 'main' }, async (_c, a) =>
+      a[0] === 'repo'
+        ? res({ stdout: 'up/stream' })
+        : res({ code: 1, stderr: 'To get started with GitHub CLI, please run: gh auth login' }),
+    ),
+    /gh auth login/,
+  );
+  await assert.rejects(
+    ghPrCreate(work, { title: 't', base: 'main' }, async (_c, a) =>
+      a[0] === 'repo' ? res({ stdout: 'up/stream' }) : res({ code: 1, stderr: 'HTTP 422: A pull request already exists for me:feature.' }),
+    ),
+    /already exists/,
+  );
   // unparseable fork remote URL cannot yield an owner: explicit error
   await gitOrThrow(work, ['remote', 'set-url', 'origin', '/tmp/not-hosted.git']);
   await assert.rejects(ghPrCreate(work, { title: 't', base: 'main' }, ok), /无法识别远端 origin/);
@@ -332,12 +467,16 @@ test('kernel RPC: terminal/open resolves cwd, rejects unbound/archived tasks; ar
   assert.equal(ptys[0]!.killed, true, 'archive stops the task terminals');
   assert.equal(k.orchestrator.terminals.list(snap.task.id).length, 0);
   assert.throws(() => k.orchestrator.openTerminal({ taskId: snap.task.id }), /已归档/);
-  const live = k.orchestrator.openTerminal({ taskId: bare.task.id === snap.task.id ? snap.task.id : (await k.orchestrator.createTask({ title: 'T2', projectDir: dir as AbsPath, lead, permission: 'auto_edit' })).task.id });
+  const live = k.orchestrator.openTerminal({
+    taskId:
+      bare.task.id === snap.task.id
+        ? snap.task.id
+        : (await k.orchestrator.createTask({ title: 'T2', projectDir: dir as AbsPath, lead, permission: 'auto_edit' })).task.id,
+  });
   assert.ok(live.id);
   await k.orchestrator.shutdown();
   assert.equal(ptys[1]!.killed, true);
 });
-
 
 test('git push cannot be turned into a force push by remote.<name>.push config', async (t) => {
   const { bare, work, base } = await repoWithRemote(t);
@@ -361,14 +500,16 @@ test('git push cannot be turned into a force push by remote.<name>.push config',
   assert.equal((await gitOrThrow(bare, ['rev-parse', 'main'])).trim(), remoteHead, 'remote untouched');
 });
 
-
 test('git push works when a tag shares the branch name (full ref, no --short ambiguity)', async (t) => {
   const { bare, work } = await repoWithRemote(t);
   await gitOrThrow(work, ['remote', 'add', 'origin', bare]);
   await gitOrThrow(work, ['tag', 'main']);
   const r = await gitPush(work);
   assert.equal(r.branch, 'main');
-  assert.equal((await gitOrThrow(bare, ['rev-parse', 'refs/heads/main'])).trim(), (await gitOrThrow(work, ['rev-parse', 'refs/heads/main'])).trim());
+  assert.equal(
+    (await gitOrThrow(bare, ['rev-parse', 'refs/heads/main'])).trim(),
+    (await gitOrThrow(work, ['rev-parse', 'refs/heads/main'])).trim(),
+  );
   fs.writeFileSync(path.join(work, 'z.txt'), 'z');
   await gitOrThrow(work, ['add', '-A']);
   await gitOrThrow(work, ['commit', '-m', 'z']);
@@ -397,10 +538,16 @@ test('gh pr create: Enterprise hosts, failed default lookups and push URLs (fork
   assert.ok(apis[1]!.includes('head=main'));
 
   // a failed default lookup stops everything (single remote included) and surfaces the redacted error
-  for (const failure of [res({ code: 1, stderr: 'HTTP 502 from https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@ghe.corp.com' }), res({ code: 0, stdout: '' })]) {
+  for (const failure of [
+    res({ code: 1, stderr: 'HTTP 502 from https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@ghe.corp.com' }),
+    res({ code: 0, stdout: '' }),
+  ]) {
     setDefault = failure;
     const before = calls.length;
-    await assert.rejects(ghPrCreate(work, { title: 't' }, gh), (e: Error) => /读取 gh 默认仓库失败/.test(e.message) && !/ghp_/.test(e.message));
+    await assert.rejects(
+      ghPrCreate(work, { title: 't' }, gh),
+      (e: Error) => /读取 gh 默认仓库失败/.test(e.message) && !/ghp_/.test(e.message),
+    );
     assert.equal(calls.slice(before).filter((c) => c[0] === 'api').length, 0, 'nothing was requested after a failed lookup');
   }
   // a default repo living on no known remote and an ambiguous host is refused
@@ -436,8 +583,12 @@ test('terminal stream cursor: history + live terminal/output handoff has zero du
     let emitData!: (d: string) => void;
     let emitExit!: (code: number | null) => void;
     const spawner: PtySpawner = () => ({
-      onData: (cb) => { emitData = cb; },
-      onExit: (cb) => { emitExit = cb; },
+      onData: (cb) => {
+        emitData = cb;
+      },
+      onExit: (cb) => {
+        emitExit = cb;
+      },
       write: () => {},
       resize: () => {},
       kill: () => {},
@@ -474,7 +625,7 @@ test('terminal stream cursor: history + live terminal/output handoff has zero du
     let cursor = snap.endOffset;
     const applyLive = (ev: RpcEvents['terminal/output']) => {
       const start = ev.offset ?? cursor;
-      const end = ev.endOffset ?? (start + ev.data.length);
+      const end = ev.endOffset ?? start + ev.data.length;
       if (end <= cursor) return;
       const sliceFrom = Math.max(0, cursor - start);
       rendered += ev.data.slice(sliceFrom);

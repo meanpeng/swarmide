@@ -1,21 +1,66 @@
 import type {
-  AbsPath, ApprovalBatchItem, ApprovalId, ApprovalRequest, AskUserQuestionAnswer, AssignmentId, BackendModelList, BoardEvent, BoardSeq, ClearIdleRosterResult,
-  CommandResult, CreatedTaskSnapshot, DraftAttachment, DraftMention, EngineCapabilities,
-  ExperienceCleanupResult, ExperienceEntry, ExperienceExportResult, ExperienceId, ExperienceListResult,
-  ExperienceScopeAlert, ExperienceStatus, ExperienceUndoResult, ExperienceUpdatePatch,
-  KernelClient, MentionCandidate,
-  ModelRef, PermissionProfile,
-  QueuedMessageId, QueueSendNowResult, QuotaSnapshot, ReviewEscalationDecision,
-  SeatId, StaffingRow, TaskId, TaskSnapshot, TaskSummary,
-  RosterChangeDecisionResult,
+  AbsPath,
+  ApprovalBatchItem,
+  ApprovalId,
+  ApprovalRequest,
+  AskUserQuestionAnswer,
+  AssignmentId,
+  BackendModelList,
+  BoardEvent,
+  BoardSeq,
+  ClearIdleRosterResult,
+  CommandResult,
+  CreatedTaskSnapshot,
+  DraftAttachment,
+  DraftMention,
+  EngineCapabilities,
+  ExperienceCleanupResult,
+  ExperienceEntry,
+  ExperienceExportResult,
+  ExperienceId,
+  ExperienceListResult,
+  ExperienceScopeAlert,
+  ExperienceStatus,
+  ExperienceUndoResult,
+  ExperienceUpdatePatch,
+  KernelClient,
+  MentionCandidate,
+  ModelRef,
+  PermissionProfile,
+  QueuedMessageId,
+  QueueSendNowResult,
+  QuotaSnapshot,
+  ReviewEscalationDecision,
+  SeatId,
+  StaffingRow,
+  TaskId,
+  TaskSummary,
 } from '@swarmide/shared';
 import type { DesktopRuntimeInfo } from '@shared-desktop/desktopApi';
 import type { InspectedToolTarget, QueuedMessageItem } from './timelineTypes';
-import type { CapturedDiffFile, CenterTab, SeatPlanMap, DraftTaskConfig, NoticeBanner, PrimaryNav, TimelineActivityMode } from './taskState';
+import type {
+  ActiveSnapshot,
+  CapturedDiffFile,
+  CenterTab,
+  SeatPlanMap,
+  DraftTaskConfig,
+  NoticeBanner,
+  PrimaryNav,
+  TimelineActivityMode,
+} from './taskState';
 import type { LiveSeatStream } from './streamState';
 import type { ExperienceCleanupInput, ExperienceCreateInput, ExperienceExportInput, ExperienceListQueryParams } from './experienceHelper';
 
-export interface DeliveryFocus { taskId: TaskId; assignmentId: AssignmentId; nonce: number; }
+interface DeliveryFocus {
+  taskId: TaskId;
+  assignmentId: AssignmentId;
+  nonce: number;
+}
+interface ActionDockFocus {
+  taskId: TaskId;
+  gateSeq: BoardSeq;
+  nonce: number;
+}
 
 export interface ExperienceSlice {
   activeProjectDir: AbsPath | null;
@@ -27,7 +72,12 @@ export interface ExperienceSlice {
   experienceError: string | null;
 }
 
-export interface FileOpenRequest { path: string; abs: string; line?: number; nonce: number }
+interface FileOpenRequest {
+  path: string;
+  abs: string;
+  line?: number;
+  nonce: number;
+}
 
 export interface SwarmState extends ExperienceSlice {
   /** 每收到一次内核 experience/updated（不限工作区）递增，供按编号缓存经验详情的视图失效重拉。 */
@@ -53,11 +103,11 @@ export interface SwarmState extends ExperienceSlice {
   quotas: QuotaSnapshot[];
   tasks: TaskSummary[];
   activeTaskId: TaskId | null;
-  snapshot: TaskSnapshot | null;
+  snapshot: ActiveSnapshot | null;
   boardEvents: BoardEvent[];
   /** 当前活动任务各座位的计划进度（task/get 水合 + seatPlan/updated 增量；切任务即清空）。 */
   seatPlans: SeatPlanMap;
-  mentionCandidates: MentionCandidate[];
+
   draftMentionCandidates: MentionCandidate[];
   liveStreams: Record<string, LiveSeatStream>;
   liveStreamsByTask: Record<string, Record<string, LiveSeatStream>>;
@@ -74,6 +124,7 @@ export interface SwarmState extends ExperienceSlice {
   drawerSeatId: SeatId | null;
   highlightedSeq: BoardSeq | null;
   deliveryFocus: DeliveryFocus | null;
+  actionDockFocus: ActionDockFocus | null;
 }
 
 export interface SwarmActions {
@@ -90,7 +141,13 @@ export interface SwarmActions {
   startDraftTask: (presetProjectDir?: string | null) => void;
   setApprovalTrayOpen: (open: boolean) => void;
   upsertQueuedMessage: (taskId: TaskId, item: QueuedMessageItem) => void;
-  updateQueuedMessage: (taskId: TaskId, queueId: QueuedMessageId, text: string, mentions: DraftMention[], attachments?: DraftAttachment[]) => Promise<CommandResult<'queue/update'> | null>;
+  updateQueuedMessage: (
+    taskId: TaskId,
+    queueId: QueuedMessageId,
+    text: string,
+    mentions: DraftMention[],
+    attachments?: DraftAttachment[],
+  ) => Promise<CommandResult<'queue/update'> | null>;
   removeQueuedMessage: (taskId: TaskId, queueId: QueuedMessageId) => Promise<boolean>;
   sendQueuedMessageNow: (taskId: TaskId, queueId: QueuedMessageId, strategy?: 'steer' | 'interrupt') => Promise<QueueSendNowResult | null>;
   hydrateQueuedMessages: (taskId: TaskId, items: QueuedMessageItem[]) => void;
@@ -105,27 +162,32 @@ export interface SwarmActions {
   jumpToSeq: (taskId: TaskId, seq: BoardSeq | null, targetTab?: CenterTab) => Promise<void>;
   openDelivery: (assignmentId: AssignmentId) => void;
   clearDeliveryFocus: () => void;
+  openActionDockGate: (taskId: TaskId, gateSeq: BoardSeq) => void;
+  clearActionDockFocus: () => void;
   selectTask: (taskId: TaskId) => Promise<void>;
   refreshTaskList: () => Promise<void>;
   refreshActiveSnapshot: () => Promise<void>;
-  createTask: (opts: { title?: string; projectDir: string | null; lead: ModelRef; permission: PermissionProfile }) => Promise<CreatedTaskSnapshot | null>;
+  createTask: (opts: {
+    title?: string;
+    projectDir: string | null;
+    lead: ModelRef;
+    permission: PermissionProfile;
+  }) => Promise<CreatedTaskSnapshot | null>;
   renameTask: (taskId: TaskId, title: string) => Promise<void>;
   archiveTask: (taskId: TaskId) => Promise<void>;
   decideStaffing: (taskId: TaskId, proposalSeq: BoardSeq, decision: 'approve' | 'reject', rows?: StaffingRow[]) => Promise<void>;
   respondApproval: (approvalId: ApprovalId, decision: 'allow_once' | 'allow_session' | 'deny') => Promise<void>;
   respondApprovalBatch: (approvalIds: ApprovalId[]) => Promise<ApprovalBatchItem[]>;
-  /** 旧签名 `(answer, selectedOption)` 仍可用；传结构化 `answers` 数组时按多题协议逐题提交。 */
-  answerAskUser: (taskId: TaskId, gateSeq: BoardSeq, answer: string | AskUserQuestionAnswer[], selectedOption?: string) => Promise<void>;
+  /** 按多题协议逐题提交结构化回答。 */
+  answerAskUser: (taskId: TaskId, gateSeq: BoardSeq, answers: AskUserQuestionAnswer[]) => Promise<void>;
   /** 用户在问答面板产生交互时暂停主控提问的超时自动采纳。 */
   pauseAskUserTimeout: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
   /** 关闭提问：内核直接暂停任务，不唤醒主控。 */
   cancelAskUser: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
   decideReviewEscalation: (taskId: TaskId, gateSeq: BoardSeq, decision: ReviewEscalationDecision) => Promise<void>;
   waitForQuotaReset: (taskId: TaskId, gateSeq: BoardSeq) => Promise<void>;
-  /** 批准/拒绝主控提出的成员治理变更（roster_change）；内核在批准时做 CAS 校验，状态漂移会返回 superseded。 */
-  decideRosterChange: (taskId: TaskId, gateSeq: BoardSeq, decision: 'approve' | 'reject') => Promise<RosterChangeDecisionResult>;
   retrySeat: (taskId: TaskId, seatId: SeatId) => Promise<void>;
-  renameSeat: (seatId: SeatId, handle: string) => Promise<{ migratedExperiences: number }>;
+  renameSeat: (seatId: SeatId, handle: string) => Promise<void>;
   dismissSeat: (seatId: SeatId, discardUnmergedWork: boolean) => Promise<void>;
   /** 仅从当前任务移除闲置的花名册副本（seat/clearIdleRoster）；内核逐个复核，不符合条件的进入 skipped。 */
   clearIdleSeats: (seatIds: readonly SeatId[]) => Promise<ClearIdleRosterResult>;

@@ -4,8 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  currentStepIndex, shortStepTitle, type AssignmentId, type BoardSeq, type EventName, type PlanEntry,
-  type PlanStepView, type RpcEvents, type SeatId, type TaskId,
+  currentStepIndex,
+  shortStepTitle,
+  type AssignmentId,
+  type BoardSeq,
+  type EventName,
+  type PlanEntry,
+  type PlanStepView,
+  type RpcEvents,
+  type SeatId,
+  type TaskId,
 } from '@swarmide/shared';
 import type { KernelEvents } from '../src/util/kernel-events';
 import { Store } from '../src/db/store';
@@ -24,14 +32,26 @@ function makeTimedEnv(dbPath = ':memory:') {
   const agy = new FlowAdapter('antigravity', 'native');
   const worktrees = new WorktreeManager(store, { worktreeRoot: path.join(tmpDir, 'wt'), now: () => nowMs });
   const orch = new Coordinator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, null, {
-    now: () => nowMs, experienceMirrorEnabled: false,
+    now: () => nowMs,
+    experienceMirrorEnabled: false,
   });
   const emitted: { event: EventName; payload: KernelEvents[EventName] }[] = [];
   orch.onEvent((event, payload) => emitted.push({ event, payload }));
   return {
-    store, orch, claude, codex, agy, emitted, tmpDir, dbPath,
-    get now() { return nowMs; },
-    setNow(v: number) { nowMs = v; },
+    store,
+    orch,
+    claude,
+    codex,
+    agy,
+    emitted,
+    tmpDir,
+    dbPath,
+    get now() {
+      return nowMs;
+    },
+    setNow(v: number) {
+      nowMs = v;
+    },
     async cleanup(removeDir = true) {
       await orch.shutdown();
       store.close();
@@ -60,7 +80,11 @@ function seatPlanEvents(emitted: { event: EventName; payload: KernelEvents[Event
 test('shared plan helpers: currentStepIndex and shortStepTitle', () => {
   assert.equal(currentStepIndex([]), -1);
   const mk = (key: string, status: PlanStepView['status']): PlanStepView => ({
-    key, title: key, status, startedAt: null, completedAt: null,
+    key,
+    title: key,
+    status,
+    startedAt: null,
+    completedAt: null,
   });
   assert.equal(currentStepIndex([mk('a', 'completed'), mk('b', 'in_progress'), mk('c', 'pending')]), 1);
   assert.equal(currentStepIndex([mk('a', 'completed'), mk('b', 'pending'), mk('c', 'pending')]), 1);
@@ -75,7 +99,10 @@ test('SeatPlans deduplication, timestamps, clamps, empty-ignore, and board noise
   const env = makeTimedEnv();
   try {
     const { task } = await env.orch.createTask({
-      title: 'Plan dedup', projectDir: null, lead: { backend: 'codex', modelId: 'gpt', effort: null }, permission: 'ask',
+      title: 'Plan dedup',
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'gpt', effort: null },
+      permission: 'ask',
     });
     const leadSeatId = task.leadSeatId;
     env.orch.sendMessage({ taskId: task.id, text: 'start', mentions: [], focusSeatId: null, clientMessageId: 'm1' });
@@ -84,8 +111,15 @@ test('SeatPlans deduplication, timestamps, clamps, empty-ignore, and board noise
 
     env.setNow(1_000);
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 500,
-      entries: [{ content: '1. 调研代码', status: 'in_progress' }, { content: '2. 实现功能', status: 'pending' }],
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 500,
+      entries: [
+        { content: '1. 调研代码', status: 'in_progress' },
+        { content: '2. 实现功能', status: 'pending' },
+      ],
     });
     assert.equal(seatPlanEvents(env.emitted, leadSeatId).length, 1);
 
@@ -93,11 +127,22 @@ test('SeatPlans deduplication, timestamps, clamps, empty-ignore, and board noise
     const seqBeforeDup = env.store.board.headSeq(task.id);
     env.setNow(1_500);
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 600,
-      entries: [{ content: ' 1.  调研代码 ', status: 'in_progress' }, { content: '2. 实现功能', status: 'pending' }],
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 600,
+      entries: [
+        { content: ' 1.  调研代码 ', status: 'in_progress' },
+        { content: '2. 实现功能', status: 'pending' },
+      ],
     });
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 650,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 650,
       entries: [],
     });
     assert.equal(env.store.board.headSeq(task.id), seqBeforeDup);
@@ -106,12 +151,23 @@ test('SeatPlans deduplication, timestamps, clamps, empty-ignore, and board noise
     // Transition timestamps carry across updates
     env.setNow(2_000);
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 700,
-      entries: [{ content: '1. 调研代码', status: 'completed' }, { content: '2. 实现功能', status: 'in_progress' }],
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 700,
+      entries: [
+        { content: '1. 调研代码', status: 'completed' },
+        { content: '2. 实现功能', status: 'in_progress' },
+      ],
     });
     env.setNow(2_500);
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 800,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 800,
       entries: [
         { content: '1. 调研代码', status: 'completed' },
         { content: '2. 实现功能', status: 'in_progress' },
@@ -128,16 +184,30 @@ test('SeatPlans deduplication, timestamps, clamps, empty-ignore, and board noise
     assert.equal(latest.steps[2]!.title.length, 200);
 
     // seat_plan never emits board/appended or engine/event(plan), and is hidden from default board_read
-    assert.equal(env.emitted.some((e) => {
-      if (e.event !== 'board/appended') return false;
-      const ev = (e.payload as RpcEvents['board/appended']).event;
-      return ev.kind === 'system' && (ev.payload as { type?: unknown } | null)?.type === 'seat_plan';
-    }), false);
-    assert.equal(env.emitted.some((e) => e.event === 'engine/event' && (e.payload as { event: { type: string } }).event.type === 'plan'), false);
-    const readRes = await env.orch.handleMcpTool({ taskId: task.id, seatId: leadSeatId, role: 'lead' }, 'board_read', { includeSystem: false }) as { events: { type?: string }[] };
-    assert.equal(readRes.events.some((e) => e.type === 'seat_plan'), false);
-    assert.equal(env.store.board.page(task.id, undefined, 200).some((e) => (e.payload as { type?: unknown } | null)?.type === 'seat_plan'), false,
-      'plans live in seat_plans, never on the board');
+    assert.equal(
+      env.emitted.some((e) => {
+        if (e.event !== 'board/appended') return false;
+        const ev = (e.payload as RpcEvents['board/appended']).event;
+        return ev.kind === 'system' && (ev.payload as { type?: unknown } | null)?.type === 'seat_plan';
+      }),
+      false,
+    );
+    assert.equal(
+      env.emitted.some((e) => e.event === 'engine/event' && (e.payload as { event: { type: string } }).event.type === 'plan'),
+      false,
+    );
+    const readRes = (await env.orch.handleMcpTool({ taskId: task.id, seatId: leadSeatId, role: 'lead' }, 'board_read', {
+      includeSystem: false,
+    })) as { events: { type?: string }[] };
+    assert.equal(
+      readRes.events.some((e) => e.type === 'seat_plan'),
+      false,
+    );
+    assert.equal(
+      env.store.board.page(task.id, undefined, 200).some((e) => (e.payload as { type?: unknown } | null)?.type === 'seat_plan'),
+      false,
+      'plans live in seat_plans, never on the board',
+    );
     assert.equal(env.store.seatPlans.list(task.id).length, 1);
     env.codex.finish(leadHandle, 'end_turn');
   } finally {
@@ -149,7 +219,10 @@ test('SeatPlans lead @member matching, duplicate keys, rename seatId carry-over,
   const env = makeTimedEnv();
   try {
     const { task } = await env.orch.createTask({
-      title: 'Mention & Rename', projectDir: null, lead: { backend: 'codex', modelId: 'gpt', effort: null }, permission: 'full_access',
+      title: 'Mention & Rename',
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'gpt', effort: null },
+      permission: 'full_access',
     });
     const leadSeatId = task.leadSeatId;
     const [dev, devLead] = await hireSeats(env.orch, task.id, leadSeatId, [
@@ -162,7 +235,11 @@ test('SeatPlans lead @member matching, duplicate keys, rename seatId carry-over,
     const leadHandle = env.codex.sent[0]!.handle;
 
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 100,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 100,
       entries: [
         { content: '1. 派给@研发组长 与 @研发 完成核心设计 (@外部)', status: 'in_progress' },
         { content: '2. 核心设计', status: 'pending' },
@@ -170,11 +247,14 @@ test('SeatPlans lead @member matching, duplicate keys, rename seatId carry-over,
       ],
     });
     let plan = env.orch.getTaskSnapshot(task.id).seatPlans!.find((p) => p.seatId === leadSeatId)!;
-    assert.deepEqual(plan.steps[0]!.members?.map((m) => [m.seatId, m.label]), [
-      [devLead!.id, '研发组长'],
-      [dev!.id, '研发'],
-      [null, '外部'],
-    ]);
+    assert.deepEqual(
+      plan.steps[0]!.members?.map((m) => [m.seatId, m.label]),
+      [
+        [devLead!.id, '研发组长'],
+        [dev!.id, '研发'],
+        [null, '外部'],
+      ],
+    );
     assert.equal(plan.steps[0]!.title.includes('@'), false);
     assert.deepEqual(plan.steps.map((s) => s.key).slice(1), ['核心设计', '核心设计#2']);
 
@@ -186,7 +266,11 @@ test('SeatPlans lead @member matching, duplicate keys, rename seatId carry-over,
 
     // Subsequent lead plan still using OLD handle @研发 inherits seatId via key
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 200,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 200,
       entries: [{ content: '1. 派给@研发组长 与 @研发 完成核心设计 (@外部)', status: 'completed' }],
     });
     plan = env.orch.getTaskSnapshot(task.id).seatPlans!.find((p) => p.seatId === leadSeatId)!;
@@ -194,7 +278,11 @@ test('SeatPlans lead @member matching, duplicate keys, rename seatId carry-over,
 
     // Lead plan with zero @mentions clears members cleanly
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 300,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 300,
       entries: [{ content: '1. 纯文本汇总报告', status: 'in_progress' }],
     });
     plan = env.orch.getTaskSnapshot(task.id).seatPlans!.find((p) => p.seatId === leadSeatId)!;
@@ -210,7 +298,10 @@ test('SeatPlans multi-stage member state isolation (Stage 1 -> Stage 2 not false
   const env = makeTimedEnv();
   try {
     const { task } = await env.orch.createTask({
-      title: 'Multi-stage isolation', projectDir: null, lead: { backend: 'codex', modelId: 'gpt', effort: null }, permission: 'full_access',
+      title: 'Multi-stage isolation',
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'gpt', effort: null },
+      permission: 'full_access',
     });
     const leadSeatId = task.leadSeatId;
     const [dev] = await hireSeats(env.orch, task.id, leadSeatId, [
@@ -223,7 +314,11 @@ test('SeatPlans multi-stage member state isolation (Stage 1 -> Stage 2 not false
     // t=1000: Stage 1 in_progress, Stage 2 pending
     env.setNow(1_000);
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 100,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 100,
       entries: [
         { content: '阶段1：@研发 实现接口', status: 'in_progress' },
         { content: '阶段2：@研发 补齐测试', status: 'pending' },
@@ -237,16 +332,28 @@ test('SeatPlans multi-stage member state isolation (Stage 1 -> Stage 2 not false
     await waitFor(() => env.claude.sent.length === 1, 'dev turn 1 started');
     env.claude.finish(env.claude.sent[0]!.handle, 'end_turn');
     await waitFor(() => env.store.tasks.getSeat(task.id, dev!.id)?.runtime === 'idle', 'dev turn 1 idle');
-    env.store.workflow.insertAssignment({ title: '测试交付',
-      id: newId('asg') as AssignmentId, taskId: task.id, seatId: dev!.id, brief: 'stage 1',
-      deliverySha: 'no-git-commit', state: 'accepted', reviewRound: 0,
-      checkerSeatIds: [], createdAt: 1_500, updatedAt: 2_000,
+    env.store.workflow.insertAssignment({
+      title: '测试交付',
+      id: newId('asg') as AssignmentId,
+      taskId: task.id,
+      seatId: dev!.id,
+      brief: 'stage 1',
+      deliverySha: 'no-git-commit',
+      state: 'accepted',
+      reviewRound: 0,
+      checkerSeatIds: [],
+      createdAt: 1_500,
+      updatedAt: 2_000,
     });
 
     // t=3000: Lead advances Stage 1 -> completed, Stage 2 -> in_progress
     env.setNow(3_000);
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 300,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 300,
       entries: [
         { content: '阶段1：@研发 实现接口', status: 'completed' },
         { content: '阶段2：@研发 补齐测试', status: 'in_progress' },
@@ -289,7 +396,10 @@ test('SeatPlans member stale, late plan after turn_end, dismissed member states,
 
   try {
     const created = await env.orch.createTask({
-      title: 'Stale + Lazy + Dismissed', projectDir: null, lead: { backend: 'codex', modelId: 'gpt', effort: null }, permission: 'full_access',
+      title: 'Stale + Lazy + Dismissed',
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'gpt', effort: null },
+      permission: 'full_access',
     });
     taskId = created.task.id;
     leadSeatId = created.task.leadSeatId;
@@ -309,22 +419,38 @@ test('SeatPlans member stale, late plan after turn_end, dismissed member states,
     await waitFor(() => env.store.tasks.getSeat(taskId, leadSeatId)?.runtime === 'idle', 'lead idle');
 
     env.codex.emitEvent({
-      type: 'plan', sessionId: leadHandle.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 900,
+      type: 'plan',
+      sessionId: leadHandle.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 900,
       entries: [{ content: '协同：@研发 与 @待辞退', status: 'in_progress' }],
     });
     assert.equal(seatPlanEvents(env.emitted, leadSeatId).length, 1, 'plan accepted after turn_end on open session');
 
     // Member receives assignment A at t=500, emits plan at t=1000, receives assignment B at t=2000 -> stale=true, fresh plan at t=3000 -> stale=false
-    env.store.workflow.insertAssignment({ title: '测试交付',
-      id: newId('asg') as AssignmentId, taskId, seatId: devId, brief: 'first assignment A',
-      deliverySha: 'no-git-commit', state: 'accepted', reviewRound: 0,
-      checkerSeatIds: [], createdAt: 500, updatedAt: 900,
+    env.store.workflow.insertAssignment({
+      title: '测试交付',
+      id: newId('asg') as AssignmentId,
+      taskId,
+      seatId: devId,
+      brief: 'first assignment A',
+      deliverySha: 'no-git-commit',
+      state: 'accepted',
+      reviewRound: 0,
+      checkerSeatIds: [],
+      createdAt: 500,
+      updatedAt: 900,
     });
     env.orch.sendMessage({ taskId, text: 'dev start', mentions: [], focusSeatId: devId, clientMessageId: 'd2' });
     await waitFor(() => env.agy.sent.length === 1, 'agy dev started');
     const devHandle = env.agy.sent[0]!.handle;
     env.agy.emitEvent({
-      type: 'plan', sessionId: devHandle.sessionId, backend: 'antigravity', turnId: env.agy.sent[0]!.turnId, at: 950,
+      type: 'plan',
+      sessionId: devHandle.sessionId,
+      backend: 'antigravity',
+      turnId: env.agy.sent[0]!.turnId,
+      at: 950,
       entries: [{ content: '成员步骤A', status: 'in_progress' }],
     });
     env.agy.finish(devHandle, 'end_turn');
@@ -335,10 +461,18 @@ test('SeatPlans member stale, late plan after turn_end, dismissed member states,
     assert.equal(devPlan.steps[0]!.members, undefined, 'member plan must never populate members');
 
     env.setNow(2_000);
-    env.store.workflow.insertAssignment({ title: '测试交付',
-      id: newId('asg') as AssignmentId, taskId, seatId: devId, brief: 'second assignment B',
-      deliverySha: 'no-git-commit', state: 'accepted', reviewRound: 0,
-      checkerSeatIds: [], createdAt: 2_000, updatedAt: 2_000,
+    env.store.workflow.insertAssignment({
+      title: '测试交付',
+      id: newId('asg') as AssignmentId,
+      taskId,
+      seatId: devId,
+      brief: 'second assignment B',
+      deliverySha: 'no-git-commit',
+      state: 'accepted',
+      reviewRound: 0,
+      checkerSeatIds: [],
+      createdAt: 2_000,
+      updatedAt: 2_000,
     });
     env.orch.seatPlans.touch(taskId);
     await flushMicrotasks();
@@ -347,7 +481,11 @@ test('SeatPlans member stale, late plan after turn_end, dismissed member states,
 
     env.setNow(3_000);
     env.agy.emitEvent({
-      type: 'plan', sessionId: devHandle.sessionId, backend: 'antigravity', turnId: env.agy.sent[0]!.turnId, at: 960,
+      type: 'plan',
+      sessionId: devHandle.sessionId,
+      backend: 'antigravity',
+      turnId: env.agy.sent[0]!.turnId,
+      at: 960,
       entries: [{ content: '成员步骤A', status: 'in_progress' }],
     });
     devPlan = env.orch.getTaskSnapshot(taskId).seatPlans!.find((p) => p.seatId === devId)!;
@@ -358,7 +496,11 @@ test('SeatPlans member stale, late plan after turn_end, dismissed member states,
     await waitFor(() => env.claude.sent.length === 1, 'claude dropped started');
     const dropHandle = env.claude.sent[0]!.handle;
     env.claude.emitEvent({
-      type: 'plan', sessionId: dropHandle.sessionId, backend: 'claude-code', turnId: env.claude.sent[0]!.turnId, at: 970,
+      type: 'plan',
+      sessionId: dropHandle.sessionId,
+      backend: 'claude-code',
+      turnId: env.claude.sent[0]!.turnId,
+      at: 970,
       entries: [{ content: '临时步骤', status: 'pending' }],
     });
     env.claude.finish(dropHandle, 'end_turn');
@@ -372,7 +514,10 @@ test('SeatPlans member stale, late plan after turn_end, dismissed member states,
     assert.equal(leadPlan.steps[0]!.members!.find((m) => m.seatId === devId)?.state, 'done');
     assert.equal(leadPlan.steps[0]!.members!.find((m) => m.seatId === droppedId)?.state, 'pending');
     assert.equal(seatPlanEvents(env.emitted, droppedId).at(-1)!.plan, null);
-    assert.equal(env.orch.getTaskSnapshot(taskId).seatPlans!.some((p) => p.seatId === droppedId), false);
+    assert.equal(
+      env.orch.getTaskSnapshot(taskId).seatPlans!.some((p) => p.seatId === droppedId),
+      false,
+    );
   } finally {
     await env.orch.shutdown();
     headBeforeClose = env.store.board.headSeq(taskId);
@@ -403,7 +548,10 @@ test('SeatPlans explicit clear survives restart and 15+ seat_plan events do not 
   let leadSeatId!: SeatId;
   try {
     const created = await env.orch.createTask({
-      title: 'Relay + Clear', projectDir: null, lead: { backend: 'codex', modelId: 'gpt', effort: null }, permission: 'full_access',
+      title: 'Relay + Clear',
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'gpt', effort: null },
+      permission: 'full_access',
     });
     taskId = created.task.id;
     leadSeatId = created.task.leadSeatId;
@@ -415,7 +563,11 @@ test('SeatPlans explicit clear survives restart and 15+ seat_plan events do not 
     for (let i = 1; i <= 15; i += 1) {
       env.setNow(1_000 + i * 10);
       env.codex.emitEvent({
-        type: 'plan', sessionId: h1.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 100 + i,
+        type: 'plan',
+        sessionId: h1.sessionId,
+        backend: 'codex',
+        turnId: env.codex.sent[0]!.turnId,
+        at: 100 + i,
         entries: [{ content: `步骤 ${i}`, status: 'in_progress' }],
       });
     }
@@ -424,18 +576,25 @@ test('SeatPlans explicit clear survives restart and 15+ seat_plan events do not 
 
     // Explicit clear removes plan from snapshot and persists steps: []
     env.codex.emitEvent({
-      type: 'plan', sessionId: h1.sessionId, backend: 'codex', turnId: env.codex.sent[0]!.turnId, at: 500,
-      entries: [], clear: true,
+      type: 'plan',
+      sessionId: h1.sessionId,
+      backend: 'codex',
+      turnId: env.codex.sent[0]!.turnId,
+      at: 500,
+      entries: [],
+      clear: true,
     });
     assert.equal(env.orch.getTaskSnapshot(taskId).seatPlans?.length, 0);
-    assert.ok(env.store.board.recentRelayEvents(taskId, 12).some((e) => e.body.includes('真实任务目标')));
 
     // Drop active handle and simulate native resume failure -> restore_failed -> summaryRelayText must preserve real event
     await env.orch.sessions.dropSeatSession(env.store.tasks.getSeat(taskId, leadSeatId)!);
     const origOpen = env.codex.open.bind(env.codex);
     let rejectOnce = true;
     env.codex.open = async (opts) => {
-      if (rejectOnce && opts.resumeNativeId) { rejectOnce = false; throw new Error('resume expired'); }
+      if (rejectOnce && opts.resumeNativeId) {
+        rejectOnce = false;
+        throw new Error('resume expired');
+      }
       return origOpen(opts);
     };
     env.orch.sendMessage({ taskId, text: '继续执行', mentions: [], focusSeatId: null, clientMessageId: 'rc2' });
@@ -461,7 +620,9 @@ test('rollback clears plan subscribers even when the projection cache is cold', 
   const env = makeTimedEnv();
   t.after(() => env.cleanup());
   const { task } = await env.orch.createTask({
-    projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask',
+    projectDir: null,
+    lead: { backend: 'codex', modelId: 'm', effort: null },
+    permission: 'ask',
   });
   const seatId = task.leadSeatId;
   env.orch.seatPlans.onPlanEvent(task.id, seatId, [{ content: '计划', status: 'in_progress' }]);

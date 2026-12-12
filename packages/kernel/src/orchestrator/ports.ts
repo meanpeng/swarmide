@@ -1,12 +1,23 @@
 import type {
-  Assignment, BackendKind, CheckpointPhase, EngineSessionId, EventName, ModelRef, QueuedMessageId,
-  Seat, SeatId, TaskId, TurnCheckpointMarker, TurnId, TurnStep, WorktreeInfo,
+  Assignment,
+  BackendKind,
+  CheckpointPhase,
+  EngineSessionId,
+  EventName,
+  ModelRef,
+  QueuedMessageId,
+  Seat,
+  SeatId,
+  TaskId,
+  TurnCheckpointMarker,
+  TurnId,
+  TurnStep,
+  WorktreeInfo,
 } from '@swarmide/shared';
 import type { KernelEvents } from '../util/kernel-events';
 import type { KernelAdapter } from '../adapters/types';
 import type { Store } from '../db/store';
 import type { WorktreeManager } from '../worktree/manager';
-
 
 export interface SnapshotRef {
   ref: string;

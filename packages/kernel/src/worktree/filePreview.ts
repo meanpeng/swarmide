@@ -5,11 +5,16 @@ import { KernelError } from '../errors';
 
 /** 单文件预览上限：文本 1 MiB，图片 8 MiB。超出时只返回 too_large 元信息。 */
 export const PREVIEW_TEXT_MAX_BYTES = 1024 * 1024;
-export const PREVIEW_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const PREVIEW_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 const IMAGE_MIME: Record<string, string> = {
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
-  '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
 };
 
 const insideRoot = (root: string, target: string): boolean => target === root || target.startsWith(root + path.sep);
@@ -19,13 +24,20 @@ const insideRoot = (root: string, target: string): boolean => target === root ||
  * 防止仓库内的软链指向项目外的文件（如 ~/.ssh）。
  */
 export function resolveInsideProject(projectDir: string, relPath: string, opts: { allowRoot?: boolean } = {}): AbsPath {
-  if (typeof relPath !== 'string' || (relPath.length === 0 && !opts.allowRoot) || relPath.includes('\0')) throw new KernelError('bad_request', '非法路径');
+  if (typeof relPath !== 'string' || (relPath.length === 0 && !opts.allowRoot) || relPath.includes('\0'))
+    throw new KernelError('bad_request', '非法路径');
   if (path.isAbsolute(relPath)) throw new KernelError('bad_request', `非法路径（需为项目内相对路径）: ${relPath}`);
-  const root = path.resolve(projectDir), target = path.resolve(root, relPath);
-  if ((target === root && !opts.allowRoot) || !insideRoot(root, target)) throw new KernelError('bad_request', `非法路径（越出项目目录）: ${relPath}`);
+  const root = path.resolve(projectDir),
+    target = path.resolve(root, relPath);
+  if ((target === root && !opts.allowRoot) || !insideRoot(root, target))
+    throw new KernelError('bad_request', `非法路径（越出项目目录）: ${relPath}`);
   let realRoot: string, realTarget: string;
-  try { realRoot = fs.realpathSync(root); realTarget = fs.realpathSync(target); }
-  catch { throw new KernelError('not_found', `文件不存在: ${relPath}`); }
+  try {
+    realRoot = fs.realpathSync(root);
+    realTarget = fs.realpathSync(target);
+  } catch {
+    throw new KernelError('not_found', `文件不存在: ${relPath}`);
+  }
   if (!insideRoot(realRoot, realTarget)) throw new KernelError('bad_request', `非法路径（符号链接指向项目目录之外）: ${relPath}`);
   return realTarget as AbsPath;
 }
@@ -34,7 +46,8 @@ export function readWorkspaceFilePreview(projectDir: AbsPath, relPath: string): 
   const abs = resolveInsideProject(projectDir, relPath);
   const stat = fs.statSync(abs);
   if (!stat.isFile()) throw new KernelError('bad_request', `不是文件: ${relPath}`);
-  const base = { path: relPath, sizeBytes: stat.size }, imageMime = IMAGE_MIME[path.extname(abs).toLowerCase()];
+  const base = { path: relPath, sizeBytes: stat.size },
+    imageMime = IMAGE_MIME[path.extname(abs).toLowerCase()];
   if (imageMime) {
     return stat.size > PREVIEW_IMAGE_MAX_BYTES
       ? { ...base, kind: 'too_large' }
@@ -65,8 +78,13 @@ export function listWorkspaceDir(projectDir: AbsPath, relDir: string): Workspace
     try {
       if (ent.isSymbolicLink() && !insideRoot(realRoot, fs.realpathSync(full))) continue;
       stat = fs.statSync(full);
-    } catch { continue; }
-    if (entries.length >= LIST_DIR_MAX_ENTRIES) { truncated = true; break; }
+    } catch {
+      continue;
+    }
+    if (entries.length >= LIST_DIR_MAX_ENTRIES) {
+      truncated = true;
+      break;
+    }
     if (stat.isDirectory()) entries.push({ name: ent.name, kind: 'dir' });
     else if (stat.isFile()) entries.push({ name: ent.name, kind: 'file', sizeBytes: stat.size });
   }

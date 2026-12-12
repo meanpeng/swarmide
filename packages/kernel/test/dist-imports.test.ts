@@ -49,20 +49,20 @@ function collectSpecifiers(parser: OxcParser, filePath: string): string[] {
     }
     const n = node as AstNode;
     if (
-      (n.type === 'ImportDeclaration'
-        || n.type === 'ExportNamedDeclaration'
-        || n.type === 'ExportAllDeclaration'
-        || n.type === 'ImportExpression')
-      && n.source?.type === 'Literal'
-      && typeof n.source.value === 'string'
+      (n.type === 'ImportDeclaration' ||
+        n.type === 'ExportNamedDeclaration' ||
+        n.type === 'ExportAllDeclaration' ||
+        n.type === 'ImportExpression') &&
+      n.source?.type === 'Literal' &&
+      typeof n.source.value === 'string'
     ) {
       specs.add(n.source.value);
     } else if (
-      n.type === 'CallExpression'
-      && n.callee?.type === 'Identifier'
-      && n.callee.name === 'require'
-      && n.arguments?.[0]?.type === 'Literal'
-      && typeof n.arguments[0].value === 'string'
+      n.type === 'CallExpression' &&
+      n.callee?.type === 'Identifier' &&
+      n.callee.name === 'require' &&
+      n.arguments?.[0]?.type === 'Literal' &&
+      typeof n.arguments[0].value === 'string'
     ) {
       specs.add(n.arguments[0].value);
     }
@@ -89,11 +89,11 @@ function extractBundledDepsWhitelist(parser: OxcParser, installScriptPath: strin
     }
     const n = node as AstNode;
     if (
-      n.type === 'VariableDeclarator'
-      && n.id?.type === 'Identifier'
-      && n.id.name === 'KERNEL_BUNDLED_DEPS'
-      && n.init?.type === 'ArrayExpression'
-      && Array.isArray(n.init.elements)
+      n.type === 'VariableDeclarator' &&
+      n.id?.type === 'Identifier' &&
+      n.id.name === 'KERNEL_BUNDLED_DEPS' &&
+      n.init?.type === 'ArrayExpression' &&
+      Array.isArray(n.init.elements)
     ) {
       matched = true;
       for (const el of n.init.elements) {
@@ -157,10 +157,7 @@ test('compiled kernel dist bare imports are strictly covered by Node builtins, @
     for (const sub of Object.keys(depPkg.dependencies ?? {})) {
       // node-pty uses node-addon-api only at build/gyp time or ships prebuilds
       if (dep === 'node-pty' && sub === 'node-addon-api') continue;
-      assert.ok(
-        bundledDeps.includes(sub),
-        `bundled kernel dep '${dep}' has unbundled transitive dependency '${sub}'`,
-      );
+      assert.ok(bundledDeps.includes(sub), `bundled kernel dep '${dep}' has unbundled transitive dependency '${sub}'`);
     }
   }
 

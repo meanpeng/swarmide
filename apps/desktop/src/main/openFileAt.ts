@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { shell } from 'electron';
 
-export interface EditorCli {
+interface EditorCli {
   name: string;
   candidates: string[];
   buildArgs(filePath: string, line?: number): string[];
@@ -12,7 +12,7 @@ export interface EditorCli {
 
 const gotoArgs = (filePath: string, line?: number) => (line ? ['-g', `${filePath}:${line}`] : ['-g', filePath]);
 
-export const EDITOR_CLIS: EditorCli[] = [
+const EDITOR_CLIS: EditorCli[] = [
   { name: 'cursor', candidates: ['cursor', '/Applications/Cursor.app/Contents/Resources/app/bin/cursor'], buildArgs: gotoArgs },
   {
     name: 'code',
@@ -49,14 +49,53 @@ export function validateOpenFileArgs(
   return safeLine === undefined ? { ok: true, path: normalized } : { ok: true, path: normalized, line: safeLine };
 }
 
+/** Directory extensions macOS LaunchServices launches or installs instead of browsing. */
+const BUNDLE_EXTENSIONS = new Set([
+  '.app',
+  '.appex',
+  '.bundle',
+  '.framework',
+  '.plugin',
+  '.kext',
+  '.prefpane',
+  '.xpc',
+  '.workflow',
+  '.action',
+]);
+
+/**
+ * Validate a directory the renderer asks to open in Finder or Terminal. `shell.openPath` / `open -a Terminal` launch
+ * files and application bundles, so only a real, existing, non-bundle directory is accepted. Project directories are
+ * user-chosen anywhere on disk and the main process does not know them, so there is no root allow-list here; refusing
+ * everything that is not a plain directory is what removes the launch vector.
+ */
+export function validateFolderPath(targetPath: unknown): { ok: true; path: string } | { ok: false; error: string } {
+  if (typeof targetPath !== 'string' || !targetPath || targetPath.includes('\0')) return { ok: false, error: '路径无效' };
+  if (!path.isAbsolute(targetPath)) return { ok: false, error: '只支持绝对路径' };
+  let real: string;
+  try {
+    real = fs.realpathSync(path.normalize(targetPath));
+  } catch {
+    return { ok: false, error: '路径不存在' };
+  }
+  if (!fs.statSync(real).isDirectory()) return { ok: false, error: '目标不是文件夹' };
+  if (BUNDLE_EXTENSIONS.has(path.extname(real).toLowerCase()) || fs.existsSync(path.join(real, 'Contents', 'Info.plist')))
+    return { ok: false, error: '不支持打开应用程序包' };
+  return { ok: true, path: real };
+}
+
 function resolveExecutable(candidates: string[], envPath = process.env.PATH ?? ''): string | null {
-  const dirs = [...envPath.split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')].filter(Boolean);
+  const dirs = [...envPath.split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')].filter(
+    Boolean,
+  );
   for (const c of candidates) {
     for (const option of path.isAbsolute(c) ? [c] : dirs.map((d) => path.join(d, c))) {
       try {
         fs.accessSync(option, fs.constants.X_OK);
         if (fs.statSync(option).isFile()) return option;
-      } catch { /* next */ }
+      } catch {
+        /* next */
+      }
     }
   }
   return null;
@@ -68,7 +107,9 @@ export async function openFileAtLine(targetPath: unknown, line?: unknown): Promi
   for (const editor of EDITOR_CLIS) {
     const bin = resolveExecutable(editor.candidates);
     if (!bin) continue;
-    const ok = await new Promise<boolean>((resolve) => execFile(bin, editor.buildArgs(v.path, v.line), { timeout: 8000 }, (err) => resolve(!err)));
+    const ok = await new Promise<boolean>((resolve) =>
+      execFile(bin, editor.buildArgs(v.path, v.line), { timeout: 8000 }, (err) => resolve(!err)),
+    );
     if (ok) return { ok: true };
   }
   shell.showItemInFolder(v.path);

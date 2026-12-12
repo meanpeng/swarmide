@@ -8,14 +8,21 @@ import { MarkdownContent } from './MarkdownContent';
 import { BackendIcon, SeatAvatar, formatModelShortName } from '../lib/avatars';
 
 const KIND_LABELS: Record<BoardEventKind, string> = {
-  user_message: '用户', agent_message: '发言', handoff: '交接', review_request: '提审',
-  review_verdict: '审查结论', gate: '决策门禁', system: '系统',
+  user_message: '用户',
+  agent_message: '发言',
+  handoff: '交接',
+  review_request: '提审',
+  review_verdict: '审查结论',
+  gate: '决策门禁',
+  system: '系统',
 };
 
 export function BoardEventLog() {
   const { jumpToSeq } = useSwarmActions();
   const { snapshot, boardEvents, highlightedSeq } = useShallowSwarm((s) => ({
-    snapshot: s.snapshot, boardEvents: s.boardEvents, highlightedSeq: s.highlightedSeq,
+    snapshot: s.snapshot,
+    boardEvents: s.boardEvents,
+    highlightedSeq: s.highlightedSeq,
   }));
   const [kindFilter, setKindFilter] = useState<BoardEventKind | 'all'>('all');
   if (!snapshot) return <EmptyState variant="page">暂无任务看板</EmptyState>;
@@ -28,7 +35,14 @@ export function BoardEventLog() {
       <div className="mx-auto flex w-full max-w-[828px] items-center justify-between gap-2 px-6 pt-3 pb-1">
         <div className="flex flex-wrap items-center gap-1.5">
           {(['all', 'user_message', 'agent_message', 'review_verdict', 'gate', 'system'] as const).map((k) => (
-            <Button key={k} type="button" variant={kindFilter === k ? 'default' : 'outline'} size="sm" onClick={() => setKindFilter(k)} className="h-6 rounded-full px-2.5 text-xs">
+            <Button
+              key={k}
+              type="button"
+              variant={kindFilter === k ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setKindFilter(k)}
+              className="h-6 rounded-full px-2.5 text-xs"
+            >
               {k === 'all' ? `全部 (${boardEvents.length})` : KIND_LABELS[k]}
             </Button>
           ))}
@@ -40,17 +54,33 @@ export function BoardEventLog() {
         <div className="mx-auto max-w-[780px] space-y-2.5">
           {filtered.length === 0 && <EmptyState>当前筛选下暂无看板消息</EmptyState>}
           {filtered.map((ev) => {
-            const rawHandle = ev.from.kind === 'user' ? '用户' : ev.from.kind === 'kernel' ? '系统' : ev.fromSnapshot?.handle ?? seatMap.get(ev.from.seatId)?.handle ?? '成员';
+            const rawHandle =
+              ev.from.kind === 'user'
+                ? '用户'
+                : ev.from.kind === 'kernel'
+                  ? '系统'
+                  : (ev.fromSnapshot?.handle ?? seatMap.get(ev.from.seatId)?.handle ?? '成员');
             const senderHandle = rawHandle === '主理' ? '主控' : rawHandle;
             const recipients = ev.to.map((sid) => `@${seatMap.get(sid)?.handle ?? sid}`).join(' ');
             return (
-              <Card key={ev.seq} id={`board-seq-${ev.seq}`} className={`gap-2 p-3.5 shadow-none transition-colors ${highlightedSeq === ev.seq ? 'seq-highlight border-warning-line' : 'hover:border-input'}`}>
+              <Card
+                key={ev.seq}
+                id={`board-seq-${ev.seq}`}
+                className={`gap-2 p-3.5 shadow-none transition-colors ${highlightedSeq === ev.seq ? 'seq-highlight border-warning-line' : 'hover:border-input'}`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <button type="button" onClick={() => void jumpToSeq(snapshot.task.id, ev.seq, 'board')} className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs font-semibold text-foreground transition-colors hover:bg-accent">
-                      <Hash className="size-2.5" />{ev.seq}
+                    <button
+                      type="button"
+                      onClick={() => void jumpToSeq(snapshot.task.id, ev.seq, 'board')}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs font-semibold text-foreground transition-colors hover:bg-accent"
+                    >
+                      <Hash className="size-2.5" />
+                      {ev.seq}
                     </button>
-                    <Badge variant="outline" className="rounded-sm bg-surface text-muted-foreground">{KIND_LABELS[ev.kind]}</Badge>
+                    <Badge variant="outline" className="rounded-sm bg-surface text-muted-foreground">
+                      {KIND_LABELS[ev.kind]}
+                    </Badge>
                     {ev.from.kind === 'seat' && <SeatAvatar handle={senderHandle} size={18} />}
                     <span className="truncate text-ui font-semibold text-foreground">{senderHandle}</span>
                     {ev.fromSnapshot && (
@@ -72,7 +102,14 @@ export function BoardEventLog() {
                   <div className="flex items-center gap-1.5 pt-0.5">
                     <span className="text-2xs text-muted-foreground">引用：</span>
                     {ev.refs.map((refSeq) => (
-                      <button key={refSeq} type="button" onClick={() => void jumpToSeq(snapshot.task.id, refSeq, 'board')} className="cursor-pointer rounded-sm bg-info-subtle px-1.5 py-0.5 font-mono text-2xs text-info-subtle-foreground transition-colors hover:bg-info-subtle">#{refSeq}</button>
+                      <button
+                        key={refSeq}
+                        type="button"
+                        onClick={() => void jumpToSeq(snapshot.task.id, refSeq, 'board')}
+                        className="cursor-pointer rounded-sm bg-info-subtle px-1.5 py-0.5 font-mono text-2xs text-info-subtle-foreground transition-colors hover:bg-info-subtle"
+                      >
+                        #{refSeq}
+                      </button>
                     ))}
                   </div>
                 )}

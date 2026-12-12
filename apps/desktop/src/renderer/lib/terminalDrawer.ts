@@ -11,7 +11,11 @@ export const terminalDrawer = {
 
 export const useTerminalDrawerOpen = store.use;
 
-export interface TerminalChunk { data: string; offset?: number; endOffset?: number }
+export interface TerminalChunk {
+  data: string;
+  offset?: number;
+  endOffset?: number;
+}
 
 /**
  * Trims a terminal output chunk against the cursor of characters already written to xterm.

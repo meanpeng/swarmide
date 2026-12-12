@@ -10,14 +10,22 @@ export interface ResolvedKernelConnection {
 }
 
 const NO_BRIDGE_ERROR = '当前在独立浏览器环境中运行，未连接到 Electron 内核通道。请通过 Electron 启动 Tutti 桌面应用。';
-const fail = (runtimeInfo: DesktopRuntimeInfo, error: string): ResolvedKernelConnection => ({ client: null, dispose: null, runtimeInfo, error });
+const fail = (runtimeInfo: DesktopRuntimeInfo, error: string): ResolvedKernelConnection => ({
+  client: null,
+  dispose: null,
+  runtimeInfo,
+  error,
+});
 
 export async function createKernelConnection(opts: {
   onEventGap?: (expectedSeq: number, actualSeq: number) => void;
 }): Promise<ResolvedKernelConnection> {
   const desktopApi = window.swarmDesktop;
   if (!desktopApi) {
-    return fail({ isElectron: false, kernelReady: false, kernelError: NO_BRIDGE_ERROR, kernelEntryPath: null, appVersion: '0.1.0', platform: 'web' }, NO_BRIDGE_ERROR);
+    return fail(
+      { isElectron: false, kernelReady: false, kernelError: NO_BRIDGE_ERROR, kernelEntryPath: null, appVersion: '0.1.0', platform: 'web' },
+      NO_BRIDGE_ERROR,
+    );
   }
   const runtimeInfo = await desktopApi.getRuntimeInfo();
   if (!runtimeInfo.kernelReady || runtimeInfo.kernelError) return fail(runtimeInfo, runtimeInfo.kernelError ?? '内核尚未就绪');

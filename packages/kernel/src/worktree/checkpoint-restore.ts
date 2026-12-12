@@ -25,8 +25,7 @@ export interface CheckpointRestoreDeps {
 }
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const isAncestor = async (dir: AbsPath, a: string, b: string) =>
-  (await gitExec(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
+const isAncestor = async (dir: AbsPath, a: string, b: string) => (await gitExec(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
 
 export async function captureTurnCheckpoint(
   deps: Pick<CheckpointRestoreDeps, 'mutex'>,
@@ -58,11 +57,14 @@ export async function restoreTurnCheckpoint(
     if (current.seatId === null && head !== checkpoint.head) {
       // Protect accepted deliveries already present in the integration history.
       // An accepted delivery awaiting integration must not block an unrelated rewind.
-      const deliveryShas = new Set(deps.store.workflow.assignmentsOf(wt.taskId)
-        .filter((a) => a.state === 'accepted' && a.deliverySha && SHA_RE.test(a.deliverySha))
-        .map((a) => a.deliverySha!));
+      const deliveryShas = new Set(
+        deps.store.workflow
+          .assignmentsOf(wt.taskId)
+          .filter((a) => a.state === 'accepted' && a.deliverySha && SHA_RE.test(a.deliverySha))
+          .map((a) => a.deliverySha!),
+      );
       for (const sha of deliveryShas) {
-        if (await isAncestor(current.path, sha, head) && !(await isAncestor(current.path, sha, checkpoint.head))) {
+        if ((await isAncestor(current.path, sha, head)) && !(await isAncestor(current.path, sha, checkpoint.head))) {
           throw new KernelError('conflict', '此检查点早于已合入的成员交付，请保留当前改动回退，或从此回合分叉');
         }
       }
@@ -108,18 +110,23 @@ export async function restoreTaskCheckpoints(
     } catch (error) {
       const failed = [];
       for (const entry of restored.reverse()) {
-        try { await restoreCheckpoint(entry.worktree, entry.target!.checkpoint, entry.previous, entry.recoveryRef); }
-        catch { failed.push(entry.recoveryRef); }
+        try {
+          await restoreCheckpoint(entry.worktree, entry.target!.checkpoint, entry.previous, entry.recoveryRef);
+        } catch {
+          failed.push(entry.recoveryRef);
+        }
       }
       if (failed.length) throw new KernelError('conflict', `级联还原中断，未能复原的工作树状态已保存在 ${failed.join('、')}`);
       throw error;
     }
-    return deps.store.tx(() => restored.map(({ worktree, target }) => {
-      const { checkpoint, state, baseSha } = target!;
-      deps.store.runtime.updateWorktree(worktree.path, { headSha: checkpoint.head, state, baseSha });
-      if (worktree.seatId === null) deps.store.tasks.updateTask(taskId, { baseSha }, deps.now());
-      return deps.store.runtime.worktree(taskId, worktree.seatId)!;
-    }));
+    return deps.store.tx(() =>
+      restored.map(({ worktree, target }) => {
+        const { checkpoint, state, baseSha } = target!;
+        deps.store.runtime.updateWorktree(worktree.path, { headSha: checkpoint.head, state, baseSha });
+        if (worktree.seatId === null) deps.store.tasks.updateTask(taskId, { baseSha }, deps.now());
+        return deps.store.runtime.worktree(taskId, worktree.seatId)!;
+      }),
+    );
   });
 }
 
@@ -141,8 +148,17 @@ export async function createForkIntegration(
     await gitOrThrow(repoRoot, ['worktree', 'add', '-b', branch, wtPath, baseSha]);
     try {
       const wt: WorktreeInfo = {
-        taskId, seatId: null, repoRoot, path: wtPath, branch, baseSha, headSha: baseSha, dirty: false,
-        clonedDeps: await deps.cloneDependencies(repoRoot, wtPath), state: 'ready', createdAt: deps.now(),
+        taskId,
+        seatId: null,
+        repoRoot,
+        path: wtPath,
+        branch,
+        baseSha,
+        headSha: baseSha,
+        dirty: false,
+        clonedDeps: await deps.cloneDependencies(repoRoot, wtPath),
+        state: 'ready',
+        createdAt: deps.now(),
       };
       register(wt);
       return wt;

@@ -27,7 +27,9 @@ import {
 } from '../test/componentTestHelpers';
 
 const originalSwarmDesktop = window.swarmDesktop;
-afterEach(() => { window.swarmDesktop = originalSwarmDesktop; });
+afterEach(() => {
+  window.swarmDesktop = originalSwarmDesktop;
+});
 
 function createExp(
   client: KernelClient,
@@ -43,12 +45,23 @@ describe('ExperienceUi: SeatDrawer project experience section', () => {
   it('supports create (with limit validation), edit, pin, expire/restore, and delete', async () => {
     const { h, repoDir, created, leadSeat } = await setupExpTask('前端重构任务');
     const seeded = await createExp(h.client, repoDir!, '先跑类型检查再提审', '修改共享组件后务必执行 npm run typecheck 避免漏改引用。', {
-      scope: 'seat', seatHandle: leadSeat.handle, category: 'pitfall',
-      paths: ['apps/desktop/src/renderer'], pinned: false, sourceTaskId: created.task.id, sourceSeatHandle: leadSeat.handle,
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'pitfall',
+      paths: ['apps/desktop/src/renderer'],
+      pinned: false,
+      sourceTaskId: created.task.id,
+      sourceSeatHandle: leadSeat.handle,
     });
 
     const user = userEvent.setup();
-    renderWithSwarm(h.client, <><OpenDrawerHelper handle={leadSeat.handle} /><SeatDrawer /></>);
+    renderWithSwarm(
+      h.client,
+      <>
+        <OpenDrawerHelper handle={leadSeat.handle} />
+        <SeatDrawer />
+      </>,
+    );
     const drawer = await openSeatDrawer(user);
     const expSection = await within(drawer).findByTestId('seat-drawer-experience');
     const exp = scopeIds(expSection);
@@ -104,7 +117,13 @@ describe('ExperienceUi: SeatDrawer project experience section', () => {
   it('degrades gracefully in solo chat (projectDir === null) and shows over-threshold alert when exceeded', async () => {
     const solo = await setupExpTask('纯单聊会话', null);
     const user = userEvent.setup();
-    const { unmount } = renderWithSwarm(solo.h.client, <><OpenDrawerHelper handle={solo.leadSeat.handle} /><SeatDrawer /></>);
+    const { unmount } = renderWithSwarm(
+      solo.h.client,
+      <>
+        <OpenDrawerHelper handle={solo.leadSeat.handle} />
+        <SeatDrawer />
+      </>,
+    );
     const drawer1 = scopeIds(await openSeatDrawer(user));
     expect(await drawer1.find('seat-exp-no-workspace')).toHaveTextContent('当前为纯对话模式，未绑定项目目录');
     expect(drawer1.query('seat-exp-add-btn')).not.toBeInTheDocument();
@@ -117,7 +136,13 @@ describe('ExperienceUi: SeatDrawer project experience section', () => {
         overThreshold: [{ scope: 'seat', seatHandle: leadSeat.handle, activeCount: 43, threshold: 40 }],
       }),
     });
-    renderWithSwarm(client, <><OpenDrawerHelper handle={leadSeat.handle} /><SeatDrawer /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <OpenDrawerHelper handle={leadSeat.handle} />
+        <SeatDrawer />
+      </>,
+    );
     const drawer2 = scopeIds(await openSeatDrawer(user));
     const alert = await drawer2.find('seat-exp-over-threshold');
     expect(alert).toHaveTextContent('43');
@@ -132,9 +157,14 @@ describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
     const { h, created, leadSeat } = await setupExpTask('目录经验审批');
     const actor = { taskId: created.task.id, seatId: leadSeat.id, role: 'lead' as const };
     const propose = async (title: string, paths: string[]) => {
-      const result = await h.orch.handleMcpTool(actor, 'experience_record', {
-        action: 'create', scope: 'shared', category: 'convention', title, detail: '提交维护者确认。', paths,
-      }) as { entry: ExperienceEntry };
+      const result = (await h.orch.handleMcpTool(actor, 'experience_record', {
+        action: 'create',
+        scope: 'shared',
+        category: 'convention',
+        title,
+        detail: '提交维护者确认。',
+        paths,
+      })) as { entry: ExperienceEntry };
       return result.entry;
     };
     const entry = await propose('内核目录约定', ['packages/kernel']);
@@ -154,8 +184,16 @@ describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
 
   it('filters by scope/status/category/keyword, promotes seat entry to shared, and opens mirror dir with fallback', async () => {
     const { h, repoDir } = await setupExpTask('工作区经验管理');
-    const sharedEntry = await createExp(h.client, repoDir!, '统一使用 Vitest 跑前端单测', '所有桌面端测试统一使用 vitest。', { scope: 'shared', category: 'convention', paths: ['apps/desktop/vitest.config.ts'] });
-    const seatEntry = await createExp(h.client, repoDir!, 'SQLite WAL 模式注意锁冲突', '并发写入需保持短事务。', { scope: 'seat', seatHandle: '已离任架构师', category: 'pitfall' });
+    const sharedEntry = await createExp(h.client, repoDir!, '统一使用 Vitest 跑前端单测', '所有桌面端测试统一使用 vitest。', {
+      scope: 'shared',
+      category: 'convention',
+      paths: ['apps/desktop/vitest.config.ts'],
+    });
+    const seatEntry = await createExp(h.client, repoDir!, 'SQLite WAL 模式注意锁冲突', '并发写入需保持短事务。', {
+      scope: 'seat',
+      seatHandle: '已离任架构师',
+      category: 'pitfall',
+    });
     const expiredEntry = await createExp(h.client, repoDir!, '旧版构建脚本步骤', '已废弃。', { scope: 'shared', category: 'playbook' });
     await h.client.call('experience/setStatus', { id: expiredEntry.id, status: 'expired' });
 
@@ -204,13 +242,33 @@ describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
     await createExp(h.client, repoDir!, '导出测试条目', '验证按需导出。', { scope: 'shared', category: 'convention' });
 
     const mockPreview: ExperienceCleanupResult = {
-      projectDir: repoDir!, dryRun: true, mergedCount: 1, prunedExpiredCount: 2, protectedPinnedCount: 3,
+      projectDir: repoDir!,
+      dryRun: true,
+      mergedCount: 1,
+      prunedExpiredCount: 2,
+      protectedPinnedCount: 3,
       actions: [
-        { kind: 'merge_duplicate', keepId: 'exp_keep' as never, keepTitle: '保留条目 A', removeIds: ['exp_dup' as never], removeTitles: ['重复条目 A2'], reason: '标题相似' },
-        { kind: 'prune_expired', keepId: null, keepTitle: null, removeIds: ['exp_old1' as never, 'exp_old2' as never], removeTitles: ['过期条目 1', '过期条目 2'], reason: '已过期' },
+        {
+          kind: 'merge_duplicate',
+          keepId: 'exp_keep' as never,
+          keepTitle: '保留条目 A',
+          removeIds: ['exp_dup' as never],
+          removeTitles: ['重复条目 A2'],
+          reason: '标题相似',
+        },
+        {
+          kind: 'prune_expired',
+          keepId: null,
+          keepTitle: null,
+          removeIds: ['exp_old1' as never, 'exp_old2' as never],
+          removeTitles: ['过期条目 1', '过期条目 2'],
+          reason: '已过期',
+        },
       ],
     };
-    const client = interceptClient(h.client, { 'experience/cleanup': async (params) => ({ ...mockPreview, dryRun: Boolean(params.dryRun) }) });
+    const client = interceptClient(h.client, {
+      'experience/cleanup': async (params) => ({ ...mockPreview, dryRun: Boolean(params.dryRun) }),
+    });
     const spy = vi.spyOn(client, 'call');
 
     const user = userEvent.setup();
@@ -249,26 +307,69 @@ describe('ExperienceUi: TimelineView lightweight notice & one-click undo', () =>
   it('renders collapsible row, expands details, opens drawer, supports undo, disabled undone state, and conflict error', async () => {
     const { h, repoDir, created, leadSeat } = await setupExpTask('时间线经验提示测试');
     const taskId = created.task.id as TaskId;
-    const entry1 = await createExp(h.client, repoDir!, '记得检查弹窗焦点恢复', '关闭抽屉后应把焦点归还给触发按钮。', { scope: 'seat', seatHandle: leadSeat.handle, category: 'pitfall' });
+    const entry1 = await createExp(h.client, repoDir!, '记得检查弹窗焦点恢复', '关闭抽屉后应把焦点归还给触发按钮。', {
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'pitfall',
+    });
     const now = Date.now();
     const basePayload = { projectDir: repoDir!, actorSeatId: leadSeat.id as SeatId, actorHandle: leadSeat.handle };
     const appendRecorded = (offset: number, body: string, extra: Record<string, unknown>) =>
-      h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body, createdAt: now + offset, payload: { ...basePayload, type: 'experience_recorded', ...extra } });
-    const ev1 = appendRecorded(0, '新增经验', { action: 'created', entryId: entry1.id, scope: 'seat', seatHandle: leadSeat.handle, category: 'pitfall', title: entry1.title });
-    const ev2 = appendRecorded(1, '已撤销', { action: 'updated', entryId: 'exp_undone', scope: 'shared', seatHandle: null, category: 'convention', title: '已撤销的历史条目', undone: true, undoneAt: now + 2 });
-    const ev3 = appendRecorded(3, '冲突条目', { action: 'updated', entryId: 'exp_conflict', scope: 'seat', seatHandle: leadSeat.handle, category: 'playbook', title: '后续已被修改的条目' });
+      h.store.board.appendEvent({
+        taskId,
+        kind: 'system',
+        from: { kind: 'kernel' },
+        body,
+        createdAt: now + offset,
+        payload: { ...basePayload, type: 'experience_recorded', ...extra },
+      });
+    const ev1 = appendRecorded(0, '新增经验', {
+      action: 'created',
+      entryId: entry1.id,
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'pitfall',
+      title: entry1.title,
+    });
+    const ev2 = appendRecorded(1, '已撤销', {
+      action: 'updated',
+      entryId: 'exp_undone',
+      scope: 'shared',
+      seatHandle: null,
+      category: 'convention',
+      title: '已撤销的历史条目',
+      undone: true,
+      undoneAt: now + 2,
+    });
+    const ev3 = appendRecorded(3, '冲突条目', {
+      action: 'updated',
+      entryId: 'exp_conflict',
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'playbook',
+      title: '后续已被修改的条目',
+    });
 
     let undoCount = 0;
     const client = interceptClient(h.client, {
       'experience/undo': async (params) => {
-        if (params.seq === (ev1.seq as BoardSeq)) { undoCount++; return { ok: true, undone: true, entryId: entry1.id, action: 'deleted', entry: null, seq: params.seq }; }
+        if (params.seq === (ev1.seq as BoardSeq)) {
+          undoCount++;
+          return { ok: true, undone: true, entryId: entry1.id, action: 'deleted', entry: null, seq: params.seq };
+        }
         if (params.seq === (ev3.seq as BoardSeq)) throw new Error('该经验条目在此次记录后已被修改，无法直接撤销');
         return { ok: true, undone: false, entryId: entry1.id, action: 'already_undone', entry: null, seq: params.seq };
       },
     });
 
     const user = userEvent.setup();
-    renderWithSwarm(client, <><TimelineView /><SeatDrawer /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <TimelineView />
+        <SeatDrawer />
+      </>,
+    );
 
     const toggle1 = await screen.findByTestId(`exp-notice-toggle-${ev1.seq}`);
     expect(toggle1).toHaveTextContent('记得检查弹窗焦点恢复');
@@ -293,15 +394,113 @@ describe('ExperienceUi: TimelineView lightweight notice & one-click undo', () =>
     await user.click(screen.getByTestId(`exp-notice-undo-${ev3.seq}`));
     expect(await screen.findByTestId(`exp-notice-error-${ev3.seq}`)).toHaveTextContent('该经验条目在此次记录后已被修改，无法直接撤销');
   });
+
+  it('opens the private owner drawer when lead records on a member behalf and isolates drawer queries by memberId across handle reuse', async () => {
+    const { h, repoDir, created, leadSeat } = await setupExpTask('私有经验归属与复名隔离测试');
+    const taskId = created.task.id as TaskId;
+    await h.orch.setSeatPermission(taskId, leadSeat.id as SeatId, 'full_access', true);
+    const leadCtx = { taskId, seatId: leadSeat.id as SeatId, role: 'lead' as const };
+    const {
+      seats: [memberA],
+    } = (await h.orch.handleMcpTool(leadCtx, 'propose_staffing', {
+      rows: [
+        {
+          handle: '前端专员',
+          access: 'read',
+          permission: 'read_only',
+          model: { backend: 'codex', modelId: 'gpt-5', effort: null },
+          charter: { responsibility: '前端排查', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
+          checks: [],
+        },
+      ],
+    })) as { seats: Array<{ id: SeatId; handle: string }> };
+
+    // Lead records a private experience on behalf of memberA.
+    const rec = (await h.orch.handleMcpTool(leadCtx, 'experience_record', {
+      action: 'create',
+      scope: 'seat',
+      seatHandle: '前端专员',
+      category: 'pitfall',
+      title: '仅属于旧前端专员的私有条目',
+      detail: '详细内容。',
+    })) as { boardSeq: BoardSeq };
+
+    const user = userEvent.setup();
+    const { unmount } = renderWithSwarm(
+      h.client,
+      <>
+        <TimelineView />
+        <SeatDrawer />
+      </>,
+    );
+    await user.click(await screen.findByTestId(`exp-notice-toggle-${rec.boardSeq}`));
+    const openBtn = await screen.findByTestId(`exp-notice-open-drawer-${rec.boardSeq}`);
+    expect(openBtn).toHaveTextContent('查看 @前端专员 成员经验');
+    await user.click(openBtn);
+    const drawer = await screen.findByTestId('seat-drawer');
+    expect(drawer).toHaveTextContent('@前端专员');
+    expect(await within(drawer).findByText('仅属于旧前端专员的私有条目')).toBeInTheDocument();
+    unmount();
+
+    // Retire memberA and hire a new permanent memberB reusing handle '前端专员'.
+    await h.orch.dismissSeat(taskId, memberA!.id, false);
+    const {
+      seats: [memberB],
+    } = (await h.orch.handleMcpTool(leadCtx, 'propose_staffing', {
+      rows: [
+        {
+          handle: '前端专员',
+          access: 'read',
+          permission: 'read_only',
+          model: { backend: 'codex', modelId: 'gpt-5', effort: null },
+          charter: { responsibility: '新前端排查', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
+          checks: [],
+        },
+      ],
+    })) as { seats: Array<{ id: SeatId; handle: string }> };
+    const freshB = h.store.tasks.getSeat(taskId, memberB!.id)!;
+
+    // Notice for retired memberA must NOT open memberB's drawer, and memberB's own drawer must NOT list memberA's private entry.
+    renderWithSwarm(
+      h.client,
+      <>
+        <TimelineView />
+        <SeatDrawer />
+      </>,
+    );
+    await user.click(await screen.findByTestId(`exp-notice-toggle-${rec.boardSeq}`));
+    expect(screen.queryByTestId(`exp-notice-open-drawer-${rec.boardSeq}`)).not.toBeInTheDocument();
+    const listedForB = await h.client.call('experience/list', {
+      projectDir: repoDir!,
+      scope: 'seat',
+      memberId: freshB.memberId!,
+      status: 'all',
+    });
+    expect(listedForB.entries).toHaveLength(0);
+  });
 });
 
 describe('ExperienceUi: TimelineView recalled-experience strip', () => {
   it('collapses by default, expands with details / match badges / fallback fetch, and marks entries expired with success and failure feedback', async () => {
     const { h, repoDir, created, leadSeat } = await setupExpTask('时间线经验召回测试');
     const taskId = created.task.id as TaskId;
-    const shared = await createExp(h.client, repoDir!, '切换工作区先校验请求序号', '异步返回可能晚于切换，必须丢弃过期响应。', { scope: 'shared', category: 'pitfall', paths: ['apps/desktop/src/renderer/store'] });
-    const seatEntry = await createExp(h.client, repoDir!, '提审前跑 typecheck', '修改共享组件后先跑类型检查。', { scope: 'seat', seatHandle: leadSeat.handle, category: 'playbook' });
-    const foreign = await createExp(h.client, createTempDir('swarmide-exp-other-'), '另一目录继承的经验', '通过 experience/get 兜底拉取。', { scope: 'shared', category: 'convention' });
+    const shared = await createExp(h.client, repoDir!, '切换工作区先校验请求序号', '异步返回可能晚于切换，必须丢弃过期响应。', {
+      scope: 'shared',
+      category: 'pitfall',
+      paths: ['apps/desktop/src/renderer/store'],
+    });
+    const seatEntry = await createExp(h.client, repoDir!, '提审前跑 typecheck', '修改共享组件后先跑类型检查。', {
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'playbook',
+    });
+    const foreign = await createExp(
+      h.client,
+      createTempDir('swarmide-exp-other-'),
+      '另一目录继承的经验',
+      '通过 experience/get 兜底拉取。',
+      { scope: 'shared', category: 'convention' },
+    );
     const alreadyExpired = await createExp(h.client, repoDir!, '已过期的偏好', '旧偏好。', { scope: 'shared', category: 'preference' });
     await h.client.call('experience/setStatus', { id: alreadyExpired.id, status: 'expired' });
 
@@ -313,8 +512,19 @@ describe('ExperienceUi: TimelineView recalled-experience strip', () => {
       { id: 'exp_gone', scope: 'shared', seatHandle: null, category: 'pitfall', title: '已删除的经验', matchedBy: 'fts' },
     ];
     const ev = h.store.board.appendEvent({
-      taskId, kind: 'system', from: { kind: 'kernel' }, body: `已为 @${leadSeat.handle} 主动召回 ${items.length} 条工作区经验`, createdAt: Date.now(),
-      payload: { type: 'experience_recalled', projectDir: repoDir!, seatId: leadSeat.id as SeatId, seatHandle: leadSeat.handle, turnId: null, entries: items },
+      taskId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: `已为 @${leadSeat.handle} 主动召回 ${items.length} 条工作区经验`,
+      createdAt: Date.now(),
+      payload: {
+        type: 'experience_recalled',
+        projectDir: repoDir!,
+        seatId: leadSeat.id as SeatId,
+        seatHandle: leadSeat.handle,
+        turnId: null,
+        entries: items,
+      },
     });
 
     const getCalls: string[] = [];
@@ -322,7 +532,10 @@ describe('ExperienceUi: TimelineView recalled-experience strip', () => {
     const client = interceptClient(h.client, {
       'experience/get': async (params, next) => {
         getCalls.push(params.id);
-        if (params.id === foreign.id && failForeignOnce) { failForeignOnce = false; throw new Error('内核暂时繁忙'); }
+        if (params.id === foreign.id && failForeignOnce) {
+          failForeignOnce = false;
+          throw new Error('内核暂时繁忙');
+        }
         return next();
       },
       'experience/setStatus': async (params, next) => {
@@ -396,7 +609,9 @@ describe('ExperienceUi: TimelineView recalled-experience strip', () => {
     expect(det.get(`exp-recall-item-${shared.id}`)).toHaveTextContent('切换工作区先校验请求序号');
     expect(det.get(`exp-recall-item-${foreign.id}`)).toHaveTextContent('另一目录继承的经验');
 
-    await act(async () => { await h.client.call('experience/setStatus', { id: alreadyExpired.id, status: 'active' }); });
+    await act(async () => {
+      await h.client.call('experience/setStatus', { id: alreadyExpired.id, status: 'active' });
+    });
     await waitFor(() => expect(det.get(`exp-recall-expire-${alreadyExpired.id}`)).toBeEnabled());
     expect(det.query(`exp-recall-expired-${alreadyExpired.id}`)).not.toBeInTheDocument();
 
@@ -412,7 +627,12 @@ describe('ExperienceUi: Round-1 review regressions', () => {
   it('preserves comma-containing paths with minimal patch, counts Unicode code points, keeps draft on update, and clears stale results on filter switch', async () => {
     const { h, repoDir, leadSeat } = await setupExpTask('表单与筛选回归测试');
     const originalPaths = ['docs/a,b.md', 'docs/全角，示例.md'];
-    const seeded = await createExp(h.client, repoDir!, '原始标题', '原始正文', { scope: 'seat', seatHandle: leadSeat.handle, category: 'convention', paths: originalPaths });
+    const seeded = await createExp(h.client, repoDir!, '原始标题', '原始正文', {
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'convention',
+      paths: originalPaths,
+    });
     const sharedEntry = await createExp(h.client, repoDir!, '公共规范不可误删', '仅公共。', { scope: 'shared', category: 'convention' });
 
     const { client: wrapped, calls } = wrapKernelClient(h.client);
@@ -421,12 +641,21 @@ describe('ExperienceUi: Round-1 review regressions', () => {
     const client = interceptClient(wrapped, {
       'experience/list': async (params, next) =>
         blockSeatQuery && params.scope === 'seat' && params.seatHandle === leadSeat.handle
-          ? new Promise<ExperienceListResult>((_r, rej) => { rejectSeatQuery = rej; })
+          ? new Promise<ExperienceListResult>((_r, rej) => {
+              rejectSeatQuery = rej;
+            })
           : next(),
     });
 
     const user = userEvent.setup();
-    renderWithSwarm(client, <><OpenDrawerHelper handle={leadSeat.handle} /><RolesView /><SeatDrawer /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <OpenDrawerHelper handle={leadSeat.handle} />
+        <RolesView />
+        <SeatDrawer />
+      </>,
+    );
 
     const drawer = scopeIds(await openSeatDrawer(user));
     await drawer.find(`experience-entry-${seeded.id}`);
@@ -436,7 +665,9 @@ describe('ExperienceUi: Round-1 review regressions', () => {
     await user.type(dlg.get('exp-form-title'), '仅修改标题');
     await user.click(dlg.get('exp-form-submit'));
     await waitFor(() => expect(screen.queryByTestId('experience-form-dialog')).not.toBeInTheDocument());
-    expect((calls.find((c) => c.method === 'experience/update')!.params as { patch: Record<string, unknown> }).patch).toEqual({ title: '仅修改标题' });
+    expect((calls.find((c) => c.method === 'experience/update')!.params as { patch: Record<string, unknown> }).patch).toEqual({
+      title: '仅修改标题',
+    });
     expect((await h.client.call('experience/get', { id: seeded.id })).paths).toEqual(originalPaths);
     await user.click(screen.getByRole('button', { name: '关闭成员配置面板' }));
 
@@ -463,7 +694,9 @@ describe('ExperienceUi: Round-1 review regressions', () => {
     await user.click(tab.get(`exp-filter-scope-seat-${leadSeat.handle}`));
     expect(tab.query(`experience-entry-${sharedEntry.id}`)).not.toBeInTheDocument();
     expect(tab.get('workspace-exp-loading')).toBeInTheDocument();
-    await act(async () => { rejectSeatQuery?.(new Error('模拟岗位经验查询失败')); });
+    await act(async () => {
+      rejectSeatQuery?.(new Error('模拟岗位经验查询失败'));
+    });
     expect(await tab.find('workspace-exp-error')).toHaveTextContent('模拟岗位经验查询失败');
     expect(tab.query(`experience-entry-${sharedEntry.id}`)).not.toBeInTheDocument();
   });
@@ -480,7 +713,10 @@ describe('ExperienceUi: Round-1 review regressions', () => {
       'experience/cleanup': async (params, next) => {
         if (!params.dryRun) {
           seenTokens.push(params.expectedPlanToken);
-          if (!injected) { injected = true; await h.client.call('experience/setStatus', { id: expB.id, status: 'expired' }); }
+          if (!injected) {
+            injected = true;
+            await h.client.call('experience/setStatus', { id: expB.id, status: 'expired' });
+          }
         }
         return next();
       },
@@ -511,21 +747,45 @@ describe('ExperienceUi: Round-1 review regressions', () => {
 
   it('paginates 501 identical-filter entries via offset/hasMore load-more in both RolesView and SeatDrawer', async () => {
     const { h, repoDir, leadSeat } = await setupExpTask('同条件 501 条分页测试');
-    const oldest = await createExp(h.client, repoDir!, '独特古老经验XYZ999', '超过 500 条分页测试。', { scope: 'seat', seatHandle: leadSeat.handle, category: 'convention' });
+    const oldest = await createExp(h.client, repoDir!, '独特古老经验XYZ999', '超过 500 条分页测试。', {
+      scope: 'seat',
+      seatHandle: leadSeat.handle,
+      category: 'convention',
+    });
     const baseTs = Date.now() + 10_000;
     h.store.tx(() => {
       for (let i = 0; i < 500; i++) {
         h.store.experience.insert({
-          id: `exp_same_${i}` as typeof oldest.id, projectDir: oldest.projectDir, scope: 'seat',
-          seatHandle: leadSeat.handle, category: 'convention', title: '批量规范标题', detail: '批量正文',
-          paths: [], status: 'active', pinned: false, sourceTaskId: null, sourceSeatHandle: leadSeat.handle,
-          sourceModelId: null, sourceBackend: null, hitCount: 0, createdAt: baseTs + i, updatedAt: baseTs + i,
+          id: `exp_same_${i}` as typeof oldest.id,
+          projectDir: oldest.projectDir,
+          scope: 'seat',
+          seatHandle: leadSeat.handle,
+          category: 'convention',
+          title: '批量规范标题',
+          detail: '批量正文',
+          paths: [],
+          status: 'active',
+          pinned: false,
+          sourceTaskId: null,
+          sourceSeatHandle: leadSeat.handle,
+          sourceModelId: null,
+          sourceBackend: null,
+          hitCount: 0,
+          createdAt: baseTs + i,
+          updatedAt: baseTs + i,
         });
       }
     });
 
     const user = userEvent.setup();
-    renderWithSwarm(h.client, <><OpenDrawerHelper handle={leadSeat.handle} /><RolesView /><SeatDrawer /></>);
+    renderWithSwarm(
+      h.client,
+      <>
+        <OpenDrawerHelper handle={leadSeat.handle} />
+        <RolesView />
+        <SeatDrawer />
+      </>,
+    );
 
     const tab = scopeIds(await openWorkspaceExpTab(user));
     await user.click(await tab.find(`exp-filter-scope-seat-${leadSeat.handle}`));

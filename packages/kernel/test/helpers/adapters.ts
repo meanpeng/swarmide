@@ -3,9 +3,15 @@ import { sessionPermissionFingerprint, turnMetricsFor, type AdapterDeps, type Ke
 import { PidRegistry, type ProcessInspector, type ProcRow } from '../../src/util/proc';
 import { Clock, ReplayTransport, type Frame, type ReplayOptions } from './replay';
 
-type FakeCapabilities = Pick<KernelAdapter,
-  'refreshQuota' | 'supplementalQuotaSource' | 'listSlashCommands' | 'sandboxFallback' |
-  'supportsNativeSandbox' | 'sessionConfigFingerprint' | 'turnMetrics'
+type FakeCapabilities = Pick<
+  KernelAdapter,
+  | 'refreshQuota'
+  | 'supplementalQuotaSource'
+  | 'listSlashCommands'
+  | 'sandboxFallback'
+  | 'supportsNativeSandbox'
+  | 'sessionConfigFingerprint'
+  | 'turnMetrics'
 >;
 
 export function withFakeCapabilities<T extends KernelAdapter>(adapter: T, capabilities: FakeCapabilities = {}): T {
@@ -33,7 +39,13 @@ export function replayRig(
   extra: Partial<AdapterDeps> & { synthetic?: ReplayOptions['synthetic']; execStdout?: string; pid?: number; skippable?: string[] } = {},
 ): ReplayRig {
   const clock = new Clock();
-  const transport = new ReplayTransport(frames, { protocol, clock, synthetic: extra.synthetic ?? (() => ({})), pid: extra.pid ?? 4242, skippable: extra.skippable ?? [] });
+  const transport = new ReplayTransport(frames, {
+    protocol,
+    clock,
+    synthetic: extra.synthetic ?? (() => ({})),
+    pid: extra.pid ?? 4242,
+    skippable: extra.skippable ?? [],
+  });
   const spawns: ReplayRig['spawns'] = [];
   const execs: ReplayRig['execs'] = [];
   const deps: AdapterDeps = {
@@ -62,7 +74,10 @@ function stripRig(e: Record<string, unknown>): Partial<AdapterDeps> {
   return rest as Partial<AdapterDeps>;
 }
 
-export function fakeInspector(rows: ProcRow[], cwds: Record<number, string> = {}): ProcessInspector & { killed: { pid: number; signal: string }[] } {
+export function fakeInspector(
+  rows: ProcRow[],
+  cwds: Record<number, string> = {},
+): ProcessInspector & { killed: { pid: number; signal: string }[] } {
   const killed: { pid: number; signal: string }[] = [];
   const alive = new Set(rows.map((r) => r.pid));
   return {

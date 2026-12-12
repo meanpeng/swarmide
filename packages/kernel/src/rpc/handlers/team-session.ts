@@ -2,20 +2,36 @@ import type { Coordinator } from '../../orchestrator/coordinator';
 import type { DomainHandlers } from './types';
 
 type TeamSessionCommands =
-  | 'staffing/decide' | 'seat/decideRosterChange' | 'seat/retry' | 'seat/rename'
-  | 'seat/dismiss' | 'seat/clearIdleRoster' | 'seat/setModel' | 'seat/setPermission'
-  | 'session/interrupt' | 'session/compact' | 'session/reset'
-  | 'approval/respond' | 'approval/respondBatch' | 'taskAllowlist/list' | 'taskAllowlist/revoke'
-  | 'permissionSettings/get' | 'permissionSettings/set' | 'permissionSettings/testAi'
-  | 'hiringModels/get' | 'hiringModels/set'
-  | 'subscriptionTiers/get' | 'subscriptionTiers/set'
-  | 'concurrencySettings/get' | 'concurrencySettings/set'
-  | 'slash/list' | 'quota/refresh' | 'models/list';
+  | 'staffing/decide'
+  | 'seat/retry'
+  | 'seat/rename'
+  | 'seat/dismiss'
+  | 'seat/clearIdleRoster'
+  | 'seat/setModel'
+  | 'seat/setPermission'
+  | 'session/interrupt'
+  | 'session/compact'
+  | 'session/reset'
+  | 'approval/respond'
+  | 'approval/respondBatch'
+  | 'taskAllowlist/list'
+  | 'taskAllowlist/revoke'
+  | 'permissionSettings/get'
+  | 'permissionSettings/set'
+  | 'permissionSettings/testAi'
+  | 'hiringModels/get'
+  | 'hiringModels/set'
+  | 'subscriptionTiers/get'
+  | 'subscriptionTiers/set'
+  | 'concurrencySettings/get'
+  | 'concurrencySettings/set'
+  | 'slash/list'
+  | 'quota/refresh'
+  | 'models/list';
 
 export function createTeamSessionHandlers(o: Coordinator): DomainHandlers<TeamSessionCommands> {
   return {
     'staffing/decide': (p) => o.decideStaffing(p),
-    'seat/decideRosterChange': (p) => o.decideRosterChange(p),
     'seat/retry': (p) => o.retrySeat(p.taskId, p.seatId),
     'seat/rename': (p) => o.renameSeat(p.taskId, p.seatId, p.handle),
     'seat/dismiss': (p) => o.dismissSeat(p.taskId, p.seatId, p.discardUnmergedWork, { cascadeWorkspaceRoster: p.cascadeWorkspaceRoster }),

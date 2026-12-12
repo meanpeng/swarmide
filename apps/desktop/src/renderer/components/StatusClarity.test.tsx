@@ -1,20 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { bootStandardApp } from '../test/componentTestHelpers';
-import {
-  deriveSeatStatusLine,
-  deriveTaskStatus,
-  formatElapsed,
-  formatRelativeTime,
-  formatTokenRateForRuntime,
-} from '../lib/metricsFormat';
+import { deriveSeatStatusLine, deriveTaskStatus, formatElapsed, formatRelativeTime, formatTokenRateForRuntime } from '../lib/metricsFormat';
 
 describe('status helpers', () => {
   it('formats relative time and elapsed in plain Chinese', () => {
     const now = 1_000_000_000_000;
     for (const [offset, expected] of [
-      [20_000, '刚刚'], [3 * 60_000, '3 分钟前'], [5 * 3_600_000, '5 小时前'], [2 * 86_400_000, '2 天前'],
-    ] as const) expect(formatRelativeTime(now - offset, now)).toBe(expected);
+      [20_000, '刚刚'],
+      [3 * 60_000, '3 分钟前'],
+      [5 * 3_600_000, '5 小时前'],
+      [2 * 86_400_000, '2 天前'],
+    ] as const)
+      expect(formatRelativeTime(now - offset, now)).toBe(expected);
     expect(formatElapsed(45_000)).toBe('45 秒');
     expect(formatElapsed(192_000)).toBe('3 分 12 秒');
   });
@@ -30,7 +28,8 @@ describe('status helpers', () => {
       [{ runtime: 'failed', now }, '出错'],
       [{ runtime: 'quota_blocked', now, quotaResetsAt: resets }, '额度受阻（预计 14:40 恢复）'],
       [{ runtime: 'quota_blocked', now, quotaResetsAt: null }, '额度受阻'],
-    ] as const) expect(deriveSeatStatusLine(input as Parameters<typeof deriveSeatStatusLine>[0]).text).toBe(expected);
+    ] as const)
+      expect(deriveSeatStatusLine(input as Parameters<typeof deriveSeatStatusLine>[0]).text).toBe(expected);
   });
 
   it('derives task status with error > attention > running priority', () => {
@@ -87,7 +86,7 @@ describe('status clarity UI', () => {
     expect(screen.queryByText('本机')).not.toBeInTheDocument();
 
     expect(screen.getByTestId(`seat-status-${seed.backendId}`)).toHaveTextContent('运行中');
-    expect(screen.getByTestId(`seat-status-${seed.reviewerId}`)).toHaveTextContent('等你审批');
+    expect(screen.getByTestId(`seat-status-${seed.reviewerId}`)).toHaveTextContent('空闲');
     expect(screen.getByTestId(`seat-status-${seed.ideaId}`)).toHaveTextContent('空闲');
   });
 

@@ -17,7 +17,9 @@ export function createExternalStore<T>(initial: T) {
   const listeners = new Set<() => void>();
   const subscribe = (cb: () => void) => {
     listeners.add(cb);
-    return () => { listeners.delete(cb); };
+    return () => {
+      listeners.delete(cb);
+    };
   };
   const get = () => value;
   const set = (next: T) => {

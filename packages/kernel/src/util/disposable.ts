@@ -18,8 +18,11 @@ export class DisposableStore {
     this.entries.clear();
     const errors: unknown[] = [];
     for (const entry of entries) {
-      try { this.release(entry); }
-      catch (error) { errors.push(error); }
+      try {
+        this.release(entry);
+      } catch (error) {
+        errors.push(error);
+      }
     }
     if (errors.length) throw new AggregateError(errors, 'Resource disposal failed');
   }

@@ -4,7 +4,7 @@ import { VIRTUALIZE_THRESHOLD } from './virtualWindow';
 
 const GAP_CLASS: Record<TimelineGap, string> = { none: '', tight: 'mt-1', normal: 'mt-5', loose: 'mt-6' };
 
-export type CollabTimelineItem = Extract<TimelineItem, { type: 'collab' }>;
+type CollabTimelineItem = Extract<TimelineItem, { type: 'collab' }>;
 
 export type FlatTimelineRow =
   | { kind: 'event'; key: string; ev: BoardEvent; seqs: readonly number[]; gap: string }
@@ -63,7 +63,7 @@ export function buildFlatTimelineRows(
 }
 
 /** True if the event carries a pending interactive gate card whose local draft/selection state must survive scrolling. */
-export function isPendingInteractiveGateEvent(ev: BoardEvent): boolean {
+function isPendingInteractiveGateEvent(ev: BoardEvent): boolean {
   if (ev.kind !== 'gate') return false;
   const gate = parseGatePayload(ev.payload);
   if (!gate) return false;
@@ -73,10 +73,7 @@ export function isPendingInteractiveGateEvent(ev: BoardEvent): boolean {
 }
 
 /** Computes the set of row indices that should stay mounted offscreen to preserve uncommitted local edits. */
-export function computePinnedRowIndices(
-  rows: readonly FlatTimelineRow[],
-  dirtyRowKeys: ReadonlySet<string>,
-): ReadonlySet<number> {
+export function computePinnedRowIndices(rows: readonly FlatTimelineRow[], dirtyRowKeys: ReadonlySet<string>): ReadonlySet<number> {
   const pinned = new Set<number>();
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;

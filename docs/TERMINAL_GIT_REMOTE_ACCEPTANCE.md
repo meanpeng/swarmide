@@ -1,7 +1,7 @@
 # 终端与 Git 远端：验收说明
 
 ## 自动化
-- `npm run verify`（typecheck + test + build）通过；`npm run install:mac` 在安装前会再跑一遍 verify，并在签名后的 .app 里加载打包进去的 node-pty、真实跑一条 PTY 命令，失败则中止安装。
+- `npm run verify`（全量门禁，阶段见 [AGENTS.md](../AGENTS.md#commands)）通过；`npm run install:mac` 在安装前会再跑一遍 verify，并在签名后的 .app 里加载打包进去的 node-pty、真实跑一条 PTY 命令，失败则中止安装。
 - 内核 `packages/kernel/test/terminal-remote.test.ts`：
   - 假 PTY：生命周期、每任务 8 个上限、2ms 输出合并（突发只发一个事件，历史立即更新）、已退出记录最多 4 条且历史截到 16KB、关闭进行中时 `close / closeTask / shutdown` 汇合同一个 kill（只 kill 一次）、resize 透传。
   - 真实 node-pty：cwd、`stty size` 验证 resize、Ctrl-C 后 shell 仍可用、关闭时前台与后台两个忽略 HUP 的作业（各自上报 PID）都被清掉。

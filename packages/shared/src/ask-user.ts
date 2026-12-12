@@ -1,6 +1,6 @@
 /**
  * ask_user 结构化提问协议：1~N 个问题（单选/多选/推荐项）与结构化批量回答。
- * MCP 单题入参与桌面提问卡片可用 `normalizeAskUserQuestions` 转成同一份问题列表。
+ * 入参与持久化载荷只有 `questions` / `answers` 一种形态，`normalizeAskUserQuestions` 负责清洗问题列表。
  */
 
 export interface AskUserQuestion {
@@ -54,7 +54,16 @@ export function defaultAskUserAnswers(questions: readonly AskUserQuestion[]): As
 }
 
 function cleanOptions(raw: unknown): string[] {
-  return Array.isArray(raw) ? [...new Set(raw.filter(isStr).map((o) => o.trim()).filter(Boolean))] : [];
+  return Array.isArray(raw)
+    ? [
+        ...new Set(
+          raw
+            .filter(isStr)
+            .map((o) => o.trim())
+            .filter(Boolean),
+        ),
+      ]
+    : [];
 }
 
 /**
@@ -69,32 +78,24 @@ export function mapRecommendedIndex(rawOptions: unknown, rawIndex: unknown, opti
   return mapped >= 0 ? mapped : null;
 }
 
-/**
- * 宽松归一：优先取 `questions`，否则把顶层 `{ question, options, multiSelect }` 视为 1 题。
- * 无法得到任何有效问题时返回空数组。
- */
-export function normalizeAskUserQuestions(raw: { questions?: unknown; question?: unknown; options?: unknown; multiSelect?: unknown }): AskUserQuestion[] {
+/** 清洗问题列表：丢弃无题干的项，选项去重去空，推荐下标映射到清洗后的 options。非数组返回空数组。 */
+export function normalizeAskUserQuestions(raw: unknown): AskUserQuestion[] {
+  if (!Array.isArray(raw)) return [];
   const out: AskUserQuestion[] = [];
-  if (Array.isArray(raw.questions)) {
-    for (const item of raw.questions) {
-      if (!item || typeof item !== 'object') continue;
-      const q = item as Record<string, unknown>;
-      if (!isStr(q.question) || !q.question.trim()) continue;
-      const options = cleanOptions(q.options);
-      const ri = mapRecommendedIndex(q.options, q.recommendedIndex, options);
-      out.push({
-        question: q.question.trim(),
-        options,
-        ...(q.multiSelect === true ? { multiSelect: true } : {}),
-        ...(ri !== null ? { recommendedIndex: ri } : {}),
-      });
-    }
-    if (out.length) return out;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const q = item as Record<string, unknown>;
+    if (!isStr(q.question) || !q.question.trim()) continue;
+    const options = cleanOptions(q.options);
+    const ri = mapRecommendedIndex(q.options, q.recommendedIndex, options);
+    out.push({
+      question: q.question.trim(),
+      options,
+      ...(q.multiSelect === true ? { multiSelect: true } : {}),
+      ...(ri !== null ? { recommendedIndex: ri } : {}),
+    });
   }
-  if (isStr(raw.question) && raw.question.trim()) {
-    return [{ question: raw.question.trim(), options: cleanOptions(raw.options), ...(raw.multiSelect === true ? { multiSelect: true } : {}) }];
-  }
-  return [];
+  return out;
 }
 
 /** 汇总标题：单题取题干，多题取首题加题数。 */

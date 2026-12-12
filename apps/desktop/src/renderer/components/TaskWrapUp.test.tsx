@@ -24,16 +24,30 @@ const ev = (seq: number, partial: Partial<BoardRecord> & Pick<BoardRecord, 'kind
   makeBoardEvent({ taskId: TASK, seq, createdAt: T0 + seq, ...partial });
 
 const expPayload = (title: string, extra: Record<string, unknown> = {}) => ({
-  type: 'experience_recorded', action: 'created', entryId: `exp_${title}`, projectDir: '/tmp/p', scope: 'shared', seatHandle: null,
-  category: 'pitfall', title, actorSeatId: 'seat_lead', actorHandle: '主控', ...extra,
+  type: 'experience_recorded',
+  action: 'created',
+  entryId: `exp_${title}`,
+  projectDir: '/tmp/p',
+  scope: 'shared',
+  seatHandle: null,
+  category: 'pitfall',
+  title,
+  actorSeatId: 'seat_lead',
+  actorHandle: '主控',
+  ...extra,
 });
 
 async function setupRosterPair(h: KernelTestHarness, handles: string[]) {
   const repo = createTempGitRepo({ 'README.md': '# demo\n' });
-  const spawn = async (title: string) => (await h.client.call('task/create', { title, projectDir: repo.repoDir, lead: LEAD_MODEL, permission: 'auto_edit' })).task;
+  const spawn = async (title: string) =>
+    (await h.client.call('task/create', { title, projectDir: repo.repoDir, lead: LEAD_MODEL, permission: 'auto_edit' })).task;
   const source = await spawn('来源任务');
   const current = await spawn('当前任务');
-  const proposalSeq = await h.proposeStaffing(source.id, '组建团队', handles.map((handle) => makeStaffingRow(handle)));
+  const proposalSeq = await h.proposeStaffing(
+    source.id,
+    '组建团队',
+    handles.map((handle) => makeStaffingRow(handle)),
+  );
   await h.client.call('staffing/decide', { taskId: source.id, proposalSeq, decision: 'approve' });
   return { repo, source, current };
 }
@@ -50,12 +64,26 @@ describe('summarizeWrapUp', () => {
 });
 
 describe('partitionMemberSeats', () => {
-  const seat = (id: string, partial: Partial<Seat> = {}) => makeSeat({ id: id as SeatId, taskId: TASK, handle: id, model: LEAD_MODEL, permission: 'read_only', access: 'read', createdAt: T0, ...partial });
+  const seat = (id: string, partial: Partial<Seat> = {}) =>
+    makeSeat({
+      id: id as SeatId,
+      taskId: TASK,
+      handle: id,
+      model: LEAD_MODEL,
+      permission: 'read_only',
+      access: 'read',
+      createdAt: T0,
+      ...partial,
+    });
 
   it('uses the kernel idleRosterSeatIds as the only idle source and drops seats that left or started working since', () => {
     const seats = [
-      seat('lead', { role: 'lead' }), seat('idle1'), seat('idle2'),
-      seat('nowRunning', { runtime: 'running' }), seat('gone', { lifecycle: 'dismissed' }), seat('worked'),
+      seat('lead', { role: 'lead' }),
+      seat('idle1'),
+      seat('idle2'),
+      seat('nowRunning', { runtime: 'running' }),
+      seat('gone', { lifecycle: 'dismissed' }),
+      seat('worked'),
     ];
     const snapshot = { seats, idleRosterSeatIds: ['idle1', 'idle2', 'nowRunning', 'gone', 'lead'] } as unknown as TaskSnapshot;
     const { active, idle } = partitionMemberSeats(snapshot);
@@ -68,10 +96,22 @@ describe('partitionMemberSeats', () => {
 describe('RightPanel: wrap-up receipt and idle history seats', () => {
   it('in the real App: jumps into the chat timeline', async () => {
     const h = createKernelTestHarness({ withTempDir: true });
-    const created = await h.client.call('task/create', { title: '收尾回执', projectDir: h.tempDir, lead: LEAD_MODEL, permission: 'full_access' });
+    const created = await h.client.call('task/create', {
+      title: '收尾回执',
+      projectDir: h.tempDir,
+      lead: LEAD_MODEL,
+      permission: 'full_access',
+    });
     const taskId = created.task.id;
     const leadId = created.task.leadSeatId;
-    const expEv = h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('收尾经验'), actorSeatId: leadId } });
+    const expEv = h.store.board.appendEvent({
+      taskId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: '经验',
+      createdAt: Date.now(),
+      payload: { ...expPayload('收尾经验'), actorSeatId: leadId },
+    });
 
     const user = userEvent.setup();
     render(<App injectedClient={h.client} />);
@@ -104,15 +144,25 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     const h = createKernelTestHarness();
     const { repo, source, current } = await setupRosterPair(h, ['闲置甲', '被引用', '来源干活']);
     const sourceWorker = h.store.tasks.seatByHandle(source.id, '来源干活')!;
-    await h.orch.handleMcpTool({ taskId: source.id, seatId: sourceWorker.id, role: 'member' }, 'report_done', { summary: '来源任务里干过活' });
-    const copyIds = Object.fromEntries(['闲置甲', '被引用', '来源干活'].map((handle) => [handle, h.store.tasks.seatByHandle(current.id, handle)!.id]));
+    await h.orch.handleMcpTool({ taskId: source.id, seatId: sourceWorker.id, role: 'member' }, 'report_done', {
+      summary: '来源任务里干过活',
+    });
+    const copyIds = Object.fromEntries(
+      ['闲置甲', '被引用', '来源干活'].map((handle) => [handle, h.store.tasks.seatByHandle(current.id, handle)!.id]),
+    );
     const copyId = (handle: string) => copyIds[handle]!;
     const rosterBefore = h.store.tasks.workspaceMembers(repo.repoDir);
     expect(rosterBefore.map((m) => m.handle).sort()).toEqual(['来源干活', '被引用', '闲置甲'].sort());
 
     const { client, calls } = wrapKernelClient(h.client);
     const user = userEvent.setup();
-    renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <SelectTaskButtons />
+        <RightPanel />
+      </>,
+    );
 
     await user.click(await screen.findByTestId(`select-task-${source.id}`));
     await screen.findByText('本任务成员 (3)');
@@ -128,7 +178,14 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     await user.click(toggle);
     expect(within(screen.getByTestId('idle-seats-list')).getByText('闲置甲')).toBeInTheDocument();
 
-    h.store.board.appendEvent({ taskId: current.id, kind: 'system', from: { kind: 'kernel' }, body: '引用岗位', payload: { type: 'request_staff', reason: '引用岗位', suggestedRole: null, owner: copyId('被引用') }, createdAt: Date.now() });
+    h.store.board.appendEvent({
+      taskId: current.id,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: '引用岗位',
+      payload: { type: 'context_reset', seatId: copyId('被引用'), requestedBy: 'user', previousSessionId: null },
+      createdAt: Date.now(),
+    });
 
     await user.click(screen.getByTestId('idle-seats-clear'));
     const dialog = await screen.findByRole('dialog');
@@ -142,7 +199,9 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     const clearCalls = calls.filter((c) => c.method === 'seat/clearIdleRoster');
     expect(clearCalls).toHaveLength(1);
     expect(calls.some((c) => c.method === 'seat/dismiss')).toBe(false);
-    expect(new Set((clearCalls[0]!.params as { seatIds: string[] }).seatIds)).toEqual(new Set(['闲置甲', '被引用', '来源干活'].map(copyId)));
+    expect(new Set((clearCalls[0]!.params as { seatIds: string[] }).seatIds)).toEqual(
+      new Set(['闲置甲', '被引用', '来源干活'].map(copyId)),
+    );
 
     expect(h.store.tasks.getSeat(current.id, copyId('闲置甲'))?.lifecycle).toBe('dismissed');
     expect(h.store.tasks.getSeat(current.id, copyId('被引用'))?.lifecycle).toBe('active');
@@ -159,7 +218,13 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
       return fb();
     });
     const user = userEvent.setup();
-    renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <SelectTaskButtons />
+        <RightPanel />
+      </>,
+    );
     await user.click(await screen.findByTestId(`select-task-${current.id}`));
     await user.click(await screen.findByTestId('idle-seats-clear'));
     await user.click(await screen.findByTestId('idle-seats-confirm'));
@@ -171,7 +236,8 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
   it('in the real App: live roster sync into the open task folds the new copy, and later participation moves it back', async () => {
     const h = createKernelTestHarness();
     const repo = createTempGitRepo({ 'README.md': '# demo\n' });
-    const spawn = async (title: string) => (await h.client.call('task/create', { title, projectDir: repo.repoDir, lead: LEAD_MODEL, permission: 'auto_edit' })).task;
+    const spawn = async (title: string) =>
+      (await h.client.call('task/create', { title, projectDir: repo.repoDir, lead: LEAD_MODEL, permission: 'auto_edit' })).task;
     const opened = await spawn('已打开任务');
     const other = await spawn('另一个任务');
 
@@ -192,7 +258,10 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     expect(screen.getByTestId('right-panel-empty-members')).toHaveTextContent('目前没有成员参与任务');
 
     await act(async () => {
-      await h.orch.handleMcpTool({ taskId: opened.id, seatId: opened.leadSeatId, role: 'lead' }, 'board_post', { text: '请准备接手', to: ['同步副本'] });
+      await h.orch.handleMcpTool({ taskId: opened.id, seatId: opened.leadSeatId, role: 'lead' }, 'board_post', {
+        text: '请准备接手',
+        to: ['同步副本'],
+      });
     });
     await waitFor(() => expect(screen.queryByTestId('idle-seats-toggle')).not.toBeInTheDocument());
     expect(screen.getByText('本任务成员 (1)')).toBeInTheDocument();
@@ -201,14 +270,26 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
 
   it('in the real App: a receipt jump from a focused member conversation clears the focus and highlights the target', async () => {
     const h = createKernelTestHarness({ withTempDir: true });
-    const created = await h.client.call('task/create', { title: '聚焦跳转', projectDir: h.tempDir, lead: LEAD_MODEL, permission: 'auto_edit' });
+    const created = await h.client.call('task/create', {
+      title: '聚焦跳转',
+      projectDir: h.tempDir,
+      lead: LEAD_MODEL,
+      permission: 'auto_edit',
+    });
     const taskId = created.task.id;
     const leadId = created.task.leadSeatId;
     const seq = await h.proposeStaffing(taskId, '需要协作', [makeStaffingRow('协作成员')]);
     await h.client.call('staffing/decide', { taskId, proposalSeq: seq, decision: 'approve' });
     const member = h.store.tasks.seatByHandle(taskId, '协作成员')!;
     await h.orch.handleMcpTool({ taskId, seatId: member.id, role: 'member' }, 'report_done', { summary: '完成调研' });
-    const expEv = h.store.board.appendEvent({ taskId, kind: 'system', from: { kind: 'kernel' }, body: '经验', createdAt: Date.now(), payload: { ...expPayload('主控公共经验'), actorSeatId: leadId } });
+    const expEv = h.store.board.appendEvent({
+      taskId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: '经验',
+      createdAt: Date.now(),
+      payload: { ...expPayload('主控公共经验'), actorSeatId: leadId },
+    });
 
     const user = userEvent.setup();
     render(<App injectedClient={h.client} />);
@@ -233,7 +314,13 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
 
     const { client, emit, calls } = wrapKernelClient(h.client);
     const user = userEvent.setup();
-    renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <SelectTaskButtons />
+        <RightPanel />
+      </>,
+    );
 
     await user.click(await screen.findByTestId(`select-task-${current.id}`));
     expect(await screen.findByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (2)');
@@ -264,7 +351,13 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
 
     const { client, calls } = wrapKernelClient(h.client);
     const user = userEvent.setup();
-    renderWithSwarm(client, <><SelectTaskButtons /><RightPanel /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <SelectTaskButtons />
+        <RightPanel />
+      </>,
+    );
 
     await user.click(await screen.findByTestId(`select-task-${current.id}`));
     expect(await screen.findByTestId('idle-seats-toggle')).toHaveTextContent('闲置历史成员 (2)');

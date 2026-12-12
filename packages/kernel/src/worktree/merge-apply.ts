@@ -4,8 +4,14 @@ import { KernelError } from '../errors';
 import { newId } from '../util/ids';
 import { gitExec, gitOrThrow } from './git';
 import {
-  applyPrivateStash, cleanWorktreeAfterPrivateStash, createPrivateStash, deletePrivateStashRef,
-  mergeStashRef, readPrivateStashSha, restorePrivateStashOnFailure, type GitExecFn,
+  applyPrivateStash,
+  cleanWorktreeAfterPrivateStash,
+  createPrivateStash,
+  deletePrivateStashRef,
+  mergeStashRef,
+  readPrivateStashSha,
+  restorePrivateStashOnFailure,
+  type GitExecFn,
 } from './private-stash';
 
 export { mergeStashRef, readPrivateStashSha, type GitExecFn };
@@ -14,7 +20,13 @@ const GIT_ID = ['-c', 'user.name=SwarmIDE Kernel', '-c', 'user.email=kernel@swar
 
 export interface MergeApplyTestHooks {
   onAfterStashPinnedBeforeDbRecord?: (ctx: { intentId: string; taskId: TaskId; stashSha: string; stashRef: string }) => void;
-  onAfterGitMergeBeforeStashPop?: (ctx: { intentId: string; taskId: TaskId; mergedSha: string; stashSha: string | null; stashRef: string | null }) => Promise<void> | void;
+  onAfterGitMergeBeforeStashPop?: (ctx: {
+    intentId: string;
+    taskId: TaskId;
+    mergedSha: string;
+    stashSha: string | null;
+    stashRef: string | null;
+  }) => Promise<void> | void;
   onAfterGitMerge?: (ctx: { intentId: string; taskId: TaskId; mergedSha: string }) => void;
   onAfterDbCommit?: (ctx: { intentId: string; taskId: TaskId; mergedSha: string }) => void;
 }
@@ -69,7 +81,10 @@ export async function executeMergeApplyLocked(
   helpers.assertTaskNotFrozen(taskId);
   const existingBlocking = store.runtime.listMergeIntentsOfTask(taskId).find((i) => i.state === 'pending' || i.state === 'needs_reconcile');
   if (existingBlocking) {
-    throw new KernelError('conflict', `该任务存在未完成或待对账的合入意图（${existingBlocking.id}，状态 ${existingBlocking.state}），请先核对仓库状态`);
+    throw new KernelError(
+      'conflict',
+      `该任务存在未完成或待对账的合入意图（${existingBlocking.id}，状态 ${existingBlocking.state}），请先核对仓库状态`,
+    );
   }
 
   const candidateSha = await helpers.revParse(integration.path);
@@ -80,7 +95,10 @@ export async function executeMergeApplyLocked(
 
   const currentBranch = (await gitExec(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim();
   if (targetBranch !== 'HEAD' && currentBranch !== targetBranch) {
-    throw new KernelError('conflict', `主工作区当前分支为 ${currentBranch || '(detached)'}，与目标分支 ${targetBranch} 不一致；请先在主工作区切回 ${targetBranch} 后重试合入`);
+    throw new KernelError(
+      'conflict',
+      `主工作区当前分支为 ${currentBranch || '(detached)'}，与目标分支 ${targetBranch} 不一致；请先在主工作区切回 ${targetBranch} 后重试合入`,
+    );
   }
 
   const dirtyLines = (await gitOrThrow(repoRoot, ['status', '--porcelain'])).split('\n').filter((l) => l.length >= 4);
@@ -93,7 +111,7 @@ export async function executeMergeApplyLocked(
 
   const currentTask = store.tasks.getTask(taskId)!;
   if (currentTask.status === 'archived') throw new KernelError('conflict', '任务已归档');
-  const checksRequired = Boolean(currentTask.contract?.integrationChecks?.length);
+  const checksRequired = Boolean(currentTask.contract?.deliveryChecks?.length);
   if (checksRequired) {
     if (!validateChecks) throw new KernelError('conflict', '请先运行并通过集成检查');
     validateChecks(currentTask, currentTargetHead, candidateSha);
@@ -150,7 +168,14 @@ export async function executeMergeApplyLocked(
     }
   }
 
-  const mergeRes = await gitExec(repoRoot, [...GIT_ID, 'merge', checksRequired ? '--ff-only' : '--no-ff', candidateSha, '-m', `Merge SwarmIDE task "${task.title}" (${integration.branch})`]);
+  const mergeRes = await gitExec(repoRoot, [
+    ...GIT_ID,
+    'merge',
+    checksRequired ? '--ff-only' : '--no-ff',
+    candidateSha,
+    '-m',
+    `Merge SwarmIDE task "${task.title}" (${integration.branch})`,
+  ]);
   if (mergeRes.code !== 0) {
     const conflictFiles = await helpers.unmergedFiles(repoRoot);
     if ((await gitExec(repoRoot, ['rev-parse', '--verify', 'MERGE_HEAD'])).code === 0) await gitExec(repoRoot, ['merge', '--abort']);
@@ -202,14 +227,18 @@ export async function executeMergeApplyLocked(
   const receipt = finalizeInTx
     ? finalizeInTx({ intentId, taskId, integrationPath: integration.path, candidateSha, mergedSha, now: committedAt }).receipt
     : store.tx(() => {
-      store.runtime.updateWorktree(integration.path, { state: 'merged', headSha: candidateSha });
-      const ev = store.board.appendEvent({
-        taskId, kind: 'system', from: { kind: 'kernel' }, body: '任务已合入目标分支。',
-        payload: { type: 'merge_applied', mergedSha, candidateSha }, createdAt: committedAt,
+        store.runtime.updateWorktree(integration.path, { state: 'merged', headSha: candidateSha });
+        const ev = store.board.appendEvent({
+          taskId,
+          kind: 'system',
+          from: { kind: 'kernel' },
+          body: '任务已合入目标分支。',
+          payload: { type: 'merge_applied', mergedSha, candidateSha },
+          createdAt: committedAt,
+        });
+        store.runtime.completeMergeIntent(intentId, { mergedSha, receiptSeq: ev.seq, cleanupPending: false, updatedAt: committedAt });
+        return ev;
       });
-      store.runtime.completeMergeIntent(intentId, { mergedSha, receiptSeq: ev.seq, cleanupPending: false, updatedAt: committedAt });
-      return ev;
-    });
 
   helpers.hooks?.onAfterDbCommit?.({ intentId, taskId, mergedSha });
   return { status: 'merged', mergedSha, receipt, intentId };

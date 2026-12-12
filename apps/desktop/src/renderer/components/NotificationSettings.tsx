@@ -13,7 +13,7 @@ const EVENT_ROWS: readonly { key: NotificationEventCategory; label: string; desc
   {
     key: 'questionsAndDecisions',
     label: '提问与待确认决策',
-    desc: '成员向你提问、招聘/成员变更提议、审查升级裁决及模型额度受阻',
+    desc: '主控向你提问、需要你决定的派工单及模型额度受阻',
   },
   {
     key: 'approvals',
@@ -46,14 +46,19 @@ export function NotificationSettings() {
       title="系统通知"
       desc="在需要你介入或任务完成一轮时发送操作系统通知，点击通知可直接切回对应任务。设置保存在本机。"
       testId="settings-notifications"
-      action={(
+      action={
         <Button type="button" variant="outline" size="sm" data-testid="notification-test-btn" onClick={onTest}>
-          <BellRing className="size-3.5" />发送测试通知
+          <BellRing className="size-3.5" />
+          发送测试通知
         </Button>
-      )}
+      }
     >
       {testFeedback && (
-        <div role="status" data-testid="notification-test-feedback" className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+        <div
+          role="status"
+          data-testid="notification-test-feedback"
+          className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground"
+        >
           {testFeedback}
         </div>
       )}

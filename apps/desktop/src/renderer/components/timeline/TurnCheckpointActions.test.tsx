@@ -59,7 +59,15 @@ function makeSnapshot(seatHandles: Array<{ id: string; handle: string }>): TaskS
     task: { id: 'task-a' as TaskId, status: 'active' } as TaskSnapshot['task'],
     seats: seatHandles.map(({ id, handle }) => makeSeat({ id: id as SeatId, handle }) as Seat),
     sessions: [],
-    assignments: [], attention: [], asOfEventSeq: 0, activeTurns: [], queue: [], turnSummaries: [], seatPlans: [], seatSessionHints: {}, idleRosterSeatIds: [],
+    assignments: [],
+    attention: [],
+    asOfEventSeq: 0,
+    activeTurns: [],
+    queue: [],
+    turnSummaries: [],
+    seatPlans: [],
+    seatSessionHints: {},
+    idleRosterSeatIds: [],
     worktrees: [],
     headSeq: null,
   };
@@ -67,17 +75,20 @@ function makeSnapshot(seatHandles: Array<{ id: string; handle: string }>): TaskS
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.snapshot = makeSnapshot([{ id: 'seat-lead', handle: '主控' }, { id: 'seat-eng', handle: '实现' }]);
+  mocks.snapshot = makeSnapshot([
+    { id: 'seat-lead', handle: '主控' },
+    { id: 'seat-eng', handle: '实现' },
+  ]);
   mocks.boardEvents = [];
 });
 
 describe('TurnCheckpointActions', () => {
   it('loads rollback impact on open, shows affected members/hints, and sends the selected rollback mode', async () => {
     let resolveInfo!: (info: TurnCheckpointInfo) => void;
-    const pendingInfo = new Promise<TurnCheckpointInfo>((resolve) => { resolveInfo = resolve; });
-    mocks.call.mockImplementation((method: string) =>
-      method === 'checkpoint/get' ? pendingInfo : Promise.resolve({ receiptSeq: 99 }),
-    );
+    const pendingInfo = new Promise<TurnCheckpointInfo>((resolve) => {
+      resolveInfo = resolve;
+    });
+    mocks.call.mockImplementation((method: string) => (method === 'checkpoint/get' ? pendingInfo : Promise.resolve({ receiptSeq: 99 })));
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await userEvent.click(screen.getByRole('button', { name: '回退' }));
@@ -91,7 +102,13 @@ describe('TurnCheckpointActions', () => {
 
     resolveInfo(makeInfo());
     const preview = await screen.findByTestId('rollback-impact');
-    for (const txt of ['将还原到本回合开始前', '@实现', '@新招测试', '无论是否还原文件，都会清理其独立工作树与会话', '主工作区里的直接文件改动不会被自动覆盖']) {
+    for (const txt of [
+      '将还原到本回合开始前',
+      '@实现',
+      '@新招测试',
+      '无论是否还原文件，都会清理其独立工作树与会话',
+      '主工作区里的直接文件改动不会被自动覆盖',
+    ]) {
       expect(preview).toHaveTextContent(txt);
     }
 
@@ -103,7 +120,10 @@ describe('TurnCheckpointActions', () => {
       method === 'checkpoint/get' ? Promise.resolve(makeInfo()) : Promise.resolve({ receiptSeq: 100 }),
     );
 
-    for (const [btnName, mode] of [['回退并保留改动', 'keep_changes'], ['回退并还原文件', 'restore_files']] as const) {
+    for (const [btnName, mode] of [
+      ['回退并保留改动', 'keep_changes'],
+      ['回退并还原文件', 'restore_files'],
+    ] as const) {
       mocks.pushNotice.mockClear();
       await userEvent.click(screen.getByRole('button', { name: '回退' }));
       await screen.findByTestId('rollback-impact');
@@ -120,9 +140,18 @@ describe('TurnCheckpointActions', () => {
 
   it('disables restore_files and displays reason when restoreBlockedReason is present', async () => {
     const reason = '任务在该检查点后已合入目标分支，请保留改动回退，或从此回合分叉';
-    mocks.call.mockResolvedValue(makeInfo({
-      rollbackImpact: { restoreMembers: [], dismissMembers: [], restoreIntegration: false, leadUsesProjectDir: false, mergedIntoTarget: true, restoreBlockedReason: reason },
-    }));
+    mocks.call.mockResolvedValue(
+      makeInfo({
+        rollbackImpact: {
+          restoreMembers: [],
+          dismissMembers: [],
+          restoreIntegration: false,
+          leadUsesProjectDir: false,
+          mergedIntoTarget: true,
+          restoreBlockedReason: reason,
+        },
+      }),
+    );
 
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await userEvent.click(screen.getByRole('button', { name: '回退' }));
@@ -135,7 +164,10 @@ describe('TurnCheckpointActions', () => {
     render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     const cases: Array<[() => void, string]> = [
       [() => mocks.call.mockRejectedValueOnce(new Error('读取检查点失败')), '读取检查点失败'],
-      [() => mocks.call.mockResolvedValueOnce(makeInfo({ scope: undefined, rollbackImpact: undefined })), '旧版单成员检查点，不支持任务级回退'],
+      [
+        () => mocks.call.mockResolvedValueOnce(makeInfo({ scope: undefined, rollbackImpact: undefined })),
+        '旧版单成员检查点，不支持任务级回退',
+      ],
       [() => mocks.call.mockResolvedValueOnce(makeInfo({ before: false, rollbackImpact: undefined })), '缺少可用的任务开始检查点'],
     ];
     for (const [setupMock, msg] of cases) {
@@ -149,7 +181,13 @@ describe('TurnCheckpointActions', () => {
   });
 
   it('refreshes impact and requires re-confirmation when a new member is hired after preview opens', async () => {
-    const baseImpact = { restoreMembers: [{ id: 'seat-eng' as SeatId, handle: '实现' }], restoreIntegration: true, leadUsesProjectDir: false, mergedIntoTarget: false, restoreBlockedReason: null };
+    const baseImpact = {
+      restoreMembers: [{ id: 'seat-eng' as SeatId, handle: '实现' }],
+      restoreIntegration: true,
+      leadUsesProjectDir: false,
+      mergedIntoTarget: false,
+      restoreBlockedReason: null,
+    };
     let currentImpact = makeInfo({ rollbackImpact: { ...baseImpact, dismissMembers: [] } });
     mocks.call.mockImplementation((method: string) =>
       method === 'checkpoint/get' ? Promise.resolve(currentImpact) : Promise.resolve({ receiptSeq: 101 }),
@@ -185,7 +223,12 @@ describe('TurnCheckpointActions', () => {
     expect(screen.getByTestId('rollback-impact-refreshed')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
-    expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', { taskId: 'task-a', turnSeq: 42, mode: 'keep_changes', confirmed: true });
+    expect(mocks.call).toHaveBeenLastCalledWith('checkpoint/rollback', {
+      taskId: 'task-a',
+      turnSeq: 42,
+      mode: 'keep_changes',
+      confirmed: true,
+    });
   });
 
   it('opens the new task after forking from the selected phase', async () => {
@@ -251,11 +294,18 @@ describe('TurnCheckpointActions', () => {
     const infoA = makeInfo({ stateToken: 'tok-A' });
     const infoB = makeInfo({
       stateToken: 'tok-B',
-      rollbackImpact: { ...infoA.rollbackImpact!, dismissMembers: [...infoA.rollbackImpact!.dismissMembers, { id: 'seat-b' as SeatId, handle: '后招B' }] },
+      rollbackImpact: {
+        ...infoA.rollbackImpact!,
+        dismissMembers: [...infoA.rollbackImpact!.dismissMembers, { id: 'seat-b' as SeatId, handle: '后招B' }],
+      },
     });
     const gets: Array<(info: TurnCheckpointInfo) => void> = [];
     mocks.call.mockImplementation((method: string) =>
-      method === 'checkpoint/get' ? new Promise<TurnCheckpointInfo>((r) => { gets.push(r); }) : Promise.resolve({ receiptSeq: 99 }),
+      method === 'checkpoint/get'
+        ? new Promise<TurnCheckpointInfo>((r) => {
+            gets.push(r);
+          })
+        : Promise.resolve({ receiptSeq: 99 }),
     );
     const view = render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await userEvent.click(screen.getByRole('button', { name: '回退' }));
@@ -266,7 +316,11 @@ describe('TurnCheckpointActions', () => {
     await waitFor(() => expect(gets).toHaveLength(1));
     const precheck = gets.shift()!;
     // A member update lands meanwhile: the background refresh swaps in impact B first.
-    mocks.snapshot = makeSnapshot([{ id: 'seat-lead', handle: '主控' }, { id: 'seat-eng', handle: '实现' }, { id: 'seat-b', handle: '后招B' }]);
+    mocks.snapshot = makeSnapshot([
+      { id: 'seat-lead', handle: '主控' },
+      { id: 'seat-eng', handle: '实现' },
+      { id: 'seat-b', handle: '后招B' },
+    ]);
     view.rerender(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
     await waitFor(() => expect(gets).toHaveLength(1));
     gets.shift()!(infoB);

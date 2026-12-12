@@ -1,11 +1,18 @@
-import type { AbsPath, KernelClient, MentionCandidate, ModelRef, Seat, TaskId, TaskSnapshot } from '@swarmide/shared';
+import type { AbsPath, KernelClient, MentionCandidate, ModelRef, Seat, TaskId } from '@swarmide/shared';
 import { EMPTY_EXPERIENCE_STATE, normalizeWorkspacePath, type WorkspaceExperienceState } from '../experienceHelper';
 import { EMPTY_LIVE_STREAMS } from '../streamState';
 import type { SwarmActions, SwarmContextValue, SwarmState } from '../swarmTypes';
 import type { QueuedMessageItem } from '../timelineTypes';
 import {
-  DEFAULT_TIMELINE_ACTIVITY_MODE, EMPTY_MENTIONS, EMPTY_SEAT_PLANS, EMPTY_QUEUED_MESSAGES, loadDraftConfig, loadTimelineActivityModes,
-  omitKey, taskTodoCount, type BufferedEvent,
+  type ActiveSnapshot,
+  DEFAULT_TIMELINE_ACTIVITY_MODE,
+  EMPTY_MENTIONS,
+  EMPTY_SEAT_PLANS,
+  EMPTY_QUEUED_MESSAGES,
+  loadDraftConfig,
+  loadTimelineActivityModes,
+  omitKey,
+  taskTodoCount,
 } from '../taskState';
 
 export type StreamBatchMode = 'raf' | 'sync';
@@ -19,8 +26,13 @@ export const TASK_LIST_COALESCE_MS = 150;
 export const JUMP_MAX_PAGES = 50;
 export const BOARD_PAGE_LIMIT = 200;
 export const EMPTY_ACTIVE_TASK_PATCH: Partial<SwarmState> = {
-  snapshot: null, boardEvents: [], mentionCandidates: [], seatPlans: EMPTY_SEAT_PLANS,
-  focusSeatId: null, drawerSeatId: null, inspectedTool: null,
+  snapshot: null,
+  boardEvents: [],
+
+  seatPlans: EMPTY_SEAT_PLANS,
+  focusSeatId: null,
+  drawerSeatId: null,
+  inspectedTool: null,
 };
 
 export const errorMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -43,28 +55,64 @@ export class EventRing<E> {
 }
 
 function defaultBatchMode(): StreamBatchMode {
-  const isTest = (typeof process !== 'undefined' && Boolean(process.env?.VITEST))
-    || (typeof import.meta !== 'undefined' && (import.meta as { env?: { MODE?: string } }).env?.MODE === 'test');
+  const isTest =
+    (typeof process !== 'undefined' && Boolean(process.env?.VITEST)) ||
+    (typeof import.meta !== 'undefined' && (import.meta as { env?: { MODE?: string } }).env?.MODE === 'test');
   return isTest ? 'sync' : 'raf';
 }
 
 function initialState(client: KernelClient | null): SwarmState {
   const draftConfig = loadDraftConfig();
   return {
-    client, runtimeInfo: null, connectionError: null, loading: true, switchingTask: false,
-    primaryNav: 'task', centerTab: 'chat', timelineActivityMode: DEFAULT_TIMELINE_ACTIVITY_MODE,
-    timelineActivityModeByTask: loadTimelineActivityModes(), rightPanelOpen: false, searchOpen: false, paletteOpen: false, fileOpenRequest: null,
-    draftConfig, approvalTrayOpen: false, capabilities: [], modelLists: [], quotas: [],
-    tasks: [], activeTaskId: null, snapshot: null, boardEvents: [], seatPlans: EMPTY_SEAT_PLANS,
-    mentionCandidates: [], draftMentionCandidates: EMPTY_MENTIONS,
-    liveStreams: EMPTY_LIVE_STREAMS, liveStreamsByTask: {},
-    queuedMessages: EMPTY_QUEUED_MESSAGES, queuedMessagesByTask: {},
-    inspectedTool: null, capturedDiffsByTask: {}, allPendingApprovals: [], decisionTodoByTask: {}, globalPendingCount: 0,
-    notices: [], pendingSeatModels: {}, focusSeatId: null, drawerSeatId: null, highlightedSeq: null, deliveryFocus: null,
-    activeProjectDir: draftConfig.projectDir, experienceChangeSeq: 0,
-    experienceEntries: EMPTY_EXPERIENCE_STATE.entries, experienceMirrorDir: EMPTY_EXPERIENCE_STATE.mirrorDir,
-    experienceSeatHandles: EMPTY_EXPERIENCE_STATE.seatHandles, experienceOverThreshold: EMPTY_EXPERIENCE_STATE.overThreshold,
-    experienceLoading: EMPTY_EXPERIENCE_STATE.loading, experienceError: EMPTY_EXPERIENCE_STATE.error,
+    client,
+    runtimeInfo: null,
+    connectionError: null,
+    loading: true,
+    switchingTask: false,
+    primaryNav: 'task',
+    centerTab: 'chat',
+    timelineActivityMode: DEFAULT_TIMELINE_ACTIVITY_MODE,
+    timelineActivityModeByTask: loadTimelineActivityModes(),
+    rightPanelOpen: false,
+    searchOpen: false,
+    paletteOpen: false,
+    fileOpenRequest: null,
+    draftConfig,
+    approvalTrayOpen: false,
+    capabilities: [],
+    modelLists: [],
+    quotas: [],
+    tasks: [],
+    activeTaskId: null,
+    snapshot: null,
+    boardEvents: [],
+    seatPlans: EMPTY_SEAT_PLANS,
+
+    draftMentionCandidates: EMPTY_MENTIONS,
+    liveStreams: EMPTY_LIVE_STREAMS,
+    liveStreamsByTask: {},
+    queuedMessages: EMPTY_QUEUED_MESSAGES,
+    queuedMessagesByTask: {},
+    inspectedTool: null,
+    capturedDiffsByTask: {},
+    allPendingApprovals: [],
+    decisionTodoByTask: {},
+    globalPendingCount: 0,
+    notices: [],
+    pendingSeatModels: {},
+    focusSeatId: null,
+    drawerSeatId: null,
+    highlightedSeq: null,
+    deliveryFocus: null,
+    actionDockFocus: null,
+    activeProjectDir: draftConfig.projectDir,
+    experienceChangeSeq: 0,
+    experienceEntries: EMPTY_EXPERIENCE_STATE.entries,
+    experienceMirrorDir: EMPTY_EXPERIENCE_STATE.mirrorDir,
+    experienceSeatHandles: EMPTY_EXPERIENCE_STATE.seatHandles,
+    experienceOverThreshold: EMPTY_EXPERIENCE_STATE.overThreshold,
+    experienceLoading: EMPTY_EXPERIENCE_STATE.loading,
+    experienceError: EMPTY_EXPERIENCE_STATE.error,
   };
 }
 
@@ -89,33 +137,55 @@ export class SyncContext {
   bootstrapGen = 0;
   /** Bumped whenever the active task changes; invalidates in-flight jumps and their delayed effects. */
   navGen = 0;
-  /** Shared monotonic counter for task/get based refresh epochs. */
-  snapReqSeq = 0;
-  readonly bundleLatestSeq = new Map<string, number>();
-  readonly bundleAppliedSeq = new Map<string, number>();
   /**
    * Lowest seq of the contiguous board window loaded for the active task (all events >= floor are
    * present; 0 = full history). Cleared whenever the active task (and thus the window) changes. Out-of-window
    * `board/updated` events can sit below it, so the min loaded seq is not a valid paging cursor.
    */
   readonly boardFloorByTask = new Map<string, number>();
-  /** Event buffers of in-flight snapshot fetches; every buffered kernel event is mirrored into each. */
-  readonly inFlightBuffers = new Set<BufferedEvent[]>();
-
   // ---- Inputs of derived state (owned by slices, read by setState) ----
   readonly manualRightPanelByTask = new Map<string, boolean>();
   workspaceMentions: { projectDir: string; candidates: MentionCandidate[] } | null = null;
   rawExpState: WorkspaceExperienceState = EMPTY_EXPERIENCE_STATE;
-  private readonly seatHandlesByTask: Record<string, Record<string, string>> = {};
+  private seatHandlesByTask: Record<string, Record<string, string>> = {};
 
   constructor(injectedClient: KernelClient | undefined, batchMode: StreamBatchMode | undefined) {
     this.batchMode = batchMode ?? defaultBatchMode();
     this.state = initialState(injectedClient ?? null);
   }
 
+  resetConnection() {
+    this.seatHandlesByTask = {};
+    this.boardFloorByTask.clear();
+    this.workspaceMentions = null;
+    this.bootstrapGen = 0;
+    this.setState(
+      {
+        ...EMPTY_ACTIVE_TASK_PATCH,
+        client: null,
+        activeTaskId: null,
+        switchingTask: false,
+        loading: true,
+        connectionError: null,
+        tasks: [],
+        pendingSeatModels: {},
+        liveStreamsByTask: {},
+        queuedMessagesByTask: {},
+        capturedDiffsByTask: {},
+        allPendingApprovals: [],
+        decisionTodoByTask: {},
+        actionDockFocus: null,
+        deliveryFocus: null,
+      },
+      SKIP,
+    );
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+    };
   };
 
   getContextValue(actions: SwarmActions): SwarmContextValue {
@@ -163,7 +233,11 @@ export class SyncContext {
     const draftDir = tid || next.switchingTask ? null : next.draftConfig.projectDir;
     next.draftMentionCandidates = this.workspaceMentions?.projectDir === draftDir ? this.workspaceMentions.candidates : EMPTY_MENTIONS;
 
-    if (!(Object.keys(next) as (keyof SwarmState)[]).some((k) => !Object.is(prev[k], next[k]))) return;
+    if (
+      next.liveStreamsByTask === prev.liveStreamsByTask &&
+      !(Object.keys(next) as (keyof SwarmState)[]).some((k) => !Object.is(prev[k], next[k]))
+    )
+      return;
 
     this.state = next;
     if (taskChanged) {
@@ -172,22 +246,21 @@ export class SyncContext {
       // the floor describes that window, so it must die with it (never reused on a later revisit).
       this.boardFloorByTask.clear();
     }
-    if (opts?.deferEmit) queueMicrotask(() => { if (!this.disposed) this.emit(); });
+    if (opts?.deferEmit)
+      queueMicrotask(() => {
+        if (!this.disposed) this.emit();
+      });
     else this.emit();
 
     if (!opts?.skipEffects) this.onCommitEffects?.(draftDir);
   }
 
   /** Re-runs derivation (experience scope, draft mentions) after a slice mutated a derived input. */
-  refreshDerived(): void { this.setState({}, SKIP); }
-
-  async withEventBuffer<T>(fn: (buffer: BufferedEvent[]) => Promise<T>): Promise<T> {
-    const buffer: BufferedEvent[] = [];
-    this.inFlightBuffers.add(buffer);
-    try { return await fn(buffer); } finally { this.inFlightBuffers.delete(buffer); }
+  refreshDerived(): void {
+    this.setState({}, SKIP);
   }
 
-  patchActiveSnap(taskId: TaskId, updater: (snap: TaskSnapshot) => TaskSnapshot, skipEffects = true): void {
+  patchActiveSnap(taskId: TaskId, updater: (snap: ActiveSnapshot) => ActiveSnapshot, skipEffects = true): void {
     if (taskId === this.state.activeTaskId && this.state.snapshot?.task.id === taskId) {
       this.setState({ snapshot: updater(this.state.snapshot) }, { skipEffects });
     }
@@ -203,9 +276,13 @@ export class SyncContext {
     return this.state.activeTaskId || this.state.switchingTask ? null : this.state.draftConfig.projectDir;
   }
 
-  recordSeatHandles(taskId: TaskId, seats: Seat[]): void {
+  forgetSeatHandles(taskId: TaskId) {
+    delete this.seatHandlesByTask[taskId];
+  }
+
+  recordSeatHandles(taskId: TaskId, seats: Pick<Seat, 'id' | 'handle'>[], missingOnly = false): void {
     const next = { ...(this.seatHandlesByTask[taskId] ?? {}) };
-    for (const s of seats) next[s.id] = s.handle;
+    for (const s of seats) if (!missingOnly || next[s.id] === undefined) next[s.id] = s.handle;
     this.seatHandlesByTask[taskId] = next;
   }
 
@@ -242,7 +319,9 @@ export class SyncContext {
     if (s.centerTab !== 'chat') return false;
     const manual = this.manualRightPanelByTask.get(s.activeTaskId ?? DRAFT_PANEL_KEY);
     if (manual !== undefined) return manual;
-    return Boolean(s.snapshot?.task.id === s.activeTaskId && s.snapshot?.seats.some((seat) => seat.role === 'member' && seat.lifecycle === 'active'));
+    return Boolean(
+      s.snapshot?.task.id === s.activeTaskId && s.snapshot?.seats.some((seat) => seat.role === 'member' && seat.lifecycle === 'active'),
+    );
   }
 
   private computeScopedExperience(activeProjectDir: AbsPath | null, client: KernelClient | null): WorkspaceExperienceState {
@@ -256,5 +335,5 @@ export class SyncContext {
 
 function computeActiveProjectDir(s: SwarmState): AbsPath | null {
   if (s.snapshot?.task.id === s.activeTaskId) return s.snapshot.task.projectDir;
-  return s.activeTaskId ? s.tasks.find((t) => t.id === s.activeTaskId)?.projectDir ?? null : s.draftConfig.projectDir;
+  return s.activeTaskId ? (s.tasks.find((t) => t.id === s.activeTaskId)?.projectDir ?? null) : s.draftConfig.projectDir;
 }

@@ -24,14 +24,15 @@ export async function refreshModels(ctx: SyncContext, c: KernelClient, backend: 
 export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: number): Promise<void> {
   const { ctx, approvals, taskList, activeTask, experience, systemNotifications } = parts;
   approvals.resetDecided();
-  systemNotifications.reset();
-  ctx.bootstrapGen = 0;
-  ctx.setState({ loading: true, connectionError: null });
+
   try {
     const hello = await c.call('kernel/hello', { uiVersion: '0.1.0', contractVersion: CONTRACT_VERSION });
     if (ctx.connectionGen !== gen) return;
     if (hello.contractVersion !== CONTRACT_VERSION) {
-      ctx.setState({ connectionError: `前后端契约版本不一致：UI=${CONTRACT_VERSION}，Kernel=${hello.contractVersion}。请重新构建工作区。`, loading: false });
+      ctx.setState({
+        connectionError: `前后端契约版本不一致：UI=${CONTRACT_VERSION}，Kernel=${hello.contractVersion}。请重新构建工作区。`,
+        loading: false,
+      });
       return;
     }
     ctx.setState({ capabilities: hello.backends }, SKIP);
@@ -42,14 +43,15 @@ export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: n
     const committedList = taskList.commitExternal(listSeq, taskListRes);
     ctx.setState({ tasks: committedList });
     systemNotifications.seedInitialTasks(committedList);
-    void approvals.hydrateBackground(c, committedList);
 
     const pendingClick = systemNotifications.consumePendingClick();
-    const clickTarget = pendingClick?.taskId && committedList.some((t) => t.id === pendingClick.taskId)
-      ? pendingClick.taskId as typeof committedList[number]['id']
-      : null;
+    const clickTarget =
+      pendingClick?.taskId && committedList.some((t) => t.id === pendingClick.taskId)
+        ? (pendingClick.taskId as (typeof committedList)[number]['id'])
+        : null;
     const initialTaskId = clickTarget ?? committedList[0]?.id ?? null;
 
+    void approvals.hydrateBackground(c, committedList, initialTaskId);
     if (initialTaskId) {
       ctx.setState({ activeTaskId: initialTaskId });
       if (pendingClick) {
@@ -65,11 +67,14 @@ export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: n
 
     void Promise.allSettled(BACKENDS.map((b) => refreshModels(ctx, c, b, gen)));
     for (const b of BACKENDS) {
-      void c.call('quota/refresh', { backend: b }).then((snaps) => {
-        if (ctx.connectionGen !== gen) return;
-        const incoming = snaps.filter((q) => q.backend === b);
-        if (incoming.length) ctx.setState({ quotas: [...ctx.state.quotas.filter((q) => q.backend !== b), ...incoming] }, SKIP);
-      }).catch(() => {});
+      void c
+        .call('quota/refresh', { backend: b })
+        .then((snaps) => {
+          if (ctx.connectionGen !== gen) return;
+          const incoming = snaps.filter((q) => q.backend === b);
+          if (incoming.length) ctx.setState({ quotas: [...ctx.state.quotas.filter((q) => q.backend !== b), ...incoming] }, SKIP);
+        })
+        .catch(() => {});
     }
   } catch (err) {
     if (ctx.connectionGen === gen) ctx.setState({ connectionError: errorMsg(err) });

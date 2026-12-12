@@ -2,12 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { BoardEvent, CommandParams, CommandResult, TaskId, TurnId } from '@swarmide/shared';
-import {
-  createKernelTestHarness,
-  createTempGitRepo,
-  seedStandardWorkspace,
-  wrapKernelClient,
-} from '../test/kernelTestHarness';
+import { createKernelTestHarness, createTempGitRepo, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { bootStandardApp, makeBoardEvent, makeTurnFeedFixtures, renderWithSwarm } from '../test/componentTestHelpers';
 import { DiffView } from './DiffView';
 import { MergePreviewCard } from './cards/MergePreviewCard';
@@ -19,24 +14,55 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
     repo.writeFile('src/other.ts', 'export const b = 2;\n');
     const feed = makeTurnFeedFixtures();
     const { client, user } = await bootStandardApp({
-      projectDir: repo.repoDir, withoutPendingItems: true,
+      projectDir: repo.repoDir,
+      withoutPendingItems: true,
       overrideCall: async (m, params, fb, { seed }) => {
         if (m === 'turn/steps') return feed.steps(params as CommandParams<'turn/steps'>) as CommandResult<typeof m>;
         if (m === 'board/page') {
           const page = (await fb()) as BoardEvent[];
           const taskId = (params as CommandParams<'board/page'>).taskId as TaskId;
-          return [...page, feed.event(makeBoardEvent({
-            taskId, seq: 997, kind: 'agent_message', from: { kind: 'seat', seatId: seed.leadId },
-            body: '已完成检查与修改。', fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
-            payload: { steps: [
-              { kind: 'tool', toolCallId: 'r1', name: 'Read', toolKind: 'read', title: '读取 App.tsx', status: 'completed' },
-              { kind: 'tool', toolCallId: 'r2', name: 'Grep', toolKind: 'search', title: '检索 Composer', status: 'completed' },
-              { kind: 'tool', toolCallId: 'e1', name: 'Edit', toolKind: 'edit', title: 'Edit src/app.ts', input: { file_path: 'src/app.ts', old_string: 'const a = 1;', new_string: 'const a = 2;' }, status: 'completed' },
-              { kind: 'tool', toolCallId: 'b1', name: 'Bash', toolKind: 'execute', title: 'npm test', input: { command: 'npm test' }, output: 'All tests passed', status: 'completed' },
-              { kind: 'text', text: '已完成检查与修改。' },
-            ], turnEnd: { stopReason: 'end_turn', durationMs: 4000 } },
-            turnId: 'lead-turn' as TurnId, createdAt: Date.now(),
-          }))] as CommandResult<typeof m>;
+          return [
+            ...page,
+            feed.event(
+              makeBoardEvent({
+                taskId,
+                seq: 997,
+                kind: 'agent_message',
+                from: { kind: 'seat', seatId: seed.leadId },
+                body: '已完成检查与修改。',
+                fromSnapshot: { handle: '主理', modelId: 'claude-opus-5-5', backend: 'claude-code' },
+                payload: {
+                  steps: [
+                    { kind: 'tool', toolCallId: 'r1', name: 'Read', toolKind: 'read', title: '读取 App.tsx', status: 'completed' },
+                    { kind: 'tool', toolCallId: 'r2', name: 'Grep', toolKind: 'search', title: '检索 Composer', status: 'completed' },
+                    {
+                      kind: 'tool',
+                      toolCallId: 'e1',
+                      name: 'Edit',
+                      toolKind: 'edit',
+                      title: 'Edit src/app.ts',
+                      input: { file_path: 'src/app.ts', old_string: 'const a = 1;', new_string: 'const a = 2;' },
+                      status: 'completed',
+                    },
+                    {
+                      kind: 'tool',
+                      toolCallId: 'b1',
+                      name: 'Bash',
+                      toolKind: 'execute',
+                      title: 'npm test',
+                      input: { command: 'npm test' },
+                      output: 'All tests passed',
+                      status: 'completed',
+                    },
+                    { kind: 'text', text: '已完成检查与修改。' },
+                  ],
+                  turnEnd: { stopReason: 'end_turn', durationMs: 4000 },
+                },
+                turnId: 'lead-turn' as TurnId,
+                createdAt: Date.now(),
+              }),
+            ),
+          ] as CommandResult<typeof m>;
         }
         return fb();
       },
@@ -73,7 +99,10 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
       if (m === 'delivery/list') return [] as never;
       if (m === 'merge/preview') {
         callsCount += 1;
-        return new Promise((r) => { if (callsCount === 1) resolveFirst = r; else resolveSecond = r; }) as never;
+        return new Promise((r) => {
+          if (callsCount === 1) resolveFirst = r;
+          else resolveSecond = r;
+        }) as never;
       }
       return fb();
     });
@@ -93,26 +122,61 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
     await waitFor(() => expect(callsCount).toBe(1));
 
     const wt = (await h.client.call('task/get', { taskId: seed.taskUiId })).worktrees[0]!;
-    await act(async () => { emit('worktree/updated', { worktree: { ...wt, headSha: 'bbb2222' } }); });
+    await act(async () => {
+      emit('worktree/updated', { worktree: { ...wt, headSha: 'bbb2222' } });
+    });
     await waitFor(() => expect(callsCount).toBe(2));
 
-    await act(async () => { resolveSecond({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)', diffStats: { files: 1, additions: 3, deletions: 0 }, checks: [] }); });
+    await act(async () => {
+      resolveSecond({
+        targetBranch: 'main',
+        targetHead: 'aaa1111',
+        candidateSha: 'bbb2222',
+        diffStat: '1 file changed, 3 insertions(+)',
+        diffStats: { files: 1, additions: 3, deletions: 0 },
+        checks: [],
+      });
+    });
     expect(await screen.findByTestId('merge-candidate-sha')).toHaveTextContent('bbb2222');
     expect(screen.getByTestId('merge-apply-btn')).toBeEnabled();
-    await act(async () => { resolveFirst({ targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'aaa1111', diffStat: '', diffStats: { files: 0, additions: 0, deletions: 0 }, checks: [] }); });
+    await act(async () => {
+      resolveFirst({
+        targetBranch: 'main',
+        targetHead: 'aaa1111',
+        candidateSha: 'aaa1111',
+        diffStat: '',
+        diffStats: { files: 0, additions: 0, deletions: 0 },
+        checks: [],
+      });
+    });
     expect(screen.getByTestId('merge-candidate-sha')).toHaveTextContent('bbb2222');
     unmount();
 
     let verificationStatus: 'pending' | 'running' | 'passed' = 'pending';
-    const { client: c2, emit: emit2, calls: calls2 } = wrapKernelClient(h.client, async (m, _p, fb) => {
+    const {
+      client: c2,
+      emit: emit2,
+      calls: calls2,
+    } = wrapKernelClient(h.client, async (m, _p, fb) => {
       if (m === 'merge/preview') {
         return {
-          targetBranch: 'main', targetHead: 'aaa1111', candidateSha: 'bbb2222', diffStat: '1 file changed, 3 insertions(+)', diffStats: { files: 1, additions: 3, deletions: 0 },
+          targetBranch: 'main',
+          targetHead: 'aaa1111',
+          candidateSha: 'bbb2222',
+          diffStat: '1 file changed, 3 insertions(+)',
+          diffStats: { files: 1, additions: 3, deletions: 0 },
           checks: [{ name: 'assignment:one', ok: true }],
-          verification: { scripts: ['test'], status: verificationStatus, results: verificationStatus === 'passed' ? [{ command: 'npm run test', status: 'passed', exitCode: 0, output: 'ok' }] : [] },
+          verification: {
+            scripts: ['test'],
+            status: verificationStatus,
+            results: verificationStatus === 'passed' ? [{ command: 'npm run test', status: 'passed', exitCode: 0, output: 'ok' }] : [],
+          },
         } as never;
       }
-      if (m === 'merge/check') { verificationStatus = 'running'; return { status: 'running' } as never; }
+      if (m === 'merge/check') {
+        verificationStatus = 'running';
+        return { status: 'running' } as never;
+      }
       return fb();
     });
     renderWithSwarm(c2, <MergePreviewCard taskId={seed.taskUiId} autoRefresh />);
@@ -133,9 +197,12 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
         if (method === 'merge/preview') {
           const tid = (params as CommandParams<'merge/preview'>).taskId;
           return {
-            targetBranch: 'main', targetHead: '88dc6ec',
+            targetBranch: 'main',
+            targetHead: '88dc6ec',
             candidateSha: tid === s.taskUiId ? 'c4f92a1' : '99aa11b',
-            diffStat: '1 file changed, 2 insertions(+)', diffStats: { files: 1, additions: 2, deletions: 0 }, checks: [],
+            diffStat: '1 file changed, 2 insertions(+)',
+            diffStats: { files: 1, additions: 2, deletions: 0 },
+            checks: [],
           } as CommandResult<typeof method>;
         }
         return fallback();
@@ -156,14 +223,42 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
 
   it('Real kernel diff event renders in DiffView and unifiedDiff: null does not wipe existing patch', async () => {
     const { seed, emit, user } = await bootStandardApp({ withoutPendingItems: true });
-    emit('engine/event', {
-      taskId: seed.taskUiId, seatId: seed.backendId,
-      event: { type: 'diff', sessionId: 'sess-t1-backend' as never, backend: 'codex', turnId: null, at: Date.now(), toolCallId: 'tc-1', path: 'src/x.ts', unifiedDiff: '@@ -1,1 +1,2 @@\n+export const keepMe = 1;\n' },
-    }, 601);
-    emit('engine/event', {
-      taskId: seed.taskUiId, seatId: seed.ideaId,
-      event: { type: 'diff', sessionId: 'sess-t1-idea' as never, backend: 'antigravity', turnId: null, at: Date.now() + 10, toolCallId: 'tc-2', path: 'src/x.ts', unifiedDiff: null },
-    }, 602);
+    emit(
+      'engine/event',
+      {
+        taskId: seed.taskUiId,
+        seatId: seed.backendId,
+        event: {
+          type: 'diff',
+          sessionId: 'sess-t1-backend' as never,
+          backend: 'codex',
+          turnId: null,
+          at: Date.now(),
+          toolCallId: 'tc-1',
+          path: 'src/x.ts',
+          unifiedDiff: '@@ -1,1 +1,2 @@\n+export const keepMe = 1;\n',
+        },
+      },
+      601,
+    );
+    emit(
+      'engine/event',
+      {
+        taskId: seed.taskUiId,
+        seatId: seed.ideaId,
+        event: {
+          type: 'diff',
+          sessionId: 'sess-t1-idea' as never,
+          backend: 'antigravity',
+          turnId: null,
+          at: Date.now() + 10,
+          toolCallId: 'tc-2',
+          path: 'src/x.ts',
+          unifiedDiff: null,
+        },
+      },
+      602,
+    );
 
     await user.click(screen.getByRole('tab', { name: 'Diff' }));
     await user.click(await screen.findByTestId('delivery-item-workspace'));

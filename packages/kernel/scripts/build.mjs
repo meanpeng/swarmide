@@ -21,7 +21,11 @@ const require = createRequire(import.meta.url);
 if (readOnlyTest) {
   const nmLink = path.join(DIST, 'node_modules');
   process.on('exit', () => {
-    try { fs.unlinkSync(nmLink); } catch { /* ignore */ }
+    try {
+      fs.unlinkSync(nmLink);
+    } catch {
+      /* ignore */
+    }
     fs.rmSync(DIST, { recursive: true, force: true });
   });
   fs.writeFileSync(path.join(DIST, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -32,7 +36,10 @@ if (readOnlyTest) {
 
 const tsPkg = require.resolve('typescript/package.json');
 const tscBin = path.join(path.dirname(tsPkg), JSON.parse(fs.readFileSync(tsPkg, 'utf8')).bin.tsc);
-const r = spawnSync(process.execPath, [tscBin, '-p', path.join(PKG, 'tsconfig.build.json'), '--outDir', DIST], { stdio: 'inherit', cwd: PKG });
+const r = spawnSync(process.execPath, [tscBin, '-p', path.join(PKG, 'tsconfig.build.json'), '--outDir', DIST], {
+  stdio: 'inherit',
+  cwd: PKG,
+});
 if (r.status !== 0) process.exit(r.status ?? 1);
 
 const sharedRoot = path.join(DIST, 'packages/shared/src');
@@ -65,7 +72,10 @@ function walk(dir) {
     else if (ent.name.endsWith('.js')) {
       const src = fs.readFileSync(p, 'utf8');
       const out = src.replace(SPEC_RE, (_m, lead, q, spec) => `${lead}${q}${resolveSpecifier(p, spec)}${q}`);
-      if (out !== src) { fs.writeFileSync(p, out); rewritten++; }
+      if (out !== src) {
+        fs.writeFileSync(p, out);
+        rewritten++;
+      }
     }
   }
 }
@@ -78,27 +88,25 @@ function copyAssets(srcDir, dstDir) {
     const s = path.join(srcDir, ent.name);
     const d = path.join(dstDir, ent.name);
     if (ent.isDirectory()) copyAssets(s, d);
-    else if (ent.name.endsWith('.sql')) { fs.mkdirSync(dstDir, { recursive: true }); fs.copyFileSync(s, d); }
+    else if (ent.name.endsWith('.sql')) {
+      fs.mkdirSync(dstDir, { recursive: true });
+      fs.copyFileSync(s, d);
+    }
   }
 }
 copyAssets(path.join(PKG, 'src'), path.join(DIST, 'packages/kernel/src'));
 
-// Flat top-level entrypoints expected by Electron main (`dist/entry-electron.js`) and headless CLI (`dist/entry-stdio.js`).
-fs.writeFileSync(
-  path.join(DIST, 'entry-electron.js'),
-  "import './packages/kernel/src/entry-electron.js';\n",
-  'utf8',
-);
-fs.writeFileSync(
-  path.join(DIST, 'entry-stdio.js'),
-  "#!/usr/bin/env node\nimport './packages/kernel/src/entry-stdio.js';\n",
-  'utf8',
-);
+// Flat top-level entrypoints expected by Electron main (`dist/entry-electron.js`) and headless CLI (`dist/entry-stdio.js`, `dist/entry-run.js`).
+fs.writeFileSync(path.join(DIST, 'entry-electron.js'), "import './packages/kernel/src/entry-electron.js';\n", 'utf8');
+fs.writeFileSync(path.join(DIST, 'entry-stdio.js'), "#!/usr/bin/env node\nimport './packages/kernel/src/entry-stdio.js';\n", 'utf8');
+fs.writeFileSync(path.join(DIST, 'entry-run.js'), "#!/usr/bin/env node\nimport './packages/kernel/src/entry-run.js';\n", 'utf8');
 
 // entry points must be executable for `bin` usage
 for (const p of [
   path.join(DIST, 'entry-stdio.js'),
   path.join(DIST, 'packages/kernel/src/entry-stdio.js'),
+  path.join(DIST, 'entry-run.js'),
+  path.join(DIST, 'packages/kernel/src/entry-run.js'),
   path.join(DIST, 'packages/kernel/src/mcp/shim.js'),
 ]) {
   if (fs.existsSync(p)) fs.chmodSync(p, 0o755);

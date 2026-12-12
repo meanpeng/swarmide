@@ -2,82 +2,39 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  DECISION_GATE_KINDS,
-  type AbsPath, type Assignment, type BoardRecord, type BoardSeq, type CheckpointPhase, type CommandParams,
-  type Seat, type SeatId, type TaskCheckpointRollbackImpact, type TaskId, type TurnCheckpointTarget, type WorktreeInfo,
+  type BoardRecord,
+  type BoardSeq,
+  type CheckpointPhase,
+  type CommandParams,
+  type Seat,
+  type SeatId,
+  type TaskCheckpointRollbackImpact,
+  type TaskId,
+  type TurnCheckpointTarget,
+  type WorktreeInfo,
 } from '@swarmide/shared';
-import type { Store } from '../../db/store';
 import type { StoredTurnMessage } from '../../util/turn-message';
 import { KernelError } from '../../errors';
 import { newId } from '../../util/ids';
 import { checkpointRef, readCheckpoint, readCheckpointBaseline, type GitCheckpoint } from '../../worktree/checkpoints';
 import { gitExec, gitOrThrow } from '../../worktree/git';
 import type { TaskWorktreeRestore } from '../../worktree/manager';
-import { hashWorkingTreeFile } from '../../worktree/workspace';
 import {
-  emitSeat, emitTask, requireTask, supersededGatePayload,
-  type ActiveTurnState, type OrchestratorContext, type SnapshotRef, type StoredCheckpointMarker, type TaskCheckpoint,
+  emitSeat,
+  emitTask,
+  requireTask,
+  type ActiveTurnState,
+  type OrchestratorContext,
+  type SnapshotRef,
+  type StoredCheckpointMarker,
+  type TaskCheckpoint,
 } from '../context';
-
-export type { StoredCheckpointMarker };
-
-export interface CheckpointForkOrigin {
-  type: 'checkpoint_fork';
-  sourceTaskId: TaskId;
-  sourceTurnSeq: BoardSeq;
-  seatId: SeatId;
-  phase: CheckpointPhase;
-  contextBeforeSeq: number;
-  isolatedWorktree?: boolean;
-}
-
-interface CheckpointRollbackReceipt {
-  type: 'checkpoint_rollback';
-  seatId: SeatId;
-  contextBeforeSeq: BoardSeq;
-  recoveryRef: string | null;
-  seatIds?: SeatId[];
-  recoveryRefs?: Array<{ seatId: SeatId | null; ref: string }>;
-  dismissalFailures?: SeatId[];
-}
+import { forkOrigin, type CheckpointForkOrigin, type CheckpointRollbackReceipt } from './checkpoint-history';
+import { commitTaskRollback } from './task-rollback';
+import { digestWorktreeState } from './worktree-digest';
 
 const MERGED_MESSAGE = '任务在该检查点后已合入目标分支，请保留改动回退，或从此回合分叉';
 const INCOMPLETE_MESSAGE = '部分工作树没有可用的历史快照，请保留改动回退，或从此回合分叉';
-
-const HISTORY_LENGTH = 12;
-
-async function digestWorktreeState(wtPath: AbsPath): Promise<string> {
-  if (!fs.existsSync(wtPath)) return 'missing';
-  const [headRes, statusRes, unmergedRes] = await Promise.all([
-    gitExec(wtPath, ['rev-parse', '--verify', '--quiet', 'HEAD']),
-    gitExec(wtPath, ['status', '--porcelain=v1', '-uall', '-z']),
-    gitExec(wtPath, ['ls-files', '-u', '-z']),
-  ]);
-  const head = headRes.code === 0 ? headRes.stdout.trim() : 'no-head';
-  const indexRes = head !== 'no-head'
-    ? await gitExec(wtPath, ['diff', '--cached', '--raw', '-z', '--no-abbrev'])
-    : await gitExec(wtPath, ['ls-files', '--stage', '-z']);
-  const rawStatus = statusRes.code === 0 ? statusRes.stdout : null;
-  const rawIndex = indexRes.code === 0 ? indexRes.stdout : null;
-  const rawUnmerged = unmergedRes.code === 0 ? unmergedRes.stdout : null;
-  if (rawStatus === null || rawIndex === null || rawUnmerged === null) {
-    throw new KernelError('conflict', '无法读取工作树 Git 状态，已中止操作以避免覆盖未确认改动');
-  }
-  const tokens = rawStatus.split('\0').filter(Boolean);
-  const fileDigests: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i]!;
-    if (entry.length < 4) continue;
-    const [x, y] = [entry[0]!, entry[1]!];
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
-    const rel = entry.slice(3);
-    fileDigests.push(`${rel}:${hashWorkingTreeFile(path.join(wtPath, rel))}`);
-  }
-  return crypto.createHash('sha256')
-    .update(JSON.stringify([head, rawStatus, rawIndex, rawUnmerged, fileDigests]))
-    .digest('hex')
-    .slice(0, 32);
-}
 
 export class TurnCheckpoints {
   private readonly starting = new WeakMap<ActiveTurnState, Promise<void>>();
@@ -97,8 +54,11 @@ export class TurnCheckpoints {
       if (seat.access !== 'write' || !wt || this.ctx.store.runtime.getSession(turn.sessionId)?.cwd !== wt.path) return;
     }
     turn.checkpoint = {
-      key: turn.kernelTurnId, scope: seat.role === 'lead' ? 'task' : 'seat',
-      contextBeforeSeq: Math.min(...turn.triggerSeqs) as BoardSeq, before: false, after: false,
+      key: turn.kernelTurnId,
+      scope: seat.role === 'lead' ? 'task' : 'seat',
+      contextBeforeSeq: Math.min(...turn.triggerSeqs) as BoardSeq,
+      before: false,
+      after: false,
     };
     const pending = this.capture(turn, seat, 'before');
     if (!pending) return;
@@ -120,13 +80,18 @@ export class TurnCheckpoints {
     const wt = this.ownedWorktree(seat);
     if (!wt || !projectDir) return;
     const ref = checkpointRef(turn.taskId, seat.id, turn.kernelTurnId, phase);
-    return this.ctx.worktrees.captureTurnCheckpoint(wt, projectDir, ref)
-      .then(() => { marker[phase] = true; }, () => this.warnCapture(seat, phase));
+    return this.ctx.worktrees.captureTurnCheckpoint(wt, projectDir, ref).then(
+      () => {
+        marker[phase] = true;
+      },
+      () => this.warnCapture(seat, phase),
+    );
   }
 
   private warnCapture(seat: Seat, phase: CheckpointPhase) {
     this.ctx.emit('kernel/notice', {
-      taskId: seat.taskId, level: 'warn',
+      taskId: seat.taskId,
+      level: 'warn',
       message: `@${seat.handle} 的回合${phase === 'before' ? '开始' : '结束'}检查点保存失败，请检查工作树的 Git 状态。`,
     });
   }
@@ -142,10 +107,14 @@ export class TurnCheckpoints {
       boardSeq: store.board.headSeq(taskId) ?? 0,
       activeSeatIds: active.map((seat) => seat.id),
       queueIds: store.board.listQueued(taskId).map((item) => item.id),
-      assignments: store.workflow.assignmentsOf(taskId).map(({ id, updatedAt, state, deliverySha, reviewRound }) =>
-        ({ id, updatedAt, state, deliverySha, reviewRound })),
+      assignments: store.workflow
+        .assignmentsOf(taskId)
+        .map(({ id, updatedAt, state, deliverySha, reviewRound }) => ({ id, updatedAt, state, deliverySha, reviewRound })),
       repo: integration?.repoRoot ?? store.tasks.taskExt(taskId).repoRoot,
-      integration: null, baseline: null, members: {}, incomplete: false,
+      integration: null,
+      baseline: null,
+      members: {},
+      incomplete: false,
     };
     const publish = () => {
       if (snapshot.incomplete) this.warnCapture(lead, phase);
@@ -181,13 +150,20 @@ export class TurnCheckpoints {
           snapshot.baseline = { head: sha, ref };
         }
       }
-      await Promise.all(active.filter((seat) => seat.role === 'member' && seat.access === 'write' && seat.worktree)
-        .map(async ({ id, worktree }) => {
-          const saved = await capture(worktree!, checkpointRef(taskId, lead.id, kernelTurnId, `${phase}-${id}`));
-          if (saved) snapshot.members[id] = saved;
-        }));
+      await Promise.all(
+        active
+          .filter((seat) => seat.role === 'member' && seat.access === 'write' && seat.worktree)
+          .map(async ({ id, worktree }) => {
+            const saved = await capture(worktree!, checkpointRef(taskId, lead.id, kernelTurnId, `${phase}-${id}`));
+            if (saved) snapshot.members[id] = saved;
+          }),
+      );
     };
-    return save().catch(() => { snapshot.incomplete = true; }).then(publish);
+    return save()
+      .catch(() => {
+        snapshot.incomplete = true;
+      })
+      .then(publish);
   }
 
   private locate(target: TurnCheckpointTarget) {
@@ -202,14 +178,25 @@ export class TurnCheckpoints {
     }
     const repo = store.tasks.taskExt(taskId).repoRoot;
     const seatId = event.from.seatId;
-    return { task, event, marker, repo, seatId, projectDir: task.projectDir, ref: (phase: CheckpointPhase) => checkpointRef(taskId, seatId, marker.key, phase) };
+    return {
+      task,
+      event,
+      marker,
+      repo,
+      seatId,
+      projectDir: task.projectDir,
+      ref: (phase: CheckpointPhase) => checkpointRef(taskId, seatId, marker.key, phase),
+    };
   }
 
   private async computeStateToken(target: TurnCheckpointTarget): Promise<string> {
     const { task, marker, repo, seatId } = this.locate(target);
     const { store } = this.ctx;
     if (marker.scope === 'task') {
-      const seats = store.tasks.listSeats(task.id).filter((s) => s.lifecycle === 'active').sort((a, b) => a.id.localeCompare(b.id));
+      const seats = store.tasks
+        .listSeats(task.id)
+        .filter((s) => s.lifecycle === 'active')
+        .sort((a, b) => a.id.localeCompare(b.id));
       const integration = store.runtime.worktree(task.id, null);
       const integrationDigest = integration
         ? [integration.path, integration.state, await digestWorktreeState(integration.path)]
@@ -217,9 +204,9 @@ export class TurnCheckpoints {
           ? ['repo-head', (await gitExec(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'])).stdout.trim()]
           : null;
       const memberDigests = await Promise.all(
-        seats.filter((s) => s.role === 'member' && s.worktree).map(async (s) => [
-          s.id, s.worktree!.state, await digestWorktreeState(s.worktree!.path),
-        ]),
+        seats
+          .filter((s) => s.role === 'member' && s.worktree)
+          .map(async (s) => [s.id, s.worktree!.state, await digestWorktreeState(s.worktree!.path)]),
       );
       const mergeSeq = store.board.lastSystemEvent(task.id, 'merge_applied')?.seq ?? null;
       const raw = JSON.stringify(['task', task.status, mergeSeq, seats.map((s) => s.id), integrationDigest, memberDigests]);
@@ -237,7 +224,8 @@ export class TurnCheckpoints {
     const actualStateToken = await this.computeStateToken(target);
     if (actualStateToken !== expectedStateToken) {
       throw new KernelError('conflict', '当前工作树状态已变化，请刷新检查点信息后重新确认回退', {
-        expectedStateToken, actualStateToken,
+        expectedStateToken,
+        actualStateToken,
       });
     }
   }
@@ -249,12 +237,17 @@ export class TurnCheckpoints {
       const before = marker.taskSnapshots?.before;
       const after = marker.taskSnapshots?.after;
       return {
-        ...target, seatId, scope: 'task' as const, before: Boolean(before), after: Boolean(after), stateToken,
+        ...target,
+        seatId,
+        scope: 'task' as const,
+        before: Boolean(before),
+        after: Boolean(after),
+        stateToken,
         ...(before ? { rollbackImpact: this.taskImpact(task.id, before) } : {}),
       };
     }
-    const exists = async (phase: CheckpointPhase) => Boolean(repo && marker[phase]
-      && (await gitExec(repo, ['show-ref', '--verify', '--quiet', ref(phase)])).code === 0);
+    const exists = async (phase: CheckpointPhase) =>
+      Boolean(repo && marker[phase] && (await gitExec(repo, ['show-ref', '--verify', '--quiet', ref(phase)])).code === 0);
     const [before, after] = await Promise.all([exists('before'), exists('after')]);
     return { ...target, seatId, ...(marker.scope ? { scope: marker.scope } : {}), before, after, stateToken };
   }
@@ -278,8 +271,7 @@ export class TurnCheckpoints {
     return seats.filter((seat) => {
       if (seat.role !== 'member' || historical.has(seat.id) || seat.lifecycle === 'dismissed') return false;
       const proposalSeq = store.tasks.seatExt(seat.taskId, seat.id).proposalSeq;
-      return proposalSeq !== null
-        && (seat.lifecycle !== 'proposed' || (proposalSeq ?? 0) > snapshot.boardSeq);
+      return proposalSeq !== null && (seat.lifecycle !== 'proposed' || (proposalSeq ?? 0) > snapshot.boardSeq);
     });
   }
 
@@ -291,11 +283,14 @@ export class TurnCheckpoints {
     const integration = store.runtime.worktree(taskId, null);
     const merge = store.board.lastSystemEvent(taskId, 'merge_applied');
     const mergedIntoTarget = merge ? merge.seq > snapshot.boardSeq : store.tasks.getTask(taskId)?.status === 'completed';
-    const restoreMembers = active.filter((seat) => retained.has(seat.id) && seat.worktree
-      && (snapshot.members[seat.id] || snapshot.baseline || snapshot.integration));
-    const missing = snapshot.incomplete || (snapshot.integration && !integration)
-      || active.some((seat) => retained.has(seat.id) && snapshot.members[seat.id] && !seat.worktree)
-      || Boolean(integration && !snapshot.integration && !snapshot.baseline);
+    const restoreMembers = active.filter(
+      (seat) => retained.has(seat.id) && seat.worktree && (snapshot.members[seat.id] || snapshot.baseline || snapshot.integration),
+    );
+    const missing =
+      snapshot.incomplete ||
+      (snapshot.integration && !integration) ||
+      active.some((seat) => retained.has(seat.id) && snapshot.members[seat.id] && !seat.worktree) ||
+      Boolean(integration && !snapshot.integration && !snapshot.baseline);
     const identify = ({ id, handle }: Seat) => ({ id, handle });
     const origin = forkOrigin(store, taskId);
     return {
@@ -332,9 +327,17 @@ export class TurnCheckpoints {
     const receipt = store.tx(() => {
       store.runtime.forgetSeatNativeSessions(task.id, seat.id);
       return store.board.appendEvent({
-        taskId: task.id, kind: 'system', from: { kind: 'kernel' }, refs: [turnSeq],
+        taskId: task.id,
+        kind: 'system',
+        from: { kind: 'kernel' },
+        refs: [turnSeq],
         body: `@${seat.handle} 已回退到 #${turnSeq} 回合开始前，${mode === 'keep_changes' ? '保留了当前工作树' : '已还原独立工作树'}。`,
-        payload: { type: 'checkpoint_rollback', seatId: seat.id, contextBeforeSeq: marker.contextBeforeSeq, recoveryRef } satisfies CheckpointRollbackReceipt,
+        payload: {
+          type: 'checkpoint_rollback',
+          seatId: seat.id,
+          contextBeforeSeq: marker.contextBeforeSeq,
+          recoveryRef,
+        } satisfies CheckpointRollbackReceipt,
         createdAt: this.ctx.now(),
       });
     });
@@ -394,9 +397,12 @@ export class TurnCheckpoints {
         entries.push({ worktree, recoveryRef, target });
         recoveryRefs.push({ seatId: worktree.seatId, ref: recoveryRef });
       };
-      if (integration && base) add(integration, {
-        checkpoint: base, state: snapshot.integration?.state ?? 'ready', baseSha: snapshot.integration?.baseSha ?? base.head,
-      });
+      if (integration && base)
+        add(integration, {
+          checkpoint: base,
+          state: snapshot.integration?.state ?? 'ready',
+          baseSha: snapshot.integration?.baseSha ?? base.head,
+        });
       for (const seat of seats) {
         if (!restore || seat.lifecycle !== 'active' || seat.role !== 'member' || !historical.has(seat.id) || !seat.worktree) continue;
         const recorded = snapshot.members[seat.id];
@@ -426,68 +432,20 @@ export class TurnCheckpoints {
     }
     const dismissedIds = new Set(dismissed.map((seat) => seat.id));
     const seatIds = seats.filter((seat) => seat.lifecycle === 'active' && !dismissedIds.has(seat.id)).map((seat) => seat.id);
-    const changedGates: BoardSeq[] = [];
-    const { receipt, clearedPlans } = store.tx(() => {
-      const clearedPlans = store.seatPlans.deleteTask(task.id);
-      const now = this.ctx.now();
-      const originalQueue = new Set(snapshot.queueIds);
-      for (const item of store.board.listQueued(task.id)) {
-        if (!originalQueue.has(item.id) || dismissIds.has(item.seatId)) store.board.deleteQueued(task.id, item.id);
-      }
-      for (const seat of seats) {
-        if (seat.lifecycle !== 'active' && !dismissIds.has(seat.id)) continue;
-        store.runtime.forgetSeatNativeSessions(task.id, seat.id);
-        const pending = store.board.deliveriesFor(task.id, seat.id, ['pending', 'delivered', 'unknown_outcome'])
-          .filter((delivery) => delivery.seq >= marker.contextBeforeSeq || dismissedIds.has(seat.id));
-        store.board.setDeliveryState(task.id, seat.id, pending.map(({ seq }) => seq), 'failed', now);
-        if (!dismissedIds.has(seat.id)) {
-          store.tasks.updateSeat(task.id, seat.id, { runtime: 'idle', statusReason: null });
-          store.tasks.updateSeatExt(task.id, seat.id, { crashCount: 0 });
-        }
-      }
-      const originalAssignments = new Map(snapshot.assignments.map((a) => [a.id, a]));
-      const cancelled = new Set<Assignment['id']>();
-      for (const a of store.workflow.assignmentsOf(task.id)) {
-        const original = originalAssignments.get(a.id);
-        const changed = !original || a.updatedAt !== original.updatedAt || a.state !== original.state
-          || a.reviewRound !== original.reviewRound || a.deliverySha !== original.deliverySha;
-        const activityLater = a.state !== 'accepted' && (
-          store.board.deliveryCheckEvents(task.id, a.id, a.reviewRound + 1).some((event) => event.seq > snapshot.boardSeq)
-          || (a.state === 'in_review' && store.board.assignmentEventRefs(task.id, a.id, a.reviewRound).some((seq) => seq > snapshot.boardSeq))
-        );
-        if (a.state === 'cancelled' || (a.state === 'accepted' && !restore)
-          || (!changed && !activityLater && !dismissedIds.has(a.seatId))) continue;
-        store.workflow.updateAssignment(task.id, a.id, { state: 'cancelled' }, now);
-        cancelled.add(a.id);
-      }
-      const note = '任务已回退，该事项已自动关闭。';
-      for (const gate of store.gates.pendingGates(task.id, DECISION_GATE_KINDS)) {
-        const payload = gate.payload as { type: string; assignmentId?: Assignment['id']; askerSeatId?: SeatId; seatId?: SeatId; seatIds?: SeatId[] };
-        const affectedSeats = [
-          ...(payload.askerSeatId ? [payload.askerSeatId] : []),
-          ...(payload.seatId ? [payload.seatId] : []),
-          ...(Array.isArray(payload.seatIds) ? payload.seatIds : []),
-        ];
-        if (gate.seq <= snapshot.boardSeq && !(payload.assignmentId && cancelled.has(payload.assignmentId))
-          && !affectedSeats.some((id) => dismissedIds.has(id))) continue;
-        store.gates.updatePayload(task.id, gate.seq, supersededGatePayload(payload, note, now, true));
-        changedGates.push(gate.seq);
-      }
-      if (store.tasks.getTask(task.id)?.status !== 'active') store.tasks.updateTask(task.id, { status: 'active' }, now);
-      store.tasks.updateTaskExt(task.id, { pingpongCount: 0, stallStage: 0, pauseReason: null });
-      const receipt = store.board.appendEvent({
-        taskId: task.id, kind: 'system', from: { kind: 'kernel' }, refs: [params.turnSeq],
-        body: `任务已回退到 #${params.turnSeq} 回合开始前，${restore ? '已还原检查点涉及的独立工作树' : '已保留继续在岗成员和集成工作树的当前改动'}。`
-          + (dismissed.length ? `已解雇 ${dismissed.map((seat) => `@${seat.handle}`).join('、')}。` : '')
-          + (failed.length ? `${failed.map((seat) => `@${seat.handle}`).join('、')} 的工作树清理或解雇失败，请重试回退。` : ''),
-        payload: {
-          type: 'checkpoint_rollback', seatId, seatIds, contextBeforeSeq: marker.contextBeforeSeq,
-          recoveryRef: recoveryRefs.find((entry) => entry.seatId === null)?.ref ?? null, recoveryRefs,
-          ...(failed.length ? { dismissalFailures: failed.map((seat) => seat.id) } : {}),
-        } satisfies CheckpointRollbackReceipt,
-        createdAt: now,
-      });
-      return { receipt, clearedPlans };
+    const { receipt, clearedPlans, changedGates } = commitTaskRollback(this.ctx, {
+      taskId: task.id,
+      turnSeq: params.turnSeq,
+      seatId,
+      restore,
+      marker,
+      snapshot,
+      seats,
+      dismissIds,
+      dismissed,
+      dismissedIds,
+      failed,
+      seatIds,
+      recoveryRefs,
     });
     clearPlans(clearedPlans);
     this.ctx.emit('board/appended', { event: receipt });
@@ -498,20 +456,12 @@ export class TurnCheckpoints {
     return { receiptSeq: receipt.seq };
   }
 
-  async memberTarget(taskId: TaskId, seat: Seat, turnSeq: unknown, phase: CheckpointPhase): Promise<TurnCheckpointTarget> {
-    if (seat.role !== 'member' || seat.access !== 'write') throw new KernelError('bad_request', '请选择写岗成员');
-    const seq = turnSeq === undefined ? this.ctx.store.board.latestMemberCheckpoint(taskId, seat.id, phase) : turnSeq;
-    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1) throw new KernelError('not_found', '没有可用的成员回合检查点');
-    const target = { taskId, turnSeq: seq as BoardSeq };
-    const info = await this.get(target);
-    if (info.seatId !== seat.id || info.scope === 'task' || !info[phase]) {
-      throw new KernelError('not_found', '所选回合没有该成员的检查点');
-    }
-    return target;
-  }
-
   async forkSource(params: CommandParams<'checkpoint/fork'>): Promise<{
-    checkpoint: GitCheckpoint | null; origin: CheckpointForkOrigin; source: BoardRecord; projectDir: string | null; repo: string | null;
+    checkpoint: GitCheckpoint | null;
+    origin: CheckpointForkOrigin;
+    source: BoardRecord;
+    projectDir: string | null;
+    repo: string | null;
   }> {
     const { event, marker, repo, seatId, projectDir, ref } = this.locate(params);
     const { phase } = params;
@@ -530,52 +480,19 @@ export class TurnCheckpoints {
       checkpoint = await readCheckpoint(repo, ref(phase));
     }
     return {
-      checkpoint, source: event, projectDir, repo: snapshot ? snapshot.repo : repo,
+      checkpoint,
+      source: event,
+      projectDir,
+      repo: snapshot ? snapshot.repo : repo,
       origin: {
-        type: 'checkpoint_fork', seatId, phase, sourceTaskId: event.taskId, sourceTurnSeq: event.seq,
+        type: 'checkpoint_fork',
+        seatId,
+        phase,
+        sourceTaskId: event.taskId,
+        sourceTurnSeq: event.seq,
         contextBeforeSeq: phase === 'before' ? marker.contextBeforeSeq : event.seq + 1,
         isolatedWorktree: checkpoint !== null,
       },
     };
   }
-}
-
-export function forkOrigin(store: Store, taskId: TaskId): CheckpointForkOrigin | null {
-  return (store.board.lastSystemEvent(taskId, 'checkpoint_fork')?.payload as CheckpointForkOrigin | undefined) ?? null;
-}
-
-/** Read the logical conversation through a timeline boundary, following earlier rewinds. */
-function conversation(store: Store, taskId: TaskId, seatId: SeatId, beforeSeq: number, limit: number): BoardRecord[] {
-  const rows: BoardRecord[] = [];
-  while (rows.length < limit && beforeSeq > 1) {
-    const boundary = store.board.lastCheckpointRollback(taskId, seatId, beforeSeq);
-    rows.push(...store.board.checkpointConversation(taskId, seatId, boundary?.seq ?? 0, beforeSeq, limit - rows.length));
-    if (!boundary) break;
-    beforeSeq = (boundary.payload as CheckpointRollbackReceipt).contextBeforeSeq;
-  }
-  return rows.reverse();
-}
-
-export function checkpointRelay(store: Store, seat: Seat): string | null {
-  const { taskId, id } = seat;
-  const end = (store.board.headSeq(taskId) ?? 0) + 1;
-  const rollback = store.board.lastCheckpointRollback(taskId, id, end);
-  const origin = seat.role === 'lead' ? forkOrigin(store, taskId) : null;
-  if (!rollback && !origin) return null;
-  const local = conversation(store, taskId, id, end, HISTORY_LENGTH);
-  const inherited: BoardRecord[][] = [];
-  let remaining = HISTORY_LENGTH - local.length;
-  let cursor = origin;
-  while (cursor && remaining > 0) {
-    const source = conversation(store, cursor.sourceTaskId, cursor.seatId, cursor.contextBeforeSeq, remaining);
-    inherited.push(source);
-    remaining -= source.length;
-    cursor = store.tasks.getTask(cursor.sourceTaskId)?.leadSeatId === cursor.seatId ? forkOrigin(store, cursor.sourceTaskId) : null;
-  }
-  const lines = [...inherited.reverse().flat(), ...local].map((event) => {
-    const label = event.fromSnapshot?.handle ?? '用户';
-    return `[${event.taskId === taskId ? '' : '来源任务 '}#${event.seq} ${label}] ${event.body.replace(/\s+/g, ' ').slice(0, 500)}`;
-  });
-  const headline = rollback ? '会话已从历史检查点回退，请根据当前工作树继续。' : '此任务从历史检查点分叉，请根据当前工作树继续。';
-  return [headline, ...lines].join('\n');
 }

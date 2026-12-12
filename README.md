@@ -16,7 +16,7 @@ npm start
 
 `npm run install:mac` 将 Tutti 安装到 `/Applications/Tutti.app`。重新安装会中断运行中的会话，请先结束协作任务。应用数据位于 `~/Library/Application Support/SwarmIDE`。
 
-全仓验证运行 `npm run verify`。参阅[架构与设计取舍](docs/ARCHITECTURE.md)和[S0 协议实测](docs/SPIKE_REPORT.md)。
+全仓验证运行 `npm run verify`。需要用真实 CLI 端到端跑一次内核会话时，可按需使用 `npm run headless`（会消耗模型额度，不属于必跑项，用法见 [AGENTS.md](AGENTS.md#real-kernel-session-optional)）。参阅[架构与设计取舍](docs/ARCHITECTURE.md)和[S0 协议实测](docs/history/SPIKE_REPORT.md)（重跑探针会调用本机 CLI 并消耗额度）。
 
 ## 日常操作
 

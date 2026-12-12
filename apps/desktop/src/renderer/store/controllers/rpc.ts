@@ -2,9 +2,10 @@ import type { CommandName, CommandParams, CommandResult, EventName, RpcEvents } 
 import type { SyncContext } from '../sync/context';
 
 /** Typed RPC method bound to the store's *current* client. Methods whose params accept `{}` may omit them. */
-export type RpcMethod<M extends CommandName> = {} extends CommandParams<M>
-  ? (params?: CommandParams<M>) => Promise<CommandResult<M>>
-  : (params: CommandParams<M>) => Promise<CommandResult<M>>;
+export type RpcMethod<M extends CommandName> =
+  {} extends CommandParams<M>
+    ? (params?: CommandParams<M>) => Promise<CommandResult<M>>
+    : (params: CommandParams<M>) => Promise<CommandResult<M>>;
 
 /** Subscribes to a kernel event on the current client; returns the unsubscribe (no-op while disconnected). */
 export type EventSubscriber<E extends EventName> = (listener: (payload: RpcEvents[E]) => void) => () => void;

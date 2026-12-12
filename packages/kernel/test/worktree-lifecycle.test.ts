@@ -13,7 +13,8 @@ import { hireSeats, makeEnv, makeFakeAdapters } from './helpers/flow';
 
 function mkRepo(prefix: string) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const repo = path.join(base, 'repo'), wtRoot = path.join(base, 'wt');
+  const repo = path.join(base, 'repo'),
+    wtRoot = path.join(base, 'wt');
   fs.mkdirSync(repo, { recursive: true });
   const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe', encoding: 'utf8' });
   git('init', '-b', 'main');
@@ -45,7 +46,6 @@ function makeRow(handle: string, access: 'read' | 'write' = 'read', checks: stri
     handle,
     charter: { ...emptyCharter(), responsibility: handle },
     model: { backend: 'codex', modelId: 'm', effort: null },
-    permission: access === 'write' ? 'auto_edit' : 'read_only',
     access,
     checks,
   };
@@ -62,11 +62,18 @@ async function gitTask(t: TestContext, prefix: string, handles: string[]) {
   });
   await initGitRepo(repoDir);
   const { task } = await env.orch.createTask({
-    title: 'wt-cleanup', projectDir: repoDir,
-    lead: { backend: 'antigravity', modelId: 'm', effort: null }, permission: 'auto_edit',
+    title: 'wt-cleanup',
+    projectDir: repoDir,
+    lead: { backend: 'antigravity', modelId: 'm', effort: null },
+    permission: 'auto_edit',
   });
   const { id: taskId, leadSeatId: leadId } = task;
-  const prop = env.orch.proposeStaffing(taskId, leadId, 'hire', handles.map((handle) => makeRow(handle, 'write')));
+  const prop = env.orch.proposeStaffing(
+    taskId,
+    leadId,
+    'hire',
+    handles.map((handle) => makeRow(handle, 'write')),
+  );
   const { seats } = await env.orch.decideStaffing({ taskId, proposalSeq: prop.proposalSeq, decision: 'approve' });
   return { env, repoDir, taskId, leadId, seats };
 }
@@ -76,8 +83,15 @@ test('cleanup protects user ignored files & non-git self-heals after git init', 
   const adapters = makeFakeAdapters();
   const k = await createKernel({ dbPath: ':memory:', worktreeRoot: wtRoot, startMcp: false, adapters });
   try {
-    const t = await k.orchestrator.createTask({ title: 'WT', projectDir: repo, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
-    const [dev] = await hireSeats(k.orchestrator, t.task.id, t.seats[0]!.id, [{ handle: '开发', access: 'write', backend: 'codex', modelId: 'gpt-5' }]);
+    const t = await k.orchestrator.createTask({
+      title: 'WT',
+      projectDir: repo,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
+    });
+    const [dev] = await hireSeats(k.orchestrator, t.task.id, t.seats[0]!.id, [
+      { handle: '开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+    ]);
     const wtPath = k.store.tasks.getSeat(t.task.id, dev!.id)!.worktree!.path;
     fs.writeFileSync(path.join(wtPath, '.env.local'), 'SECRET=1\n');
     await k.orchestrator.archiveTask(t.task.id);
@@ -87,7 +101,12 @@ test('cleanup protects user ignored files & non-git self-heals after git init', 
     // Non-git dir self-heals after git init
     const nonGit = path.join(base, 'plain');
     fs.mkdirSync(nonGit, { recursive: true });
-    const tNg = await k.orchestrator.createTask({ title: 'NG', projectDir: nonGit, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit' });
+    const tNg = await k.orchestrator.createTask({
+      title: 'NG',
+      projectDir: nonGit,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
+    });
     assert.equal(k.store.tasks.taskExt(tNg.task.id).nonGit, true);
     execFileSync('git', ['-C', nonGit, 'init', '-b', 'main'], { stdio: 'pipe' });
     execFileSync('git', ['-C', nonGit, 'config', 'user.email', 't@example.com'], { stdio: 'pipe' });
@@ -95,10 +114,15 @@ test('cleanup protects user ignored files & non-git self-heals after git init', 
     fs.writeFileSync(path.join(nonGit, 'a.txt'), 'hi\n');
     execFileSync('git', ['-C', nonGit, 'add', '.'], { stdio: 'pipe' });
     execFileSync('git', ['-C', nonGit, 'commit', '-m', 'init'], { stdio: 'pipe' });
-    const [w1] = await hireSeats(k.orchestrator, tNg.task.id, tNg.seats[0]!.id, [{ handle: '写手', access: 'write', backend: 'codex', modelId: 'gpt-5' }]);
+    const [w1] = await hireSeats(k.orchestrator, tNg.task.id, tNg.seats[0]!.id, [
+      { handle: '写手', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+    ]);
     assert.ok(k.store.tasks.getSeat(tNg.task.id, w1!.id)!.worktree);
     assert.equal(k.store.tasks.taskExt(tNg.task.id).nonGit, false);
-  } finally { await k.close(); cleanup(); }
+  } finally {
+    await k.close();
+    cleanup();
+  }
 });
 
 test('worktree cleanup whitelists regenerable gitignored build artifacts (dist/coverage/tsbuildinfo) but still protects .env and scratch/', async (t) => {
@@ -151,19 +175,16 @@ test('sync_worktree with stashDirty atomically syncs non-overlapping dirty/untra
   fs.writeFileSync(path.join(uiWt.path, 'wip-component.tsx'), 'export const Draft = () => null;\n');
 
   // Default sync (stashDirty=false) skips dirty worktree
-  const skipped = (await env.orch.handleMcpTool(
-    { taskId, seatId: leadId, role: 'lead' },
-    'sync_worktree',
-    { seatHandle: '界面开发' },
-  )) as { results: Array<{ status: string }> };
+  const skipped = (await env.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'sync_worktree', { seatHandle: '界面开发' })) as {
+    results: Array<{ status: string }>;
+  };
   assert.equal(skipped.results[0]!.status, 'skipped');
 
   // With stashDirty=true, sync succeeds atomically and preserves local dirty + untracked edits!
-  const synced = (await env.orch.handleMcpTool(
-    { taskId, seatId: leadId, role: 'lead' },
-    'sync_worktree',
-    { seatHandle: '界面开发', stashDirty: true },
-  )) as { results: Array<{ status: string; stashed?: boolean }> };
+  const synced = (await env.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'sync_worktree', {
+    seatHandle: '界面开发',
+    stashDirty: true,
+  })) as { results: Array<{ status: string; stashed?: boolean }> };
   assert.ok(synced.results[0]!.status === 'fast_forward' || synced.results[0]!.status === 'merged');
   assert.equal(synced.results[0]!.stashed, true);
   assert.equal(fs.readFileSync(path.join(uiWt.path, 'contract.ts'), 'utf8'), 'export const VERSION = 2;\n');
@@ -178,11 +199,10 @@ test('sync_worktree with stashDirty atomically syncs non-overlapping dirty/untra
   const headBeforeConflict = (await gitOrThrow(uiWt.path, ['rev-parse', 'HEAD'])).trim();
   fs.writeFileSync(path.join(uiWt.path, 'shared.txt'), 'from-ui-dirty\n');
 
-  const conflicted = (await env.orch.handleMcpTool(
-    { taskId, seatId: leadId, role: 'lead' },
-    'sync_worktree',
-    { seatHandle: '界面开发', stashDirty: true },
-  )) as { results: Array<{ status: string; head: string | null }> };
+  const conflicted = (await env.orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'sync_worktree', {
+    seatHandle: '界面开发',
+    stashDirty: true,
+  })) as { results: Array<{ status: string; head: string | null }> };
   assert.equal(conflicted.results[0]!.status, 'conflict');
   assert.equal((await gitOrThrow(uiWt.path, ['rev-parse', 'HEAD'])).trim(), headBeforeConflict);
   // Author's dirty edits and untracked file remain completely intact!

@@ -2,30 +2,43 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TaskId } from '@swarmide/shared';
 import { createKernel } from '../src/kernel';
-import { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT, resolveConcurrencyLimit } from '../src/orchestrator/mailbox/mailbox-scheduler';
+import {
+  DEFAULT_MAX_GLOBAL_CONCURRENT,
+  DEFAULT_MAX_PER_BACKEND_CONCURRENT,
+  resolveConcurrencyLimit,
+} from '../src/orchestrator/mailbox/mailbox-scheduler';
 import { Coordinator as Orchestrator } from '../src/orchestrator/coordinator';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { buildSystemPrompt } from '../src/orchestrator/prompts';
 import { toolsForRole } from '../src/mcp/tools';
 import { waitFor } from './helpers/adapters';
 import { flush, hireSeats, makeEnv, makeFakeAdapters, newTask, send } from './helpers/flow';
+import { dig } from './helpers/json';
 
 test('resolveConcurrencyLimit honors explicit > valid positive env > fallback', () => {
   assert.equal(DEFAULT_MAX_GLOBAL_CONCURRENT, 4);
   assert.equal(DEFAULT_MAX_PER_BACKEND_CONCURRENT, 3);
   assert.equal(resolveConcurrencyLimit(undefined, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', 4, { SWARMIDE_MAX_GLOBAL_CONCURRENT: '6' }), 6);
   assert.equal(resolveConcurrencyLimit(2, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', 4, { SWARMIDE_MAX_GLOBAL_CONCURRENT: '6' }), 2);
-  for (const bad of ['', '0', '-3', '2.5', '4px', 'NaN']) assert.equal(resolveConcurrencyLimit(undefined, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', 4, { SWARMIDE_MAX_GLOBAL_CONCURRENT: bad }), 4);
+  for (const bad of ['', '0', '-3', '2.5', '4px', 'NaN'])
+    assert.equal(resolveConcurrencyLimit(undefined, 'SWARMIDE_MAX_GLOBAL_CONCURRENT', 4, { SWARMIDE_MAX_GLOBAL_CONCURRENT: bad }), 4);
 });
 
 test('default member limits (4 global / 3 per-backend), dedicated per-backend lead slot & cross-task lead cap', async () => {
-  const prevG = process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT, prevB = process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT;
+  const prevG = process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT,
+    prevB = process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT;
   delete process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT;
   delete process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT;
   const env = makeEnv({ maxGlobal: 4, maxPerBackend: 3 });
   try {
-    const snap = await env.orch.createTask({ title: '并发', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
-    const taskId = snap.task.id, leadId = snap.task.leadSeatId;
+    const snap = await env.orch.createTask({
+      title: '并发',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
+    const taskId = snap.task.id,
+      leadId = snap.task.leadSeatId;
     const seats = await hireSeats(env.orch, taskId, leadId, [
       { handle: '甲', access: 'read', backend: 'claude-code', modelId: 'm' },
       { handle: '乙', access: 'read', backend: 'claude-code', modelId: 'm' },
@@ -37,7 +50,15 @@ test('default member limits (4 global / 3 per-backend), dedicated per-backend le
     await waitFor(() => env.claude.sent.length === 1, 'lead approval');
     env.claude.finish(env.claude.sent[0]!.handle);
 
-    seats.forEach((s, i) => env.orch.sendMessage({ taskId, text: `@${s.handle} 做${i + 1}`, mentions: [{ seatId: s.id, handle: s.handle, start: 0, end: s.handle.length + 1 }], focusSeatId: null, clientMessageId: `d${i}` }));
+    seats.forEach((s, i) =>
+      env.orch.sendMessage({
+        taskId,
+        text: `@${s.handle} 做${i + 1}`,
+        mentions: [{ seatId: s.id, handle: s.handle, start: 0, end: s.handle.length + 1 }],
+        focusSeatId: null,
+        clientMessageId: `d${i}`,
+      }),
+    );
     await waitFor(() => env.claude.sent.length === 4 && env.codex.sent.length === 1, '3 claude + 1 codex');
     assert.equal(env.store.tasks.getSeat(taskId, seats[3]!.id)!.runtime, 'queued');
     assert.equal(env.store.tasks.getSeat(taskId, seats[5]!.id)!.runtime, 'queued');
@@ -48,10 +69,30 @@ test('default member limits (4 global / 3 per-backend), dedicated per-backend le
     assert.equal(env.store.tasks.getSeat(taskId, leadId)!.runtime, 'running');
 
     // Cross-task same-backend leads run concurrently up to maxPerBackend (3); 4th waits on lead slot
-    const tB = await env.orch.createTask({ title: 'B', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
-    const tC = await env.orch.createTask({ title: 'C', projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask' });
-    const tD = await env.orch.createTask({ title: 'D', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
-    const tE = await env.orch.createTask({ title: 'E', projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
+    const tB = await env.orch.createTask({
+      title: 'B',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
+    const tC = await env.orch.createTask({
+      title: 'C',
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
+    const tD = await env.orch.createTask({
+      title: 'D',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
+    const tE = await env.orch.createTask({
+      title: 'E',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
     env.orch.sendMessage({ taskId: tB.task.id, text: 'B问', mentions: [], focusSeatId: null, clientMessageId: 'lb' });
     env.orch.sendMessage({ taskId: tC.task.id, text: 'C问', mentions: [], focusSeatId: null, clientMessageId: 'lc' });
     env.orch.sendMessage({ taskId: tD.task.id, text: 'D问', mentions: [], focusSeatId: null, clientMessageId: 'ld' });
@@ -64,12 +105,23 @@ test('default member limits (4 global / 3 per-backend), dedicated per-backend le
 
     // Lead prompt & propose_staffing schema include Chinese handle + context hygiene guidance
     const leadPrompt = buildSystemPrompt(snap.task, env.store.tasks.getSeat(taskId, leadId)!);
-    assert.match(leadPrompt, /主理原则：[\s\S]*中文名[\s\S]*reset[\s\S]*50%[\s\S]*compact/);
-    const handleSchema = (toolsForRole('lead').find((t) => t.name === 'propose_staffing')?.inputSchema as any)?.properties?.rows?.items?.properties?.handle;
-    assert.match(String(handleSchema?.description ?? ''), /中文/);
+    assert.match(leadPrompt, /主理原则：/);
+    assert.match(JSON.stringify(toolsForRole('lead').find((t) => t.name === 'assign')!.inputSchema), /reset for unrelated work/);
+    const handleDescription = dig(
+      toolsForRole('lead').find((t) => t.name === 'propose_staffing')?.inputSchema,
+      'properties',
+      'rows',
+      'items',
+      'properties',
+      'handle',
+      'description',
+    );
+    assert.match(String(handleDescription ?? ''), /中文/);
   } finally {
-    if (prevG === undefined) delete process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT; else process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT = prevG;
-    if (prevB === undefined) delete process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT; else process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT = prevB;
+    if (prevG === undefined) delete process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT;
+    else process.env.SWARMIDE_MAX_GLOBAL_CONCURRENT = prevG;
+    if (prevB === undefined) delete process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT;
+    else process.env.SWARMIDE_MAX_PER_BACKEND_CONCURRENT = prevB;
     await env.cleanup();
   }
 });
@@ -91,8 +143,8 @@ test('a running lead leaves the full global and same-backend member capacity ava
 
   const leadRequest = '主控先启动并保持运行';
   send(env, taskId, leadRequest, 'lead-first');
-  const requestedTurn = () => env.claude.sent.find(({ handle, input }) =>
-    handle.sessionId === leadSeat().currentSessionId && input.text.includes(leadRequest));
+  const requestedTurn = () =>
+    env.claude.sent.find(({ handle, input }) => handle.sessionId === leadSeat().currentSessionId && input.text.includes(leadRequest));
   await waitFor(() => requestedTurn() !== undefined && leadSeat().runtime === 'running', 'requested lead turn is running');
   assert.notEqual(requestedTurn()!.turnId, staffingTurn.turnId);
 
@@ -101,12 +153,18 @@ test('a running lead leaves the full global and same-backend member capacity ava
       mentions: [{ seatId: seat.id, handle: seat.handle, start: 0, end: seat.handle.length + 1 }],
     });
   }
-  await waitFor(() => seats.every((seat) => {
-    const current = env.store.tasks.getSeat(taskId, seat.id)!;
-    const adapter = seat.model.backend === 'claude-code' ? env.claude : env.codex;
-    return current.runtime === 'running' && adapter.sent.some(({ handle, input }) =>
-      handle.sessionId === current.currentSessionId && input.text.includes('执行成员任务'));
-  }), 'both member requests run while the lead holds its slot');
+  await waitFor(
+    () =>
+      seats.every((seat) => {
+        const current = env.store.tasks.getSeat(taskId, seat.id)!;
+        const adapter = seat.model.backend === 'claude-code' ? env.claude : env.codex;
+        return (
+          current.runtime === 'running' &&
+          adapter.sent.some(({ handle, input }) => handle.sessionId === current.currentSessionId && input.text.includes('执行成员任务'))
+        );
+      }),
+    'both member requests run while the lead holds its slot',
+  );
   assert.equal(leadSeat().runtime, 'running');
 });
 
@@ -129,9 +187,11 @@ test('concurrencySettings RPC updates limits live, wakes queued members, persist
   await waitFor(() => env.claude.sent.length === 1, 'lead hiring turn');
   env.claude.finish(env.claude.sent[0]!.handle);
 
-  seats.forEach((s, i) => send(env, taskId, `@${s.handle} 做${i + 1}`, `m-${i}`, {
-    mentions: [{ seatId: s.id, handle: s.handle, start: 0, end: s.handle.length + 1 }],
-  }));
+  seats.forEach((s, i) =>
+    send(env, taskId, `@${s.handle} 做${i + 1}`, `m-${i}`, {
+      mentions: [{ seatId: s.id, handle: s.handle, start: 0, end: s.handle.length + 1 }],
+    }),
+  );
   await waitFor(() => env.codex.sent.length === 1, 'only 1 codex member starts under limit 1');
   assert.equal(env.store.tasks.getSeat(taskId, seats[1]!.id)!.runtime, 'queued');
   assert.equal(env.store.tasks.getSeat(taskId, seats[2]!.id)!.runtime, 'queued');
@@ -171,8 +231,10 @@ test('drainQueue uses candidate query (skips idle seats) and single-flight coale
     const tasks: TaskId[] = [];
     for (let i = 0; i < 6; i++) {
       const s = await k.orchestrator.createTask({
-        title: `闲置任务 ${i}`, projectDir: null,
-        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+        title: `闲置任务 ${i}`,
+        projectDir: null,
+        lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
       });
       tasks.push(s.task.id);
     }

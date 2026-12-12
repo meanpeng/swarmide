@@ -8,13 +8,24 @@ const TOKEN_RE =
 
 export function tokenizePlainMessage(text: string): ReactNode[] {
   const out: ReactNode[] = [];
-  let last = 0, key = 0;
+  let last = 0,
+    key = 0;
   for (const m of text.matchAll(TOKEN_RE)) {
     const start = m.index ?? 0;
     if (m[4] && start > 0 && /[A-Za-z0-9._-]/.test(text[start - 1]!)) continue;
     if (start > last) out.push(<Fragment key={key++}>{text.slice(last, start)}</Fragment>);
-    if (m[1] && m[2]) out.push(<LocalFileAnchor key={key++} href={m[2]} allowUnknownScheme={false}>{m[1]}</LocalFileAnchor>);
-    else if (m[3]) out.push(<LocalFileAnchor key={key++} href={m[3]} allowUnknownScheme={false}>{m[3]}</LocalFileAnchor>);
+    if (m[1] && m[2])
+      out.push(
+        <LocalFileAnchor key={key++} href={m[2]} allowUnknownScheme={false}>
+          {m[1]}
+        </LocalFileAnchor>,
+      );
+    else if (m[3])
+      out.push(
+        <LocalFileAnchor key={key++} href={m[3]} allowUnknownScheme={false}>
+          {m[3]}
+        </LocalFileAnchor>,
+      );
     else if (m[4]) out.push(<SeatMention key={key++} token={m[4]} />);
     last = start + m[0].length;
   }

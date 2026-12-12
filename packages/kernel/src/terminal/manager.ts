@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { AbsPath, RpcEvents, SeatId, TaskId, TerminalSession } from '@swarmide/shared';
-import { augmentedPath } from '../adapters/bins';
+import { augmentedPath } from '../util/bins';
 import { KernelError } from '../errors';
 import { DisposableStore } from '../util/disposable';
 import { gitEnv } from '../worktree/git';
@@ -23,13 +23,13 @@ const EXITED_HISTORY_LIMIT = 16 * 1024;
 const FLUSH_MS = 2;
 const FLUSH_BYTES = 64 * 1024;
 
-export function defaultShell(env: NodeJS.ProcessEnv = process.env): string {
+function defaultShell(env: NodeJS.ProcessEnv = process.env): string {
   const s = env.SHELL;
   if (s && fs.existsSync(s)) return s;
   return fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh';
 }
 
-export function terminalEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+function terminalEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = gitEnv(base);
   delete env.GIT_TERMINAL_PROMPT;
   delete env.LC_ALL;
@@ -71,12 +71,34 @@ export class TerminalManager {
     if (live >= MAX_PER_TASK) throw new KernelError('conflict', `每个任务最多同时开 ${MAX_PER_TASK} 个终端`);
     const shell = p.shell ?? defaultShell();
     const id = `term_${randomUUID().slice(0, 8)}`;
-    const info: TerminalSession = { id, taskId: p.taskId, seatId: p.seatId, cwd: p.cwd, shell, createdAt: this.now(), exited: false, exitCode: null };
+    const info: TerminalSession = {
+      id,
+      taskId: p.taskId,
+      seatId: p.seatId,
+      cwd: p.cwd,
+      shell,
+      createdAt: this.now(),
+      exited: false,
+      exitCode: null,
+    };
     const pty = this.spawner({ shell, cwd: p.cwd, cols: clampDim(p.cols, 100), rows: clampDim(p.rows, 24), env: terminalEnv() });
     const resources = new DisposableStore();
-    const entry: Entry = { info, pty, resources, history: '', historyStartOffset: 0, totalChars: 0, pending: '', pendingOffset: 0, timer: null };
+    const entry: Entry = {
+      info,
+      pty,
+      resources,
+      history: '',
+      historyStartOffset: 0,
+      totalChars: 0,
+      pending: '',
+      pendingOffset: 0,
+      timer: null,
+    };
     const flush = resources.add(() => {
-      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
       if (!entry.pending) return;
       const data = entry.pending;
       const offset = entry.pendingOffset;
@@ -113,14 +135,19 @@ export class TerminalManager {
       this.emit('terminal/exit', { terminalId: id, exitCode: code });
     };
     // PtyProcess callbacks live until exit. Drop their references to manager state on either exit or close.
-    resources.add(() => { onData = undefined; onExit = undefined; });
+    resources.add(() => {
+      onData = undefined;
+      onExit = undefined;
+    });
     pty.onData((data) => onData?.(data));
     pty.onExit((code) => onExit?.(code));
     return { ...entry.info, endOffset: entry.totalChars };
   }
 
   private evictExited(taskId: TaskId): void {
-    const dead = [...this.terms.values()].filter((e) => e.info.taskId === taskId && e.info.exited).sort((a, b) => a.info.createdAt - b.info.createdAt);
+    const dead = [...this.terms.values()]
+      .filter((e) => e.info.taskId === taskId && e.info.exited)
+      .sort((a, b) => a.info.createdAt - b.info.createdAt);
     for (const e of dead.slice(0, Math.max(0, dead.length - MAX_EXITED_PER_TASK))) this.terms.delete(e.info.id);
   }
 
@@ -154,10 +181,13 @@ export class TerminalManager {
     const e = this.get(id);
     this.terms.delete(id);
     if (e.info.exited) return Promise.resolve({ ok: true as const });
-    const done = Promise.resolve().then(() => e.pty.kill()).catch(() => undefined).finally(() => {
-      this.closing.delete(id);
-      e.resources.dispose();
-    });
+    const done = Promise.resolve()
+      .then(() => e.pty.kill())
+      .catch(() => undefined)
+      .finally(() => {
+        this.closing.delete(id);
+        e.resources.dispose();
+      });
     this.closing.set(id, { taskId: e.info.taskId, seatId: e.info.seatId, done });
     return done.then(() => ({ ok: true as const }));
   }
@@ -165,9 +195,16 @@ export class TerminalManager {
     const pending = [...this.closing.values()].filter(pick).map((c) => c.done);
     await Promise.all([...live.map((t) => this.close(t.id)), ...pending]);
   }
-  async closeTask(taskId: TaskId): Promise<void> { await this.settle((c) => c.taskId === taskId, this.list(taskId)); }
-  async closeSeat(taskId: TaskId, seatId: SeatId): Promise<void> {
-    await this.settle((c) => c.taskId === taskId && c.seatId === seatId, this.list(taskId).filter((t) => t.seatId === seatId));
+  async closeTask(taskId: TaskId): Promise<void> {
+    await this.settle((c) => c.taskId === taskId, this.list(taskId));
   }
-  async shutdown(): Promise<void> { await this.settle(() => true, this.list()); }
+  async closeSeat(taskId: TaskId, seatId: SeatId): Promise<void> {
+    await this.settle(
+      (c) => c.taskId === taskId && c.seatId === seatId,
+      this.list(taskId).filter((t) => t.seatId === seatId),
+    );
+  }
+  async shutdown(): Promise<void> {
+    await this.settle(() => true, this.list());
+  }
 }

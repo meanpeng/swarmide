@@ -36,7 +36,9 @@ test('graceful shutdown order: stops accepting RPC/MCP -> drains in-flight work 
 
   const timeline: string[] = [];
   let releaseInflightRpc!: () => void;
-  const inflightRpcGate = new Promise<void>((r) => { releaseInflightRpc = r; });
+  const inflightRpcGate = new Promise<void>((r) => {
+    releaseInflightRpc = r;
+  });
 
   const k = await createKernel({
     dataDir: base as AbsPath,
@@ -48,8 +50,10 @@ test('graceful shutdown order: stops accepting RPC/MCP -> drains in-flight work 
 
   try {
     const snap = await k.orchestrator.createTask({
-      title: '关停次序测试', projectDir: null,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      title: '关停次序测试',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
     });
     const leadGrant = k.mcpServer!.issueToken(snap.task.id, snap.task.leadSeatId, 'lead');
 
@@ -69,7 +73,9 @@ test('graceful shutdown order: stops accepting RPC/MCP -> drains in-flight work 
     // Start an in-flight RPC that touches SQLite right before resolving,
     // plus an in-flight MCP tool call whose handler awaits a deferred gate.
     let releaseInflightMcp!: () => void;
-    const inflightMcpGate = new Promise<void>((r) => { releaseInflightMcp = r; });
+    const inflightMcpGate = new Promise<void>((r) => {
+      releaseInflightMcp = r;
+    });
     const origHandleMcp = k.orchestrator.handleMcpTool.bind(k.orchestrator);
     k.orchestrator.handleMcpTool = async (ctx, name, args) => {
       if (name === 'board_read') {
@@ -80,7 +86,12 @@ test('graceful shutdown order: stops accepting RPC/MCP -> drains in-flight work 
       return origHandleMcp(ctx, name, args);
     };
     const inflightMcp = k.mcpServer!.handleRequest({
-      id: 1, seatId: leadGrant.seatId, token: leadGrant.token, op: 'call_tool', name: 'board_read', arguments: {},
+      id: 1,
+      seatId: leadGrant.seatId,
+      token: leadGrant.token,
+      op: 'call_tool',
+      name: 'board_read',
+      arguments: {},
     });
     const inflightRpc = (async () => {
       await inflightRpcGate;
@@ -96,7 +107,10 @@ test('graceful shutdown order: stops accepting RPC/MCP -> drains in-flight work 
     // 1. Immediately stops accepting NEW RPC and MCP requests
     await assert.rejects(() => k.rpc.call('task/list', {}), /正在关闭|shutting down/i);
     const mcpRejected = await k.mcpServer!.handleRequest({
-      id: 99, seatId: leadGrant.seatId, token: leadGrant.token, op: 'list_tools',
+      id: 99,
+      seatId: leadGrant.seatId,
+      token: leadGrant.token,
+      op: 'list_tools',
     });
     assert.equal(mcpRejected.ok, false);
     assert.match(mcpRejected.error?.message ?? '', /shutting down/i);
@@ -144,21 +158,30 @@ test('graceful shutdown drains an already-received turn_end waiting on captureAf
     });
 
     const snap = await k.orchestrator.createTask({
-      title: '关停回合收尾测试', projectDir: repoDir,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      title: '关停回合收尾测试',
+      projectDir: repoDir,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
     });
     const taskId = snap.task.id;
     const leadId = snap.task.leadSeatId;
 
     // Delay checkpoint.captureAfter on a manual gate
     let releaseCapture!: () => void;
-    const captureGate = new Promise<void>((r) => { releaseCapture = r; });
-    const checkpoints = (k.orchestrator as unknown as { checkpoints: { captureAfter: (...a: unknown[]) => Promise<void> | undefined } }).checkpoints;
+    const captureGate = new Promise<void>((r) => {
+      releaseCapture = r;
+    });
+    const checkpoints = (k.orchestrator as unknown as { checkpoints: { captureAfter: (...a: unknown[]) => Promise<void> | undefined } })
+      .checkpoints;
     const origCaptureAfter = checkpoints.captureAfter.bind(checkpoints);
     checkpoints.captureAfter = (...args: unknown[]) => captureGate.then(() => origCaptureAfter(...args));
 
     k.orchestrator.sendMessage({
-      taskId, text: '执行并等待收尾', mentions: [], focusSeatId: null, clientMessageId: 'sd-turn-1',
+      taskId,
+      text: '执行并等待收尾',
+      mentions: [],
+      focusSeatId: null,
+      clientMessageId: 'sd-turn-1',
     });
     await waitFor(() => adapters['claude-code'].sent.length === 1, 'lead turn started');
     const handle = adapters['claude-code'].sent[0]!.handle;
@@ -166,7 +189,11 @@ test('graceful shutdown drains an already-received turn_end waiting on captureAf
 
     // Emit normal turn_end while captureAfter is held
     adapters['claude-code'].finish(handle, 'end_turn', {
-      inputTokens: 120, outputTokens: 50, cachedInputTokens: 10, cacheWriteTokens: 0, reasoningTokens: null,
+      inputTokens: 120,
+      outputTokens: 50,
+      cachedInputTokens: 10,
+      cacheWriteTokens: 0,
+      reasoningTokens: null,
     });
     await flush();
 
@@ -183,7 +210,9 @@ test('graceful shutdown drains an already-received turn_end waiting on captureAf
     const origClose = k.store.close.bind(k.store);
     k.store.close = () => {
       const msg = k.store.board.page(taskId, undefined, 20).find((e) => e.kind === 'agent_message');
-      const sessRow = databaseForTest(k.store).db.prepare('SELECT turns, output_tokens FROM engine_sessions WHERE id = ?').get(handle.sessionId) as { turns: number; output_tokens: number };
+      const sessRow = databaseForTest(k.store)
+        .db.prepare('SELECT turns, output_tokens FROM engine_sessions WHERE id = ?')
+        .get(handle.sessionId) as { turns: number; output_tokens: number };
       preCloseCheck = {
         consumed: k.store.board.deliveriesFor(taskId, leadId, ['consumed']).length,
         unknown: k.store.board.deliveriesFor(taskId, leadId, ['unknown_outcome']).length,

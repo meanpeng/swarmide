@@ -22,13 +22,25 @@ export interface LiveStreamsRegionProps {
 }
 
 export const LiveStreamsRegion = memo(function LiveStreamsRegion({
-  taskId, leadSeatId, focusSeatId, timelineActivityMode, seatById, claimedTurnIds, sourceFilter, onInspectTool,
+  taskId,
+  leadSeatId,
+  focusSeatId,
+  timelineActivityMode,
+  seatById,
+  claimedTurnIds,
+  sourceFilter,
+  onInspectTool,
 }: LiveStreamsRegionProps) {
   const liveStreams = useActiveLiveStreams();
   const entries = Object.entries(liveStreams).filter(
     ([seatId, stream]) =>
-      stream.taskId === taskId && !claimedTurnIds.has(stream.kernelTurnId ?? stream.turnId ?? null) &&
-      (focusSeatId ? seatId === focusSeatId : timelineActivityMode === 'main' ? seatId === leadSeatId : sourceFilter === 'all' || seatId === sourceFilter),
+      stream.taskId === taskId &&
+      !claimedTurnIds.has(stream.kernelTurnId ?? stream.turnId ?? null) &&
+      (focusSeatId
+        ? seatId === focusSeatId
+        : timelineActivityMode === 'main'
+          ? seatId === leadSeatId
+          : sourceFilter === 'all' || seatId === sourceFilter),
   );
   if (!entries.length) return null;
   return (
@@ -41,18 +53,24 @@ export const LiveStreamsRegion = memo(function LiveStreamsRegion({
               {seat && <TurnHeader handle={seat.handle} at={null} running />}
               {stream.steered && (
                 <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
-                  <CornerDownRight className="size-2.5" /><span>已接收插话，调整中</span>
+                  <CornerDownRight className="size-2.5" />
+                  <span>已接收插话，调整中</span>
                 </Badge>
               )}
             </div>
             <div className="pl-[26px]">
-            <TurnBlock
-              parts={[]}
-              final={null}
-              live={{ steps: streamToSteps(stream), startedAt: stream.startedAt, toolTimings: stream.toolTimings, hideSilentMarker: seatId === leadSeatId }}
-              renderEvent={() => null}
-              onInspectTool={(tool, timing) => onInspectTool({ tool, timing, seatHandle: seat?.handle })}
-            />
+              <TurnBlock
+                parts={[]}
+                final={null}
+                live={{
+                  steps: streamToSteps(stream),
+                  startedAt: stream.startedAt,
+                  toolTimings: stream.toolTimings,
+                  hideSilentMarker: seatId === leadSeatId,
+                }}
+                renderEvent={() => null}
+                onInspectTool={(tool, timing) => onInspectTool({ tool, timing, seatHandle: seat?.handle })}
+              />
             </div>
           </div>
         );

@@ -3,7 +3,11 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export function isTrustedDevOrigin(urlStr: string, devServerUrl: string | null | undefined): boolean {
   if (!urlStr || !devServerUrl) return false;
-  try { return new URL(urlStr).origin === new URL(devServerUrl).origin; } catch { return false; }
+  try {
+    return new URL(urlStr).origin === new URL(devServerUrl).origin;
+  } catch {
+    return false;
+  }
 }
 
 export function isTrustedPreloadLocation(

@@ -5,11 +5,21 @@ import { commitWorkspace, getGitWorkspaceStatus, listWorkspaceFiles, revertWorks
 import type { DomainHandlers } from './types';
 
 type WorkspaceCommands =
-  | 'workspace/files' | 'git/status' | 'git/commit' | 'git/revert'
-  | 'terminal/open' | 'terminal/list' | 'terminal/history'
-  | 'terminal/write' | 'terminal/resize' | 'terminal/close'
-  | 'git/push' | 'git/prCreate' | 'git/checks'
-  | 'workspace/readFile' | 'workspace/listDir';
+  | 'workspace/files'
+  | 'git/status'
+  | 'git/commit'
+  | 'git/revert'
+  | 'terminal/open'
+  | 'terminal/list'
+  | 'terminal/history'
+  | 'terminal/write'
+  | 'terminal/resize'
+  | 'terminal/close'
+  | 'git/push'
+  | 'git/prCreate'
+  | 'git/checks'
+  | 'workspace/readFile'
+  | 'workspace/listDir';
 
 export function createWorkspaceHandlers(o: Coordinator): DomainHandlers<WorkspaceCommands> {
   return {

@@ -1,10 +1,26 @@
 import type { Assignment, AssignmentState, ReviewBlocker, ReviewVerdict } from '@swarmide/shared';
 
-export interface RawBlockerInput { file?: unknown; line?: unknown; repro?: unknown; why?: unknown; }
-export interface SanitizedReview { blockers: ReviewBlocker[]; suggestions: string[]; demotedCount: number; }
-export interface VerdictTransition { effectiveVerdict: 'approve' | 'changes_requested'; nextState: AssignmentState; escalated: boolean; }
+export interface RawBlockerInput {
+  file?: unknown;
+  line?: unknown;
+  repro?: unknown;
+  why?: unknown;
+}
+export interface SanitizedReview {
+  blockers: ReviewBlocker[];
+  suggestions: string[];
+  demotedCount: number;
+}
+export interface VerdictTransition {
+  effectiveVerdict: 'approve' | 'changes_requested';
+  nextState: AssignmentState;
+  escalated: boolean;
+}
 
-export function sanitizeReviewFindings(rawBlockers: RawBlockerInput[] = [], rawSuggestions: unknown[] = []): SanitizedReview {
+export function sanitizeReviewFindings(
+  rawBlockers: readonly (RawBlockerInput | null)[] = [],
+  rawSuggestions: readonly unknown[] = [],
+): SanitizedReview {
   const blockers: ReviewBlocker[] = [];
   const suggestions = rawSuggestions.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
   let demotedCount = 0;
@@ -14,7 +30,12 @@ export function sanitizeReviewFindings(rawBlockers: RawBlockerInput[] = [], rawS
     const line = typeof b.line === 'number' && Number.isInteger(b.line) && b.line > 0 ? b.line : null;
     const repro = typeof b.repro === 'string' ? b.repro.trim() : '';
     const why = typeof b.why === 'string' ? b.why.trim() : '';
-    const missing = [...(!file ? ['file'] : []), ...(line === null ? ['line'] : []), ...(!repro ? ['repro'] : []), ...(!why ? ['why'] : [])];
+    const missing = [
+      ...(!file ? ['file'] : []),
+      ...(line === null ? ['line'] : []),
+      ...(!repro ? ['repro'] : []),
+      ...(!why ? ['why'] : []),
+    ];
     if (missing.length > 0) {
       demotedCount++;
       const parts = [file ? `${file}${line ? `:${line}` : ''}` : null, why || null, repro ? `repro: ${repro}` : null].filter(Boolean);
@@ -24,10 +45,16 @@ export function sanitizeReviewFindings(rawBlockers: RawBlockerInput[] = [], rawS
   return { blockers, suggestions, demotedCount };
 }
 
-export function evaluateVerdictTransition(reviewRound: number, requestedVerdict: 'approve' | 'changes_requested', validBlockers: ReviewBlocker[], maxRounds = 2): VerdictTransition {
-  if (requestedVerdict === 'approve' || validBlockers.length === 0) return { effectiveVerdict: 'approve', nextState: 'accepted', escalated: false };
+export function evaluateVerdictTransition(
+  reviewRound: number,
+  requestedVerdict: 'approve' | 'changes_requested',
+  validBlockers: ReviewBlocker[],
+  maxRounds = 3,
+): VerdictTransition {
+  if (requestedVerdict === 'approve' || validBlockers.length === 0)
+    return { effectiveVerdict: 'approve', nextState: 'accepted', escalated: false };
   return reviewRound >= maxRounds
-    ? { effectiveVerdict: 'changes_requested', nextState: 'escalated', escalated: true }
+    ? { effectiveVerdict: 'changes_requested', nextState: 'arbitrating', escalated: true }
     : { effectiveVerdict: 'changes_requested', nextState: 'changes_requested', escalated: false };
 }
 
@@ -39,7 +66,15 @@ export function collectReviewBlockers(verdicts: ReviewVerdict[]): ReviewBlocker[
 export function hasApprovalQuorum(assignment: Assignment, verdicts: ReviewVerdict[]): boolean {
   if (!assignment.deliverySha || assignment.reviewRound < 1 || assignment.checkerSeatIds.length === 0) return false;
   const approved = new Set(
-    verdicts.filter((v) => v.assignmentId === assignment.id && v.round === assignment.reviewRound && v.reviewedSha === assignment.deliverySha && v.verdict === 'approve' && v.checkerSeatId !== assignment.seatId)
+    verdicts
+      .filter(
+        (v) =>
+          v.assignmentId === assignment.id &&
+          v.round === assignment.reviewRound &&
+          v.reviewedSha === assignment.deliverySha &&
+          v.verdict === 'approve' &&
+          v.checkerSeatId !== assignment.seatId,
+      )
       .map((v) => v.checkerSeatId),
   );
   return assignment.checkerSeatIds.every((id) => approved.has(id));

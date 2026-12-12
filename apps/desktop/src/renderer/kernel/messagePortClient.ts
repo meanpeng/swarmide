@@ -1,9 +1,7 @@
-import type {
-  CommandName, CommandParams, CommandResult, EventName, KernelClient, RpcError, RpcEvents, RpcFrame,
-} from '@swarmide/shared';
+import type { CommandName, CommandParams, CommandResult, EventName, KernelClient, RpcError, RpcEvents, RpcFrame } from '@swarmide/shared';
 import type { SwarmDesktopApi } from '@shared-desktop/desktopApi';
 
-export class KernelRpcError extends Error {
+class KernelRpcError extends Error {
   readonly code: RpcError['code'];
   readonly data?: unknown;
 
@@ -16,18 +14,21 @@ export class KernelRpcError extends Error {
 }
 
 export interface MessagePortClientOptions {
-  desktopApi: SwarmDesktopApi;
+  desktopApi: Pick<SwarmDesktopApi, 'onKernelFrame' | 'sendKernelFrame'>;
   timeoutMs?: number;
   onEventGap?: (expectedSeq: number, actualSeq: number) => void;
 }
 
 export class MessagePortKernelClient implements KernelClient {
-  private readonly desktopApi: SwarmDesktopApi;
+  private readonly desktopApi: MessagePortClientOptions['desktopApi'];
   private readonly timeoutMs: number;
   private readonly onEventGap?: (expectedSeq: number, actualSeq: number) => void;
   private nextId = 1;
   private lastEventSeq = 0;
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   private readonly listeners = new Map<EventName, Set<(payload: never, eventSeq: number) => void>>();
   private unsubscribeFrame: (() => void) | null = null;
 
@@ -47,10 +48,11 @@ export class MessagePortKernelClient implements KernelClient {
       if (frame.ok) entry.resolve(frame.result);
       else entry.reject(new KernelRpcError(frame.error));
     } else if (frame.kind === 'evt') {
+      if (frame.eventSeq <= this.lastEventSeq) return;
       if (this.lastEventSeq > 0 && frame.eventSeq > this.lastEventSeq + 1) {
         this.onEventGap?.(this.lastEventSeq + 1, frame.eventSeq);
       }
-      if (frame.eventSeq > this.lastEventSeq) this.lastEventSeq = frame.eventSeq;
+      this.lastEventSeq = frame.eventSeq;
       for (const listener of this.listeners.get(frame.event) ?? []) listener(frame.payload as never, frame.eventSeq);
     }
   }
@@ -72,7 +74,9 @@ export class MessagePortKernelClient implements KernelClient {
     if (!set) this.listeners.set(event, (set = new Set()));
     const fn = listener as (payload: never, eventSeq: number) => void;
     set.add(fn);
-    return () => { set?.delete(fn); };
+    return () => {
+      set?.delete(fn);
+    };
   }
 
   dispose(): void {

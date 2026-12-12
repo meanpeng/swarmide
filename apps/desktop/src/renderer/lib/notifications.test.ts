@@ -53,8 +53,15 @@ describe('notification preferences', () => {
     expect(shouldDeliverNotification(always, 'mergeConfirmation', { windowFocused: true, isActiveTaskVisible: true })).toBe(true);
 
     // master & category toggles
-    expect(shouldDeliverNotification({ ...always, enabled: false }, 'approvals', { windowFocused: false, isActiveTaskVisible: false })).toBe(false);
-    expect(shouldDeliverNotification({ ...always, events: { ...always.events, approvals: false } }, 'approvals', { windowFocused: false, isActiveTaskVisible: false })).toBe(false);
+    expect(
+      shouldDeliverNotification({ ...always, enabled: false }, 'approvals', { windowFocused: false, isActiveTaskVisible: false }),
+    ).toBe(false);
+    expect(
+      shouldDeliverNotification({ ...always, events: { ...always.events, approvals: false } }, 'approvals', {
+        windowFocused: false,
+        isActiveTaskVisible: false,
+      }),
+    ).toBe(false);
   });
 
   it('dispatches test notification through window.swarmDesktop.notify with silent setting', async () => {
@@ -63,10 +70,12 @@ describe('notification preferences', () => {
     updateNotificationSettings({ silent: true });
 
     await expect(sendTestNotification()).resolves.toBe(true);
-    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Tutti 系统通知测试',
-      silent: true,
-    }));
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Tutti 系统通知测试',
+        silent: true,
+      }),
+    );
 
     notify.mockResolvedValueOnce(false);
     await expect(sendTestNotification()).resolves.toBe(false);

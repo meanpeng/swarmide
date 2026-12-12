@@ -2,7 +2,11 @@ import type { TaskId } from '@swarmide/shared';
 import { SKIP, type SyncContext } from '../sync/context';
 import { NOTICE_AUTO_DISMISS_MS, type NoticeBanner } from '../taskState';
 
-interface NoticeTimer { timer: ReturnType<typeof setTimeout> | null; remainingMs: number; startedAt: number | null; }
+interface NoticeTimer {
+  timer: ReturnType<typeof setTimeout> | null;
+  remainingMs: number;
+  startedAt: number | null;
+}
 const MAX_NOTICES = 4;
 
 /** Toast banners: dedupe-by-content with counters, pausable auto-dismiss, bounded to MAX_NOTICES. */
@@ -51,7 +55,8 @@ export class NoticeSlice {
   };
 
   push = (level: NoticeBanner['level'], message: string, taskId: TaskId | null = null): void => {
-    const durationMs = NOTICE_AUTO_DISMISS_MS[level], msg = message.trim();
+    const durationMs = NOTICE_AUTO_DISMISS_MS[level],
+      msg = message.trim();
     if (!msg) return;
     const prev = this.ctx.state.notices;
     const dupIdx = prev.findIndex((n) => n.level === level && n.message === msg && n.taskId === taskId);
@@ -59,7 +64,14 @@ export class NoticeSlice {
       const existing = prev[dupIdx]!;
       const merged: NoticeBanner = { ...existing, count: (existing.count ?? 1) + 1, createdAt: Date.now() };
       const paused = this.timers.get(existing.id)?.startedAt === null;
-      this.ctx.setState({ notices: paused ? prev.map((n) => (n.id === existing.id ? merged : n)) : [...prev.slice(0, dupIdx), ...prev.slice(dupIdx + 1), merged] }, SKIP);
+      this.ctx.setState(
+        {
+          notices: paused
+            ? prev.map((n) => (n.id === existing.id ? merged : n))
+            : [...prev.slice(0, dupIdx), ...prev.slice(dupIdx + 1), merged],
+        },
+        SKIP,
+      );
       if (!paused) this.scheduleAutoDismiss(existing.id, durationMs);
       return;
     }

@@ -61,15 +61,22 @@ test('listDir: lists one level, dirs first, hides .git/.DS_Store, root via empty
   fs.mkdirSync(path.join(proj, '.git'));
   fs.writeFileSync(path.join(proj, '.DS_Store'), 'x');
   const root = listWorkspaceDir(proj, '');
-  assert.deepEqual(root.entries.map((e) => `${e.kind}:${e.name}`), ['dir:src', 'file:bin.dat', 'file:pic.png', 'file:README.md']);
+  assert.deepEqual(
+    root.entries.map((e) => `${e.kind}:${e.name}`),
+    ['dir:src', 'file:bin.dat', 'file:pic.png', 'file:README.md'],
+  );
   assert.equal(root.truncated, false);
-  assert.deepEqual(listWorkspaceDir(proj, 'src/').entries.map((e) => e.name), ['a.ts']);
+  assert.deepEqual(
+    listWorkspaceDir(proj, 'src/').entries.map((e) => e.name),
+    ['a.ts'],
+  );
   assert.equal(listWorkspaceDir(proj, '.').path, '');
 });
 
 test('listDir: rejects traversal, absolute, files; hides escaping symlinks but keeps inner ones', () => {
   const { base, proj } = fixture();
-  for (const bad of ['..', '../', 'src/../..', path.join(base), '/', '//']) assert.throws(() => listWorkspaceDir(proj, bad), /非法路径/, bad);
+  for (const bad of ['..', '../', 'src/../..', path.join(base), '/', '//'])
+    assert.throws(() => listWorkspaceDir(proj, bad), /非法路径/, bad);
   assert.throws(() => listWorkspaceDir(proj, 'README.md'), /不是目录/);
   assert.throws(() => listWorkspaceDir(proj, 'nope'), /不存在/);
   fs.symlinkSync(base, path.join(proj, 'out-dir'));

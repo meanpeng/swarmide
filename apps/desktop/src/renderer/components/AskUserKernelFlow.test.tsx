@@ -5,26 +5,36 @@ import type { AskUserGatePayload, BoardSeq, TaskId } from '@swarmide/shared';
 import { App } from '../App';
 import { connectRealKernel } from '../test/componentTestHelpers';
 
-beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
-afterEach(() => { vi.useRealTimers(); });
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const gateOf = (env: ReturnType<typeof connectRealKernel>['env'], taskId: TaskId, seq: number) =>
   env.store.board.getEvent(taskId, seq as BoardSeq)!.payload as AskUserGatePayload;
-const askReceiptNotices = () => screen.queryAllByTestId('system-notice').filter((n) => /回答了|自动采纳|关闭提问/.test(n.textContent ?? ''));
+const askReceiptNotices = () =>
+  screen.queryAllByTestId('system-notice').filter((n) => /回答了|自动采纳|关闭提问/.test(n.textContent ?? ''));
 
 it('full access: first interaction pauses the real countdown once; answers merge into one receipt; an untouched ask times out into a receipt', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
   const { env, client, requests, dispose } = connectRealKernel();
   try {
-    const { task } = await env.orch.createTask({ projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'full_access' });
+    const { task } = await env.orch.createTask({
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'full_access',
+    });
     const taskId = task.id;
     const lead = { taskId, seatId: task.leadSeatId, role: 'lead' as const };
-    const { seq } = await env.orch.handleMcpTool(lead, 'ask_user', {
+    const { seq } = (await env.orch.handleMcpTool(lead, 'ask_user', {
       questions: [
         { question: '构建失败后如何处理？', options: ['回滚', '重试'], recommendedIndex: 0 },
         { question: '通知谁？', options: ['主控', '全员'] },
       ],
-    }) as { seq: number };
+    })) as { seq: number };
     expect(typeof gateOf(env, taskId, seq).autoResolveAt).toBe('number');
 
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -56,13 +66,22 @@ it('full access: first interaction pauses the real countdown once; answers merge
 
       let timedSeq = 0;
       await act(async () => {
-        ({ seq: timedSeq } = await env.orch.handleMcpTool(lead, 'ask_user', { question: '默认分支？', options: ['main', '(Recommended) develop'], timeoutSeconds: 30 }) as { seq: number });
+        ({ seq: timedSeq } = (await env.orch.handleMcpTool(lead, 'ask_user', {
+          questions: [{ question: '默认分支？', options: ['main', '(Recommended) develop'] }],
+          timeoutSeconds: 30,
+        })) as { seq: number });
       });
       await screen.findByTestId('ask-user-panel');
-      await act(async () => { vi.advanceTimersByTime(30_500); });
+      await act(async () => {
+        vi.advanceTimersByTime(30_500);
+      });
       await waitFor(() => expect(gateOf(env, taskId, timedSeq).resolvedBy).toBe('timeout'));
       await waitFor(() => expect(screen.queryByTestId('ask-user-panel')).toBeNull());
-      const timedRow = await waitFor(() => { const el = document.getElementById(`board-seq-${timedSeq}`); expect(el).not.toBeNull(); return el!; });
+      const timedRow = await waitFor(() => {
+        const el = document.getElementById(`board-seq-${timedSeq}`);
+        expect(el).not.toBeNull();
+        return el!;
+      });
       expect(within(timedRow).getByTestId('ask-user-receipt')).toHaveTextContent(/已超时按推荐自动执行\s*·\s*\(Recommended\) develop/);
       expect(screen.getAllByTestId('ask-user-receipt')).toHaveLength(2);
       expect(askReceiptNotices()).toHaveLength(0);
@@ -78,12 +97,22 @@ it('full access: first interaction pauses the real countdown once; answers merge
 it('shows a compact receipt row when the original question is outside the loaded page', async () => {
   const { env, client, dispose } = connectRealKernel();
   try {
-    const { task } = await env.orch.createTask({ projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask' });
+    const { task } = await env.orch.createTask({
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
     const taskId = task.id;
     const lead = { taskId, seatId: task.leadSeatId, role: 'lead' as const };
-    const { seq } = await env.orch.handleMcpTool(lead, 'ask_user', { question: '部署失败后如何处理？', options: ['回滚', '重试'] }) as { seq: number };
+    const { seq } = (await env.orch.handleMcpTool(lead, 'ask_user', {
+      questions: [{ question: '部署失败后如何处理？', options: ['回滚', '重试'] }],
+    })) as { seq: number };
     for (let i = 0; i < 205; i++) await env.orch.handleMcpTool(lead, 'board_post', { silent: true, text: `历史记录 ${i}` });
-    const { receiptSeq } = await client.call('gate/answerAskUser', { taskId, gateSeq: seq as BoardSeq, answers: [{ questionIndex: 0, selectedOptions: ['回滚'] }] });
+    const { receiptSeq } = await client.call('gate/answerAskUser', {
+      taskId,
+      gateSeq: seq as BoardSeq,
+      answers: [{ questionIndex: 0, selectedOptions: ['回滚'] }],
+    });
 
     const user = userEvent.setup();
     const view = render(<App injectedClient={client} />);

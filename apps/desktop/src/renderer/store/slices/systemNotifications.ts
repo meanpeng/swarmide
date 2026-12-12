@@ -28,8 +28,7 @@ const truncate = (text: string, max = 120): string => {
   return singleLine.length <= max ? singleLine : `${singleLine.slice(0, max - 1)}…`;
 };
 
-const attentionKey = (taskId: TaskId, item: AttentionItem): string =>
-  item.source === 'approval' ? `approval:${item.id}` : `gate:${taskId}:${item.id}`;
+const attentionKey = (taskId: TaskId, item: AttentionItem): string => `${taskId}:${item.source}:${item.id}`;
 
 /**
  * Translates live kernel events into OS notifications for events that require user attention:
@@ -54,7 +53,10 @@ export class SystemNotificationSlice {
   private readonly isFocused: typeof isWindowFocused;
   private readonly dispatch: (opts: DesktopNotificationOptions) => boolean | Promise<boolean>;
 
-  constructor(private readonly ctx: SyncContext, deps: SystemNotificationDeps = {}) {
+  constructor(
+    private readonly ctx: SyncContext,
+    deps: SystemNotificationDeps = {},
+  ) {
     this.getSettings = deps.getSettings ?? getNotificationSettings;
     this.isFocused = deps.isFocused ?? isWindowFocused;
     this.dispatch = deps.dispatch ?? dispatchSystemNotification;
@@ -98,10 +100,14 @@ export class SystemNotificationSlice {
   }
 
   seedWorktrees(taskId: TaskId, worktrees: readonly WorktreeInfo[], eventSeq = 0): void {
+    const integration = worktrees.find((w) => w.seatId === null);
+    this.seedIntegrationHead(taskId, integration?.headSha ?? null, eventSeq);
+  }
+
+  seedIntegrationHead(taskId: TaskId, head: string | null, eventSeq: number) {
     if (eventSeq < (this.worktreeSeqByTask.get(taskId) ?? 0)) return;
     this.worktreeSeqByTask.set(taskId, eventSeq);
-    const integration = worktrees.find((w) => w.seatId === null);
-    if (integration) this.integrationHeadByTask.set(taskId, integration.headSha);
+    this.integrationHeadByTask.set(taskId, head);
   }
 
   markHydrated(): void {
@@ -129,24 +135,18 @@ export class SystemNotificationSlice {
       const gate = item.detail;
       switch (gate.type) {
         case 'ask_user': {
-          const prompt = gate.questions?.[0]?.question || gate.question || item.title || '成员向你发起了提问';
+          const prompt = gate.questions[0]?.question || item.title || '成员向你发起了提问';
           this.emit('questionsAndDecisions', taskId, `需要你回答 · ${taskTitle}`, truncate(prompt), { taskId, tab: 'chat' });
           break;
         }
         case 'staffing_proposal': {
-          const body = gate.rows.length > 0 ? `提议招聘 ${gate.rows.length} 位成员，请确认` : (item.title || '有新的招聘提议待确认');
+          const body = gate.rows.length > 0 ? `提议招聘 ${gate.rows.length} 位成员，请确认` : item.title || '有新的招聘提议待确认';
           this.emit('questionsAndDecisions', taskId, `招聘提议待确认 · ${taskTitle}`, truncate(body), { taskId, tab: 'chat' });
           break;
         }
-        case 'roster_change': {
-          const handles = gate.items.map((entry) => `@${entry.handle}`).join('、');
-          const body = handles ? `涉及成员：${handles}` : (item.title || '有成员变更提议待确认');
-          this.emit('questionsAndDecisions', taskId, `成员变更待确认 · ${taskTitle}`, truncate(body), { taskId, tab: 'chat' });
-          break;
-        }
         case 'review_escalation': {
-          const body = `@${gate.authorHandle} 的交付审查已升级，请裁决`;
-          this.emit('questionsAndDecisions', taskId, `审查升级待裁决 · ${taskTitle}`, truncate(body), { taskId, tab: 'chat' });
+          const body = `@${gate.authorHandle} 的派工单需要你决定`;
+          this.emit('questionsAndDecisions', taskId, `等你决定 · ${taskTitle}`, truncate(body), { taskId, tab: 'chat' });
           break;
         }
         case 'quota_blocked': {
@@ -175,10 +175,7 @@ export class SystemNotificationSlice {
     if (!this.hydrated) return;
 
     const hasNewCandidate =
-      worktree.state === 'ready'
-      && Boolean(worktree.headSha)
-      && worktree.headSha !== worktree.baseSha
-      && worktree.headSha !== prevHead;
+      worktree.state === 'ready' && Boolean(worktree.headSha) && worktree.headSha !== worktree.baseSha && worktree.headSha !== prevHead;
     if (!hasNewCandidate) return;
 
     if (this.prevRunningByTask.get(taskId)) {
@@ -186,7 +183,10 @@ export class SystemNotificationSlice {
       return;
     }
     const taskTitle = this.taskTitle(taskId);
-    this.emit('mergeConfirmation', taskId, `等待合入确认 · ${taskTitle}`, '集成分支已有待合入提交，点击查看差异并确认合入', { taskId, tab: 'diff' });
+    this.emit('mergeConfirmation', taskId, `等待合入确认 · ${taskTitle}`, '集成分支已有待合入提交，点击查看差异并确认合入', {
+      taskId,
+      tab: 'diff',
+    });
   }
 
   onBoardEvent(event: BoardEvent): void {
@@ -199,11 +199,23 @@ export class SystemNotificationSlice {
       const taskTitle = this.taskTitle(event.taskId);
       this.pendingMergeByTask.delete(event.taskId);
       if (gate.status === 'conflict') {
-        this.emit('mergeConfirmation', event.taskId, `合入存在冲突 · ${taskTitle}`, `目标分支 ${gate.targetBranch} 存在合入冲突，请查看`, { taskId: event.taskId, tab: 'diff' });
+        this.emit('mergeConfirmation', event.taskId, `合入存在冲突 · ${taskTitle}`, `目标分支 ${gate.targetBranch} 存在合入冲突，请查看`, {
+          taskId: event.taskId,
+          tab: 'diff',
+        });
       } else if (gate.status === 'stale') {
-        this.emit('mergeConfirmation', event.taskId, `合入预览已过期 · ${taskTitle}`, `目标分支 ${gate.targetBranch} 或候选提交已变化，请刷新预览后确认`, { taskId: event.taskId, tab: 'diff' });
+        this.emit(
+          'mergeConfirmation',
+          event.taskId,
+          `合入预览已过期 · ${taskTitle}`,
+          `目标分支 ${gate.targetBranch} 或候选提交已变化，请刷新预览后确认`,
+          { taskId: event.taskId, tab: 'diff' },
+        );
       } else {
-        this.emit('mergeConfirmation', event.taskId, `等待合入确认 · ${taskTitle}`, `目标分支 ${gate.targetBranch} 已有待确认合入变更`, { taskId: event.taskId, tab: 'diff' });
+        this.emit('mergeConfirmation', event.taskId, `等待合入确认 · ${taskTitle}`, `目标分支 ${gate.targetBranch} 已有待确认合入变更`, {
+          taskId: event.taskId,
+          tab: 'diff',
+        });
       }
       return;
     }
@@ -226,6 +238,12 @@ export class SystemNotificationSlice {
 
   onTaskSummaryUpdated(taskId: TaskId, summary: TaskSummary | null): void {
     if (!summary || summary.status === 'archived') {
+      this.ctx.forgetSeatHandles(taskId);
+      this.integrationHeadByTask.delete(taskId);
+      this.worktreeSeqByTask.delete(taskId);
+      this.unseededBgTasks.delete(taskId);
+      for (const seen of [this.seenAttention, this.seenBoardEvents])
+        for (const key of seen) if (key.startsWith(taskId + ':')) seen.delete(key);
       this.prevRunningByTask.delete(taskId);
       this.pendingMergeByTask.delete(taskId);
       return;
@@ -239,13 +257,15 @@ export class SystemNotificationSlice {
       if (summary.todoCount > 0) return;
 
       if (hasPendingMerge && this.getSettings().events.mergeConfirmation) {
-        this.emit('mergeConfirmation', taskId, `等待合入确认 · ${summary.title}`, '本轮已完成并合入集成分支，点击查看差异并确认合入', { taskId, tab: 'diff' });
+        this.emit('mergeConfirmation', taskId, `等待合入确认 · ${summary.title}`, '本轮已完成并合入集成分支，点击查看差异并确认合入', {
+          taskId,
+          tab: 'diff',
+        });
         return;
       }
 
-      const body = summary.failedSeatCount > 0
-        ? `有 ${summary.failedSeatCount} 个成员执行异常，请查看详情`
-        : '当前回合已完成，可查看回复并继续';
+      const body =
+        summary.failedSeatCount > 0 ? `有 ${summary.failedSeatCount} 个成员执行异常，请查看详情` : '当前回合已完成，可查看回复并继续';
       this.emit('turnEnded', taskId, `回合已结束 · ${summary.title}`, body, { taskId, tab: 'chat' });
     }
   }
@@ -258,18 +278,13 @@ export class SystemNotificationSlice {
   }
 
   private taskTitle(taskId: TaskId): string {
-    const found = this.ctx.state.tasks.find((t) => t.id === taskId)?.title
-      ?? (this.ctx.state.snapshot?.task.id === taskId ? this.ctx.state.snapshot.task.title : null);
+    const found =
+      this.ctx.state.tasks.find((t) => t.id === taskId)?.title ??
+      (this.ctx.state.snapshot?.task.id === taskId ? this.ctx.state.snapshot.task.title : null);
     return found?.trim() || '当前任务';
   }
 
-  private emit(
-    category: NotificationEventCategory,
-    taskId: TaskId,
-    title: string,
-    body: string,
-    click: DesktopNotificationClick,
-  ): void {
+  private emit(category: NotificationEventCategory, taskId: TaskId, title: string, body: string, click: DesktopNotificationClick): void {
     const settings = this.getSettings();
     const { state } = this.ctx;
     const isActiveTaskVisible = state.primaryNav === 'task' && state.activeTaskId === taskId;

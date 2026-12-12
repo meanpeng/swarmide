@@ -1,11 +1,24 @@
 /** Text the kernel sends to seats: the mailbox batch of a turn / steer, and the per-seat system prompt. */
 import type {
-  AbsPath, ContextPaths, DraftAttachment, ReviewBlocker, Seat, SeatId, Task, TaskId, UserMessagePayload,
+  AbsPath,
+  ContextPaths,
+  DraftAttachment,
+  ReviewBlocker,
+  Seat,
+  SeatId,
+  Task,
+  TaskId,
+  UserMessagePayload,
 } from '@swarmide/shared';
 import type { Store } from '../db/store';
-import { clipText, formatInlineBlockers, formatInlineQuestions, formatInlineVerification, stripInlineVerificationText } from './mcp-compact';
+import { clipText, formatInlineBlockers, formatInlineQuestions } from './mcp-compact';
 
-export function formatMailboxBatch(store: Store, taskId: TaskId, seqs: number[], includeMentionMeta = false): { text: string; images: AbsPath[] } {
+export function formatMailboxBatch(
+  store: Store,
+  taskId: TaskId,
+  seqs: number[],
+  includeMentionMeta = false,
+): { text: string; images: AbsPath[] } {
   const events = store.board.eventsBySeqs(taskId, seqs);
   const lines: string[] = [];
   const images: AbsPath[] = [];
@@ -21,14 +34,12 @@ export function formatMailboxBatch(store: Store, taskId: TaskId, seqs: number[],
             : e.from.seatId;
     const rawPayload = e.payload && typeof e.payload === 'object' ? (e.payload as Record<string, unknown>) : null;
     const isDisputeForLead = includeMentionMeta && e.kind === 'gate' && rawPayload?.type === 'dispute';
-    const verification = rawPayload?.verification as { source?: string; checks?: Array<{ command: string; exitCode: number; output: string }> } | undefined;
-    const hasInlineVerification = e.kind === 'review_request' && verification?.source === 'author_reported' && Array.isArray(verification.checks) && verification.checks.length > 0;
-    const rawBody = hasInlineVerification ? stripInlineVerificationText(e.body, verification) : e.body;
-    const body = e.kind === 'review_request' && rawBody.length > 2400
-      ? `${rawBody.slice(0, 2400)}…（完整提审见 #${e.seq}）`
-      : isDisputeForLead && rawBody.length > 500
-        ? `${clipText(rawBody, 500)}（完整申诉见 #${e.seq}）`
-        : rawBody;
+    const body =
+      e.kind === 'review_request' && e.body.length > 2400
+        ? `${e.body.slice(0, 2400)}…（完整提审见 #${e.seq}）`
+        : isDisputeForLead && e.body.length > 500
+          ? `${clipText(e.body, 500)}（完整申诉见 #${e.seq}）`
+          : e.body;
     let line = `[#${e.seq} 来自 ${sender}] ${body}`;
     if ((e.kind === 'review_request' || e.kind === 'review_verdict' || e.kind === 'handoff') && e.refs.length > 0) {
       line += `\n[关联记录，可用 board_read 读取] ${e.refs.map((seq) => `#${seq}`).join('、')}`;
@@ -75,7 +86,6 @@ export function formatMailboxBatch(store: Store, taskId: TaskId, seqs: number[],
       line += formatContextPaths('改动路径', rawPayload?.changedPaths as ContextPaths | undefined);
     }
 
-
     if (includeMentionMeta && e.kind === 'gate' && rawPayload) {
       if (rawPayload.decisionOwner === 'lead' && rawPayload.status === 'pending') {
         line += formatLeadPendingDecisionNotice(e.seq, rawPayload);
@@ -84,13 +94,7 @@ export function formatMailboxBatch(store: Store, taskId: TaskId, seqs: number[],
       }
     }
     if (rawPayload?.type === 'assign' && rawPayload.verificationAvailable === true) {
-      const checks = store.tasks.getTask(e.taskId)?.contract?.deliveryChecks;
-      line += checks?.length
-        ? '\n[交付验证] 直接用 submit_for_review 提审，内核会先检查候选提交。'
-        : '\n[交付验证] 改完后调 prepare_delivery_check，在工作树跑验证，并用 submit_for_review 附 preparedSeq 与检查摘录。';
-    }
-    if (hasInlineVerification && verification?.checks) {
-      line += `\n[作者验证摘录]\n${formatInlineVerification(verification.checks, 300)}`;
+      line += '\n[交付] 调用 submit_for_review，内核会检查候选提交。';
     }
     const reviewRound = typeof rawPayload?.round === 'number' ? rawPayload.round : null;
     if (e.kind === 'review_request' && reviewRound !== null && reviewRound >= 2) {
@@ -98,14 +102,18 @@ export function formatMailboxBatch(store: Store, taskId: TaskId, seqs: number[],
     }
     const deliverySha = typeof rawPayload?.deliverySha === 'string' ? rawPayload.deliverySha : null;
     if (e.kind === 'review_request' && ref && deliverySha && deliverySha !== 'no-git-commit') {
-      line += '\n[审查复跑] 需补测时调 run_review_check（可用 filter 跑子集），等结果回传后再提交审查结论。';
+      const authorSeatId = e.from.kind === 'seat' ? e.from.seatId : null;
+      const authorWt = authorSeatId ? store.runtime.worktree(taskId, authorSeatId) : null;
+      const pathHint = authorWt?.path ? ` 作者工作树（只读核验）：${authorWt.path}。` : '';
+      line += `\n[待审代码] 用上述工具参数调用 read_review_candidate。diffPath 读差异，readPath 读固定提交的源码；主工作区仍是旧版。${pathHint}`;
     }
-    const isRejectedForAuthor = !includeMentionMeta && (
-      (e.kind === 'review_verdict' && rawPayload?.verdict === 'changes_requested')
-      || (e.kind === 'handoff' && rawPayload?.type === 'review_round_feedback')
-    );
+    const isRejectedForAuthor =
+      !includeMentionMeta &&
+      ((e.kind === 'review_verdict' && rawPayload?.verdict === 'changes_requested') ||
+        (e.kind === 'handoff' && rawPayload?.type === 'review_round_feedback'));
     if (isRejectedForAuthor) {
-      line += '\n[申诉权] 若阻断违背前提、超范围、属极端构造或事实误读，可附证据调 dispute（传 blockerIds）提请主控仲裁；其余真问题直接修复。';
+      line +=
+        '\n[申诉权] 若阻断违背前提、超范围、属极端构造或事实误读，可附证据调 dispute（传 blockerIds）提请主控仲裁；其余真问题直接修复。';
     }
     lines.push(line);
   }
@@ -120,11 +128,6 @@ function formatContextPaths(label: string, sample: ContextPaths | undefined): st
 }
 
 function formatLeadPendingDecisionNotice(gateSeq: number, p: Record<string, unknown>): string {
-  if (p.type === 'review_escalation') {
-    const blockers = Array.isArray(p.blockers) ? (p.blockers as ReviewBlocker[]) : [];
-    const inline = blockers.length ? `\n${formatInlineBlockers(blockers, 900)}` : '';
-    return `\n[待主控裁决] gateSeq=${gateSeq}，可直接 resolve_decision(reopen/waive) 或 arbitrate_review 降级阻断。${inline}`;
-  }
   if (p.type === 'ask_user') {
     const inline = formatInlineQuestions(p, gateSeq, 900);
     const action = inline.truncated
@@ -139,11 +142,9 @@ function formatLeadPendingDecisionNotice(gateSeq: number, p: Record<string, unkn
 }
 
 function formatLeadDisputeNotice(disputeSeq: number, p: Record<string, unknown>): string {
-  const blockers = Array.isArray(p.disputedBlockers)
-    ? (p.disputedBlockers as Array<ReviewBlocker & { index?: number; id?: string }>)
-    : [];
+  const blockers = Array.isArray(p.disputedBlockers) ? (p.disputedBlockers as Array<ReviewBlocker & { index?: number; id?: string }>) : [];
   const inline = blockers.length ? `\n${formatInlineBlockers(blockers, 600)}` : '';
-  return `\n[申诉待仲裁] disputeSeq=${disputeSeq}。核对证据后，可用 arbitrate_review（传 disputeSeq 或 demoteIds）精确降级不成立阻断，或 board_post 回复驳回。${inline}`;
+  return `\n[申诉待仲裁] disputeSeq=${disputeSeq}。核对证据后用 arbitrate(decision="demote"，传 disputeSeq 或 demoteIds) 精确降级不成立阻断，或用其它仲裁决定收尾。${inline}`;
 }
 
 /**
@@ -154,11 +155,17 @@ function toolReferenceLine(kind: string, payload: unknown, seq?: number): string
   if (typeof payload !== 'object' || payload === null) return null;
   const p = payload as Record<string, unknown>;
   if (typeof p.assignmentId !== 'string') return null;
-  const isRef = kind === 'review_request'
-    || (kind === 'review_verdict' && p.verdict === 'changes_requested')
-    || (kind === 'gate' && (p.type === 'review_escalation' || p.type === 'dispute'))
-    || p.type === 'assign' || p.type === 'delivery_check_failed' || p.type === 'delivery_preflight_failed' || p.type === 'review_check_result'
-    || p.type === 'review_escalation_decision' || p.type === 'integration_conflict' || p.type === 'review_round_feedback';
+  const isRef =
+    kind === 'review_request' ||
+    (kind === 'review_verdict' && p.verdict === 'changes_requested') ||
+    (kind === 'gate' && (p.type === 'review_escalation' || p.type === 'dispute')) ||
+    p.type === 'assign' ||
+    p.type === 'delivery_preflight_failed' ||
+    p.type === 'review_escalation_decision' ||
+    p.type === 'integration_conflict' ||
+    p.type === 'review_round_feedback' ||
+    p.type === 'arbitration_pending' ||
+    p.type === 'arbitration_overdue';
   if (!isRef) return null;
   const parts = [`assignmentId=${p.assignmentId}`];
   if (typeof p.round === 'number') parts.push(`round=${p.round}`);
@@ -170,7 +177,11 @@ function toolReferenceLine(kind: string, payload: unknown, seq?: number): string
   return `[工具参数，仅供调用工具，勿向用户复述] ${parts.join('；')}`;
 }
 
-export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: string | null, leadFullAccess = false): string {
+/** Model-selection guidance for the lead, returned by check_resources at hiring time instead of living in the resident prompt. */
+export const STAFFING_GUIDE =
+  '按风险、够用即可选型；成员名单里的模型仅为默认建议，参考相对成本档与分档记分卡。中低难度及一次性侦察用低成本模型，缺执行样本可先试小单；中高难度再用中高成本模型；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审；结论只靠单一模型判断且出错代价高时，跨模型的只读独立意见通常值得，请它找反例时先别亮出你的倾向。避开额度低的后端，优先复用已有成员。';
+
+export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: string | null): string {
   const parts: string[] = [];
   parts.push(`你是 SwarmIDE 任务「${task.title}」中的成员「${seat.handle}」（role=${seat.role}，access=${seat.access}）。`);
   if (seat.charter.responsibility) parts.push(`职责：${seat.charter.responsibility}`);
@@ -184,24 +195,35 @@ export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: st
   }
   parts.push('长回合中途汇报才用 board_post(silent=true)，勿与末回复重复；需对方接手/回复才定向投递并写明下一步。');
   if (seat.role === 'lead') {
-    parts.push('主理原则：单个简单任务主控直接完成，不派成员。需分工时按风险、够用即可选型，尊重用户指定，默认中文名。招聘/大派活前查 check_resources（治理加 includeRoster=true），看相对成本档与分档记分卡；成员名单模型仅为默认建议。中低难度及一次性侦察用低成本模型（propose_staffing 省 effort 自动取中低档，临时侦察传 ephemeral=true），缺执行样本可先试小单；中高难度再用中高成本模型；并发/权限/迁移/安全/公共契约等高风险才点名高档独立深审，并先派跨模型只读幕僚给反例（不先亮倾向）。避低额后端，优先复用成员。');
-    parts.push('审查：简单实现可跳过审查或由主控直审（assign 不传 checkers）；需提审的写交付遵循作者不自审，assign 显式只传一名 checker，高风险再多人；咨询/侦察不传 checkers（直接 report_done 结案）。任务内换档：assign 不收 model，先对空闲成员 switch_model（显式传 effort，省略即 null；AGY 用 check_resources 的基础 ID+支持档位）再 assign，仅影响本任务；勿用同名招聘或 revise_roster 代替。');
-    parts.push('派活前定 set_task_contract；独立交付并行，有依赖等合入后再派。续作留上下文，跨阶段可 reset，用量达 50% 可 compact。对用户用平实语言与 #序号，省内部 ID。');
-    parts.push('多成员阶段计划中用 @成员名 标注参与成员。');
-    parts.push(leadFullAccess
-      ? '当前完全放行：propose_staffing/revise_roster 立即生效；成员待裁决直接 resolve_decision 或 switch_model，脱离前提阻断可 arbitrate_review。向用户澄清必须调 swarm MCP 的 ask_user（1~4 选项题，推荐置顶标 (Recommended)，2 分钟无操作自动采纳），禁调 CLI 内置 ask_question/AskUserQuestion。'
-      : '招聘与花名册变更待用户批准。向用户澄清必须调 swarm MCP 的 ask_user（1~4 选项题，推荐置顶标 (Recommended)），禁调 CLI 内置 ask_question/AskUserQuestion；简单事实先自查。');
-    parts.push('纯内部调度无需汇报用户时，末回复仅输出 [SILENT] 静默收尾；向用户收尾时汇报交付结果和验证，遇可复用 harness 问题再说明根因。');
+    parts.push(
+      '主理原则：单个简单任务主控直接完成，不派成员。需分工时先查 check_resources，按其返回的 staffingGuide 选型（按风险、够用即可，尊重用户指定）；招聘、换模型、管理上下文的具体用法见各工具说明。',
+    );
+    parts.push(
+      '派活：成员看不到你和用户的对话，assign.brief 就是它拿到的全部信息，写清目标、范围、不做什么和怎么验收。派活前定 set_task_contract；独立交付并行，有依赖等合入后再派；多成员阶段计划中用 @成员名 标注参与成员。',
+    );
+    parts.push(
+      '审查：独立审查人写进作者的 assign.checkers，提审后内核自动通知；通常一人，高风险再加。不指定时审查落回主控自己，只适合简单实现；用户或任务要求独立审查时必须指定他人，自己派的活自己审等于没审。咨询/侦察不传 checkers，由成员 report_done。',
+    );
+    parts.push(
+      '待你处理的事项（成员待裁决、仲裁、命令申请、额度阻塞）到达时会附带操作提示，按提示调用对应工具；这些事项不处理，成员就一直停着。',
+    );
+    parts.push(
+      '对用户：用平实语言与 #序号，省内部 ID；简单事实先自查。澄清必须调 swarm MCP 的 ask_user，禁调 CLI 内置 ask_question/AskUserQuestion（它们绕过看板，用户看不到也答不了）。纯内部调度无需汇报用户时，末回复仅输出 [SILENT] 静默收尾；向用户收尾时汇报交付结果和验证，遇可复用 harness 问题再说明根因。',
+    );
   } else {
-    parts.push(leadFullAccess
-      ? '主控已完全放行，需澄清必须调 swarm MCP 的 ask_user 交主控裁决，禁调 CLI 内置 ask_question/AskUserQuestion。'
-      : '需向用户澄清必须调 swarm MCP 的 ask_user，禁调 CLI 内置 ask_question/AskUserQuestion。');
-    parts.push('协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具套娃（需并行拆活请提给主控）；硬约束内自主选更优方案，提审/审查后一句话确认，测试优先摘录。');
-    parts.push(seat.access === 'read'
-      ? '只读职责：审查按 review_verdict 区分阻断与建议；咨询/侦察给基于事实的结论、证据与反例，完成后调 report_done（带派活单时传 assignmentId）。'
-      : task.contract?.deliveryChecks?.length
-        ? '写交付流程：改完后调 submit_for_review，内核先跑任务约定的检查。参与审查时按 review_verdict 区分阻断与建议。'
-        : '写交付流程：改完后调 prepare_delivery_check，在工作树跑验证，再用 submit_for_review 附 preparedSeq 与检查摘录（禁带凭证）；参与审查时按 review_verdict 区分阻断与建议。');
+    parts.push(
+      '需澄清必须调 swarm MCP 的 ask_user 交主控裁决，禁调 CLI 内置 ask_question/AskUserQuestion（它们绕过看板，主控和用户都收不到）。',
+    );
+    parts.push(
+      '协作原则：用 swarm 工具同步/交接，禁自行 git commit/push（交付时内核代提交），禁调内置子代理/Agent 工具（其开销和过程主控与看板都看不到；需并行拆活请提给主控）；硬约束内自主选更优方案，提审/审查后一句话确认，汇报测试结果摘关键输出、不贴全文。',
+    );
+    parts.push(
+      seat.access === 'read'
+        ? '只读职责：审查用 review_verdict 区分阻断与建议，提交即结案，勿再调 report_done。仅咨询/侦察调 report_done（有单号则传 assignmentId）。'
+        : task.contract?.deliveryChecks?.length
+          ? '写交付流程：改完后调 submit_for_review，内核先跑任务约定的检查。参与审查时按 review_verdict 区分阻断与建议。'
+          : '写交付流程：改完后调用 submit_for_review，内核会检查候选；参与审查时按 review_verdict 区分阻断与建议。',
+    );
   }
   if (experienceSection) parts.push(experienceSection);
   return parts.join('\n');

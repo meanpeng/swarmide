@@ -39,8 +39,7 @@ import { FilesView } from './components/FilesView';
 import { FileContextMenu } from './components/FileContextMenu';
 import { InAppFileOpener } from './components/InAppFileOpener';
 
-const TAB_PANEL_CLS =
-  'flex-1 min-h-0 flex flex-col overflow-hidden rounded-none focus-visible:ring-inset focus-visible:ring-offset-0';
+const TAB_PANEL_CLS = 'flex-1 min-h-0 flex flex-col overflow-hidden rounded-none focus-visible:ring-inset focus-visible:ring-offset-0';
 
 const NOTICE_TONE: Record<NoticeBanner['level'], string> = {
   error: 'bg-destructive-subtle border-destructive-line text-destructive-subtle-foreground',
@@ -112,97 +111,97 @@ function SwarmShell() {
 
   return (
     <AvatarSlotsProvider value={avatarSlots}>
-    <div className="h-screen w-screen flex overflow-hidden bg-background text-foreground">
-      <Sidebar />
+      <div className="h-screen w-screen flex overflow-hidden bg-background text-foreground">
+        <Sidebar />
 
-      {primaryNav === 'roles' ? (
-        <RolesView />
-      ) : primaryNav === 'settings' ? (
-        <SettingsView />
-      ) : (
-        <div className="flex-1 min-w-0 flex overflow-hidden">
-          <Tabs
-            value={centerTab}
-            onValueChange={(next) => setCenterTab(next as CenterTab)}
-            className="flex-1 min-w-0 gap-0 overflow-hidden"
-          >
-            <main className="relative flex-1 min-w-0 flex flex-col bg-background overflow-hidden">
-              <TopBar />
+        {primaryNav === 'roles' ? (
+          <RolesView />
+        ) : primaryNav === 'settings' ? (
+          <SettingsView />
+        ) : (
+          <div className="flex-1 min-w-0 flex overflow-hidden">
+            <Tabs
+              value={centerTab}
+              onValueChange={(next) => setCenterTab(next as CenterTab)}
+              className="flex-1 min-w-0 gap-0 overflow-hidden"
+            >
+              <main className="relative flex-1 min-w-0 flex flex-col bg-background overflow-hidden">
+                <TopBar />
 
-              {visibleNotices.length > 0 && (
-                <div
-                  data-testid="notice-toast-stack"
-                  className="pointer-events-none absolute top-[52px] right-4 z-30 flex flex-col items-end gap-1.5 max-w-[420px]"
-                >
-                  {visibleNotices.map((n) => (
-                    <div
-                      key={n.id}
-                      data-testid={`notice-toast-${n.id}`}
-                      role={n.level === 'error' ? 'alert' : 'status'}
-                      onMouseEnter={() => pauseNoticeDismiss(n.id)}
-                      onMouseLeave={() => resumeNoticeDismiss(n.id)}
-                      className={cn(
-                        'pointer-events-auto rounded-xl border px-3 py-1.5 text-xs shadow-md backdrop-blur-sm flex items-center gap-2',
-                        NOTICE_TONE[n.level],
-                      )}
-                    >
-                      <div className="min-w-0 leading-snug break-words">
-                        <MarkdownContent content={n.message} inline />
-                      </div>
-                      {n.count && n.count > 1 && (
-                        <Badge
-                          data-testid={`notice-count-${n.id}`}
-                          variant="secondary"
-                          className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
-                        >
-                          ×{n.count}
-                        </Badge>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label="关闭通知"
-                        onClick={() => dismissNotice(n.id)}
-                        className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
+                {visibleNotices.length > 0 && (
+                  <div
+                    data-testid="notice-toast-stack"
+                    className="pointer-events-none absolute top-[52px] right-4 z-30 flex flex-col items-end gap-1.5 max-w-[420px]"
+                  >
+                    {visibleNotices.map((n) => (
+                      <div
+                        key={n.id}
+                        data-testid={`notice-toast-${n.id}`}
+                        role={n.level === 'error' ? 'alert' : 'status'}
+                        onMouseEnter={() => pauseNoticeDismiss(n.id)}
+                        onMouseLeave={() => resumeNoticeDismiss(n.id)}
+                        className={cn(
+                          'pointer-events-auto rounded-xl border px-3 py-1.5 text-xs shadow-md backdrop-blur-sm flex items-center gap-2',
+                          NOTICE_TONE[n.level],
+                        )}
                       >
-                        <X className="size-3.5" />
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
+                        <div className="min-w-0 leading-snug break-words">
+                          <MarkdownContent content={n.message} inline />
+                        </div>
+                        {n.count && n.count > 1 && (
+                          <Badge
+                            data-testid={`notice-count-${n.id}`}
+                            variant="secondary"
+                            className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
+                          >
+                            ×{n.count}
+                          </Badge>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="关闭通知"
+                          onClick={() => dismissNotice(n.id)}
+                          className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
+                        >
+                          <X className="size-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-              <TabsContent value="chat" className={cn(TAB_PANEL_CLS, !activeTaskId && 'justify-center pb-[12vh]')}>
-                <TimelineView />
-                <ActionDock />
-                <ConnectedQueueBar />
-                <AskUserPanel />
-                <Composer />
-                {!activeTaskId && <DraftTeamBar />}
-              </TabsContent>
-              {EXTRA_TABS.map(([tab, View]) => (
-                <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
-                  <View />
+                <TabsContent value="chat" className={cn(TAB_PANEL_CLS, !activeTaskId && 'justify-center pb-[12vh]')}>
+                  <TimelineView />
+                  <ActionDock />
+                  <ConnectedQueueBar />
+                  <AskUserPanel />
+                  <Composer />
+                  {!activeTaskId && <DraftTeamBar />}
                 </TabsContent>
-              ))}
-              <TerminalDrawer />
-            </main>
-          </Tabs>
+                {EXTRA_TABS.map(([tab, View]) => (
+                  <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
+                    <View />
+                  </TabsContent>
+                ))}
+                <TerminalDrawer />
+              </main>
+            </Tabs>
 
-          {rightPanelOpen && <RightPanel />}
-        </div>
-      )}
+            {rightPanelOpen && <RightPanel />}
+          </div>
+        )}
 
-      <SeatDrawer />
-      <ToolInspector />
-      <SearchModal />
-      <CommandPalette />
-      <GlobalKeybindings />
-      <InAppFileOpener />
-      <FileContextMenu />
-      <ApprovalTrayModal />
-      <ImageViewer />
-    </div>
+        <SeatDrawer />
+        <ToolInspector />
+        <SearchModal />
+        <CommandPalette />
+        <GlobalKeybindings />
+        <InAppFileOpener />
+        <FileContextMenu />
+        <ApprovalTrayModal />
+        <ImageViewer />
+      </div>
     </AvatarSlotsProvider>
   );
 }

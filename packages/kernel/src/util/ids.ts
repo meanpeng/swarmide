@@ -20,5 +20,10 @@ export function sha256(text: string): string {
 /** Short, filesystem/branch-safe slug of an id (drops the prefix). */
 export function shortOf(id: string, len = 8): string {
   const tail = id.includes('_') ? id.slice(id.indexOf('_') + 1) : id;
-  return tail.replace(/[^A-Za-z0-9]/g, '').slice(0, len).toLowerCase() || sha256(id).slice(0, len);
+  return (
+    tail
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, len)
+      .toLowerCase() || sha256(id).slice(0, len)
+  );
 }

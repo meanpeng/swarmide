@@ -14,9 +14,15 @@ export interface WrapUpItem {
 export function summarizeWrapUp(events: readonly BoardEvent[]): WrapUpItem[] {
   return events.flatMap((event) => {
     const experience = parseExperienceRecordedEvent(event);
-    return experience && !experience.undone ? [{
-      key: `exp-${event.seq}`, seq: event.seq, text: `${experience.pendingApproval ? '提交' : EXPERIENCE_ACTION_LABEL[experience.action]}「${experience.title}」`,
-    }] : [];
+    return experience && !experience.undone
+      ? [
+          {
+            key: `exp-${event.seq}`,
+            seq: event.seq,
+            text: `${experience.pendingApproval ? '提交' : EXPERIENCE_ACTION_LABEL[experience.action]}「${experience.title}」`,
+          },
+        ]
+      : [];
   });
 }
 
@@ -27,7 +33,7 @@ export function summarizeWrapUp(events: readonly BoardEvent[]): WrapUpItem[] {
  * （花名册副本、空闲、本任务零参与，由内核按结构化数据计算）；前端只排除快照之后已离职或已开始工作的成员，
  * 真正移除时内核还会再复核一次。
  */
-export function partitionMemberSeats(snapshot: TaskSnapshot): { active: Seat[]; idle: Seat[] } {
+export function partitionMemberSeats(snapshot: Pick<TaskSnapshot, 'seats' | 'idleRosterSeatIds'>): { active: Seat[]; idle: Seat[] } {
   const idleIds = new Set(snapshot.idleRosterSeatIds ?? []);
   const active: Seat[] = [];
   const idle: Seat[] = [];

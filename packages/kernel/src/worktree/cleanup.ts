@@ -7,12 +7,27 @@ import { gitExec } from './git';
 import type { GitExecFn } from './merge-apply';
 
 const REGENERABLE_IGNORED = new Set([
-  'dist', 'build', 'out', 'coverage', '.turbo', '.next', '.nuxt', '.vite', '.cache',
-  '.parcel-cache', '.rollup.cache', '.svelte-kit', '.output', 'storybook-static',
-  '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache',
+  'dist',
+  'build',
+  'out',
+  'coverage',
+  '.turbo',
+  '.next',
+  '.nuxt',
+  '.vite',
+  '.cache',
+  '.parcel-cache',
+  '.rollup.cache',
+  '.svelte-kit',
+  '.output',
+  'storybook-static',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
 ]);
 
-export function isRegenerableIgnored(relPath: string): boolean {
+function isRegenerableIgnored(relPath: string): boolean {
   const segs = relPath.replace(/\\/g, '/').split('/').filter(Boolean);
   return segs.length > 0 && (segs[segs.length - 1]!.endsWith('.tsbuildinfo') || segs.some((s) => REGENERABLE_IGNORED.has(s)));
 }
@@ -73,25 +88,58 @@ export async function cleanupTaskWorktreesLocked(
   const retainedBranches = new Set<string>();
 
   for (const wt of [...all.filter((w) => w.seatId !== null), ...all.filter((w) => w.seatId === null)]) {
-    const keep = (reason: string) => { report.retained.push({ path: wt.path, branch: wt.branch, seatId: wt.seatId, reason }); retainedBranches.add(wt.branch); };
-    const fail = (reason: string) => { failEntry(wt.path, wt.branch, wt.seatId, reason); retainedBranches.add(wt.branch); };
+    const keep = (reason: string) => {
+      report.retained.push({ path: wt.path, branch: wt.branch, seatId: wt.seatId, reason });
+      retainedBranches.add(wt.branch);
+    };
+    const fail = (reason: string) => {
+      failEntry(wt.path, wt.branch, wt.seatId, reason);
+      retainedBranches.add(wt.branch);
+    };
     const busy = keepPaths?.get(wt.path);
-    if (busy) { fail(busy); continue; }
+    if (busy) {
+      fail(busy);
+      continue;
+    }
     if (fs.existsSync(wt.path)) {
       const dirty = await dirtyFiles(wt.path);
-      if (dirty === null) { fail('无法确认工作树状态（git status 失败），待重试'); continue; }
-      if (dirty.size > 0) { keep('有未提交的改动，已保留'); continue; }
+      if (dirty === null) {
+        fail('无法确认工作树状态（git status 失败），待重试');
+        continue;
+      }
+      if (dirty.size > 0) {
+        keep('有未提交的改动，已保留');
+        continue;
+      }
       const headRes = await runGit(wt.path, ['rev-parse', '--verify', 'HEAD']);
       const head = headRes.stdout.trim();
-      if (headRes.code !== 0 || !head) { fail('无法读取工作树 HEAD，待重试'); continue; }
+      if (headRes.code !== 0 || !head) {
+        fail('无法读取工作树 HEAD，待重试');
+        continue;
+      }
       const anc = await checkAncestor(head, targetHead);
-      if (anc === 'error') { fail('无法确认工作树提交是否已合入（git merge-base 失败），待重试'); continue; }
-      if (anc === 'no') { keep('有未合入目标分支的提交，已保留'); continue; }
+      if (anc === 'error') {
+        fail('无法确认工作树提交是否已合入（git merge-base 失败），待重试');
+        continue;
+      }
+      if (anc === 'no') {
+        keep('有未合入目标分支的提交，已保留');
+        continue;
+      }
       const userIgnored = await unregisteredIgnored(wt, runGit);
-      if (userIgnored === null) { fail('无法确认被忽略的文件（git ls-files 失败），待重试'); continue; }
-      if (userIgnored.length > 0) { keep(`含被 .gitignore 忽略的非依赖文件（${userIgnored.slice(0, 3).join('、')}${userIgnored.length > 3 ? ' 等' : ''}），已保留`); continue; }
+      if (userIgnored === null) {
+        fail('无法确认被忽略的文件（git ls-files 失败），待重试');
+        continue;
+      }
+      if (userIgnored.length > 0) {
+        keep(`含被 .gitignore 忽略的非依赖文件（${userIgnored.slice(0, 3).join('、')}${userIgnored.length > 3 ? ' 等' : ''}），已保留`);
+        continue;
+      }
       const rm = await runGit(repoRoot, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', wt.path]);
-      if (rm.code !== 0) { fail(`未移除：${(rm.stderr || rm.stdout).trim().slice(0, 200)}`); continue; }
+      if (rm.code !== 0) {
+        fail(`未移除：${(rm.stderr || rm.stdout).trim().slice(0, 200)}`);
+        continue;
+      }
     }
     store.runtime.updateWorktree(wt.path, { state: 'removed' });
     report.removed.push(wt.path);
@@ -106,19 +154,37 @@ export async function cleanupTaskWorktreesLocked(
   if (refsOut.code !== 0) failEntry(repoRoot, '', null, `无法枚举任务分支（git for-each-ref exit ${refsOut.code}），待重试清理`);
   if (wtListOut.code !== 0) failEntry(repoRoot, '', null, `无法读取工作树列表（git worktree list exit ${wtListOut.code}），待重试清理`);
   if (refsOut.code === 0 && wtListOut.code === 0) {
-    const checkedOut = new Set(wtListOut.stdout.split('\n').filter((l) => l.startsWith('branch refs/heads/')).map((l) => l.slice(18).trim()));
-    for (const line of refsOut.stdout.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const checkedOut = new Set(
+      wtListOut.stdout
+        .split('\n')
+        .filter((l) => l.startsWith('branch refs/heads/'))
+        .map((l) => l.slice(18).trim()),
+    );
+    for (const line of refsOut.stdout
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)) {
       const [branch, sha] = line.split(' ');
       if (!branch || !sha || retainedBranches.has(branch) || checkedOut.has(branch)) continue;
       const bAnc = await checkAncestor(sha, targetHead);
-      if (bAnc === 'error') { failEntry('' as AbsPath, branch, null, '无法确认分支是否已合入（git merge-base 失败），待重试'); continue; }
-      if (bAnc === 'no') { report.retained.push({ path: '' as AbsPath, branch, seatId: null, reason: '分支有未合入目标分支的提交，已保留' }); continue; }
+      if (bAnc === 'error') {
+        failEntry('' as AbsPath, branch, null, '无法确认分支是否已合入（git merge-base 失败），待重试');
+        continue;
+      }
+      if (bAnc === 'no') {
+        report.retained.push({ path: '' as AbsPath, branch, seatId: null, reason: '分支有未合入目标分支的提交，已保留' });
+        continue;
+      }
       if (await deleteBranchIfAt(repoRoot, branch, sha)) report.deletedBranches.push(branch);
       else failEntry('' as AbsPath, branch, null, '分支在检查后被移动或删除失败，待重试');
     }
   }
   for (const d of new Set(all.map((w) => path.dirname(w.path)))) {
-    try { if (fs.existsSync(d) && fs.readdirSync(d).length === 0) fs.rmdirSync(d); } catch { /* best effort */ }
+    try {
+      if (fs.existsSync(d) && fs.readdirSync(d).length === 0) fs.rmdirSync(d);
+    } catch {
+      /* best effort */
+    }
   }
   if (report.removed.some((p) => store.runtime.worktreeByPath(p)?.seatId === null)) {
     store.tasks.updateTask(taskId, { integrationBranch: null }, now());

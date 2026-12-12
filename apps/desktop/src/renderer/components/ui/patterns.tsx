@@ -35,8 +35,16 @@ export function EmptyState({ variant = 'block', className, ...props }: React.Com
 }
 
 /** One line of result feedback under a form or card: an error (alert) by default, a confirmation when `ok`. */
-export function FeedbackLine({ text, ok = false, size = '2xs', testId }: {
-  text: string | null | undefined; ok?: boolean; size?: '2xs' | 'xs'; testId?: string;
+export function FeedbackLine({
+  text,
+  ok = false,
+  size = '2xs',
+  testId,
+}: {
+  text: string | null | undefined;
+  ok?: boolean;
+  size?: '2xs' | 'xs';
+  testId?: string;
 }) {
   if (!text) return null;
   return (
@@ -51,9 +59,20 @@ export function FeedbackLine({ text, ok = false, size = '2xs', testId }: {
 }
 
 /** Top bar of a full page (成员, 设置): title on the left, page-level actions on the right; doubles as the window drag area. */
-export function PageHeader({ title, children, actions }: { title: React.ReactNode; children?: React.ReactNode; actions?: React.ReactNode }) {
+export function PageHeader({
+  title,
+  children,
+  actions,
+}: {
+  title: React.ReactNode;
+  children?: React.ReactNode;
+  actions?: React.ReactNode;
+}) {
   return (
-    <header data-slot="page-header" className="drag-region flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border px-6">
+    <header
+      data-slot="page-header"
+      className="drag-region flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border px-6"
+    >
       <div className="no-drag flex min-w-0 items-center gap-4">
         <h1 className="shrink-0 text-sm font-semibold text-foreground">{title}</h1>
         {children}
@@ -64,11 +83,22 @@ export function PageHeader({ title, children, actions }: { title: React.ReactNod
 }
 
 /** Summary strip at the top of a task tab (看板, Diff): what is shown, a one-line count, and the tab's controls. */
-export function PageToolbar({ title, summary, actions, className }: {
-  title: React.ReactNode; summary?: React.ReactNode; actions?: React.ReactNode; className?: string;
+export function PageToolbar({
+  title,
+  summary,
+  actions,
+  className,
+}: {
+  title: React.ReactNode;
+  summary?: React.ReactNode;
+  actions?: React.ReactNode;
+  className?: string;
 }) {
   return (
-    <div data-slot="page-toolbar" className={cn('flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-6 py-2.5', className)}>
+    <div
+      data-slot="page-toolbar"
+      className={cn('flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-6 py-2.5', className)}
+    >
       <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-xs">
         <span className="text-ui font-semibold text-foreground">{title}</span>
         {summary && <span className="text-muted-foreground">{summary}</span>}
@@ -79,8 +109,20 @@ export function PageToolbar({ title, summary, actions, className }: {
 }
 
 /** A titled section of a page: title, one line of description, an optional action on the right, then its content. */
-export function PageSection({ title, desc, testId, action, className = 'space-y-3', children }: {
-  title: React.ReactNode; desc?: React.ReactNode; testId?: string; action?: React.ReactNode; className?: string; children: React.ReactNode;
+export function PageSection({
+  title,
+  desc,
+  testId,
+  action,
+  className = 'space-y-3',
+  children,
+}: {
+  title: React.ReactNode;
+  desc?: React.ReactNode;
+  testId?: string;
+  action?: React.ReactNode;
+  className?: string;
+  children: React.ReactNode;
 }) {
   const head = (
     <div>
@@ -90,7 +132,14 @@ export function PageSection({ title, desc, testId, action, className = 'space-y-
   );
   return (
     <section className={className} data-testid={testId}>
-      {action ? <div className="flex items-start justify-between gap-3">{head}{action}</div> : head}
+      {action ? (
+        <div className="flex items-start justify-between gap-3">
+          {head}
+          {action}
+        </div>
+      ) : (
+        head
+      )}
       {children}
     </section>
   );

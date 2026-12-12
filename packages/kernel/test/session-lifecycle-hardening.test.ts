@@ -11,18 +11,24 @@ import { gitOrThrow } from '../src/worktree/git';
 import { replayRig, waitFor } from './helpers/adapters';
 import { flush, hireSeats, makeEnv, newTask, send, type Env } from './helpers/flow';
 
-const specs = (...handles: string[]) => handles.map((handle) => ({
-  handle, backend: 'codex' as const, access: 'read' as const, modelId: 'm',
-}));
+const specs = (...handles: string[]) =>
+  handles.map((handle) => ({
+    handle,
+    backend: 'codex' as const,
+    access: 'read' as const,
+    modelId: 'm',
+  }));
 
 test('Codex exits before acknowledging turn/start and leaves delivery for explicit retry', async (t) => {
-  const { deps, transport } = replayRig([
-    { dir: 'out', msg: { id: 1, method: 'turn/start' } },
-  ], 'jsonrpc', { synthetic: ({ method }) => method === 'thread/start' ? { thread: { id: 'native' } } : {} });
+  const { deps, transport } = replayRig([{ dir: 'out', msg: { id: 1, method: 'turn/start' } }], 'jsonrpc', {
+    synthetic: ({ method }) => (method === 'thread/start' ? { thread: { id: 'native' } } : {}),
+  });
   const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters: { codex: new CodexAdapter(deps) } });
   t.after(() => k.close());
   const { task } = await k.orchestrator.createTask({
-    projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask',
+    projectDir: null,
+    lead: { backend: 'codex', modelId: 'm', effort: null },
+    permission: 'ask',
   });
   k.orchestrator.sendMessage({ taskId: task.id, text: '继续任务', mentions: [], focusSeatId: null, clientMessageId: 'start-exit' });
   await waitFor(() => transport.written.some((msg) => msg.method === 'turn/start'), 'request sent');
@@ -49,8 +55,7 @@ test('resetting a running read-only member saves its interrupted turn without a 
 });
 
 function leadTool(env: Env, taskId: TaskId, seatId: SeatId) {
-  return (tool: string, args: Record<string, unknown>) =>
-    env.orch.handleMcpTool({ taskId, seatId, role: 'lead' }, tool, args);
+  return (tool: string, args: Record<string, unknown>) => env.orch.handleMcpTool({ taskId, seatId, role: 'lead' }, tool, args);
 }
 
 test('policy errors stop the original turn after a single attempt and suggest switch_model', async (t) => {
@@ -62,10 +67,17 @@ test('policy errors stop the original turn after a single attempt and suggest sw
   send(env, taskId, '继续审查', 'policy', { focusSeatId: reviewer!.id });
   await waitFor(() => env.codex.sent.length === 1, 'original turn sent');
   const { handle, turnId } = env.codex.sent[0]!;
-  const emitError = (message: string) => env.codex.emitNorm({
-    type: 'error', sessionId: handle.sessionId, backend: handle.backend, turnId, at: Date.now(),
-    kind: 'backend', message, retryable: true,
-  });
+  const emitError = (message: string) =>
+    env.codex.emitNorm({
+      type: 'error',
+      sessionId: handle.sessionId,
+      backend: handle.backend,
+      turnId,
+      at: Date.now(),
+      kind: 'backend',
+      message,
+      retryable: true,
+    });
   emitError('This request was flagged for possible cybersecurity risk');
   emitError('turn failed');
   env.codex.finish(handle, 'error');
@@ -73,7 +85,7 @@ test('policy errors stop the original turn after a single attempt and suggest sw
   await flush();
   assert.equal(env.codex.sent.length, 1);
   assert.match(env.store.tasks.getSeat(taskId, reviewer!.id)!.statusReason!, /switch_model.*cybersecurity risk/);
-  const failure = env.store.board.lastSystemEvent(taskId, 'member_failure')!;
+  const failure = env.store.board.lastSystemEvent(taskId, 'member_stopped')!;
   assert.match(failure.body, /switch_model/);
   assert.equal((failure.payload as { reason: string }).reason, env.store.tasks.getSeat(taskId, reviewer!.id)?.statusReason);
   assert.equal(env.store.board.deliveriesFor(taskId, reviewer!.id, ['failed']).length, 1);
@@ -84,15 +96,29 @@ function review(env: Env, reviewer: Seat, author: Seat, id: string) {
   const assignmentId = id as AssignmentId;
   const deliverySha = 'reviewed-sha';
   const now = Date.now();
-  env.store.workflow.insertAssignment({ title: '测试交付',
-    id: assignmentId, taskId, seatId: author.id, brief: '待审', state: 'in_review',
-    reviewRound: 2, checkerSeatIds: [reviewer.id], deliverySha, createdAt: now, updatedAt: now,
+  env.store.workflow.insertAssignment({
+    title: '测试交付',
+    id: assignmentId,
+    taskId,
+    seatId: author.id,
+    brief: '待审',
+    state: 'in_review',
+    reviewRound: 2,
+    checkerSeatIds: [reviewer.id],
+    deliverySha,
+    createdAt: now,
+    updatedAt: now,
   });
   const request = env.store.board.appendEvent({
-    kind: 'review_request', taskId, from: { kind: 'seat', seatId: author.id }, body: '第 2 轮提审',
-    payload: { assignmentId, round: 2, deliverySha }, createdAt: now,
+    kind: 'review_request',
+    taskId,
+    from: { kind: 'seat', seatId: author.id },
+    body: '第 2 轮提审',
+    payload: { assignmentId, round: 2, deliverySha },
+    createdAt: now,
   });
   env.store.board.insertDelivery(taskId, request.seq, reviewer.id, 'handoff');
+  env.store.board.setDeliveryState(taskId, reviewer.id, [request.seq], 'delivered', now);
   env.store.board.setDeliveryState(taskId, reviewer.id, [request.seq], 'consumed', now);
   return { assignmentId, deliverySha, request };
 }
@@ -105,12 +131,26 @@ test('switch_model wakes an idle reviewer for the outstanding round only', async
   const pending = review(env, reviewer!, author!, 'asg_pending');
   const reported = review(env, reviewer!, author!, 'asg_reported');
   env.store.workflow.insertVerdict('rv_prior', {
-    taskId, assignmentId: pending.assignmentId, checkerSeatId: reviewer!.id,
-    reviewedSha: pending.deliverySha, round: 1, verdict: 'approve', blockers: [], suggestions: [], createdAt: Date.now(),
+    taskId,
+    assignmentId: pending.assignmentId,
+    checkerSeatId: reviewer!.id,
+    reviewedSha: pending.deliverySha,
+    round: 1,
+    verdict: 'approve',
+    blockers: [],
+    suggestions: [],
+    createdAt: Date.now(),
   });
   env.store.workflow.insertVerdict('rv_reported', {
-    taskId, assignmentId: reported.assignmentId, checkerSeatId: reviewer!.id,
-    reviewedSha: reported.deliverySha, round: 2, verdict: 'approve', blockers: [], suggestions: [], createdAt: Date.now(),
+    taskId,
+    assignmentId: reported.assignmentId,
+    checkerSeatId: reviewer!.id,
+    reviewedSha: reported.deliverySha,
+    round: 2,
+    verdict: 'approve',
+    blockers: [],
+    suggestions: [],
+    createdAt: Date.now(),
   });
 
   await leadTool(env, taskId, leadId)('switch_model', { seatHandle: reviewer!.handle, backend: 'antigravity', modelId: 'other' });
@@ -137,8 +177,13 @@ test('host shutdown classifies child exit without affecting the member circuit b
   const closing = env.orch.shutdown();
   env.codex.finish(handle, 'error');
   env.codex.emitNorm({
-    type: 'session_closed', sessionId: handle.sessionId, backend: handle.backend, turnId, at: Date.now(),
-    exitCode: 143, signal: 'SIGTERM',
+    type: 'session_closed',
+    sessionId: handle.sessionId,
+    backend: handle.backend,
+    turnId,
+    at: Date.now(),
+    exitCode: 143,
+    signal: 'SIGTERM',
   });
   await closing;
 
@@ -146,7 +191,7 @@ test('host shutdown classifies child exit without affecting the member circuit b
   assert.equal(env.store.tasks.getSeat(taskId, reviewer!.id)?.statusReason, 'host_shutdown');
   assert.equal(env.store.tasks.getSeat(taskId, reviewer!.id)?.runtime, 'idle');
   assert.equal(env.store.runtime.getSession(handle.sessionId)?.state, 'closed');
-  assert.equal(env.store.board.lastSystemEvent(taskId, 'member_failure'), null);
+  assert.equal(env.store.board.lastSystemEvent(taskId, 'member_stopped'), null);
   assert.equal(env.store.board.deliveriesFor(taskId, reviewer!.id, ['unknown_outcome']).length, 1);
 });
 
@@ -157,12 +202,15 @@ test('check_resources identifies assignments, reviews and speaking participation
   const [reviewer, author, speaker] = await hireSeats(env.orch, taskId, leadId, specs('审查', '作者', '发言', '闲置'));
   review(env, reviewer!, author!, 'asg_participation');
   await env.orch.handleMcpTool({ taskId, seatId: speaker!.id, role: 'member' }, 'board_post', { text: '项目进展', silent: true });
-  const result = await leadTool(env, taskId, leadId)('check_resources', { refresh: false, includeScorecards: false }) as {
+  const result = (await leadTool(env, taskId, leadId)('check_resources', { refresh: false, includeScorecards: false })) as {
     activeSeats: Array<{ handle: string; role: string; participatedInTask: boolean }>;
   };
   assert.equal(result.activeSeats.find((s) => s.role === 'lead')?.participatedInTask, true);
   assert.deepEqual(Object.fromEntries(result.activeSeats.filter((s) => s.role === 'member').map((s) => [s.handle, s.participatedInTask])), {
-    审查: true, 作者: true, 发言: true, 闲置: false,
+    审查: true,
+    作者: true,
+    发言: true,
+    闲置: false,
   });
 });
 
@@ -173,9 +221,13 @@ test('seat/dismiss with cascadeWorkspaceRoster=false keeps the roster entry and 
     await env.cleanup();
     fs.rmSync(projectDir, { recursive: true, force: true });
   });
-  const spawnTask = (title: string) => env.orch.createTask({
-    title, projectDir, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask',
-  });
+  const spawnTask = (title: string) =>
+    env.orch.createTask({
+      title,
+      projectDir,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
   const { task: first } = await spawnTask('来源任务');
   const [source] = await hireSeats(env.orch, first.id, first.leadSeatId, specs('历史岗位'));
   const { task: second } = await spawnTask('其他任务');
@@ -185,7 +237,10 @@ test('seat/dismiss with cascadeWorkspaceRoster=false keeps the roster entry and 
   assert.equal(copy.lifecycle, 'active');
 
   const dismissed = await new RpcDispatcher(env.orch).call('seat/dismiss', {
-    taskId: first.id, seatId: source!.id, discardUnmergedWork: true, cascadeWorkspaceRoster: false,
+    taskId: first.id,
+    seatId: source!.id,
+    discardUnmergedWork: true,
+    cascadeWorkspaceRoster: false,
   });
   assert.equal(dismissed.lifecycle, 'dismissed');
   assert.equal(env.store.tasks.getSeat(second.id, copy.id)?.lifecycle, 'active');
@@ -201,9 +256,13 @@ test('clearIdleRoster rechecks synchronized copies and keeps the shared Git work
   });
   await gitOrThrow(projectDir, ['init', '-b', 'main']);
   await gitOrThrow(projectDir, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'init']);
-  const spawnTask = (title: string) => env.orch.createTask({
-    title, projectDir, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask',
-  });
+  const spawnTask = (title: string) =>
+    env.orch.createTask({
+      title,
+      projectDir,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
   const { task: source } = await spawnTask('来源任务');
   const { task: current } = await spawnTask('当前任务');
   const handles = ['可清理', '新派活', '新排队', '看板引用'];
@@ -216,19 +275,36 @@ test('clearIdleRoster rechecks synchronized copies and keeps the shared Git work
 
   await leadTool(env, current.id, current.leadSeatId)('assign', { title: '测试派活', seatHandle: assigned!.handle, brief: '核对交付范围' });
   env.store.board.insertQueued({
-    id: 'q_late' as QueuedMessageId, taskId: current.id, seatId: queued!.id,
-    route: { mode: 'focus', seatId: queued!.id }, clientMessageId: 'late', text: '有新工作',
-    mentions: [], focusSeatId: queued!.id, attachments: [], reason: 'requested', rejections: [],
-    sendNowAt: null, createdAt: Date.now(), updatedAt: Date.now(),
+    id: 'q_late' as QueuedMessageId,
+    taskId: current.id,
+    seatId: queued!.id,
+    route: { mode: 'focus', seatId: queued!.id },
+    clientMessageId: 'late',
+    text: '有新工作',
+    mentions: [],
+    focusSeatId: queued!.id,
+    attachments: [],
+    reason: 'requested',
+    rejections: [],
+    sendNowAt: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
   });
   env.store.board.appendEvent({
-    taskId: current.id, kind: 'system', from: { kind: 'kernel' }, body: '为岗位添加记录',
-    payload: { type: 'request_staff', reason: '为岗位添加记录', suggestedRole: null, nested: [{ owner: referenced!.id }] }, createdAt: Date.now(),
+    taskId: current.id,
+    kind: 'system',
+    from: { kind: 'kernel' },
+    body: '为岗位添加记录',
+    payload: { type: 'stall', stage: 1, pendingWork: '为岗位添加记录', nested: [{ owner: referenced!.id }] },
+    createdAt: Date.now(),
   });
 
   const rosterBefore = env.store.tasks.workspaceMembers(projectDir);
   const result = await rpc.call('seat/clearIdleRoster', { taskId: current.id, seatIds: selected });
-  assert.deepEqual(result.removed.map((s) => s.id), [clearable!.id]);
+  assert.deepEqual(
+    result.removed.map((s) => s.id),
+    [clearable!.id],
+  );
   const skipped = new Map(result.skipped.map((s) => [s.handle, s.reason]));
   assert.match(skipped.get(assigned!.handle)!, /派活|工作/);
   assert.match(skipped.get(queued!.handle)!, /排队|投递|工作/);
@@ -254,11 +330,19 @@ test('quota_blocked includes worktree dirty summary and switch_model auto-delive
   await gitOrThrow(projectDir, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'init']);
 
   const { task } = await env.orch.createTask({
-    title: '切模接力测试', projectDir, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'full_access',
+    title: '切模接力测试',
+    projectDir,
+    lead: { backend: 'codex', modelId: 'm', effort: null },
+    permission: 'full_access',
   });
-  const [dev] = await hireSeats(env.orch, task.id, task.leadSeatId, [{
-    handle: '开发岗', access: 'write', backend: 'claude-code', modelId: 'claude-opus-5-5',
-  }]);
+  const [dev] = await hireSeats(env.orch, task.id, task.leadSeatId, [
+    {
+      handle: '开发岗',
+      access: 'write',
+      backend: 'claude-code',
+      modelId: 'claude-opus-5-5',
+    },
+  ]);
   const callLead = leadTool(env, task.id, task.leadSeatId);
   await callLead('assign', { title: '测试派活', seatHandle: '开发岗', brief: '修改 a.txt 并补充 b.txt' });
   await waitFor(() => env.claude.sent.length === 1, 'dev turn sent');
@@ -300,9 +384,13 @@ test('inherited roster members with default checksHandles remain in idleRosterSe
   await gitOrThrow(projectDir, ['init', '-b', 'main']);
   await gitOrThrow(projectDir, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'init']);
 
-  const spawnTask = (title: string) => env.orch.createTask({
-    title, projectDir, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask',
-  });
+  const spawnTask = (title: string) =>
+    env.orch.createTask({
+      title,
+      projectDir,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
   const { task: source } = await spawnTask('来源任务');
   await hireSeats(env.orch, source.id, source.leadSeatId, [
     { handle: '开发', backend: 'codex', access: 'read', modelId: 'm' },
@@ -334,9 +422,13 @@ test('agent_message payload referencing idle seatIds keeps them idle while syste
     await env.cleanup();
     fs.rmSync(projectDir, { recursive: true, force: true });
   });
-  const spawnTask = (title: string) => env.orch.createTask({
-    title, projectDir, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask',
-  });
+  const spawnTask = (title: string) =>
+    env.orch.createTask({
+      title,
+      projectDir,
+      lead: { backend: 'claude-code', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
   const { task: source } = await spawnTask('来源任务');
   await hireSeats(env.orch, source.id, source.leadSeatId, specs('闲置成员', '系统引用'));
 
@@ -345,10 +437,7 @@ test('agent_message payload referencing idle seatIds keeps them idle while syste
   const sysCopy = env.store.tasks.seatByHandle(current.id, '系统引用')!;
   const rpc = new RpcDispatcher(env.orch);
 
-  assert.deepEqual(
-    new Set((await rpc.call('task/get', { taskId: current.id })).idleRosterSeatIds),
-    new Set([idleCopy.id, sysCopy.id]),
-  );
+  assert.deepEqual(new Set((await rpc.call('task/get', { taskId: current.id })).idleRosterSeatIds), new Set([idleCopy.id, sysCopy.id]));
 
   env.store.board.appendEvent({
     taskId: current.id,
@@ -356,16 +445,18 @@ test('agent_message payload referencing idle seatIds keeps them idle while syste
     from: { kind: 'seat', seatId: current.leadSeatId },
     body: '已检查可用资源。',
     payload: {
-      steps: [{
-        type: 'tool',
-        name: 'check_resources',
-        output: {
-          activeSeats: [
-            { id: idleCopy.id, handle: idleCopy.handle },
-            { id: sysCopy.id, handle: sysCopy.handle },
-          ],
+      steps: [
+        {
+          type: 'tool',
+          name: 'check_resources',
+          output: {
+            activeSeats: [
+              { id: idleCopy.id, handle: idleCopy.handle },
+              { id: sysCopy.id, handle: sysCopy.handle },
+            ],
+          },
         },
-      }],
+      ],
     },
     createdAt: Date.now(),
   });
@@ -389,7 +480,7 @@ test('agent_message payload referencing idle seatIds keeps them idle while syste
     kind: 'system',
     from: { kind: 'kernel' },
     body: '系统记录引用了成员',
-    payload: { type: 'request_staff', reason: '系统记录引用了成员', suggestedRole: null, seatId: sysCopy.id },
+    payload: { type: 'context_reset', seatId: sysCopy.id, requestedBy: 'user', previousSessionId: null },
     createdAt: Date.now(),
   });
 

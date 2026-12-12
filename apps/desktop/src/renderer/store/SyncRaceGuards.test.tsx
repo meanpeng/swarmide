@@ -1,24 +1,35 @@
 import { boardFeedEvent } from '../../../../../packages/kernel/src/util/turn-message';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { AbsPath, BoardEvent, BoardSeq, GitWorkspaceStatus, SeatId, Task, TaskId } from '@swarmide/shared';
-import { describe, expect, it } from 'vitest';
+import type { EngineSessionId, AbsPath, BoardEvent, BoardSeq, GitWorkspaceStatus, SeatId, Task, TaskId } from '@swarmide/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { ActiveTaskSlice } from './slices/activeTask';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { SelectTaskButtons, renderWithSwarm } from '../test/componentTestHelpers';
 import { DiffView } from '../components/DiffView';
 import { App } from '../App';
 import { JUMP_MAX_PAGES, SwarmStore, TASK_LIST_COALESCE_MS } from './SwarmStore';
 
-interface Deferred<T> { promise: Promise<T>; resolve: (v: T) => void }
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (v: T) => void;
+}
 function deferred<T>(): Deferred<T> {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => { resolve = r; });
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
   return { promise, resolve };
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Override = Parameters<typeof wrapKernelClient>[1];
 
-async function setup(opts: { withoutPendingItems?: boolean; override?: (method: string, params: unknown, fallback: () => Promise<unknown>) => Promise<unknown> | undefined } = {}) {
+async function setup(
+  opts: {
+    withoutPendingItems?: boolean;
+    override?: (method: string, params: unknown, fallback: () => Promise<unknown>) => Promise<unknown> | undefined;
+  } = {},
+) {
   const h = createKernelTestHarness();
   const seed = await seedStandardWorkspace(h, { withoutPendingItems: opts.withoutPendingItems ?? true });
   const override: Override = (method, params, fallback) =>
@@ -35,6 +46,199 @@ const callsOf = (calls: { method: string; params: unknown }[], method: string, f
   calls.slice(from).filter((c) => c.method === method);
 
 describe('SwarmStore sync storm & race guards', () => {
+  it('uses one startup snapshot and no full refresh for approvals, renames, seat changes or dismissal', async () => {
+    const { store, seed, h, calls, emit } = await setup({ withoutPendingItems: false });
+    try {
+      expect(callsOf(calls, 'task/get')).toHaveLength(1);
+      const seat = store.getState().snapshot!.seats.find((s) => s.id === seed.ideaId)!;
+      for (let i = 0; i < 10; i++) emit('seat/updated', { seat });
+      const before = calls.length;
+      await store.actions.respondApproval(seed.regularApprovalId, 'deny');
+      await store.actions.renameTask(seed.taskUiId, '改名后');
+      await store.actions.renameSeat(seed.ideaId, '新成员名');
+      await store.actions.dismissSeat(seed.ideaId, false);
+      const live = store.getState().snapshot!;
+      const fresh = await h.client.call('task/get', { taskId: seed.taskUiId });
+      for (const key of ['activeTurns', 'seatPlans', 'queue']) expect(live).not.toHaveProperty(key);
+      expect(live.task.title).toBe('改名后');
+      expect(live.seats.find((s) => s.id === seed.ideaId)).toMatchObject({ handle: '新成员名', lifecycle: 'dismissed' });
+      expect(live.attention).toEqual(fresh.attention);
+      expect(live.assignments).toEqual(fresh.assignments);
+      expect(live.seatSessionHints).toEqual(fresh.seatSessionHints);
+      expect(callsOf(calls, 'composer/mentionCandidates')).toHaveLength(0);
+      for (const method of ['task/get', 'task/list', 'board/page']) expect(callsOf(calls, method, before)).toHaveLength(0);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('retries transient background failures and preserves known approvals with a warning on persistent failure', async () => {
+    let failures = 0;
+    const { store, seed, calls } = await setup({
+      withoutPendingItems: false,
+      override: (method) => (method === 'attention/batch' && failures > 0 ? (failures--, Promise.reject(new Error('offline'))) : undefined),
+    });
+    try {
+      await store.actions.selectTask(seed.taskSoloId);
+      const before = calls.length;
+      failures = 1;
+      await store.actions.refreshTaskList();
+      await waitFor(() => expect(callsOf(calls, 'attention/batch', before)).toHaveLength(2));
+      const known = store.getState().allPendingApprovals;
+      expect(known.length).toBeGreaterThan(0);
+      expect(store.getState().notices.some((n) => n.message.includes('待办未能同步'))).toBe(false);
+      failures = 10;
+      await store.actions.refreshTaskList();
+      await waitFor(() => expect(store.getState().notices.some((n) => n.message.includes('待办未能同步'))).toBe(true));
+      expect(store.getState().allPendingApprovals).toEqual(known);
+      expect(callsOf(calls, 'attention/batch', before)).toHaveLength(4);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('isolates one unavailable task and stops splitting if both halves fail', async () => {
+    let mode = 'initial';
+    const seen: string[] = [];
+    const { store, calls } = await setup({
+      override: (method, params, fallback) => {
+        if (mode === 'initial') return;
+        if (method === 'task/list')
+          return fallback().then((value) => {
+            const [first] = value as Task[];
+            return [first, ...Array.from({ length: 5 }, (_, i) => ({ ...first, id: 'tsk_bg' + i, todoCount: 1 }))];
+          });
+        if (method === 'attention/batch') {
+          const { taskIds } = params as { taskIds: string[] };
+          if (mode === 'offline' || taskIds.includes('tsk_bg0')) return Promise.reject(new Error('unavailable'));
+          seen.push(...taskIds);
+          return Promise.resolve({
+            tasks: taskIds.map((taskId) => ({ taskId, seats: [], attention: [], integrationHead: null })),
+            asOfEventSeq: 0,
+          });
+        }
+      },
+    });
+    try {
+      mode = 'one';
+      await store.actions.refreshTaskList();
+      await waitFor(() => expect(seen.sort()).toEqual(['tsk_bg1', 'tsk_bg2', 'tsk_bg3', 'tsk_bg4']));
+      const before = calls.length;
+      mode = 'offline';
+      await store.actions.refreshTaskList();
+      await waitFor(() => expect(callsOf(calls, 'attention/batch', before)).toHaveLength(3));
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('releases a failed selection, retries the same task and drops an empty reconnect’s stale state', async () => {
+    let fail = false,
+      empty = false;
+    const { store, seed, emit } = await setup({
+      override: (method) =>
+        method === 'board/page' && fail
+          ? Promise.reject(new Error('timeout'))
+          : empty && method === 'task/list'
+            ? Promise.resolve([])
+            : undefined,
+    });
+    try {
+      fail = true;
+      await store.actions.selectTask(seed.taskSoloId);
+      expect(store.getState()).toMatchObject({ switchingTask: false, snapshot: null });
+      expect(store.getState().notices.some((n) => n.message.includes('timeout'))).toBe(true);
+      fail = false;
+      await store.actions.selectTask(seed.taskSoloId);
+      expect(store.getState().snapshot?.task.id).toBe(seed.taskSoloId);
+      emit('engine/event', {
+        taskId: seed.taskUiId,
+        seatId: seed.leadId,
+        event: { type: 'turn_started', sessionId: 'session-test' as EngineSessionId, backend: 'codex', turnId: null, at: 1000 },
+      });
+      expect(store.getState().liveStreamsByTask[seed.taskUiId]).toBeDefined();
+      empty = true;
+      await store.actions.retryConnection();
+      expect(store.getState()).toMatchObject({ activeTaskId: null, snapshot: null, tasks: [], liveStreamsByTask: {}, boardEvents: [] });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('coalesces draft roster changes and ignores runtime churn and other workspaces', async () => {
+    const { store, seed, calls, emit } = await setup();
+    try {
+      const seat = store.getState().snapshot!.seats.find((s) => s.id === seed.ideaId)!;
+      store.actions.startDraftTask(seed.projectDir);
+      const start = calls.length;
+      const method = 'composer/workspaceMentionCandidates';
+      emit('seat/updated', { seat });
+      emit('seat/updated', { seat: { ...seat, handle: '新版' } });
+      await sleep(0);
+      for (let i = 0; i < 10; i++) emit('seat/updated', { seat: { ...seat, handle: '新版', runtime: i % 2 ? 'idle' : 'running' } });
+      await sleep(0);
+      expect(callsOf(calls, method, start)).toHaveLength(1);
+      store.actions.startDraftTask('/tmp/different-workspace');
+      const next = calls.length;
+      emit('seat/updated', { seat });
+      await sleep(0);
+      expect(callsOf(calls, method, next)).toHaveLength(0);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('buffers only the loading task while updating the other tasks normally', async () => {
+    const hold = deferred<void>();
+    let delayed = false;
+    const { store, seed, emit } = await setup({
+      override: (method, _params, fallback) => (method === 'board/page' && delayed ? hold.promise.then(fallback) : undefined),
+    });
+    const buffer = vi.spyOn(ActiveTaskSlice.prototype, 'buffer');
+    try {
+      delayed = true;
+      const load = store.actions.refreshActiveSnapshot();
+      emit('queue/updated', { taskId: seed.taskSoloId, queue: [] });
+      emit('queue/updated', { taskId: seed.taskUiId, queue: [] });
+      expect(buffer).toHaveBeenCalledTimes(1);
+      expect(buffer.mock.calls[0]?.[0]).toMatchObject({ taskId: seed.taskUiId });
+      hold.resolve();
+      await load;
+    } finally {
+      hold.resolve();
+      buffer.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('batches background attention without loading task history and rejects stale responses', async () => {
+    const hold = deferred<void>();
+    const { store, seed, emit, calls } = await setup({
+      withoutPendingItems: false,
+      override: (method, _params, fallback) =>
+        method === 'attention/batch'
+          ? fallback().then(async (value) => {
+              await hold.promise;
+              return value;
+            })
+          : undefined,
+    });
+    try {
+      await store.actions.selectTask(seed.taskSoloId);
+      const before = calls.length;
+      await store.actions.refreshTaskList();
+      expect(callsOf(calls, 'attention/batch', before)).toHaveLength(1);
+      expect(callsOf(calls, 'task/get', before)).toHaveLength(0);
+      emit('attention/updated', { taskId: seed.taskUiId, items: [] }, 99999);
+      hold.resolve();
+      await sleep(0);
+      expect(store.getState().allPendingApprovals.filter((a) => a.taskId === seed.taskUiId)).toEqual([]);
+    } finally {
+      hold.resolve();
+      store.dispose();
+    }
+  });
+
   it('does not trigger full task/list polling on bursts of task/updated events; updates in place via taskSummary/updated', async () => {
     const { store, calls, emit, seed } = await setup();
     await sleep(TASK_LIST_COALESCE_MS + 50);
@@ -57,9 +261,13 @@ describe('SwarmStore sync storm & race guards', () => {
     const { store, h, seed, calls } = await setup({
       override: (method, _p, fallback) => {
         if (method !== 'task/list' || !hold) return undefined;
-        const gate = hold; hold = null;
+        const gate = hold;
+        hold = null;
         // The held request snapshots the list *before* the rename.
-        return fallback().then(async (list) => { await gate.promise; return list; });
+        return fallback().then(async (list) => {
+          await gate.promise;
+          return list;
+        });
       },
     });
     const gate = deferred<void>();
@@ -70,7 +278,9 @@ describe('SwarmStore sync storm & race guards', () => {
     renamed = true;
     const before = callsOf(calls, 'task/list').length;
     let secondDone = false;
-    const second = store.actions.refreshTaskList().then(() => { secondDone = true; });
+    const second = store.actions.refreshTaskList().then(() => {
+      secondDone = true;
+    });
     // Single flight: no second request until the first lands.
     expect(callsOf(calls, 'task/list')).toHaveLength(before);
     gate.resolve();
@@ -87,7 +297,8 @@ describe('SwarmStore sync storm & race guards', () => {
     const { store, seed } = await setup({
       override: (method, params, fallback) => {
         if (method !== 'task/get' || !holdNext || (params as { taskId: TaskId }).taskId !== 'task-ui-polish') return undefined;
-        const gate = holdNext; holdNext = null;
+        const gate = holdNext;
+        holdNext = null;
         return fallback().then(async (snap) => {
           await gate.promise;
           const s = snap as { task: Task };
@@ -117,8 +328,14 @@ describe('SwarmStore sync storm & race guards', () => {
     expect(baseline.length).toBeGreaterThan(0);
     const before = calls.length;
     const ev = {
-      seq: 9001 as BoardSeq, taskId: seed.taskUiId, kind: 'handoff', from: { kind: 'seat', seatId: seed.backendId as SeatId },
-      to: [], body: 'handoff', payload: null, createdAt: Date.now(),
+      seq: 9001 as BoardSeq,
+      taskId: seed.taskUiId,
+      kind: 'handoff',
+      from: { kind: 'seat', seatId: seed.backendId as SeatId },
+      to: [],
+      body: 'handoff',
+      payload: null,
+      createdAt: Date.now(),
     } as unknown as BoardEvent;
     emit('board/appended', { event: ev });
     await sleep(20);
@@ -150,7 +367,9 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     const t0 = Date.now() - 1000_000;
     h.store.tx(() => {
       for (let i = 0; i < n; i++) {
-        seqs.push(h.store.board.appendEvent({ taskId, kind: 'user_message', from: { kind: 'user' }, body: `历史消息 ${i}`, createdAt: t0 + i }).seq);
+        seqs.push(
+          h.store.board.appendEvent({ taskId, kind: 'user_message', from: { kind: 'user' }, body: `历史消息 ${i}`, createdAt: t0 + i }).seq,
+        );
       }
     });
     return seqs;
@@ -204,9 +423,24 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     const h0 = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h0, { withoutPendingItems: true });
     const seqs = seedLongHistory(h0, seed.taskSoloId, 260);
-    const { client, calls } = wrapKernelClient(h0.client, ((method: string, params: { beforeSeq?: number; taskId: TaskId }, fallback: () => Promise<unknown>) => {
+    const { client, calls } = wrapKernelClient(h0.client, ((
+      method: string,
+      params: { beforeSeq?: number; taskId: TaskId },
+      fallback: () => Promise<unknown>,
+    ) => {
       if (method === 'board/page' && params.beforeSeq !== undefined) {
-        return Promise.resolve([{ seq: params.beforeSeq + 5, taskId: params.taskId, kind: 'user_message', from: { kind: 'user' }, to: [], body: 'x', payload: null, createdAt: 1 }]);
+        return Promise.resolve([
+          {
+            seq: params.beforeSeq + 5,
+            taskId: params.taskId,
+            kind: 'user_message',
+            from: { kind: 'user' },
+            to: [],
+            body: 'x',
+            payload: null,
+            createdAt: 1,
+          },
+        ]);
       }
       return fallback();
     }) as never);
@@ -252,10 +486,18 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     const seed = await seedStandardWorkspace(h0, { withoutPendingItems: true });
     const seqs = seedLongHistory(h0, seed.taskSoloId, 423);
     let holdLatest: Deferred<void> | null = null;
-    const { client, calls, emit } = wrapKernelClient(h0.client, ((method: string, params: { beforeSeq?: number }, fallback: () => Promise<unknown>) => {
+    const { client, calls, emit } = wrapKernelClient(h0.client, ((
+      method: string,
+      params: { beforeSeq?: number },
+      fallback: () => Promise<unknown>,
+    ) => {
       if (method === 'board/page' && params.beforeSeq === undefined && holdLatest) {
-        const gate = holdLatest; holdLatest = null;
-        return fallback().then(async (page) => { await gate.promise; return page; });
+        const gate = holdLatest;
+        holdLatest = null;
+        return fallback().then(async (page) => {
+          await gate.promise;
+          return page;
+        });
       }
       return fallback();
     }) as never);
@@ -270,7 +512,13 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     holdLatest = gate;
     const revisit = store.actions.selectTask(seed.taskSoloId);
     await waitFor(() => expect(holdLatest).toBeNull());
-    const live = h0.store.board.appendEvent({ taskId: seed.taskSoloId, kind: 'user_message', from: { kind: 'user' }, body: '新消息', createdAt: Date.now() });
+    const live = h0.store.board.appendEvent({
+      taskId: seed.taskSoloId,
+      kind: 'user_message',
+      from: { kind: 'user' },
+      body: '新消息',
+      createdAt: Date.now(),
+    });
     emit('board/appended', { event: boardFeedEvent(live) });
     gate.resolve();
     await revisit;
@@ -290,8 +538,12 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     let hold: Deferred<void> | null = null;
     const { client } = wrapKernelClient(h0.client, ((method: string, params: { beforeSeq?: number }, fallback: () => Promise<unknown>) => {
       if (method === 'board/page' && params.beforeSeq !== undefined && hold) {
-        const gate = hold; hold = null;
-        return fallback().then(async (page) => { await gate.promise; return page; });
+        const gate = hold;
+        hold = null;
+        return fallback().then(async (page) => {
+          await gate.promise;
+          return page;
+        });
       }
       return fallback();
     }) as never);
@@ -323,7 +575,9 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     const decoy = document.createElement('div');
     decoy.id = `board-seq-${target}`;
     let scrolled = 0;
-    decoy.scrollIntoView = () => { scrolled++; };
+    decoy.scrollIntoView = () => {
+      scrolled++;
+    };
     document.body.appendChild(decoy);
     try {
       await store.actions.jumpToSeq(seed.taskUiId, target, 'chat');
@@ -353,7 +607,9 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
     const seqs = seedLongHistory(h0, seed.taskSoloId, 423);
     const target = seqs[3]!;
     const { client } = wrapKernelClient(h0.client, (async (m: string, _p: unknown, fb: () => Promise<unknown>) =>
-      m === 'search/query' ? [{ taskId: seed.taskSoloId, title: '快速排查构建缓存问题', seq: target, snippet: '历史消息 3' }] : fb()) as never);
+      m === 'search/query'
+        ? [{ taskId: seed.taskSoloId, title: '快速排查构建缓存问题', seq: target, snippet: '历史消息 3' }]
+        : fb()) as never);
     const user = userEvent.setup();
     render(<App injectedClient={client} />);
     await screen.findByTestId('timeline-activity-mode-switcher');
@@ -369,7 +625,10 @@ describe('jumpToSeq beyond the latest 200-event window', () => {
 
 describe('DiffView git/status request epoch', () => {
   const status = (paths: string[]): GitWorkspaceStatus => ({
-    isGitRepo: true, branch: 'main', headSha: 'abc', rawDiffStat: '',
+    isGitRepo: true,
+    branch: 'main',
+    headSha: 'abc',
+    rawDiffStat: '',
     files: paths.map((path) => ({ path, status: 'modified', staged: false, additions: 1, deletions: 0, unifiedDiff: null })),
   });
 
@@ -379,7 +638,11 @@ describe('DiffView git/status request epoch', () => {
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const otherDir = '/tmp/swarm-other-project' as AbsPath;
     const pending = new Map<string, Deferred<GitWorkspaceStatus>>();
-    const { client } = wrapKernelClient(h.client, ((method: string, params: { projectDir?: string; taskId?: TaskId }, fallback: () => Promise<unknown>) => {
+    const { client } = wrapKernelClient(h.client, ((
+      method: string,
+      params: { projectDir?: string; taskId?: TaskId },
+      fallback: () => Promise<unknown>,
+    ) => {
       if (method === 'git/status') {
         const d = deferred<GitWorkspaceStatus>();
         pending.set(params.projectDir!, d);
@@ -393,7 +656,13 @@ describe('DiffView git/status request epoch', () => {
       }
       return fallback();
     }) as never);
-    renderWithSwarm(client, <><SelectTaskButtons /><DiffView /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <SelectTaskButtons />
+        <DiffView />
+      </>,
+    );
     await screen.findByTestId('delivery-item-workspace', undefined, { timeout: 4000 });
     const workspaceCount = () => screen.getByTestId('workspace-file-count').dataset.count;
     await waitFor(() => expect(pending.has(seed.projectDir)).toBe(true));
@@ -417,7 +686,11 @@ describe('DiffView git/status request epoch', () => {
     const otherDir = '/tmp/swarm-other-project' as AbsPath;
     const statusCalls: string[] = [];
     const revert = deferred<{ ok: true }>();
-    const { client, calls } = wrapKernelClient(h.client, ((method: string, params: { projectDir?: string; taskId?: TaskId }, fallback: () => Promise<unknown>) => {
+    const { client, calls } = wrapKernelClient(h.client, ((
+      method: string,
+      params: { projectDir?: string; taskId?: TaskId },
+      fallback: () => Promise<unknown>,
+    ) => {
       if (method === 'git/status') {
         statusCalls.push(params.projectDir!);
         return Promise.resolve(status(params.projectDir === otherDir ? ['b-only.ts'] : ['a-1.ts', 'a-2.ts']));
@@ -432,7 +705,13 @@ describe('DiffView git/status request epoch', () => {
       }
       return fallback();
     }) as never);
-    renderWithSwarm(client, <><SelectTaskButtons /><DiffView /></>);
+    renderWithSwarm(
+      client,
+      <>
+        <SelectTaskButtons />
+        <DiffView />
+      </>,
+    );
     const workspaceCount = () => screen.getByTestId('workspace-file-count').dataset.count;
     await waitFor(() => expect(workspaceCount()).toBe('2'), { timeout: 4000 });
     await user.click(screen.getByTestId('delivery-item-workspace'));

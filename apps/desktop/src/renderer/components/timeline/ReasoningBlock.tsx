@@ -14,8 +14,11 @@ export function ReasoningBlock({ text, streaming = false }: { text: string; stre
           icon={<Brain className="text-muted-foreground" />}
           label={streaming ? '思考中…' : '思考过程'}
           tone={streaming ? 'running' : 'default'}
-          expandable open={open}
-          hoverMeta={!streaming && charCount > 0 ? <span className="text-2xs tabular-nums text-muted-foreground">{charCount} 字</span> : undefined}
+          expandable
+          open={open}
+          hoverMeta={
+            !streaming && charCount > 0 ? <span className="text-2xs tabular-nums text-muted-foreground">{charCount} 字</span> : undefined
+          }
         />
       </CollapsibleTrigger>
       <CollapsibleContent data-testid="reasoning-block-content" asChild>

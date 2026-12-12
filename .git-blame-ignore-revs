@@ -1,0 +1,5 @@
+# Commits listed here are skipped by `git blame` (GitHub applies this file automatically).
+# Enable locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# Mass reformat of packages/, apps/ and scripts/ with oxfmt (npm run format).
+24cf4e275c8c642f934476d18c304b329e7875f5

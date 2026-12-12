@@ -3,7 +3,9 @@ import { screen, waitFor } from '@testing-library/react';
 import { bootStandardApp } from '../test/componentTestHelpers';
 
 describe('Deferred model switch on composer/drawer selection', () => {
-  beforeEach(() => { window.localStorage.clear(); });
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
 
   it('stages model selection locally without calling seat/setModel until a new message is actually sent', async () => {
     const rpcLog: { method: string; params: unknown }[] = [];
@@ -37,7 +39,8 @@ describe('Deferred model switch on composer/drawer selection', () => {
 
     await waitFor(() => expect(rpcLog.map((r) => r.method)).toEqual(['seat/setModel', 'composer/send']));
     expect((rpcLog[0]!.params as { model: { backend: string; modelId: string } }).model).toMatchObject({
-      backend: 'codex', modelId: 'gpt-6.2-astra',
+      backend: 'codex',
+      modelId: 'gpt-6.2-astra',
     });
     await waitFor(() => expect(screen.queryByTestId('pending-model-badge')).not.toBeInTheDocument());
   });

@@ -12,7 +12,11 @@ export function createKnowledgeActions(p: StoreParts) {
   const { ctx, experience } = p;
 
   const expEntryMut = (reasons: ExperienceUpdatedEvent['reason'][], fn: (c: KernelClient) => Promise<ExperienceEntry>) =>
-    experience.runMutation(fn, (ev, e) => reasons.includes(ev.reason) && ev.entryId === e.id, (e) => experience.matchesActiveDir(e.projectDir));
+    experience.runMutation(
+      fn,
+      (ev, e) => reasons.includes(ev.reason) && ev.entryId === e.id,
+      (e) => experience.matchesActiveDir(e.projectDir),
+    );
   return {
     refreshExperiences: async (params) => {
       const c = ctx.state.client;
@@ -28,18 +32,32 @@ export function createKnowledgeActions(p: StoreParts) {
       return ctx.requireClient().call('experience/list', { status: 'all', ...rest, projectDir: ctx.resolveProjectDir(params?.projectDir) });
     },
     getExperience: async (id) => ctx.requireClient().call('experience/get', { id }),
-    createExperience: (params) => expEntryMut(['created'], (c) => c.call('experience/create', { ...params, projectDir: ctx.resolveProjectDir(params.projectDir) })),
+    createExperience: (params) =>
+      expEntryMut(['created'], (c) => c.call('experience/create', { ...params, projectDir: ctx.resolveProjectDir(params.projectDir) })),
     updateExperience: (id, patch) => expEntryMut(['updated'], (c) => c.call('experience/update', { id, patch })),
     setExperiencePinned: (id, pinned) => expEntryMut(['updated'], (c) => c.call('experience/setPinned', { id, pinned })),
-    setExperienceStatus: (id, status) => expEntryMut(['expired', 'restored', 'updated'], (c) => c.call('experience/setStatus', { id, status })),
+    setExperienceStatus: (id, status) =>
+      expEntryMut(['expired', 'restored', 'updated'], (c) => c.call('experience/setStatus', { id, status })),
     promoteExperience: (id) => expEntryMut(['promoted'], (c) => c.call('experience/promote', { id })),
-    deleteExperience: (id) => experience.runMutation((c) => c.call('experience/delete', { id }), (ev) => ev.reason === 'deleted' && ev.entryId === id, () => true),
-    undoExperience: (taskId, seq) => experience.runMutation((c) => c.call('experience/undo', { taskId, seq }), (ev, r) => ev.reason === 'undo' && ev.entryId === r.entryId, (r) => r.undone && r.action !== 'already_undone'),
-    cleanupExperiences: (params) => experience.runMutation(
-      (c) => c.call('experience/cleanup', { ...params, projectDir: ctx.resolveProjectDir(params?.projectDir) }),
-      (ev) => ev.reason === 'cleanup',
-      (r) => !r.dryRun && (r.mergedCount > 0 || r.prunedExpiredCount > 0) && experience.matchesActiveDir(r.projectDir),
-    ),
-    exportExperiences: async (params) => ctx.requireClient().call('experience/export', { ...params, projectDir: ctx.resolveProjectDir(params?.projectDir) }),
+    deleteExperience: (id) =>
+      experience.runMutation(
+        (c) => c.call('experience/delete', { id }),
+        (ev) => ev.reason === 'deleted' && ev.entryId === id,
+        () => true,
+      ),
+    undoExperience: (taskId, seq) =>
+      experience.runMutation(
+        (c) => c.call('experience/undo', { taskId, seq }),
+        (ev, r) => ev.reason === 'undo' && ev.entryId === r.entryId,
+        (r) => r.undone && r.action !== 'already_undone',
+      ),
+    cleanupExperiences: (params) =>
+      experience.runMutation(
+        (c) => c.call('experience/cleanup', { ...params, projectDir: ctx.resolveProjectDir(params?.projectDir) }),
+        (ev) => ev.reason === 'cleanup',
+        (r) => !r.dryRun && (r.mergedCount > 0 || r.prunedExpiredCount > 0) && experience.matchesActiveDir(r.projectDir),
+      ),
+    exportExperiences: async (params) =>
+      ctx.requireClient().call('experience/export', { ...params, projectDir: ctx.resolveProjectDir(params?.projectDir) }),
   } satisfies Partial<SwarmActions>;
 }

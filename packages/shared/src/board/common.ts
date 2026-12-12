@@ -13,11 +13,7 @@ export type Form = 'message' | 'process' | 'decision' | 'hidden';
 export type Severity = 'info' | 'warn' | 'error';
 
 /** Primary display position. Exactly one per event so a row is never rendered twice. */
-export type Anchor =
-  | { turn: KernelTurnId }
-  | { assignment: AssignmentId }
-  | { gate: BoardSeq }
-  | { task: true };
+export type Anchor = { turn: KernelTurnId } | { assignment: AssignmentId } | { gate: BoardSeq } | { task: true };
 
 export type AnchorKind = 'turn' | 'assignment' | 'gate' | 'task';
 

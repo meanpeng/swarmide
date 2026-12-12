@@ -1,20 +1,33 @@
 import {
-  EXPERIENCE_CATEGORY_LABEL, parseGatePayload, presentationOf, type AbsPath, type TurnMessagePayload,
-  type AssignmentId, type AssignmentState, type AssignmentView, type BoardEvent, type BoardEventMeta,
-  type ExperienceCategory, type ExperienceId, type ExperienceRecalledEventPayload, type ExperienceRecalledItem,
-  type ExperienceScope, type ExperienceSystemEventPayload,
-  type SeatId, type TurnCheckpointMarker, type TurnId, type UserMessagePayload,
+  EXPERIENCE_CATEGORY_LABEL,
+  presentationAnchorOf,
+  presentationOf,
+  type AbsPath,
+  type Anchor,
+  type TurnMessagePayload,
+  type AssignmentId,
+  type AssignmentState,
+  type AssignmentView,
+  type BoardEvent,
+  type BoardEventMeta,
+  type KernelTurnId,
+  type ExperienceCategory,
+  type ExperienceId,
+  type ExperienceRecalledEventPayload,
+  type ExperienceRecalledItem,
+  type ExperienceScope,
+  type ExperienceSystemEventPayload,
+  type MemberId,
+  type SeatId,
+  type TurnCheckpointMarker,
+  type TurnId,
+  type UserMessagePayload,
 } from '@swarmide/shared';
 
 const EXP_ACTIONS = new Set<ExperienceSystemEventPayload['action']>(['created', 'updated', 'expired']);
 const EXP_SCOPES = new Set<ExperienceScope>(['shared', 'seat']);
 const RECALL_MATCHED_BY = new Set<ExperienceRecalledItem['matchedBy']>(['path', 'fts']);
 const ASK_USER_RECEIPT_TYPES = new Set(['ask_user_answer', 'ask_user_cancelled']);
-const NON_MAINLINE_SYSTEM_TYPES = new Set([
-  'auto_approval_summary', 'review_arbitration', 'review_check_result', 'delivery_check_prepared', 'delivery_check_failed',
-  'delivery_preflight_failed',
-]);
-
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 const isOptStr = (v: unknown): boolean => v === null || v === undefined || typeof v === 'string';
 const isExpCategory = (v: unknown): v is ExperienceCategory =>
@@ -22,8 +35,8 @@ const isExpCategory = (v: unknown): v is ExperienceCategory =>
 const isExpScope = (v: unknown): v is ExperienceScope => typeof v === 'string' && EXP_SCOPES.has(v as ExperienceScope);
 
 /** For validators that re-check wire payloads field by field before trusting them. */
-export const payloadRecord = (payload: unknown): Record<string, unknown> | null =>
-  payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
+const payloadRecord = (payload: unknown): Record<string, unknown> | null =>
+  payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
 
 function sysRecord(ev: BoardEventMeta, expectedType?: string): Record<string, unknown> | null {
   const p = ev.kind === 'system' ? payloadRecord(ev.payload) : null;
@@ -57,32 +70,52 @@ export function eventInvolvesSeat(ev: BoardEventMeta, seatId: SeatId): boolean {
 }
 
 export function isMainlineTimelineEvent(ev: BoardEventMeta, leadSeatId: SeatId): boolean {
-  const gate = ev.kind === 'gate' ? parseGatePayload(ev.payload) : null;
-  if (gate) return !('decisionOwner' in gate && gate.decisionOwner === 'lead');
-  if (ev.kind === 'user_message' || ev.kind === 'gate') return true;
-  const exp = parseExperienceRecordedEvent(ev);
-  if (exp) return exp.scope === 'shared' || exp.actorSeatId === leadSeatId;
-  const recalled = parseExperienceRecalledEvent(ev);
-  if (recalled) return recalled.seatId === leadSeatId;
-  const sysType = systemPayloadType(ev);
-  if (sysType && NON_MAINLINE_SYSTEM_TYPES.has(sysType)) return false;
-  if (ev.kind === 'system') return true;
-  if (ev.from.kind === 'kernel') return false;
-  return ev.from.kind === 'seat' && ev.from.seatId === leadSeatId && ev.kind === 'agent_message' && !ev.to.some((id) => id !== leadSeatId);
+  const decl = presentationOf(ev.kind, ev.payload);
+  const anchor = presentationAnchorOf(ev);
+  if ('assignment' in anchor || decl?.form === 'hidden') return false;
+  if (decl?.leadOwnedForm === 'process' && ev.kind === 'gate' && 'decisionOwner' in ev.payload && ev.payload.decisionOwner === 'lead')
+    return false;
+  switch (decl?.timeline) {
+    case 'standalone':
+      return true;
+    case 'collaboration':
+      return false;
+    case 'lead_message':
+      return ev.from.kind === 'seat' && ev.from.seatId === leadSeatId && !isDirectedSeatMessage(ev);
+    case 'lead_activity':
+      return ev.kind === 'system' && ev.payload.type === 'experience_recalled' && ev.payload.seatId === leadSeatId;
+    case 'shared_experience':
+      return (
+        ev.kind === 'system' &&
+        ev.payload.type === 'experience_recorded' &&
+        (ev.payload.scope === 'shared' || ev.payload.actorSeatId === leadSeatId)
+      );
+    default:
+      return decl ? decl.anchor !== 'assignment' : ev.kind === 'system' || ev.kind === 'gate';
+  }
 }
 
 export function parseExperienceRecordedEvent(ev: BoardEventMeta): ExperienceSystemEventPayload | null {
   const p = sysRecord(ev, 'experience_recorded');
   if (
-    !p || !EXP_ACTIONS.has(p.action as ExperienceSystemEventPayload['action']) ||
-    !isNonEmptyStr(p.entryId) || !isNonEmptyStr(p.projectDir) || !isExpScope(p.scope) ||
-    !isOptStr(p.seatHandle) || !isExpCategory(p.category) ||
-    typeof p.title !== 'string' || typeof p.actorSeatId !== 'string' || typeof p.actorHandle !== 'string'
-  ) return null;
+    !p ||
+    !EXP_ACTIONS.has(p.action as ExperienceSystemEventPayload['action']) ||
+    !isNonEmptyStr(p.entryId) ||
+    !isNonEmptyStr(p.projectDir) ||
+    !isExpScope(p.scope) ||
+    !isOptStr(p.memberId) ||
+    !isOptStr(p.seatHandle) ||
+    !isExpCategory(p.category) ||
+    typeof p.title !== 'string' ||
+    typeof p.actorSeatId !== 'string' ||
+    typeof p.actorHandle !== 'string'
+  )
+    return null;
   return {
     type: 'experience_recorded',
     action: p.action as ExperienceSystemEventPayload['action'],
     entryId: p.entryId as ExperienceId,
+    memberId: typeof p.memberId === 'string' ? (p.memberId as MemberId) : null,
     projectDir: p.projectDir as AbsPath,
     scope: p.scope,
     seatHandle: typeof p.seatHandle === 'string' ? p.seatHandle : null,
@@ -100,29 +133,52 @@ function parseRecalledItem(raw: unknown): ExperienceRecalledItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (
-    !isNonEmptyStr(r.id) || !isExpScope(r.scope) || !isOptStr(r.seatHandle) || !isExpCategory(r.category) ||
-    typeof r.title !== 'string' || !RECALL_MATCHED_BY.has(r.matchedBy as ExperienceRecalledItem['matchedBy'])
-  ) return null;
+    !isNonEmptyStr(r.id) ||
+    !isExpScope(r.scope) ||
+    !isOptStr(r.seatHandle) ||
+    !isExpCategory(r.category) ||
+    typeof r.title !== 'string' ||
+    !RECALL_MATCHED_BY.has(r.matchedBy as ExperienceRecalledItem['matchedBy'])
+  )
+    return null;
   return {
-    id: r.id as ExperienceId, scope: r.scope,
+    id: r.id as ExperienceId,
+    scope: r.scope,
     seatHandle: typeof r.seatHandle === 'string' ? r.seatHandle : null,
-    category: r.category, title: r.title, matchedBy: r.matchedBy as ExperienceRecalledItem['matchedBy'],
+    category: r.category,
+    title: r.title,
+    matchedBy: r.matchedBy as ExperienceRecalledItem['matchedBy'],
   };
 }
 
 export function parseExperienceRecalledEvent(ev: BoardEventMeta): ExperienceRecalledEventPayload | null {
   const p = sysRecord(ev, 'experience_recalled');
-  if (!p || !isNonEmptyStr(p.projectDir) || !isNonEmptyStr(p.seatId) || typeof p.seatHandle !== 'string' || !isOptStr(p.turnId) || !Array.isArray(p.entries)) return null;
+  if (
+    !p ||
+    !isNonEmptyStr(p.projectDir) ||
+    !isNonEmptyStr(p.seatId) ||
+    typeof p.seatHandle !== 'string' ||
+    !isOptStr(p.turnId) ||
+    !Array.isArray(p.entries)
+  )
+    return null;
   const seen = new Set<string>();
   const entries: ExperienceRecalledItem[] = [];
   for (const raw of p.entries) {
     const item = parseRecalledItem(raw);
-    if (item && !seen.has(item.id)) { seen.add(item.id); entries.push(item); }
+    if (item && !seen.has(item.id)) {
+      seen.add(item.id);
+      entries.push(item);
+    }
   }
   if (!entries.length) return null;
   return {
-    type: 'experience_recalled', projectDir: p.projectDir as AbsPath, seatId: p.seatId as SeatId,
-    seatHandle: p.seatHandle, turnId: typeof p.turnId === 'string' ? p.turnId : null, entries,
+    type: 'experience_recalled',
+    projectDir: p.projectDir as AbsPath,
+    seatId: p.seatId as SeatId,
+    seatHandle: p.seatHandle,
+    turnId: typeof p.turnId === 'string' ? p.turnId : null,
+    entries,
   };
 }
 
@@ -147,7 +203,13 @@ export type TurnPart =
   | { kind: 'visible'; ev: BoardEvent };
 
 export interface TurnTimelineItem {
-  type: 'turn'; key: number; seatId: SeatId; turnId: TurnId | null; kernelTurnId: string | null; parts: TurnPart[]; final: BoardEvent | null;
+  type: 'turn';
+  key: number;
+  seatId: SeatId;
+  turnId: TurnId | null;
+  kernelTurnId: string | null;
+  parts: TurnPart[];
+  final: BoardEvent | null;
 }
 
 export type TimelineItem =
@@ -159,98 +221,110 @@ export type TimelineItem =
 export const isSteeredUserPayload = (payload: unknown): boolean =>
   Boolean(payload && typeof payload === 'object' && (payload as UserMessagePayload).deliveryMode === 'steer');
 
-function actorSeatOf(ev: BoardEventMeta): SeatId | null {
-  if (ev.from.kind === 'seat') return ev.from.seatId;
-  const p = ev.payload && typeof ev.payload === 'object' ? (ev.payload as Record<string, unknown>) : null;
-  const id = p?.seatId ?? p?.actorSeatId ?? p?.authorSeatId;
-  return typeof id === 'string' ? (id as SeatId) : null;
-}
-
 function turnMessagePayload(ev: BoardEventMeta, seatId: SeatId | null): TurnMessagePayload | null {
-  if (ev.kind !== 'agent_message' || !(ev.kernelTurnId ?? ev.turnId) || ev.from.kind !== 'seat' || (seatId && ev.from.seatId !== seatId)) return null;
-  const p = ev.payload as TurnMessagePayload | null | undefined;
-  return p && typeof p === 'object' && (p.segment === true || p.turnEnd) ? p : null;
+  return ev.kind === 'agent_message' &&
+    ev.kernelTurnId &&
+    ev.payload?.type === 'turn_message' &&
+    ev.from.kind === 'seat' &&
+    (!seatId || ev.from.seatId === seatId)
+    ? ev.payload
+    : null;
 }
 
-const isPlainNotice = (ev: BoardEventMeta): boolean =>
-  ev.kind === 'system' && systemPayloadType(ev) === null && parseGatePayload(ev.payload) === null
-  && !isImportantNotice(ev) && !isExperienceRecordedEvent(ev);
-
-function inTurnPartKind(ev: BoardEventMeta, ownerSeatId: SeatId, ownedByTurn: boolean): TurnPart['kind'] {
-  if (ev.kind === 'user_message') return 'visible';
-  if (ownedByTurn && ev.kind === 'agent_message') return ev.to.some((id) => id !== ownerSeatId) ? 'collab' : 'post';
+function inTurnPartKind(ev: BoardEventMeta, ownerSeatId: SeatId): TurnPart['kind'] {
+  if (ev.kind === 'agent_message') return isDirectedSeatMessage(ev) ? 'collab' : 'post';
   if (!isMainlineTimelineEvent(ev, ownerSeatId)) return 'collab';
-  return isPlainNotice(ev) ? 'notice' : 'visible';
+  return 'visible';
 }
 
-function sameTurn(turn: TurnTimelineItem | null | undefined, event: BoardEventMeta): boolean {
-  if (!turn) return false;
-  if (event.kernelTurnId && turn.kernelTurnId) return event.kernelTurnId === turn.kernelTurnId;
-  return event.turnId !== null && event.turnId === turn.turnId;
+function anchorKey(anchor: Anchor): string {
+  if ('assignment' in anchor) return `assignment:${anchor.assignment}`;
+  if ('turn' in anchor) return `turn:${anchor.turn}`;
+  if ('gate' in anchor) return `gate:${anchor.gate}`;
+  return 'task';
 }
 
 export function groupTimelineItems(
   events: BoardEvent[],
   ownerSeatId: SeatId,
-  { foldOutsideTurns = true }: { foldOutsideTurns?: boolean } = {},
+  {
+    foldOutsideTurns = true,
+    pointerSeqs,
+  }: {
+    foldOutsideTurns?: boolean;
+    /** Records that stay at their own time point: they join a run only when it is the latest item. */
+    pointerSeqs?: ReadonlySet<number>;
+  } = {},
 ): TimelineItem[] {
   const items: TimelineItem[] = [];
-  let open: TurnTimelineItem | null = null;
+  // A recall can be anchored before the first step is emitted. Look up rendered turns first so that
+  // the anchor applies in both directions and does not accidentally attach to another running turn.
+  const ownerTurns = new Set(events.flatMap((ev) => (ev.kernelTurnId && turnMessagePayload(ev, ownerSeatId) ? [ev.kernelTurnId] : [])));
+  const turns = new Map<KernelTurnId, TurnTimelineItem>();
+  const runs = new Map<string, Extract<TimelineItem, { type: 'collab' }>>();
   for (const ev of events) {
-    const turnMessage = turnMessagePayload(ev, ownerSeatId);
-    if (turnMessage) {
-      if (!open || !sameTurn(open, ev)) {
-        open = { type: 'turn', key: ev.seq, seatId: ownerSeatId, turnId: ev.turnId, kernelTurnId: ev.kernelTurnId ?? null, parts: [], final: null };
-        items.push(open);
+    if (presentationOf(ev.kind, ev.payload)?.form === 'hidden') continue;
+    const anchor = presentationAnchorOf(ev);
+    if ('turn' in anchor && ownerTurns.has(anchor.turn)) {
+      let turn = turns.get(anchor.turn);
+      if (!turn) {
+        turn = {
+          type: 'turn',
+          key: ev.seq,
+          seatId: ownerSeatId,
+          turnId: null,
+          kernelTurnId: anchor.turn,
+          parts: [],
+          final: null,
+        };
+        items.push(turn);
+        runs.clear();
+        turns.set(anchor.turn, turn);
       }
-      open.turnId ??= ev.turnId;
-      open.kernelTurnId ??= ev.kernelTurnId ?? null;
-      open.parts.push({ kind: 'steps', ev });
-      if (turnMessage.turnEnd) { open.final = ev; open = null; }
+      const turnMessage = turnMessagePayload(ev, ownerSeatId);
+      if (turnMessage) {
+        turn.turnId ??= ev.turnId;
+        turn.parts.push({ kind: 'steps', ev });
+        if (turnMessage.turnEnd) turn.final = ev;
+      } else {
+        turn.parts.push({ kind: inTurnPartKind(ev, ownerSeatId), ev });
+      }
       continue;
     }
-    if ((ev.kind === 'user_message' && isSteeredUserPayload(ev.payload)) || actorSeatOf(ev) === ownerSeatId) {
-      const last = items[items.length - 1];
-      const target = sameTurn(open, ev) ? open : last?.type === 'turn' && sameTurn(last, ev) ? last : null;
-      if (target) { target.parts.push({ kind: inTurnPartKind(ev, ownerSeatId, true), ev }); continue; }
+    if (!foldOutsideTurns || isMainlineTimelineEvent(ev, ownerSeatId)) {
+      items.push({ type: 'event', ev });
+      runs.clear();
+      continue;
     }
-    if (open) {
-      if (ev.kind === 'user_message') open = null;
-      else { open.parts.push({ kind: inTurnPartKind(ev, ownerSeatId, false), ev }); continue; }
+    const key = anchorKey(anchor);
+    const run = runs.get(key);
+    if (run && (!pointerSeqs?.has(ev.seq) || run === items.at(-1))) {
+      run.events.push(ev);
+      continue;
     }
-    if (!foldOutsideTurns || isMainlineTimelineEvent(ev, ownerSeatId)) { items.push({ type: 'event', ev }); continue; }
-    const stretch: Extract<TimelineItem, { type: 'collab' }>[] = [];
-    for (let i = items.length - 1; i >= 0 && items[i]!.type === 'collab'; i--) stretch.push(items[i] as Extract<TimelineItem, { type: 'collab' }>);
-    const assignmentId = assignmentOf(ev);
-    // A message without an assignment (a reviewer's note to the author, say) joins the one assignment whose
-    // participants it involves; it gets a row of its own only when no single assignment matches.
-    const shared = assignmentId ? [] : stretch.filter((run) => run.assignmentId && run.events.some((e) => sharesParticipant(e, ev)));
-    const run = stretch.find((r) => r.assignmentId === assignmentId) ?? (shared.length === 1 ? shared[0]! : null);
-    if (run) run.events.push(ev);
-    else items.push({ type: 'collab', key: ev.seq, events: [ev], assignmentId });
+    const assignmentId = 'assignment' in anchor ? anchor.assignment : null;
+    const next: Extract<TimelineItem, { type: 'collab' }> = { type: 'collab', key: ev.seq, events: [ev], assignmentId };
+    items.push(next);
+    runs.set(key, next);
   }
   return items;
 }
 
-function participants(ev: BoardEventMeta): SeatId[] {
-  return [...(ev.from.kind === 'seat' ? [ev.from.seatId] : []), ...ev.to];
-}
-
-const sharesParticipant = (a: BoardEventMeta, b: BoardEventMeta): boolean => {
-  const seats = new Set(participants(a));
-  return participants(b).some((id) => seats.has(id));
-};
-
-/** The assignment a board event belongs to, from its typed payload (placement link first). */
+/** An event belongs to an assignment run only when its primary anchor names that assignment. */
 export function assignmentOf(ev: BoardEventMeta): AssignmentId | null {
-  const p = ev.payload && typeof ev.payload === 'object' ? ev.payload as { assignmentId?: unknown; links?: { assignment?: unknown } } : null;
-  const id = p?.links?.assignment ?? p?.assignmentId;
-  return typeof id === 'string' && id ? id as AssignmentId : null;
+  const anchor = presentationAnchorOf(ev);
+  return 'assignment' in anchor ? anchor.assignment : null;
 }
 
 export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
-  briefed: '待开始', working: '进行中', in_review: '审查中', changes_requested: '待修改',
-  accepted: '已验收', escalated: '待裁决', cancelled: '已取消',
+  working: '进行中',
+  verifying: '检查中',
+  in_review: '审查中',
+  changes_requested: '待修改',
+  arbitrating: '主控仲裁中',
+  needs_user: '等你决定',
+  accepted: '已验收',
+  cancelled: '已取消',
 };
 
 /** The seat's open assignment (latest one not accepted or cancelled): its brief and the member row's status. */
@@ -264,16 +338,16 @@ export function currentAssignmentOf(assignments: readonly AssignmentView[], seat
  */
 export function assignmentRunStatus(view: AssignmentView, seqs: ReadonlySet<number>): string {
   const has = (seq: number | null) => seq !== null && seqs.has(seq);
-  const touched = view.rounds.filter((r) => has(r.preparedSeq) || has(r.requestSeq) || has(r.verdictSeq));
+  const touched = view.rounds.filter((r) => has(r.requestSeq) || has(r.verdictSeq));
   const latest = touched[touched.length - 1];
   if (!latest) return view.handoffSeq !== null && seqs.has(view.handoffSeq) ? '已派活' : ASSIGNMENT_STATE_LABEL[view.state];
-  const earlier = view.rounds.filter((r) => r.round < latest.round).reduce((n, r) => n + r.blockers, 0);
   if (has(latest.verdictSeq) && latest.verdict === 'approve') {
-    return [`第 ${latest.round} 轮通过`, earlier > 0 ? `累计 ${earlier} 条阻断已清` : null].filter(Boolean).join(' · ');
+    return [`第 ${latest.round} 轮通过`, latest.earlierBlockers > 0 ? `累计 ${latest.earlierBlockers} 条阻断已清` : null]
+      .filter(Boolean)
+      .join(' · ');
   }
   if (has(latest.verdictSeq) && latest.verdict === 'changes_requested') return `第 ${latest.round} 轮退回 · ${latest.blockers} 条阻断`;
-  if (has(latest.requestSeq)) return `提交第 ${latest.round} 轮审查`;
-  return `准备第 ${latest.round} 轮验证`;
+  return `提交第 ${latest.round} 轮审查`;
 }
 
 export function computeTurnTriggers(events: BoardEvent[]): Map<number, BoardEvent> {
@@ -284,7 +358,7 @@ export function computeTurnTriggers(events: BoardEvent[]): Map<number, BoardEven
     const p = turnMessagePayload(ev, null);
     if (!p) continue;
     const seat = (ev.from as { seatId: SeatId }).seatId;
-    const turnId = (ev.kernelTurnId ?? ev.turnId)!;
+    const turnId = ev.kernelTurnId!;
     if (openTurn.get(seat) !== turnId) {
       const recorded = (p.triggerSeqs ?? []).map((q) => bySeq.get(q)).filter((e): e is BoardEvent => Boolean(e));
       const trigger = recorded[recorded.length - 1];
@@ -300,8 +374,6 @@ export interface SilentEventContext {
   decidedProposalSeqs: ReadonlySet<number>;
   escalationGateSeqs: ReadonlySet<number>;
   askUserGateSeqs?: ReadonlySet<number>;
-  /** 已加载的 roster_change 卡序号；卡片自身已展示裁决结果，对应的决策回执静默。 */
-  rosterGateSeqs?: ReadonlySet<number>;
 }
 
 export function askUserReceiptGateSeq(ev: BoardEventMeta): number | null {
@@ -310,11 +382,10 @@ export function askUserReceiptGateSeq(ev: BoardEventMeta): number | null {
 }
 
 export function isSilentTimelineEvent(ev: BoardEventMeta, ctx: SilentEventContext): boolean {
-  const gate = ev.kind === 'gate' ? parseGatePayload(ev.payload) : null;
+  const gate = ev.kind === 'gate' ? ev.payload : null;
   if (gate) {
     if (gate.type === 'staffing_proposal') return gate.status === 'pending' || ctx.decidedProposalSeqs.has(ev.seq);
-    if (gate.type === 'review_escalation') return gate.status === 'pending' && !gate.resolution;
-    if (gate.type === 'roster_change') return gate.status === 'pending';
+    if (gate.type === 'review_escalation') return gate.status === 'pending';
     if (gate.type === 'quota_blocked') return gate.status === 'pending';
     if (gate.type === 'ask_user') return gate.decisionOwner === 'lead' && gate.status === 'pending';
     return false;
@@ -324,7 +395,6 @@ export function isSilentTimelineEvent(ev: BoardEventMeta, ctx: SilentEventContex
   if (!p) return false;
   const askGate = askUserReceiptGateSeq(ev);
   if (askGate !== null) return ctx.askUserGateSeqs?.has(askGate) ?? false;
-  if (p.type === 'roster_change_decision') return ctx.rosterGateSeqs?.has(Number(p.gateSeq)) ?? false;
   return p.type === 'review_escalation_decision' && ctx.escalationGateSeqs.has(Number(p.gateSeq));
 }
 
@@ -340,7 +410,7 @@ export function selectShownTriggers(
     const key = item.type === 'turn' ? item.parts.find((p) => p.kind === 'steps')?.ev.seq : item.type === 'event' ? item.ev.seq : undefined;
     const trigger = key !== undefined ? triggers.get(key) : undefined;
     if (key !== undefined && trigger && trigger !== prev) shown.set(key, trigger);
-    prev = item.type === 'event' ? item.ev : item.type === 'turn' ? item.final ?? item.parts[item.parts.length - 1]?.ev ?? null : null;
+    prev = item.type === 'event' ? item.ev : item.type === 'turn' ? (item.final ?? item.parts[item.parts.length - 1]?.ev ?? null) : null;
   }
   return shown;
 }
@@ -356,8 +426,17 @@ export function timelineGap(prev: TimelineItem | null, cur: TimelineItem): Timel
 
 export const turnItemSeqs = (item: TurnTimelineItem): number[] => item.parts.map((p) => p.ev.seq);
 
-export interface ReviewRequestInfo { round: number | null; sha: string | null; diffStat: string; }
-export interface ReviewVerdictInfo { round: number | null; verdict: 'approve' | 'changes_requested' | null; blockerCount: number; suggestionCount: number; }
+export interface ReviewRequestInfo {
+  round: number | null;
+  sha: string | null;
+  diffStat: string;
+}
+export interface ReviewVerdictInfo {
+  round: number | null;
+  verdict: 'approve' | 'changes_requested' | null;
+  blockerCount: number;
+  suggestionCount: number;
+}
 export type HandleOf = (id: SeatId) => string | undefined;
 
 export function readReviewRequest(ev: BoardEvent): ReviewRequestInfo {
@@ -377,7 +456,7 @@ export function readReviewVerdict(ev: BoardEvent): ReviewVerdictInfo {
 }
 
 export const senderHandle = (ev: BoardEvent, handleOf: HandleOf): string =>
-  ev.fromSnapshot?.handle ?? (ev.from.kind === 'seat' ? handleOf(ev.from.seatId) ?? '成员' : ev.from.kind === 'user' ? '用户' : '系统');
+  ev.fromSnapshot?.handle ?? (ev.from.kind === 'seat' ? (handleOf(ev.from.seatId) ?? '成员') : ev.from.kind === 'user' ? '用户' : '系统');
 
 export const recipientHandles = (ev: BoardEvent, handleOf: HandleOf): string[] =>
   ev.to.map(handleOf).filter((h): h is string => Boolean(h));
@@ -404,7 +483,6 @@ const HANDOFF_TYPE_LABEL: Record<string, string> = {
   assign: '派活',
   handoff: '交接',
   review_round_feedback: '退回修改',
-  delivery_check_failed: '交付检查退回',
   delivery_preflight_failed: '预检退回',
   work_resume: '恢复工作',
   review_resume: '恢复审查',
@@ -417,7 +495,9 @@ export function handoffLabelOf(ev: BoardEventMeta): string {
 
 function walkCollabRun(events: BoardEvent[], handleOf: HandleOf) {
   const segments: string[] = [];
-  const push = (s: string) => { if (segments[segments.length - 1] !== s) segments.push(s); };
+  const push = (s: string) => {
+    if (segments[segments.length - 1] !== s) segments.push(s);
+  };
   let blockers = 0;
   for (const ev of events) {
     if (ev.kind === 'review_request') {
@@ -426,12 +506,17 @@ function walkCollabRun(events: BoardEvent[], handleOf: HandleOf) {
       const v = readReviewVerdict(ev);
       const who = senderHandle(ev, handleOf);
       if (v.verdict === 'approve') push(`${who} 通过`);
-      else if (v.verdict === 'changes_requested') { push(`${who} 退回`); blockers += v.blockerCount; }
-      else push(`${who} 给出结论`);
+      else if (v.verdict === 'changes_requested') {
+        push(`${who} 退回`);
+        blockers += v.blockerCount;
+      } else push(`${who} 给出结论`);
     } else if (ev.kind === 'handoff') {
       const t = recipientHandles(ev, handleOf);
       const verb = handoffLabelOf(ev);
       push(t.length ? `${verb} → ${t.map((x) => `@${x}`).join('、')}` : verb);
+    } else if (ev.kind === 'system') {
+      const t = systemPayloadType(ev);
+      if (t === 'command_request' || t === 'command_claim' || t === 'command_response') push('命令申请');
     }
   }
   return { segments, blockers };
@@ -454,7 +539,10 @@ export function summarizeCollabRun(events: BoardEvent[], handleOf: HandleOf): st
       }
     }
     if (!handles.length) return `团队协作 · ${events.length} 条动态`;
-    return `${handles.slice(0, 3).map((h) => `@${h}`).join('、')}${handles.length > 3 ? ' 等' : ''} 协作 · ${events.length} 条动态`;
+    return `${handles
+      .slice(0, 3)
+      .map((h) => `@${h}`)
+      .join('、')}${handles.length > 3 ? ' 等' : ''} 协作 · ${events.length} 条动态`;
   }
   return [segments[segments.length - 1]!, ...(blockers > 0 ? [`累计 ${blockers} 条阻断`] : []), `共 ${events.length} 条动态`].join(' · ');
 }

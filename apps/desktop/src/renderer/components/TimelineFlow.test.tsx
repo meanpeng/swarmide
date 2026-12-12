@@ -42,7 +42,14 @@ describe('isMainlineTimelineEvent', () => {
     ['lead reply to user', () => ev('agent_message', seat(LEAD), '结论', { to: [] }), true],
     ['kernel notice', () => ev('system', { kind: 'kernel' }, '[额度受阻] @x'), true],
     ['stall system notice', () => ev('system', { kind: 'kernel' }, '[停滞] ...', { payload: { type: 'stall', stage: 1 } }), true],
-    ['member ask_user gate', () => ev('gate', seat(ENG), 'q', { payload: { type: 'ask_user', question: '选哪个？', options: [], status: 'pending', seatHandle: 'kernel-eng' } }), true],
+    [
+      'member ask_user gate',
+      () =>
+        ev('gate', seat(ENG), 'q', {
+          payload: { type: 'ask_user', questions: [{ question: '选哪个？', options: [] }], status: 'pending', askerHandle: 'kernel-eng' },
+        }),
+      true,
+    ],
     ['lead handoff', () => ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] x', { to: [ENG] }), false],
     ['lead directed message', () => ev('agent_message', seat(LEAD), 'x', { to: [ENG] }), false],
     ['member message', () => ev('agent_message', seat(ENG), 'x'), false],
@@ -68,17 +75,25 @@ describe('isEmptyAgentMessage', () => {
 describe('groupTimelineItems + summarizeCollabRun', () => {
   const verdict = (round: number, blockers: number) =>
     ev('review_verdict', seat(REV), 'v', {
-      payload: { round, verdict: blockers > 0 ? 'changes_requested' : 'approve', blockers: Array.from({ length: blockers }, () => ({})), suggestions: [] },
+      payload: {
+        round,
+        verdict: blockers > 0 ? 'changes_requested' : 'approve',
+        blockers: Array.from({ length: blockers }, () => ({})),
+        suggestions: [],
+      },
     });
 
   it('merges consecutive collaboration events into one run and keeps mainline events in place', () => {
-    const items = groupTimelineItems([
-      ev('user_message', { kind: 'user' }, 'a'),
-      ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] t', { to: [ENG] }),
-      ev('agent_message', seat(ENG), 'w'),
-      ev('agent_message', seat(LEAD), '汇报'),
-      ev('agent_message', seat(ENG), 'w2'),
-    ], LEAD);
+    const items = groupTimelineItems(
+      [
+        ev('user_message', { kind: 'user' }, 'a'),
+        ev('handoff', seat(LEAD), '[派活 -> @kernel-eng] t', { to: [ENG] }),
+        ev('agent_message', seat(ENG), 'w'),
+        ev('agent_message', seat(LEAD), '汇报'),
+        ev('agent_message', seat(ENG), 'w2'),
+      ],
+      LEAD,
+    );
     expect(items.map((i) => i.type)).toEqual(['event', 'collab', 'event', 'collab']);
     const run = items[1]!;
     expect(run.type === 'collab' && run.events).toHaveLength(2);
@@ -112,7 +127,9 @@ describe('groupTimelineItems + summarizeCollabRun', () => {
 });
 
 describe('TimelineView information flow (review-replay scenario)', () => {
-  beforeEach(() => { window.sessionStorage.clear(); });
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
 
   async function openReplay() {
     const user = userEvent.setup();
@@ -145,8 +162,8 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     // One row per assignment, read from the assignment projection.
     const assignmentBar = bars.find((b) => b.getAttribute('data-assignment-id') === 'asg_rr1');
     expect(assignmentBar).toHaveTextContent('请负责权限白名单修复（packages/kernel）。第 2 轮通过 · 累计 4 条阻断已清');
-    // Members' plain replies about the assignment fold into its row instead of a separate 「团队进度」 row.
-    expect(bars.filter((b) => !b.getAttribute('data-assignment-id'))).toHaveLength(0);
+    // Plain collaboration messages have a task anchor and remain in a separate team-progress row.
+    expect(bars.filter((b) => !b.getAttribute('data-assignment-id'))).toHaveLength(1);
     expect(text).not.toContain('提交第 2 轮审查');
     const chains = bars.map((b) => b.querySelector('[data-testid="collab-run-toggle"]')?.getAttribute('title') ?? '').join('\n');
     expect(chains).toContain('派活 → @kernel-eng');
@@ -212,27 +229,22 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     expect(screen.getByTestId('timeline-content').contains(switcher)).toBe(true);
   });
 
-  it('renders review_arbitration/review_check_result cleanly, expands collab group on search jump, and keeps checker receipt visible in focused view', async () => {
+  it('renders arbitration and expands its collaboration group on search jump', async () => {
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const now = Date.now();
     const arbEv = h.store.board.appendEvent({
-      taskId: seed.taskUiId, kind: 'system', from: { kind: 'seat', seatId: seed.leadId },
+      taskId: seed.taskUiId,
+      kind: 'system',
+      from: { kind: 'seat', seatId: seed.leadId },
       body: '主控仲裁（第 2 轮）：已将 1 条阻断项降级为建议\n仲裁理由：这是详细的仲裁说明正文。',
-      createdAt: now, payload: { type: 'review_arbitration', round: 2 },
+      createdAt: now,
+      payload: { type: 'arbitration_decision', assignmentId: 'asg-1', round: 2 },
     });
-    h.store.board.appendEvent({
-      taskId: seed.taskUiId, kind: 'system', from: { kind: 'kernel' },
-      body: '审查复跑失败：npm run test (exit 1)\nFAIL detailed stack trace line',
-      createdAt: now + 1,
-      payload: {
-        type: 'review_check_result', assignmentId: 'asg-1', checkerSeatId: seed.reviewerId, round: 2,
-        reviewedSha: 'abc1234', script: 'test', result: { command: 'npm run test', status: 'failed', exitCode: 1, output: 'FAIL detailed stack trace line' },
-      },
-    });
-
     const { client } = wrapKernelClient(h.client, async (m, _p, fb) =>
-      m === 'search/query' ? ([{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: arbEv.seq, snippet: '主控仲裁（第 2 轮）' }] as never) : fb(),
+      m === 'search/query'
+        ? ([{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: arbEv.seq, snippet: '主控仲裁（第 2 轮）' }] as never)
+        : fb(),
     );
 
     const user = userEvent.setup();
@@ -240,7 +252,6 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     await screen.findByTestId('timeline-activity-mode-switcher');
 
     expect(screen.queryByTestId('review-arbitration-card')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('review-check-result-card')).not.toBeInTheDocument();
 
     await searchAndJump(user, '主控仲裁');
     const jumpedArb = await screen.findByTestId('review-arbitration-card');
@@ -251,31 +262,32 @@ describe('TimelineView information flow (review-replay scenario)', () => {
     expect(within(jumpedArb).queryByTestId('system-notice')).not.toBeInTheDocument();
     await waitFor(() => expect(jumpedArb.className).not.toContain('seq-highlight'), { timeout: 3000 });
     expect(screen.getByTestId('review-arbitration-card')).toBeInTheDocument();
-
-    await user.click(screen.getByTestId('timeline-mode-all'));
-    const chkCard = await screen.findByTestId('review-check-result-card');
-    expect(chkCard.querySelector('summary')).toHaveTextContent('审查复跑失败：npm run test (exit 1)');
-    expect(chkCard.querySelector('summary')).not.toHaveTextContent('FAIL detailed stack trace line');
-    expect(chkCard.querySelector('pre')).toHaveTextContent('FAIL detailed stack trace line');
-
-    await user.click(within(document.querySelectorAll('aside')[1]!).getByText('审查官'));
-    expect(await screen.findByTestId('focus-seat-header')).toHaveTextContent('@审查官 的会话');
-    expect(screen.getByTestId('review-check-result-card')).toBeInTheDocument();
   });
 
   it('folds a member experience_recalled strip off mainline and reveals, scrolls and highlights it on search jump', async () => {
     const h = createKernelTestHarness();
     const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
     const recallEv = h.store.board.appendEvent({
-      taskId: seed.taskUiId, kind: 'system', from: { kind: 'kernel' },
-      body: '已为 @审查官 主动召回 1 条工作区经验：「提审前跑 typecheck」', createdAt: Date.now(),
+      taskId: seed.taskUiId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: '已为 @审查官 主动召回 1 条工作区经验：「提审前跑 typecheck」',
+      createdAt: Date.now(),
       payload: {
-        type: 'experience_recalled', projectDir: '/tmp/recall-repo', seatId: seed.reviewerId, seatHandle: '审查官', turnId: null,
-        entries: [{ id: 'exp_recall_1', scope: 'shared', seatHandle: null, category: 'playbook', title: '提审前跑 typecheck', matchedBy: 'fts' }],
+        type: 'experience_recalled',
+        projectDir: '/tmp/recall-repo',
+        seatId: seed.reviewerId,
+        seatHandle: '审查官',
+        turnId: null,
+        entries: [
+          { id: 'exp_recall_1', scope: 'shared', seatHandle: null, category: 'playbook', title: '提审前跑 typecheck', matchedBy: 'fts' },
+        ],
       },
     });
     const { client } = wrapKernelClient(h.client, async (m, _p, fb) =>
-      m === 'search/query' ? ([{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: recallEv.seq, snippet: '主动召回 1 条工作区经验' }] as never) : fb(),
+      m === 'search/query'
+        ? ([{ taskId: seed.taskUiId, title: '打开预览，我要调UI', seq: recallEv.seq, snippet: '主动召回 1 条工作区经验' }] as never)
+        : fb(),
     );
     const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
 
@@ -299,19 +311,35 @@ describe('TimelineView information flow (review-replay scenario)', () => {
       const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
       const { client, emit } = wrapKernelClient(h.client);
       const counts = { sidebar: 0, topbar: 0, composer: 0, rightPanel: 0, board: 0, timeline: 0 };
-      const bump = (k: keyof typeof counts) => () => { counts[k] += 1; };
+      const bump = (k: keyof typeof counts) => () => {
+        counts[k] += 1;
+      };
 
       const { unmount } = render(
-        <TooltipProvider><SwarmProvider injectedClient={client} batchMode={batchMode}>
-          <Tabs value="chat">
-            <Profiler id="sidebar" onRender={bump('sidebar')}><Sidebar /></Profiler>
-            <Profiler id="topbar" onRender={bump('topbar')}><TopBar /></Profiler>
-            <Profiler id="composer" onRender={bump('composer')}><Composer /></Profiler>
-            <Profiler id="rightPanel" onRender={bump('rightPanel')}><RightPanel /></Profiler>
-            <Profiler id="board" onRender={bump('board')}><BoardView /></Profiler>
-            <Profiler id="timeline" onRender={bump('timeline')}><TimelineView /></Profiler>
-          </Tabs>
-        </SwarmProvider></TooltipProvider>,
+        <TooltipProvider>
+          <SwarmProvider injectedClient={client} batchMode={batchMode}>
+            <Tabs value="chat">
+              <Profiler id="sidebar" onRender={bump('sidebar')}>
+                <Sidebar />
+              </Profiler>
+              <Profiler id="topbar" onRender={bump('topbar')}>
+                <TopBar />
+              </Profiler>
+              <Profiler id="composer" onRender={bump('composer')}>
+                <Composer />
+              </Profiler>
+              <Profiler id="rightPanel" onRender={bump('rightPanel')}>
+                <RightPanel />
+              </Profiler>
+              <Profiler id="board" onRender={bump('board')}>
+                <BoardView />
+              </Profiler>
+              <Profiler id="timeline" onRender={bump('timeline')}>
+                <TimelineView />
+              </Profiler>
+            </Tabs>
+          </SwarmProvider>
+        </TooltipProvider>,
       );
       await screen.findByTestId('timeline-activity-mode-switcher');
 
@@ -355,12 +383,26 @@ describe('TimelineView information flow (review-replay scenario)', () => {
       [seed.backendId, '成员带检查点的汇报', 'turn-member-seat', 'kt_member_seat', 'seat', 2, 1000, 900],
     ] as const) {
       h.store.board.appendEvent({
-        taskId: seed.taskUiId, kind: 'agent_message', from: { kind: 'seat', seatId }, body, turnId: turnId as never, createdAt: now - offset,
-        payload: { turnEnd: { stopReason: 'end_turn', durationMs }, checkpoint: { key, ...(scope ? { scope } : {}), contextBeforeSeq, before: true, after: true } },
+        taskId: seed.taskUiId,
+        kind: 'agent_message',
+        from: { kind: 'seat', seatId },
+        body,
+        turnId: turnId as never,
+        createdAt: now - offset,
+        payload: {
+          turnEnd: { stopReason: 'end_turn', durationMs },
+          checkpoint: { key, ...(scope ? { scope } : {}), contextBeforeSeq, before: true, after: true },
+        },
       });
     }
 
-    renderWithSwarm(h.client, <><TimelineView /><RightPanel /></>);
+    renderWithSwarm(
+      h.client,
+      <>
+        <TimelineView />
+        <RightPanel />
+      </>,
+    );
 
     expect(await screen.findByText('主控任务级检查点回复')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '回退' })).toHaveLength(1);

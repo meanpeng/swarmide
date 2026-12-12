@@ -1,3 +1,4 @@
+import { ATTENTION_BATCH_LIMIT } from '@swarmide/shared';
 import { z } from 'zod';
 import { absPathSchema, boardSeqSchema, modelRefSchema, permissionSchema, taskIdSchema } from './shared';
 
@@ -6,16 +7,20 @@ export const TASK_RPC_SCHEMAS = {
     uiVersion: z.string(),
     contractVersion: z.string(),
   }),
-  'task/list': z.object({
-    query: z.string().optional(),
-    includeArchived: z.boolean().optional(),
-  }).optional().transform((v) => v ?? {}),
+  'task/list': z
+    .object({
+      query: z.string().optional(),
+      includeArchived: z.boolean().optional(),
+    })
+    .optional()
+    .transform((v) => v ?? {}),
   'task/create': z.object({
     title: z.string().optional(),
     projectDir: absPathSchema.nullable(),
     lead: modelRefSchema,
     permission: permissionSchema,
   }),
+  'attention/batch': z.object({ taskIds: z.array(taskIdSchema).min(1).max(ATTENTION_BATCH_LIMIT) }),
   'task/get': z.object({
     taskId: taskIdSchema,
   }),

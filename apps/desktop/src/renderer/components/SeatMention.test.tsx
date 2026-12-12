@@ -65,7 +65,11 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
     expect(mentions[3]!.tagName).toBe('BUTTON');
     expect(mentions[3]!.querySelector('[data-testid="seat-avatar-svg"]')).toBeInTheDocument();
 
-    for (const [idx, expected] of [[0, `chat:${seed.backendId}`], [3, `chat:${seed.reviewerId}`], [2, 'chat:lead']] as const) {
+    for (const [idx, expected] of [
+      [0, `chat:${seed.backendId}`],
+      [3, `chat:${seed.reviewerId}`],
+      [2, 'chat:lead'],
+    ] as const) {
       await user.click(mentions[idx]!);
       expect(screen.getByTestId('focus-probe')).toHaveTextContent(expected);
     }
@@ -78,7 +82,14 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
     ]);
     expect(groups).toHaveLength(1);
     expect(groups[0]!.memberHandles).toEqual([
-      '后端大师', '审查官', '界面核心', '内核开发', '消融评测', '规则落地', '体验补全', '界面视图',
+      '后端大师',
+      '审查官',
+      '界面核心',
+      '内核开发',
+      '消融评测',
+      '规则落地',
+      '体验补全',
+      '界面视图',
     ]);
   });
 
@@ -95,7 +106,9 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
     const handles = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛'];
     render(
       <AvatarSlotsProvider value={Object.fromEntries(handles.map((h, i) => [h, i]))}>
-        {handles.map((h) => <SeatAvatar key={h} handle={h} />)}
+        {handles.map((h) => (
+          <SeatAvatar key={h} handle={h} />
+        ))}
       </AvatarSlotsProvider>,
     );
     const looks = screen.getAllByTestId('seat-avatar-svg').map((svg) => {
@@ -112,7 +125,9 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
     const slots = Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`成员${i}`, i]));
     render(
       <AvatarSlotsProvider value={slots}>
-        {[...Object.keys(slots), '候选人'].map((h) => <SeatAvatar key={h} handle={h} />)}
+        {[...Object.keys(slots), '候选人'].map((h) => (
+          <SeatAvatar key={h} handle={h} />
+        ))}
       </AvatarSlotsProvider>,
     );
     const looks = screen.getAllByTestId('seat-avatar-svg').map((svg) => {

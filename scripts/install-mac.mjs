@@ -22,9 +22,7 @@ const destIdx = process.argv.indexOf('--dest');
 if (destIdx >= 0 && (!process.argv[destIdx + 1] || process.argv[destIdx + 1].startsWith('--'))) {
   throw new Error('--dest requires a destination path');
 }
-const DEST_APP = destIdx >= 0 && process.argv[destIdx + 1]
-  ? path.resolve(process.argv[destIdx + 1])
-  : `/Applications/${APP_NAME}.app`;
+const DEST_APP = destIdx >= 0 && process.argv[destIdx + 1] ? path.resolve(process.argv[destIdx + 1]) : `/Applications/${APP_NAME}.app`;
 
 const ELECTRON_APP = path.join(REPO, 'node_modules/electron/dist/Electron.app');
 const DESKTOP_DIST = path.join(REPO, 'apps/desktop/dist');
@@ -47,8 +45,7 @@ function run(cmd, args, opts = {}) {
 }
 
 function cleanSourceCommit() {
-  const git = (...args) =>
-    execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8', env: sanitizedEnv() }).trim();
+  const git = (...args) => execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8', env: sanitizedEnv() }).trim();
   if (git('status', '--porcelain', '--untracked-files=all')) {
     throw new Error('Install requires a clean worktree. Commit the intended source before packaging.');
   }
@@ -90,11 +87,14 @@ function bundleNodePty(kernelDir) {
   const src = path.join(REPO, 'node_modules/node-pty');
   if (!fs.existsSync(path.join(src, 'package.json'))) throw new Error('Missing node_modules/node-pty. Run npm install first.');
   const electronBin = path.join(ELECTRON_APP, 'Contents/MacOS/Electron');
-  const arch = execFileSync('/usr/bin/lipo', ['-archs', electronBin], { encoding: 'utf8' }).trim().split(/\s+/)[0] === 'arm64' ? 'arm64' : 'x64';
+  const arch =
+    execFileSync('/usr/bin/lipo', ['-archs', electronBin], { encoding: 'utf8' }).trim().split(/\s+/)[0] === 'arm64' ? 'arm64' : 'x64';
   const prebuild = path.join(src, 'prebuilds', `darwin-${arch}`);
   for (const f of ['pty.node', 'spawn-helper']) {
     if (!fs.existsSync(path.join(prebuild, f))) {
-      throw new Error(`node-pty has no ${f} prebuild for darwin-${arch}. This packager only bundles node-pty prebuilds (prebuilds/darwin-<arch>/); use a node-pty release that ships one.`);
+      throw new Error(
+        `node-pty has no ${f} prebuild for darwin-${arch}. This packager only bundles node-pty prebuilds (prebuilds/darwin-<arch>/); use a node-pty release that ships one.`,
+      );
     }
   }
   const dest = path.join(kernelDir, 'node_modules/node-pty');
@@ -143,7 +143,9 @@ function smokeTestNodePty(stagedApp, stageDir) {
   const kernelPty = path.join(stagedApp, 'Contents/Resources/kernel/node_modules/node-pty');
   const kernelZod = path.join(stagedApp, 'Contents/Resources/kernel/node_modules/zod/index.js');
   const script = path.join(stageDir, 'node-pty-smoke.mjs');
-  fs.writeFileSync(script, `
+  fs.writeFileSync(
+    script,
+    `
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
@@ -155,9 +157,12 @@ let out = '';
 p.onData((d) => { out += d; });
 p.onExit(({ exitCode }) => { process.exit(exitCode === 0 && out.includes('pty-3') ? 0 : 1); });
 setTimeout(() => process.exit(2), 8000);
-`);
+`,
+  );
   execFileSync(path.join(stagedApp, `Contents/MacOS/${APP_NAME}`), [script], {
-    stdio: 'pipe', timeout: 20_000, env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' },
+    stdio: 'pipe',
+    timeout: 20_000,
+    env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' },
   });
 }
 
@@ -182,7 +187,9 @@ function buildIcns(stageDir) {
       [1024, 'icon_512x512@2x.png'],
     ];
     for (const [px, filename] of sizes) {
-      execFileSync('/usr/bin/sips', ['-z', String(px), String(px), renderedPng, '--out', path.join(iconsetDir, filename)], { stdio: 'pipe' });
+      execFileSync('/usr/bin/sips', ['-z', String(px), String(px), renderedPng, '--out', path.join(iconsetDir, filename)], {
+        stdio: 'pipe',
+      });
     }
     const icnsPath = path.join(tmpIconDir, `${APP_NAME}.icns`);
     execFileSync('/usr/bin/iconutil', ['-c', 'icns', iconsetDir, '-o', icnsPath], { stdio: 'pipe' });

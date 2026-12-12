@@ -18,11 +18,53 @@ test('v7 Store round-trips assignments and model segments, and rejects newer sch
     assert.equal(s1.getMeta('schema_version'), SCHEMA_VERSION);
     assert.equal(databaseForTest(s1).rebuiltFromBackup, null);
     const now = Date.now();
-    const tid = 'tsk_1' as TaskId, sid = 'seat_1' as SeatId, aid = 'asg_1' as AssignmentId;
+    const tid = 'tsk_1' as TaskId,
+      sid = 'seat_1' as SeatId,
+      aid = 'asg_1' as AssignmentId;
     s1.tx(() => {
-      s1.tasks.insertTask({ id: tid, title: 'V3', projectId: null, projectDir: null, status: 'active', leadSeatId: sid, createdAt: now, updatedAt: now });
-      s1.tasks.insertSeat({ id: sid, taskId: tid, handle: '主控', role: 'lead', charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, model: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit', access: 'write', lifecycle: 'active', runtime: 'idle', checks: [], currentSessionId: null, worktree: null, lastReadSeq: null, statusReason: null, createdAt: now, dismissedAt: null });
-      s1.workflow.insertAssignment({ title: '测试交付', id: aid, taskId: tid, seatId: sid, brief: 'do x', state: 'working', reviewRound: 0, checkerSeatIds: [], deliverySha: null, createdAt: now, updatedAt: now });
+      s1.tasks.insertTask({
+        id: tid,
+        title: 'V3',
+        projectId: null,
+        projectDir: null,
+        status: 'active',
+        leadSeatId: sid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      s1.tasks.insertSeat({
+        id: sid,
+        taskId: tid,
+        handle: '主控',
+        role: 'lead',
+        roleCategory: 'lead',
+        charter: { responsibility: '', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
+        model: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+        permission: 'auto_edit',
+        access: 'write',
+        lifecycle: 'active',
+        runtime: 'idle',
+        checks: [],
+        currentSessionId: null,
+        worktree: null,
+        lastReadSeq: null,
+        statusReason: null,
+        createdAt: now,
+        dismissedAt: null,
+      });
+      s1.workflow.insertAssignment({
+        title: '测试交付',
+        id: aid,
+        taskId: tid,
+        seatId: sid,
+        brief: 'do x',
+        state: 'working',
+        reviewRound: 0,
+        checkerSeatIds: [],
+        deliverySha: null,
+        createdAt: now,
+        updatedAt: now,
+      });
     });
     s1.close();
 
@@ -30,11 +72,17 @@ test('v7 Store round-trips assignments and model segments, and rejects newer sch
     assert.equal(databaseForTest(s2).rebuiltFromBackup, null);
     assert.equal(s2.workflow.getAssignment(tid, aid)?.brief, 'do x');
     assert.equal(s2.execution.openSegment(tid, sid)?.roleCategory, 'lead');
-    const session = databaseForTest(s2).db.prepare('PRAGMA table_info(engine_sessions)').all().map((column) => column.name);
+    const session = databaseForTest(s2)
+      .db.prepare('PRAGMA table_info(engine_sessions)')
+      .all()
+      .map((column) => column.name);
     assert.ok(session.includes('cache_input_tokens'));
     assert.ok(session.includes('cached_input_tokens'));
     assert.ok(session.includes('output_reported_turns'));
-    const asgCols = databaseForTest(s2).db.prepare('PRAGMA table_info(assignments)').all().map((column) => column.name);
+    const asgCols = databaseForTest(s2)
+      .db.prepare('PRAGMA table_info(assignments)')
+      .all()
+      .map((column) => column.name);
     assert.equal(asgCols.includes('depends_on_json'), false);
     assert.equal(asgCols.includes('auto_integrate'), false);
     assert.equal(asgCols.includes('check_result_json'), false);
@@ -46,23 +94,43 @@ test('v7 Store round-trips assignments and model segments, and rejects newer sch
     sf.setMeta('schema_version', '99');
     sf.close();
     assert.throws(() => new Store(futureFile), /99|版本|schema|newer|unsupported/i);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('staffing proposals are read back from board events', async (t) => {
   const k = await memoryKernel(t);
-  const snap = await k.orchestrator.createTask({ title: 'SSOT', projectDir: null, lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask' });
-  const prop = k.orchestrator.proposeStaffing(snap.task.id, snap.seats[0]!.id, '招人', [{
-    handle: '后端', access: 'write', permission: 'auto_edit', model: { backend: 'codex', modelId: 'gpt-5', effort: null },
-    charter: { responsibility: 'API', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] }, checks: [],
-  }]);
+  const snap = await k.orchestrator.createTask({
+    title: 'SSOT',
+    projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'ask',
+  });
+  const prop = k.orchestrator.proposeStaffing(snap.task.id, snap.seats[0]!.id, '招人', [
+    {
+      handle: '后端',
+      access: 'write',
+      model: { backend: 'codex', modelId: 'gpt-5', effort: null },
+      charter: { responsibility: 'API', deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
+      checks: [],
+    },
+  ]);
   assert.equal(k.store.gates.staffingProposal(snap.task.id, prop.proposalSeq)?.status, 'pending');
 });
 
 test('opening a v4 WAL database backs up all assets and starts a clean current schema', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-v4wal-'));
-  const srcFile = path.join(dir, 'src.sqlite'), targetFile = path.join(dir, 'kernel.sqlite');
-  const assets = ['members', 'talent_candidates', 'field_records', 'workspace_experiences', 'model_profile_claims', 'model_context_windows'] as const;
+  const srcFile = path.join(dir, 'src.sqlite'),
+    targetFile = path.join(dir, 'kernel.sqlite');
+  const assets = [
+    'members',
+    'talent_candidates',
+    'field_records',
+    'workspace_experiences',
+    'model_profile_claims',
+    'model_context_windows',
+  ] as const;
   try {
     const v4 = new DatabaseSync(srcFile);
     try {
@@ -86,7 +154,9 @@ test('opening a v4 WAL database backs up all assets and starts a clean current s
       // Copy both files while the writer is live, before SQLite can checkpoint on close.
       fs.copyFileSync(srcFile, targetFile);
       fs.copyFileSync(`${srcFile}-wal`, `${targetFile}-wal`);
-    } finally { v4.close(); }
+    } finally {
+      v4.close();
+    }
 
     const s = new Store(targetFile);
     try {
@@ -106,12 +176,18 @@ test('opening a v4 WAL database backs up all assets and starts a clean current s
           if (retired) assert.equal(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table), undefined);
           else assert.equal(db.get(`SELECT COUNT(*) AS count FROM ${table}`)?.count, 0, table);
         }
-      } finally { bak.close(); }
-    } finally { s.close(); }
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      } finally {
+        bak.close();
+      }
+    } finally {
+      s.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('opening a v6 database preserves its segments in the backup and starts a fresh v7', (t) => {
+test('opening a v6 database preserves its segments in the backup and starts a fresh current schema', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-dbv6-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'kernel.sqlite');
@@ -124,24 +200,41 @@ test('opening a v6 database preserves its segments in the backup and starts a fr
       INSERT INTO seat_model_segments(id, task_id, seat_id, backend, model_id, profile_key, reason, started_at)
         VALUES ('seg_1', 'tsk_1', 'seat_1', 'codex', 'gpt-test', 'codex::gpt-test', 'hire', 1);
     `);
-  } finally { old.close(); }
+  } finally {
+    old.close();
+  }
 
   const store = new Store(file);
   try {
-    assert.equal(store.getMeta('schema_version'), '7');
+    assert.equal(store.getMeta('schema_version'), SCHEMA_VERSION);
     assert.deepEqual(store.execution.executionSegments({}), []);
     const db = databaseForTest(store);
     const roleColumn = db.all('PRAGMA table_info(seat_model_segments)').find((column) => column.name === 'role_category');
     assert.equal(roleColumn?.type, 'TEXT');
     assert.equal(roleColumn?.notnull, 1);
+    const seatRoleColumn = db.all('PRAGMA table_info(seats)').find((column) => column.name === 'role_category');
+    assert.equal(seatRoleColumn?.type, 'TEXT');
+    assert.equal(seatRoleColumn?.notnull, 1);
+    const memberRoleColumn = db.all('PRAGMA table_info(members)').find((column) => column.name === 'role_category');
+    assert.equal(memberRoleColumn?.type, 'TEXT');
+    assert.equal(memberRoleColumn?.notnull, 1);
     assert.ok(db.rebuiltFromBackup);
     assert.match(path.basename(db.rebuiltFromBackup), /^kernel\.sqlite\.v6-.*\.bak$/);
     const backup = new DatabaseSync(db.rebuiltFromBackup, { readOnly: true });
     try {
       assert.equal(backup.prepare('SELECT id FROM seat_model_segments').get()?.id, 'seg_1');
-      assert.ok(backup.prepare('PRAGMA table_info(seat_model_segments)').all().every(({ name }) => name !== 'role_category'));
-    } finally { backup.close(); }
-  } finally { store.close(); }
+      assert.ok(
+        backup
+          .prepare('PRAGMA table_info(seat_model_segments)')
+          .all()
+          .every(({ name }) => name !== 'role_category'),
+      );
+    } finally {
+      backup.close();
+    }
+  } finally {
+    store.close();
+  }
 });
 
 test('KernelDatabase.tx() rejects async/thenable callbacks at compile time & runtime and rolls back writes', () => {
@@ -154,11 +247,12 @@ test('KernelDatabase.tx() rejects async/thenable callbacks at compile time & run
 
     // Runtime check 1: async callback mutates DB before first await -> must throw and ROLLBACK
     assert.throws(
-      () => store.tx((async () => {
-        store.setMeta('async_should_rollback', 'bad');
-        await Promise.resolve();
-        return 'never';
-      }) as unknown as () => string),
+      () =>
+        store.tx((async () => {
+          store.setMeta('async_should_rollback', 'bad');
+          await Promise.resolve();
+          return 'never';
+        }) as unknown as () => string),
       /does not allow async\/thenable callbacks/i,
     );
     assert.equal(store.getMeta('async_should_rollback'), null, 'writes before await must be rolled back');
@@ -168,10 +262,11 @@ test('KernelDatabase.tx() rejects async/thenable callbacks at compile time & run
     store.tx(() => {
       store.setMeta('outer_ok', 'yes');
       assert.throws(
-        () => store.tx((() => {
-          store.setMeta('inner_thenable', 'bad');
-          return { then: (resolve: (v: number) => void) => resolve(1) };
-        }) as unknown as () => number),
+        () =>
+          store.tx((() => {
+            store.setMeta('inner_thenable', 'bad');
+            return { then: (resolve: (v: number) => void) => resolve(1) };
+          }) as unknown as () => number),
         /does not allow async\/thenable callbacks/i,
       );
     });
@@ -186,21 +281,31 @@ test('task/list uses idx_gates_pending partial index and batch-aggregates all su
   const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters: makeFakeAdapters() });
   try {
     // Verify SQLite query planner uses idx_gates_pending
-    const plan = (databaseForTest(k.store).db.prepare(
-      `EXPLAIN QUERY PLAN
+    const plan = (
+      databaseForTest(k.store)
+        .db.prepare(
+          `EXPLAIN QUERY PLAN
        SELECT task_id, COUNT(*) AS cnt FROM gates
        WHERE task_id IN (?, ?) AND status = 'pending' AND kind IN ('ask_user', 'roster_change') AND owner = 'user'
        GROUP BY task_id`,
-    ).all('t1', 't2') as Array<{ detail?: string }>).map((r) => String(r.detail)).join(' ');
+        )
+        .all('t1', 't2') as Array<{ detail?: string }>
+    )
+      .map((r) => String(r.detail))
+      .join(' ');
     assert.match(plan, /idx_gates_pending/i, `expected idx_gates_pending in query plan: ${plan}`);
 
     const t1 = await k.orchestrator.createTask({
-      title: 'Alpha 搜索目标', projectDir: null,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      title: 'Alpha 搜索目标',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
     });
     const t2 = await k.orchestrator.createTask({
-      title: 'Beta 归档测试', projectDir: null,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      title: 'Beta 归档测试',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
     });
     await hireSeats(k.orchestrator, t1.task.id, t1.task.leadSeatId, [
       { handle: '开发一', access: 'read', backend: 'codex', modelId: 'gpt-5' },
@@ -214,12 +319,18 @@ test('task/list uses idx_gates_pending partial index and batch-aggregates all su
 
     // Add 1 user-owned pending decision gate + 1 lead-owned pending decision gate (must exclude lead-owned!)
     k.store.gates.appendGate({
-      taskId: t1.task.id, from: { kind: 'kernel' }, body: 'user gate',
-      payload: { type: 'ask_user', status: 'pending', question: 'q1', options: [] }, createdAt: Date.now(),
+      taskId: t1.task.id,
+      from: { kind: 'kernel' },
+      body: 'user gate',
+      payload: { type: 'ask_user', status: 'pending', questions: [{ question: 'q1', options: [] }] },
+      createdAt: Date.now(),
     });
     k.store.gates.appendGate({
-      taskId: t1.task.id, from: { kind: 'kernel' }, body: 'lead gate',
-      payload: { type: 'ask_user', status: 'pending', decisionOwner: 'lead', question: 'q2', options: [] }, createdAt: Date.now(),
+      taskId: t1.task.id,
+      from: { kind: 'kernel' },
+      body: 'lead gate',
+      payload: { type: 'ask_user', status: 'pending', decisionOwner: 'lead', questions: [{ question: 'q2', options: [] }] },
+      createdAt: Date.now(),
     });
     // Archive t2
     await k.orchestrator.archiveTask(t2.task.id);
@@ -237,7 +348,10 @@ test('task/list uses idx_gates_pending partial index and batch-aggregates all su
     const allList = k.orchestrator.listTasks({ includeArchived: true });
     assert.equal(allList.length, 2);
     const filtered = k.orchestrator.listTasks({ query: 'alpha', includeArchived: true });
-    assert.deepEqual(filtered.map((t) => t.id), [t1.task.id]);
+    assert.deepEqual(
+      filtered.map((t) => t.id),
+      [t1.task.id],
+    );
   } finally {
     await k.close();
   }

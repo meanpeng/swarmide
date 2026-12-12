@@ -1,11 +1,13 @@
+import { ATTENTION_BATCH_LIMIT } from '@swarmide/shared';
 import type { ApprovalRequest, AttentionItem, KernelClient, TaskId, TaskSummary } from '@swarmide/shared';
 import { SKIP, type SyncContext } from '../sync/context';
 import { applyApprovalToPending, attentionApprovals } from '../taskState';
+import type { NoticeSlice } from './notices';
 import type { SystemNotificationSlice } from './systemNotifications';
 
 /**
  * Cross-task pending approvals. The active task's list is authoritative via loadTaskBundle +
- * `approval/updated`; background tasks are hydrated from `task/get` with event-buffer replay.
+ * `approval/updated`; background tasks are loaded in batches with an event-sequence floor.
  * Locally decided ids are remembered so a stale fetch can never resurrect an answered card.
  */
 export class ApprovalSlice {
@@ -13,9 +15,14 @@ export class ApprovalSlice {
   private byTask: Record<string, ApprovalRequest[]> = {};
   private readonly decisionTodo = new Map<TaskId, number>();
   private readonly attentionSeq = new Map<TaskId, number>();
+  private requestSeq = 0;
   private readonly bgSeq = new Map<string, number>();
 
-  constructor(private readonly ctx: SyncContext, private readonly systemNotifications?: SystemNotificationSlice) {}
+  constructor(
+    private readonly ctx: SyncContext,
+    private readonly notices: NoticeSlice,
+    private readonly systemNotifications: SystemNotificationSlice,
+  ) {}
 
   resetDecided(): void {
     this.decidedIds.clear();
@@ -63,6 +70,7 @@ export class ApprovalSlice {
   forgetTask(taskId: TaskId): void {
     delete this.byTask[taskId];
     this.decisionTodo.delete(taskId);
+    this.bgSeq.delete(taskId);
   }
 
   countForTask(taskId: TaskId): number {
@@ -70,45 +78,72 @@ export class ApprovalSlice {
   }
 
   clearTaskIfNonEmpty(taskId: TaskId): void {
+    this.bgSeq.delete(taskId);
     if (!this.countForTask(taskId)) return;
     this.forgetTask(taskId);
     this.ctx.setState(this.viewState(), SKIP);
   }
 
-  async hydrateBackground(c: KernelClient, taskSummaries: TaskSummary[]): Promise<void> {
+  async hydrateBackground(
+    c: KernelClient,
+    taskSummaries: TaskSummary[],
+    activeLoaded = this.ctx.state.snapshot?.task.id ?? null,
+  ): Promise<void> {
     const { ctx } = this;
     let cleared = false;
     for (const t of taskSummaries) {
-      if (t.todoCount === 0 && this.countForTask(t.id)) {
+      if (t.todoCount === 0) {
+        this.bgSeq.delete(t.id);
+        if (!this.countForTask(t.id)) continue;
         this.forgetTask(t.id);
         cleared = true;
       }
     }
     if (cleared) ctx.setState(this.viewState(), SKIP);
-    // The active task's approvals are already authoritative via loadTaskBundle + approval/updated
-    // events, so re-fetching its whole task/get bundle here would only duplicate work.
-    const activeLoaded = ctx.state.snapshot?.task.id === ctx.state.activeTaskId ? ctx.state.activeTaskId : null;
-    const pendingTasks = taskSummaries.filter((t) => t.todoCount > 0 && t.id !== activeLoaded);
-    if (!pendingTasks.length) return;
-
-    await Promise.all(pendingTasks.map((t) => ctx.withEventBuffer(async (buffer) => {
-      const seq = ++ctx.snapReqSeq;
-      this.bgSeq.set(t.id, seq);
-      try {
-        const snap = await c.call('task/get', { taskId: t.id });
-        if (ctx.state.client !== c || this.bgSeq.get(t.id) !== seq) return;
-        // A newer full bundle of this task already owns its approvals.
-        if ((ctx.bundleAppliedSeq.get(t.id) ?? 0) > seq) return;
-        ctx.recordSeatHandles(t.id, snap.seats);
-        const current = buffer.filter((item) => item.kind === 'attention/updated' && item.taskId === t.id)
-          .sort((a, b) => b.eventSeq - a.eventSeq)[0];
-        const latest = current?.kind === 'attention/updated' && current.eventSeq > snap.asOfEventSeq ? current : null;
-        const resolvedItems = latest?.items ?? snap.attention;
-        if (!this.setAttention(t.id, resolvedItems, latest?.eventSeq ?? snap.asOfEventSeq)) return;
-        this.systemNotifications?.seedAttention(t.id, resolvedItems);
-        this.systemNotifications?.seedWorktrees(t.id, snap.worktrees, snap.asOfEventSeq);
-        ctx.setState(this.viewState(), SKIP);
-      } catch { /* ignore transient failure */ }
-    })));
+    const ids = taskSummaries.filter((t) => t.todoCount > 0 && t.id !== activeLoaded).map((t) => t.id);
+    const generation = ctx.connectionGen;
+    const seq = ++this.requestSeq;
+    for (const id of ids) this.bgSeq.set(id, seq);
+    const current = () => !ctx.disposed && ctx.state.client === c && ctx.connectionGen === generation;
+    const failed: TaskId[] = [];
+    const load = async (taskIds: TaskId[]) => {
+      const batch = await c.call('attention/batch', { taskIds }).catch(() => null);
+      if (!batch || !current()) return false;
+      let changed = false;
+      for (const { taskId, attention, seats, integrationHead } of batch.tasks) {
+        if (this.bgSeq.get(taskId) !== seq) continue;
+        ctx.recordSeatHandles(taskId, seats, true);
+        this.systemNotifications.seedIntegrationHead(taskId, integrationHead, batch.asOfEventSeq);
+        if (!this.setAttention(taskId, attention, batch.asOfEventSeq)) continue;
+        this.systemNotifications.seedAttention(taskId, attention);
+        changed = true;
+      }
+      if (changed) ctx.setState(this.viewState(), SKIP);
+      return true;
+    };
+    for (let offset = 0; offset < ids.length && current(); offset += ATTENTION_BATCH_LIMIT) {
+      let pending = ids.slice(offset, offset + ATTENTION_BATCH_LIMIT);
+      if (await load(pending)) continue;
+      // Bisect only while one half succeeds. A disconnected kernel costs at most two extra calls.
+      do {
+        pending = pending.filter((id) => this.bgSeq.get(id) === seq);
+        if (!pending.length || !current()) break;
+        const mid = Math.ceil(pending.length / 2);
+        const left = pending.slice(0, mid),
+          right = pending.slice(mid);
+        const leftOk = await load(left);
+        if (!current()) return;
+        const rightOk = right.length > 0 && (await load(right));
+        if (!leftOk && !rightOk) break;
+        if (leftOk && rightOk) {
+          pending = [];
+          break;
+        }
+        pending = leftOk ? right : left;
+      } while (pending.length > 1);
+      failed.push(...pending);
+    }
+    if (current() && failed.some((id) => this.bgSeq.get(id) === seq))
+      this.notices.push('warn', '部分后台任务的待办未能同步，请打开对应任务查看最新状态。');
   }
 }

@@ -12,7 +12,7 @@ const isRecord = (v: unknown): v is JsonRecord => Boolean(v) && typeof v === 'ob
  * - Collapse `{ anyOf: [{ type: T, ... }, { type: 'null' }] }` into `{ type: [T, 'null'], ... }`
  * - Strip noisy `additionalProperties` on nested schemas and `{}` emitted by loose objects
  */
-export function normalizeJsonSchema(raw: unknown, isRoot = true): JsonRecord {
+function normalizeJsonSchema(raw: unknown, isRoot = true): JsonRecord {
   const out = cleanNode(raw, isRoot);
   return isRecord(out) ? out : { type: 'object', properties: {} };
 }
@@ -107,7 +107,7 @@ function unwrapOptional(schema: unknown): { optional: boolean; inner: unknown } 
  * models frequently pass `null` for omitted optional fields; convert `null` -> `undefined`
  * on optional non-nullable properties recursively without touching explicitly nullable fields.
  */
-export function stripNullOptionalsForSchema(schema: unknown, value: unknown): unknown {
+function stripNullOptionalsForSchema(schema: unknown, value: unknown): unknown {
   if (value === null || value === undefined) return value;
   const { inner } = unwrapOptional(schema);
   const d = defOf(inner);
@@ -166,16 +166,33 @@ export function formatZodValidationError(error: z.ZodError, context?: string): s
   return context && !parts.some((p) => /[^\x00-\x7f]/.test(p)) ? `${context}: ${detail}` : detail;
 }
 
+/**
+ * The fix for a rejected call: argument names the tool does not know (a renamed or misspelled field reads as
+ * "received undefined" otherwise) and the tool's top-level signature, `?` marking optional fields.
+ */
+export function describeToolArgs(inputSchema: Record<string, unknown>, rawArgs: Record<string, unknown>): string {
+  const props = (inputSchema.properties ?? {}) as Record<string, { type?: unknown }>;
+  const required = new Set(Array.isArray(inputSchema.required) ? inputSchema.required.map(String) : []);
+  const names = Object.keys(props);
+  if (names.length === 0) return '';
+  const unknown = Object.keys(rawArgs).filter((k) => !(k in props) && k !== 'taskId' && k !== 'callerSeatId');
+  const typeOf = (p: { type?: unknown }) => (Array.isArray(p.type) ? p.type.join('|') : typeof p.type === 'string' ? p.type : 'object');
+  const sig = names.map((n) => `${n}${required.has(n) ? '' : '?'}: ${typeOf(props[n] ?? {})}`).join(', ');
+  return [unknown.length ? `未识别的参数：${unknown.join('、')}` : null, `参数签名：{ ${sig} }`].filter(Boolean).join('；');
+}
+
 export function parseMcpArgs<T>(
   schema: z.ZodType<T>,
   rawArgs: Record<string, unknown>,
   toolName: string,
   nullStripSchema: z.ZodType = schema,
+  inputSchema?: Record<string, unknown>,
 ): T {
   const cleaned = stripNullOptionalsForSchema(nullStripSchema, rawArgs);
   const res = schema.safeParse(cleaned);
   if (!res.success) {
-    throw new KernelError('bad_request', formatZodValidationError(res.error, toolName));
+    const hint = inputSchema ? describeToolArgs(inputSchema, rawArgs) : '';
+    throw new KernelError('bad_request', `${formatZodValidationError(res.error, toolName)}${hint ? `。${hint}` : ''}`);
   }
   return res.data;
 }

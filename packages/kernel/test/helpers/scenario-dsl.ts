@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { BackendKind, BoardRecord, BoardEventKind, ReviewBlocker, ReviewVerdict, Seat, Task } from '@swarmide/shared';
 import type { AssignmentFlow } from '../../src/orchestrator/assignments/assignment-flow';
-import type { CheckedDelivery, DeliveryVerification } from '../../src/orchestrator/assignments/delivery-verification';
+import type { CheckedDelivery } from '../../src/orchestrator/assignments/assignment-submission';
 import { waitFor, withFakeCapabilities } from './adapters';
 import { hireSeats, useEnv, type Env, type FlowAdapter } from './flow';
 
@@ -30,7 +30,10 @@ export function createScenario(t: TestContext, options: ScenarioOptions = {}) {
     adapters,
     async createTask(options: Partial<TaskOptions> = {}) {
       const { task } = await env.orch.createTask({
-        projectDir: null, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'ask', ...options,
+        projectDir: null,
+        lead: { backend: 'claude-code', modelId: 'm', effort: null },
+        permission: 'ask',
+        ...options,
       });
       return new ScenarioTask(env, adapters, task);
     },
@@ -64,20 +67,34 @@ class ScenarioTask {
   }
 
   async assign(seatHandle: string, brief: string, checkers: string[], title = '测试派活') {
-    const assigned = await this.callAs({ id: this.task.leadSeatId, role: 'lead' }, 'assign', { title, seatHandle, brief, checkers }) as AssignReceipt;
+    const assigned = (await this.callAs({ id: this.task.leadSeatId, role: 'lead' }, 'assign', {
+      title,
+      seatHandle,
+      brief,
+      checkers,
+    })) as AssignReceipt;
     const { assignmentId } = assigned;
     return {
       ...assigned,
-      submit: async (summary: string, verification?: Pick<DeliveryVerification, 'preparedSeq' | 'checks'>) => {
-        const delivery = await this.call(seatHandle, 'submit_for_review', { assignmentId, summary, verification }) as CheckedDelivery;
+      submit: async (summary: string) => {
+        const delivery = (await this.call(seatHandle, 'submit_for_review', { assignmentId, summary })) as CheckedDelivery;
         return {
           ...delivery,
-          verdict: (checker: string, verdict: ReviewVerdict['verdict'], findings: {
-            blockers?: ReviewBlocker[];
-            suggestions?: string[];
-          } = {}) => this.call(checker, 'review_verdict', {
-            assignmentId, round: delivery.reviewRound, reviewedSha: delivery.deliverySha, verdict, ...findings,
-          }) as Promise<VerdictReceipt>,
+          verdict: (
+            checker: string,
+            verdict: ReviewVerdict['verdict'],
+            findings: {
+              blockers?: ReviewBlocker[];
+              suggestions?: string[];
+            } = {},
+          ) =>
+            this.call(checker, 'review_verdict', {
+              assignmentId,
+              round: delivery.reviewRound,
+              reviewedSha: delivery.deliverySha,
+              verdict,
+              ...findings,
+            }) as Promise<VerdictReceipt>,
         };
       },
     };
@@ -85,13 +102,17 @@ class ScenarioTask {
 
   async expectEvent(kind: BoardEventKind, matches: (event: BoardRecord) => boolean = () => true): Promise<BoardRecord> {
     let found: BoardRecord | undefined;
-    await waitFor(() => this.env.emitted.some(({ event, payload }) => {
-      if (event !== 'board/appended') return false;
-      const row = (payload as { event: BoardRecord }).event;
-      if (row.taskId !== this.task.id || row.kind !== kind || !matches(row)) return false;
-      found = row;
-      return true;
-    }), `scenario board event ${kind}`);
+    await waitFor(
+      () =>
+        this.env.emitted.some(({ event, payload }) => {
+          if (event !== 'board/appended') return false;
+          const row = (payload as { event: BoardRecord }).event;
+          if (row.taskId !== this.task.id || row.kind !== kind || !matches(row)) return false;
+          found = row;
+          return true;
+        }),
+      `scenario board event ${kind}`,
+    );
     return found!;
   }
 

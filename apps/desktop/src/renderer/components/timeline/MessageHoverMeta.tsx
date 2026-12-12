@@ -19,10 +19,15 @@ export function MessageHoverMeta({ at, copyText, className }: { at: number; copy
         className,
       )}
     >
-      <time dateTime={new Date(at).toISOString()} title={fullTimestamp(at)}>{formatClockTime(at)}</time>
+      <time dateTime={new Date(at).toISOString()} title={fullTimestamp(at)}>
+        {formatClockTime(at)}
+      </time>
       {copyText?.trim() && (
         <button
-          type="button" onClick={() => copy(copyText)} title="复制" aria-label="复制消息"
+          type="button"
+          onClick={() => copy(copyText)}
+          title="复制"
+          aria-label="复制消息"
           className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           {copied ? <Check className="size-3" /> : <Copy className="size-3" />}

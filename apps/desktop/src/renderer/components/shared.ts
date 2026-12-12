@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { MentionRejection } from '@swarmide/shared';
 
 const MENTION_REJECTION_LABEL: Record<string, string> = { dismissed: '已解雇', not_in_task: '非本任务成员', not_active: '尚未激活' };
@@ -9,14 +9,11 @@ export const formatMentionRejections = (list: readonly MentionRejection[]): stri
 export const isRpcConflict = (err: unknown): boolean =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'conflict';
 
-export const errorMessage = (err: unknown, fallback = ''): string =>
-  (err instanceof Error ? err.message : String(err ?? '')) || fallback;
+export const errorMessage = (err: unknown, fallback = ''): string => (err instanceof Error ? err.message : String(err ?? '')) || fallback;
 
-export const truncateText = (text: string, max: number): string =>
-  text.length > max ? `${text.slice(0, max)}…` : text;
+export const truncateText = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 
-export const isMacPlatform = (): boolean =>
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+export const isMacPlatform = (): boolean => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
 export function useIntervalNow(active: boolean, ms = 1000): number {
   const [now, setNow] = useState(() => Date.now());
@@ -29,38 +26,34 @@ export function useIntervalNow(active: boolean, ms = 1000): number {
   return now;
 }
 
-export function useMountedRef() {
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  return mounted;
-}
-
 export function useCopyFeedback(resetMs = 1500, { optimistic = false } = {}): [boolean, (text: string) => void] {
   const [copied, setCopied] = useState(false);
-  const copy = useCallback((text: string) => {
-    const trigger = () => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), resetMs);
-    };
-    try {
-      const write = navigator.clipboard?.writeText;
-      if (typeof write !== 'function') {
-        if (optimistic) trigger();
-        return;
+  const copy = useCallback(
+    (text: string) => {
+      const trigger = () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), resetMs);
+      };
+      try {
+        const clipboard = navigator.clipboard;
+        if (typeof clipboard?.writeText !== 'function') {
+          if (optimistic) trigger();
+          return;
+        }
+        const res = clipboard.writeText(text);
+        if (optimistic) {
+          if (res && typeof res.catch === 'function') void res.catch(() => {});
+          trigger();
+        } else if (res && typeof res.then === 'function') {
+          void res.then(trigger, () => {});
+        } else {
+          trigger();
+        }
+      } catch {
+        /* clipboard unavailable */
       }
-      const res = write.call(navigator.clipboard, text);
-      if (optimistic) {
-        if (res && typeof res.catch === 'function') void res.catch(() => {});
-        trigger();
-      } else if (res && typeof res.then === 'function') {
-        void res.then(trigger, () => {});
-      } else {
-        trigger();
-      }
-    } catch { /* clipboard unavailable */ }
-  }, [resetMs, optimistic]);
+    },
+    [resetMs, optimistic],
+  );
   return [copied, copy];
 }

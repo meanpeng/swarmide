@@ -5,13 +5,24 @@ import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from
 import { SwarmStore } from './SwarmStore';
 
 const plan = (seatId: SeatId, titles: string[], updatedAt = 1): SeatPlanView => ({
-  seatId, backend: 'claude-code', updatedAt, stale: false,
-  steps: titles.map((title, i) => ({ key: `${title}#${i}`, title, status: i === 0 ? 'in_progress' : 'pending', startedAt: null, completedAt: null })),
+  seatId,
+  backend: 'claude-code',
+  updatedAt,
+  stale: false,
+  steps: titles.map((title, i) => ({
+    key: `${title}#${i}`,
+    title,
+    status: i === 0 ? 'in_progress' : 'pending',
+    startedAt: null,
+    completedAt: null,
+  })),
 });
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => { resolve = r; });
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
   return { promise, resolve };
 }
 
@@ -37,7 +48,8 @@ async function setup() {
 describe('SwarmStore seatPlans slice', () => {
   it('hydrates from task/get, applies seatPlan/updated incrementally, deletes on null and rejects stale / cross-task events', async () => {
     const { seed, seeded, emit, store } = await setup();
-    const lead = seed.leadId, be = seed.backendId;
+    const lead = seed.leadId,
+      be = seed.backendId;
     seeded[seed.taskUiId] = [plan(be, ['初始 A', '初始 B'])];
     store.start();
     await waitFor(() => expect(store.getState().snapshot?.task.id).toBe(seed.taskUiId));

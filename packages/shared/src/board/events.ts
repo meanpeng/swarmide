@@ -31,7 +31,18 @@ export interface TurnMessagePayload {
   checkpoint?: TurnCheckpointMarker;
 }
 
-export type AgentMessagePayload = TurnMessagePayload | ReportDonePayload;
+/** A seat's report of a problem with the task setup or environment, collected for harness review. */
+export interface HarnessIssuePayload {
+  type: 'harness_issue';
+}
+
+export type AgentMessagePayload = TurnMessagePayload | ReportDonePayload | HarnessIssuePayload;
+
+/** Current command lifecycle derived from the persisted request, claim and response. */
+export type CommandRequestState = { asOfSeq: BoardSeq } & (
+  | { status: 'pending' | 'running' | 'denied' | 'refused' | 'unknown' | 'timed_out' }
+  | { status: 'completed'; exitCode: number | null }
+);
 
 interface EventBase {
   taskId: TaskId;
@@ -59,7 +70,7 @@ export type BoardEvent =
   | Variant<'review_request', ReviewRequestPayload>
   | Variant<'review_verdict', ReviewVerdictPayload>
   | Variant<'gate', GateEventPayload>
-  | Variant<'system', SystemPayload>;
+  | (Variant<'system', SystemPayload> & { commandState?: CommandRequestState });
 
 /**
  * What classification / grouping / routing functions may receive. Taking this type instead of `BoardEvent`

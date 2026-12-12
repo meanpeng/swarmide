@@ -9,7 +9,12 @@ import { waitFor, withFakeCapabilities } from './helpers/adapters';
 import { send, useEnv } from './helpers/flow';
 
 const quota = (backend: BackendKind, fetchedAt: number): QuotaSnapshot => ({
-  backend, fetchedAt, group: null, plan: null, windows: [], provenance: 'reported',
+  backend,
+  fetchedAt,
+  group: null,
+  plan: null,
+  windows: [],
+  provenance: 'reported',
 });
 
 test('quota refresh reads a shared source once, applies adapter policy, and retains cached data on failure', async (t) => {
@@ -26,7 +31,11 @@ test('quota refresh reads a shared source once, applies adapter policy, and reta
       },
     },
   });
-  withFakeCapabilities(codex, { async refreshQuota(extra) { return [...extra]; } });
+  withFakeCapabilities(codex, {
+    async refreshQuota(extra) {
+      return [...extra];
+    },
+  });
   withFakeCapabilities(claude, {
     async refreshQuota(extra) {
       assert.equal(extra[0]?.fetchedAt, 10);
@@ -37,7 +46,11 @@ test('quota refresh reads a shared source once, applies adapter policy, and reta
   assert.equal(sourceReads, 0);
   assert.deepEqual(await orch.sessions.refreshQuota(), [claudeNative, codexSupplemental]);
   assert.equal(sourceReads, 1);
-  withFakeCapabilities(claude, { async refreshQuota() { throw new Error('offline'); } });
+  withFakeCapabilities(claude, {
+    async refreshQuota() {
+      throw new Error('offline');
+    },
+  });
   assert.deepEqual(await orch.sessions.refreshQuota('claude-code'), [claudeNative]);
 });
 
@@ -67,7 +80,9 @@ test('sandbox support and session reuse follow adapter configuration', async (t)
     sessionConfigFingerprint: () => revision,
   });
   const { task } = await env.orch.createTask({
-    projectDir: null, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'auto_edit',
+    projectDir: null,
+    lead: { backend: 'codex', modelId: 'm', effort: null },
+    permission: 'auto_edit',
   });
   assert.equal(env.orch.sessions.getPermissionSettings().sandboxAvailable.codex, true);
   send(env, task.id, '第一次', 'first');
@@ -94,14 +109,18 @@ test('pausing during experience recall cancels the prepared turn before adapter.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-paused-recall-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { task } = await env.orch.createTask({
-    projectDir: dir as AbsPath, lead: { backend: 'claude-code', modelId: 'm', effort: null }, permission: 'full_access',
+    projectDir: dir as AbsPath,
+    lead: { backend: 'claude-code', modelId: 'm', effort: null },
+    permission: 'full_access',
   });
-  const ask = await env.orch.handleMcpTool({ taskId: task.id, seatId: task.leadSeatId, role: 'lead' }, 'ask_user', {
-    question: '继续执行吗？', options: ['继续'],
-  }) as { seq: BoardSeq };
+  const ask = (await env.orch.handleMcpTool({ taskId: task.id, seatId: task.leadSeatId, role: 'lead' }, 'ask_user', {
+    questions: [{ question: '继续执行吗？', options: ['继续'] }],
+  })) as { seq: BoardSeq };
   let entered = false;
   let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   t.mock.method(env.orch.experience, 'recallForTurn', async () => {
     entered = true;
     await held;

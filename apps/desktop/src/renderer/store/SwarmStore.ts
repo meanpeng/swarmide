@@ -44,7 +44,8 @@ export class SwarmStore {
     this.injectedClient = opts.injectedClient;
     const ctx = new SyncContext(opts.injectedClient, opts.batchMode);
     const systemNotifications = new SystemNotificationSlice(ctx);
-    const approvals = new ApprovalSlice(ctx, systemNotifications);
+    const notices = new NoticeSlice(ctx);
+    const approvals = new ApprovalSlice(ctx, notices, systemNotifications);
     const streams = new StreamSlice(ctx);
     const board = new BoardWindowSlice(ctx);
     const mentions = new DraftMentionSlice(ctx);
@@ -52,10 +53,17 @@ export class SwarmStore {
     const seatPlans = new SeatPlanSlice(ctx);
     this.ctx = ctx;
     this.parts = {
-      ctx, approvals, streams, board, mentions, experience, seatPlans, systemNotifications,
+      ctx,
+      approvals,
+      streams,
+      board,
+      mentions,
+      experience,
+      seatPlans,
+      systemNotifications,
       taskList: new TaskListSlice(ctx, approvals),
-      notices: new NoticeSlice(ctx),
-      activeTask: new ActiveTaskSlice(ctx, approvals, board, streams, seatPlans, systemNotifications),
+      notices,
+      activeTask: new ActiveTaskSlice(ctx, approvals, board, streams, seatPlans, systemNotifications, notices),
       connect: () => this.connect(),
       actions: () => this.actions,
     };
@@ -85,7 +93,13 @@ export class SwarmStore {
         if (!info.kernelReady || info.kernelError) {
           ctx.connectionGen++;
           this.teardownClient();
-          ctx.setState({ runtimeInfo: info, client: null, loading: false, connectionError: info.kernelError ?? 'Tutti 内核连接已断开，请点击重试连接。' });
+          ctx.resetConnection();
+          ctx.setState({
+            runtimeInfo: info,
+            client: null,
+            loading: false,
+            connectionError: info.kernelError ?? 'Tutti 内核连接已断开，请点击重试连接。',
+          });
         } else {
           ctx.setState({ runtimeInfo: info });
         }
@@ -107,9 +121,12 @@ export class SwarmStore {
       this.unsubNotificationClick = desktopApi.onNotificationClick(handleNotificationClick);
     }
     if (desktopApi?.consumePendingNotificationClick) {
-      void desktopApi.consumePendingNotificationClick().then((pending) => {
-        if (pending && !ctx.disposed) handleNotificationClick(pending);
-      }).catch(() => {});
+      void desktopApi
+        .consumePendingNotificationClick()
+        .then((pending) => {
+          if (pending && !ctx.disposed) handleNotificationClick(pending);
+        })
+        .catch(() => {});
     }
     void this.connect();
   }
@@ -118,7 +135,6 @@ export class SwarmStore {
     const { ctx } = this;
     ctx.disposed = true;
     ctx.connectionGen++;
-    this.parts.streams.dispose();
     this.unsubDesktopStatus?.();
     this.unsubDesktopStatus = null;
     this.unsubNotificationClick?.();
@@ -128,6 +144,8 @@ export class SwarmStore {
   }
 
   private teardownClient(): void {
+    this.parts.streams.dispose();
+    this.parts.mentions.reset();
     this.parts.activeTask.teardown();
     this.parts.seatPlans.teardown();
     this.parts.taskList.teardown();
@@ -142,6 +160,7 @@ export class SwarmStore {
     const { ctx, parts } = this;
     const gen = ++ctx.connectionGen;
     this.teardownClient();
+    ctx.resetConnection();
     const bindAndBootstrap = async (client: KernelClient, extra: Partial<SwarmState>) => {
       ctx.setState({ ...extra, client });
       this.unsubClientEvents?.();
@@ -156,15 +175,24 @@ export class SwarmStore {
     ctx.setState({ loading: true, connectionError: null });
     const resolved = await createKernelConnection({
       onEventGap: () => {
+        if (ctx.connectionGen !== gen) return;
         void parts.activeTask.refreshActive();
         parts.taskList.queue();
         void this.actions.refreshExperiences();
       },
     });
-    if (ctx.connectionGen !== gen) { resolved.dispose?.(); return; }
+    if (ctx.connectionGen !== gen) {
+      resolved.dispose?.();
+      return;
+    }
     this.ownedDispose = resolved.dispose;
     if (!resolved.client || resolved.error) {
-      ctx.setState({ runtimeInfo: resolved.runtimeInfo, client: null, connectionError: resolved.error ?? '未能连接 Tutti 内核', loading: false });
+      ctx.setState({
+        runtimeInfo: resolved.runtimeInfo,
+        client: null,
+        connectionError: resolved.error ?? '未能连接 Tutti 内核',
+        loading: false,
+      });
       return;
     }
     await bindAndBootstrap(resolved.client, { runtimeInfo: resolved.runtimeInfo });

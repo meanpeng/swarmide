@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { asRecord, isRecord, type JsonRecord } from '../../src/util/json';
 import type { LineTransport } from '../../src/util/transport';
 
-export interface Frame { dir: 'in' | 'out' | 'note'; t?: number; msg?: any; note?: string; }
+export interface Frame {
+  dir: 'in' | 'out' | 'note';
+  t?: number;
+  msg?: JsonRecord;
+  note?: string;
+}
 
 export function kernelPkgDir(): string {
   if (process.env.SWARMIDE_TEST_PACKAGE_DIR) return process.env.SWARMIDE_TEST_PACKAGE_DIR;
@@ -15,31 +21,32 @@ export function kernelPkgDir(): string {
 }
 
 export const loadFixture = (backend: 'claude' | 'codex' | 'agy', name: string): Frame[] =>
-  fs.readFileSync(path.join(kernelPkgDir(), 'fixtures/protocol', backend, `${name}.jsonl`), 'utf8')
-    .split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as Frame);
-
-export function listFixtures(): { backend: string; name: string }[] {
-  const root = path.join(kernelPkgDir(), 'fixtures/protocol');
-  const out: { backend: string; name: string }[] = [];
-  for (const b of fs.readdirSync(root)) for (const f of fs.readdirSync(path.join(root, b))) if (f.endsWith('.jsonl')) out.push({ backend: b, name: f.replace(/\.jsonl$/, '') });
-  return out;
-}
+  fs
+    .readFileSync(path.join(kernelPkgDir(), 'fixtures/protocol', backend, `${name}.jsonl`), 'utf8')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l) as Frame);
 
 export class Clock {
   t = 1_800_000_000_000;
   readonly base = 1_800_000_000_000;
   now = (): number => this.t;
-  at(frameT: number | undefined): void { if (typeof frameT === 'number') this.t = Math.max(this.t, this.base + frameT); }
+  at(frameT: number | undefined): void {
+    if (typeof frameT === 'number') this.t = Math.max(this.t, this.base + frameT);
+  }
 }
 
 export interface ReplayOptions {
-  protocol: 'jsonrpc' | 'claude'; clock: Clock;
-  synthetic?: (msg: any) => unknown; pid?: number; skippable?: string[];
+  protocol: 'jsonrpc' | 'claude';
+  clock: Clock;
+  synthetic?: (msg: JsonRecord & { method: string }) => unknown;
+  pid?: number;
+  skippable?: string[];
 }
 
 export class ReplayTransport implements LineTransport {
-  readonly written: any[] = [];
-  readonly extra: any[] = [];
+  readonly written: JsonRecord[] = [];
+  readonly extra: JsonRecord[] = [];
   readonly skipped: Frame[] = [];
   readonly pid: number | null;
   exited = false;
@@ -50,11 +57,30 @@ export class ReplayTransport implements LineTransport {
   private queue: Promise<void> = Promise.resolve();
   private started = false;
 
-  constructor(readonly frames: Frame[], private readonly opts: ReplayOptions) { this.pid = opts.pid ?? null; }
-  private start(): void { if (!this.started) { this.started = true; this.pumpUntilOut(); } }
-  onMessage(l: (m: unknown) => void): () => void { this.msgListeners.add(l); queueMicrotask(() => this.start()); return () => this.msgListeners.delete(l); }
-  onExit(l: (i: { code: number | null; signal: string | null; error: string | null }) => void): () => void { this.exitListeners.add(l); return () => this.exitListeners.delete(l); }
-  stderrTail(): string { return ''; }
+  constructor(
+    readonly frames: Frame[],
+    private readonly opts: ReplayOptions,
+  ) {
+    this.pid = opts.pid ?? null;
+  }
+  private start(): void {
+    if (!this.started) {
+      this.started = true;
+      this.pumpUntilOut();
+    }
+  }
+  onMessage(l: (m: unknown) => void): () => void {
+    this.msgListeners.add(l);
+    queueMicrotask(() => this.start());
+    return () => this.msgListeners.delete(l);
+  }
+  onExit(l: (i: { code: number | null; signal: string | null; error: string | null }) => void): () => void {
+    this.exitListeners.add(l);
+    return () => this.exitListeners.delete(l);
+  }
+  stderrTail(): string {
+    return '';
+  }
 
   async close(): Promise<void> {
     if (this.exited) return;
@@ -62,35 +88,56 @@ export class ReplayTransport implements LineTransport {
     this.exited = true;
     for (const l of [...this.exitListeners]) l({ code: 0, signal: null, error: null });
   }
-  crash(code = 1): void { this.exited = true; for (const l of [...this.exitListeners]) l({ code, signal: null, error: null }); }
+  crash(code = 1): void {
+    this.exited = true;
+    for (const l of [...this.exitListeners]) l({ code, signal: null, error: null });
+  }
 
   async idle(): Promise<void> {
     let q: Promise<void>;
-    do { q = this.queue; await q; await new Promise((r) => setImmediate(r)); } while (q !== this.queue);
+    do {
+      q = this.queue;
+      await q;
+      await new Promise((r) => setImmediate(r));
+    } while (q !== this.queue);
   }
-  remaining(): Frame[] { return this.frames.slice(this.cursor).filter((f) => f.dir !== 'note'); }
+  remaining(): Frame[] {
+    return this.frames.slice(this.cursor).filter((f) => f.dir !== 'note');
+  }
 
   write(message: unknown): void {
     if (this.exited) throw new Error('transport closed');
-    const actual = JSON.parse(JSON.stringify(message));
+    const actual: unknown = JSON.parse(JSON.stringify(message));
+    if (!isRecord(actual)) throw new Error(`replay transport: written frame is not a JSON object: ${JSON.stringify(actual)}`);
     this.written.push(actual);
     this.start();
     const idx = this.findMatch(actual);
-    if (idx < 0) { this.extra.push(actual); this.replySynthetic(actual); return; }
+    if (idx < 0) {
+      this.extra.push(actual);
+      this.replySynthetic(actual);
+      return;
+    }
     for (let i = this.cursor; i < idx; i++) if (this.frames[i]!.dir !== 'note') this.skipped.push(this.frames[i]!);
     const expected = this.frames[idx]!;
     this.cursor = idx + 1;
-    if (this.opts.protocol === 'jsonrpc' && expected.msg?.method && expected.msg.id !== undefined && actual.id !== undefined) this.idMap.set(String(expected.msg.id), actual.id);
+    if (this.opts.protocol === 'jsonrpc' && expected.msg?.method && expected.msg.id !== undefined && isRpcId(actual.id))
+      this.idMap.set(String(expected.msg.id), actual.id);
     this.pumpUntilOut();
   }
 
-  private key(m: any): string {
-    if (this.opts.protocol === 'jsonrpc') return m?.method ? `${m.id !== undefined ? 'req' : 'note'}:${m.method}` : `res:${String(m?.id)}`;
-    return m?.type === 'control_request' ? `cr:${m.request?.subtype}` : m?.type === 'control_response' ? `cres:${m.response?.request_id}` : `t:${m?.type}`;
+  private key(msg: JsonRecord | undefined): string {
+    const m = msg ?? {};
+    if (this.opts.protocol === 'jsonrpc') return m.method ? `${m.id !== undefined ? 'req' : 'note'}:${m.method}` : `res:${String(m.id)}`;
+    return m.type === 'control_request'
+      ? `cr:${asRecord(m.request).subtype}`
+      : m.type === 'control_response'
+        ? `cres:${asRecord(m.response).request_id}`
+        : `t:${m.type}`;
   }
 
-  private findMatch(actual: any): number {
-    const want = this.key(actual), skippable = new Set(this.opts.skippable ?? []);
+  private findMatch(actual: JsonRecord): number {
+    const want = this.key(actual),
+      skippable = new Set(this.opts.skippable ?? []);
     for (let i = this.cursor; i < this.frames.length; i++) {
       const f = this.frames[i]!;
       if (f.dir !== 'out') continue;
@@ -101,10 +148,16 @@ export class ReplayTransport implements LineTransport {
     return -1;
   }
 
-  private replySynthetic(actual: any): void {
-    if (this.opts.protocol !== 'jsonrpc' || actual?.id === undefined || !actual.method) return;
-    const result = this.opts.synthetic?.(actual);
-    this.deliver(result === undefined ? { jsonrpc: '2.0', id: actual.id, error: { code: -32601, message: `not in recording: ${actual.method}` } } : { jsonrpc: '2.0', id: actual.id, result }, undefined);
+  private replySynthetic(actual: JsonRecord): void {
+    const method = actual.method;
+    if (this.opts.protocol !== 'jsonrpc' || actual.id === undefined || typeof method !== 'string' || !method) return;
+    const result = this.opts.synthetic?.({ ...actual, method });
+    this.deliver(
+      result === undefined
+        ? { jsonrpc: '2.0', id: actual.id, error: { code: -32601, message: `not in recording: ${method}` } }
+        : { jsonrpc: '2.0', id: actual.id, result },
+      undefined,
+    );
   }
 
   private pumpUntilOut(): void {
@@ -124,8 +177,19 @@ export class ReplayTransport implements LineTransport {
   }
 
   private deliver(msg: unknown, t: number | undefined): void {
-    this.queue = this.queue.then(() => new Promise<void>((resolve) => {
-      setImmediate(() => { if (!this.exited) { this.opts.clock.at(t); for (const l of [...this.msgListeners]) l(msg); } resolve(); });
-    }));
+    this.queue = this.queue.then(
+      () =>
+        new Promise<void>((resolve) => {
+          setImmediate(() => {
+            if (!this.exited) {
+              this.opts.clock.at(t);
+              for (const l of [...this.msgListeners]) l(msg);
+            }
+            resolve();
+          });
+        }),
+    );
   }
 }
+
+const isRpcId = (v: unknown): v is number | string => typeof v === 'number' || typeof v === 'string';

@@ -1,34 +1,87 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import type {
-  ComposerRoute, CreatedTaskSnapshot, DraftAttachment, DraftMention, EngineCapabilities,
-  FollowUpMode, KernelClient, MentionRejection, ModelRef, PermissionProfile, Seat, SeatId,
-  Task, TaskId, TaskSnapshot,
+  ComposerRoute,
+  CreatedTaskSnapshot,
+  DraftAttachment,
+  DraftMention,
+  EngineCapabilities,
+  FollowUpMode,
+  KernelClient,
+  MentionRejection,
+  ModelRef,
+  PermissionProfile,
+  Seat,
+  SeatId,
+  Task,
+  TaskId,
+  TaskSnapshot,
 } from '@swarmide/shared';
 import { useSwarmControllers, type DraftTaskConfig } from '../../store/SwarmContext';
 import { isSameModelRef } from '../../store/SwarmStore';
 import type { QueuedMessageItem } from '../../store/timelineTypes';
 import { computeLocalRoute, describeRoute, extractDraftFromDoc, type TipTapNodeLike } from '../../lib/composerUtils';
 import { errorMessage } from '../shared';
-import { markInvalidMentionsInEditor, remapInheritedMentionsInEditor, resolveComposerFollowUp, resolveTargetSeatForRoute } from './SeatMentionNode';
+import {
+  markInvalidMentionsInEditor,
+  remapInheritedMentionsInEditor,
+  resolveComposerFollowUp,
+  resolveTargetSeatForRoute,
+} from './SeatMentionNode';
 
 export interface UseComposerSendParams {
-  client: KernelClient | null; editor: Editor | null; activeTaskId: TaskId | null; task: Task | null;
-  snapshot: TaskSnapshot | null; activeSeat: Seat | null; effectiveModel: ModelRef;
-  pendingSeatModels: Record<string, ModelRef>; setSeatModel: (seatId: SeatId, model: ModelRef) => Promise<void>;
-  capabilities: EngineCapabilities[]; focusSeatId: SeatId | null; draftConfig: DraftTaskConfig;
-  draftText: string; draftMentions: DraftMention[]; attachments: DraftAttachment[];
-  draftVersionRef: React.MutableRefObject<number>; syncFromEditor: (ed: Editor, bumpVersion?: boolean) => void;
+  client: KernelClient | null;
+  editor: Editor | null;
+  activeTaskId: TaskId | null;
+  task: Task | null;
+  snapshot: Pick<TaskSnapshot, 'task' | 'seats'> | null;
+  activeSeat: Seat | null;
+  effectiveModel: ModelRef;
+  pendingSeatModels: Record<string, ModelRef>;
+  setSeatModel: (seatId: SeatId, model: ModelRef) => Promise<void>;
+  capabilities: EngineCapabilities[];
+  focusSeatId: SeatId | null;
+  draftConfig: DraftTaskConfig;
+  draftText: string;
+  draftMentions: DraftMention[];
+  attachments: DraftAttachment[];
+  draftVersionRef: React.MutableRefObject<number>;
+  syncFromEditor: (ed: Editor, bumpVersion?: boolean) => void;
   lookupHandle: (seatId: SeatId) => string | null;
-  createTask: (opts: { title?: string; projectDir: string | null; lead: ModelRef; permission: PermissionProfile }) => Promise<CreatedTaskSnapshot | null>;
+  createTask: (opts: {
+    title?: string;
+    projectDir: string | null;
+    lead: ModelRef;
+    permission: PermissionProfile;
+  }) => Promise<CreatedTaskSnapshot | null>;
   upsertQueuedMessage: (taskId: TaskId, item: QueuedMessageItem) => void;
-  onClearAllDraft: () => void; closeAllTriggers: () => void;
+  onClearAllDraft: () => void;
+  closeAllTriggers: () => void;
 }
 
 export function useComposerSend({
-  client, editor, activeTaskId, task, snapshot, activeSeat, effectiveModel, pendingSeatModels, setSeatModel, capabilities, focusSeatId,
-  draftConfig, draftText, draftMentions, attachments, draftVersionRef, syncFromEditor, lookupHandle,
-  createTask, upsertQueuedMessage, onClearAllDraft, closeAllTriggers,
+  client,
+  editor,
+  activeTaskId,
+  task,
+  snapshot,
+  activeSeat,
+  effectiveModel,
+  pendingSeatModels,
+  setSeatModel,
+  capabilities,
+  focusSeatId,
+  draftConfig,
+  draftText,
+  draftMentions,
+  attachments,
+  draftVersionRef,
+  syncFromEditor,
+  lookupHandle,
+  createTask,
+  upsertQueuedMessage,
+  onClearAllDraft,
+  closeAllTriggers,
 }: UseComposerSendParams) {
   const ctl = useSwarmControllers();
   const [previewRoute, setPreviewRoute] = useState<ComposerRoute | null>(null);
@@ -38,11 +91,15 @@ export function useComposerSend({
   const [followUpOverride, setFollowUpOverride] = useState<{ seatId: SeatId; mode: FollowUpMode } | null>(null);
 
   const materializedTaskRef = useRef<TaskId | null>(null);
-  const activeTaskIdRef = useRef<TaskId | null>(activeTaskId); activeTaskIdRef.current = activeTaskId;
+  const activeTaskIdRef = useRef<TaskId | null>(activeTaskId);
+  activeTaskIdRef.current = activeTaskId;
   const pendingMessageIdsRef = useRef<Map<string, string>>(new Map());
 
   const localDraftRoute = useMemo(() => computeLocalRoute(draftText, draftMentions, focusSeatId), [draftText, draftMentions, focusSeatId]);
-  const targetSeat = useMemo(() => resolveTargetSeatForRoute(snapshot, localDraftRoute, activeSeat), [snapshot, localDraftRoute, activeSeat]);
+  const targetSeat = useMemo(
+    () => resolveTargetSeatForRoute(snapshot, localDraftRoute, activeSeat),
+    [snapshot, localDraftRoute, activeSeat],
+  );
   const pendingTargetModel = useMemo(() => {
     const staged = targetSeat ? pendingSeatModels[targetSeat.id] : undefined;
     return targetSeat && staged && !isSameModelRef(targetSeat.model, staged) ? staged : null;
@@ -70,15 +127,20 @@ export function useComposerSend({
       return;
     }
     let cancelled = false;
-    void ctl.workspace.previewRoute({ taskId: task.id, text: draftText, mentions: draftMentions, focusSeatId })
+    void ctl.workspace
+      .previewRoute({ taskId: task.id, text: draftText, mentions: draftMentions, focusSeatId })
       .then((res) => {
         if (cancelled) return;
         setPreviewRoute(res.route);
         setRejections(res.rejections);
         markInvalidMentionsInEditor(editor, new Set(res.rejections.map((r) => r.seatId)));
       })
-      .catch(() => { if (!cancelled) setPreviewRoute(computeLocalRoute(draftText, draftMentions, focusSeatId)); });
-    return () => { cancelled = true; };
+      .catch(() => {
+        if (!cancelled) setPreviewRoute(computeLocalRoute(draftText, draftMentions, focusSeatId));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [client, ctl, task, draftText, draftMentions, focusSeatId, editor]);
 
   const handleSend = useCallback(async () => {
@@ -87,12 +149,18 @@ export function useComposerSend({
     if (!text.trim() && !draft.length && !attachments.length) return;
 
     const sentVersion = draftVersionRef.current;
-    let sentTaskId = task?.id, mentions = draft, effectiveSnapshot: TaskSnapshot | null = snapshot;
+    let sentTaskId = task?.id,
+      mentions = draft,
+      effectiveSnapshot: Pick<TaskSnapshot, 'task' | 'seats'> | null = snapshot;
     setSending(true);
     setSendError(null);
     try {
       if (!sentTaskId) {
-        const created = await createTask({ projectDir: draftConfig.projectDir, lead: draftConfig.model, permission: draftConfig.permission });
+        const created = await createTask({
+          projectDir: draftConfig.projectDir,
+          lead: draftConfig.model,
+          permission: draftConfig.permission,
+        });
         if (!created) return;
         sentTaskId = created.task.id;
         effectiveSnapshot = created;
@@ -112,15 +180,27 @@ export function useComposerSend({
       const outgoingTargetSeat = resolveTargetSeatForRoute(effectiveSnapshot, computeLocalRoute(text, mentions, focusSeatId), activeSeat);
       const pendingModel = outgoingTargetSeat ? pendingSeatModels[outgoingTargetSeat.id] : undefined;
       if (outgoingTargetSeat && pendingModel && !isSameModelRef(outgoingTargetSeat.model, pendingModel)) {
-        if (outgoingTargetSeat.runtime === 'running') { setSendError('当前回合仍在运行，请等待结束或停止后再用新模型发送（草稿已保留）。'); return; }
+        if (outgoingTargetSeat.runtime === 'running') {
+          setSendError('当前回合仍在运行，请等待结束或停止后再用新模型发送（草稿已保留）。');
+          return;
+        }
         await setSeatModel(outgoingTargetSeat.id, pendingModel);
       }
-      const { requestedFollowUpMode } = resolveComposerFollowUp(outgoingTargetSeat, pendingModel ?? effectiveModel, capabilities, followUpOverride);
+      const { requestedFollowUpMode } = resolveComposerFollowUp(
+        outgoingTargetSeat,
+        pendingModel ?? effectiveModel,
+        capabilities,
+        followUpOverride,
+      );
 
       const res = await ctl.workspace.send({
-        taskId: sentTaskId, text, mentions, focusSeatId,
+        taskId: sentTaskId,
+        text,
+        mentions,
+        focusSeatId,
         attachments: attachments.length > 0 ? attachments : undefined,
-        followUpMode: requestedFollowUpMode, clientMessageId,
+        followUpMode: requestedFollowUpMode,
+        clientMessageId,
       });
 
       const isCurrent = activeTaskIdRef.current === sentTaskId || materializedTaskRef.current === sentTaskId;
@@ -142,11 +222,48 @@ export function useComposerSend({
     } catch (err) {
       if (!sentTaskId || activeTaskIdRef.current === sentTaskId || materializedTaskRef.current === sentTaskId) {
         const detail = errorMessage(err);
-        setSendError(sentTaskId ? `发送未确认（${detail}），草稿已保留，可重发（自动幂等去重）。` : `创建会话失败（${detail}），草稿已保留。`);
+        setSendError(
+          sentTaskId ? `发送未确认（${detail}），草稿已保留，可重发（自动幂等去重）。` : `创建会话失败（${detail}），草稿已保留。`,
+        );
       }
-    } finally { setSending(false); }
-  }, [client, ctl, editor, sending, attachments, draftVersionRef, task, snapshot, createTask, draftConfig, syncFromEditor, focusSeatId, activeSeat, effectiveModel, pendingSeatModels, setSeatModel, capabilities, followUpOverride, upsertQueuedMessage, onClearAllDraft, closeAllTriggers]);
+    } finally {
+      setSending(false);
+    }
+  }, [
+    client,
+    ctl,
+    editor,
+    sending,
+    attachments,
+    draftVersionRef,
+    task,
+    snapshot,
+    createTask,
+    draftConfig,
+    syncFromEditor,
+    focusSeatId,
+    activeSeat,
+    effectiveModel,
+    pendingSeatModels,
+    setSeatModel,
+    capabilities,
+    followUpOverride,
+    upsertQueuedMessage,
+    onClearAllDraft,
+    closeAllTriggers,
+  ]);
 
   const routeInfo = useMemo(() => describeRoute(previewRoute, lookupHandle), [previewRoute, lookupHandle]);
-  return { rejections, sendError, setSendError, sending, setFollowUpOverride, targetSeat, pendingTargetModel, routeInfo, ...followUp, handleSend };
+  return {
+    rejections,
+    sendError,
+    setSendError,
+    sending,
+    setFollowUpOverride,
+    targetSeat,
+    pendingTargetModel,
+    routeInfo,
+    ...followUp,
+    handleSend,
+  };
 }

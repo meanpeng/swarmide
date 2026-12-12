@@ -4,13 +4,28 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import type {
-  ApprovalDecision, BackendKind, BackendModelList, BoardRecord, EngineCapabilities, EngineSessionId, EventName, NormEvent, QueuedMessage, QuotaSnapshot,
-  RpcEvents, SessionHandle, SessionOpenOptions, StopReason, TaskId, TokenTotals, TurnId, UserTurnInput,
+  ApprovalDecision,
+  BackendKind,
+  BackendModelList,
+  BoardRecord,
+  EngineCapabilities,
+  EngineSessionId,
+  EventName,
+  NormEvent,
+  QuotaSnapshot,
+  SessionHandle,
+  SessionOpenOptions,
+  StopReason,
+  TaskId,
+  TokenTotals,
+  TurnId,
+  UserTurnInput,
 } from '@swarmide/shared';
 import type { KernelEvents } from '../../src/util/kernel-events';
-import type { AdapterControl, KernelAdapter } from '../../src/adapters/types';
+import { grantGapsFor, type AdapterControl, type KernelAdapter } from '../../src/adapters/types';
 import { Store } from '../../src/db/store';
 import type { AiCommandReviewer } from '../../src/orchestrator/decision-reviewer';
+import type { CommandRunner } from '../../src/orchestrator/command-runner';
 import { Coordinator as Orchestrator } from '../../src/orchestrator/coordinator';
 import { Emitter } from '../../src/util/emitter';
 import { WorktreeManager } from '../../src/worktree/manager';
@@ -24,6 +39,10 @@ export class FlowAdapter implements KernelAdapter {
   private readonly active = new Map<EngineSessionId, TurnId>();
   readonly sent: { handle: SessionHandle; input: UserTurnInput; turnId: TurnId }[] = [];
   readonly opened: { opts: SessionOpenOptions; handle: SessionHandle }[] = [];
+  /** Same grant support as the real backend (docs/CAPABILITY_GRANTS.md §4.2). */
+  grantGaps(needs: Parameters<typeof grantGapsFor>[1]): string[] {
+    return grantGapsFor(this.backend, needs);
+  }
   readonly steered: { handle: SessionHandle; input: UserTurnInput }[] = [];
   readonly interrupts: EngineSessionId[] = [];
   autoFinish = false;
@@ -34,11 +53,28 @@ export class FlowAdapter implements KernelAdapter {
   readonly heldSteers: { text: string; settled: boolean; resolve: () => void }[] = [];
   clock = 1_000;
 
-  constructor(readonly backend: BackendKind, steer: EngineCapabilities['steer']) {
+  constructor(
+    readonly backend: BackendKind,
+    steer: EngineCapabilities['steer'],
+  ) {
     this.capabilities = {
-      backend, cliVersion: 'fake', protocolVersion: 'fake', streaming: true, steer, interrupt: true, interruptKillsTools: true,
-      compact: 'native', resume: true, hostApprovals: true, mcpInjection: true, contextUsage: 'reported', contextWindow: 'reported',
-      quota: 'poll', liveModelSwitch: true, readOnlyEnforcement: 'cli',
+      backend,
+      cliVersion: 'fake',
+      protocolVersion: 'fake',
+      streaming: true,
+      steer,
+      interrupt: true,
+      interruptKillsTools: true,
+      compact: 'native',
+      resume: true,
+      hostApprovals: true,
+      mcpInjection: true,
+      contextUsage: 'reported',
+      contextWindow: 'reported',
+      quota: 'poll',
+      liveModelSwitch: true,
+      readOnlyEnforcement: 'cli',
+      sandbox: 'cli',
     };
   }
   onEvent(l: (e: NormEvent) => void): () => void {
@@ -64,7 +100,12 @@ export class FlowAdapter implements KernelAdapter {
   openHold?: Promise<void>;
   async open(opts: SessionOpenOptions): Promise<SessionHandle> {
     if (this.openHold) await this.openHold;
-    const handle: SessionHandle = { sessionId: opts.sessionId, backend: this.backend, nativeId: opts.resumeNativeId ?? `${this.backend}_n${this.nextNative++}`, pid: 4000 };
+    const handle: SessionHandle = {
+      sessionId: opts.sessionId,
+      backend: this.backend,
+      nativeId: opts.resumeNativeId ?? `${this.backend}_n${this.nextNative++}`,
+      pid: 4000,
+    };
     this.opened.push({ opts, handle });
     return handle;
   }
@@ -82,7 +123,16 @@ export class FlowAdapter implements KernelAdapter {
   }
   tool(handle: SessionHandle, id: string, status: 'in_progress' | 'completed', output?: string): void {
     if (status === 'in_progress') {
-      this.events.emit({ ...this.base(handle), type: 'tool_call', toolCallId: id, name: 'Read', kind: 'read', title: `Read ${id}`, input: { file: id }, status });
+      this.events.emit({
+        ...this.base(handle),
+        type: 'tool_call',
+        toolCallId: id,
+        name: 'Read',
+        kind: 'read',
+        title: `Read ${id}`,
+        input: { file: id },
+        status,
+      });
     } else {
       this.events.emit({ ...this.base(handle), type: 'tool_update', toolCallId: id, status, output });
     }
@@ -97,7 +147,14 @@ export class FlowAdapter implements KernelAdapter {
     this.steered.push({ handle, input });
     if (this.holdSteers) {
       await new Promise<void>((resolve) => {
-        const entry = { text: input.text, settled: false, resolve: () => { entry.settled = true; resolve(); } };
+        const entry = {
+          text: input.text,
+          settled: false,
+          resolve: () => {
+            entry.settled = true;
+            resolve();
+          },
+        };
         this.heldSteers.push(entry);
       });
     }
@@ -135,7 +192,16 @@ export class FlowAdapter implements KernelAdapter {
   async shutdown(): Promise<void> {}
 }
 
-export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pingpongLimit?: number; aiReviewer?: AiCommandReviewer; worktreeRoot?: string } = {}) {
+export function makeEnv(
+  limits: {
+    maxGlobal?: number;
+    maxPerBackend?: number;
+    maxReviewRounds?: number;
+    aiReviewer?: AiCommandReviewer;
+    commandRunner?: CommandRunner;
+    worktreeRoot?: string;
+  } = {},
+) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-flow-'));
   const store = new Store(':memory:');
   const claude = new FlowAdapter('claude-code', 'native');
@@ -145,13 +211,20 @@ export function makeEnv(limits: { maxGlobal?: number; maxPerBackend?: number; pi
   const orch = new Orchestrator(store, { 'claude-code': claude, codex, antigravity: agy }, worktrees, null, {
     maxGlobalConcurrent: limits.maxGlobal ?? 3,
     maxPerBackendConcurrent: limits.maxPerBackend ?? 2,
-    pingpongLimit: limits.pingpongLimit ?? 12,
     aiReviewer: limits.aiReviewer,
+    commandRunner: limits.commandRunner,
+    maxReviewRounds: limits.maxReviewRounds,
   });
   const emitted: { event: EventName; payload: KernelEvents[EventName] }[] = [];
   orch.onEvent((event, payload) => emitted.push({ event, payload }));
   return {
-    store, orch, claude, codex, agy, emitted, worktrees,
+    store,
+    orch,
+    claude,
+    codex,
+    agy,
+    emitted,
+    worktrees,
     cleanup: async () => {
       await orch.shutdown();
       store.close();
@@ -169,26 +242,27 @@ export function useEnv(t: TestContext, limits?: Parameters<typeof makeEnv>[0]): 
 }
 
 export async function newTask(env: Env, backend: BackendKind) {
-  const snap = await env.orch.createTask({ title: '信息流', projectDir: null, lead: { backend, modelId: 'm', effort: null }, permission: 'ask' });
+  const snap = await env.orch.createTask({
+    title: '信息流',
+    projectDir: null,
+    lead: { backend, modelId: 'm', effort: null },
+    permission: 'ask',
+  });
   return { taskId: snap.task.id, leadId: snap.task.leadSeatId };
 }
 
-export function send(env: Env, taskId: TaskId, text: string, clientMessageId: string, extra: Partial<Parameters<Orchestrator['sendMessage']>[0]> = {}) {
+export function send(
+  env: Env,
+  taskId: TaskId,
+  text: string,
+  clientMessageId: string,
+  extra: Partial<Parameters<Orchestrator['sendMessage']>[0]> = {},
+) {
   return env.orch.sendMessage({ taskId, text, mentions: [], focusSeatId: null, clientMessageId, ...extra });
 }
 
 export function board(env: Env, taskId: TaskId): BoardRecord[] {
-  return env.orch.boardPage(taskId, undefined, 200);
-}
-
-export function shape(events: BoardRecord[]): string[] {
-  return events.map((e) => `${e.kind}:${e.body}`);
-}
-
-export function queueEvents(env: Env, taskId: TaskId): QueuedMessage[][] {
-  return env.emitted
-    .filter((e) => e.event === 'queue/updated' && (e.payload as RpcEvents['queue/updated']).taskId === taskId)
-    .map((e) => (e.payload as RpcEvents['queue/updated']).queue);
+  return env.store.board.page(taskId, undefined, 200);
 }
 
 export function makeFakeAdapters(autoFinish = true): Record<BackendKind, FlowAdapter> {
@@ -208,7 +282,9 @@ export async function hireSeats(
   specs: Array<{ handle: string; access: 'read' | 'write'; backend: BackendKind; modelId: string; checks?: string[] }>,
 ) {
   const rows = specs.map((s) => ({
-    handle: s.handle, access: s.access, permission: (s.access === 'read' ? 'read_only' : 'auto_edit') as import('@swarmide/shared').PermissionProfile,
+    handle: s.handle,
+    access: s.access,
+    permission: (s.access === 'read' ? 'read_only' : 'auto_edit') as import('@swarmide/shared').PermissionProfile,
     model: { backend: s.backend, modelId: s.modelId, effort: null },
     charter: { responsibility: s.handle, deliverables: [], ownedPaths: [], forbidden: [], autoApproveCommands: [] },
     checks: s.checks ?? [],

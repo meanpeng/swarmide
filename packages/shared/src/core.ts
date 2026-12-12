@@ -15,8 +15,16 @@ export type EpochMs = number;
 export type AbsPath = string;
 
 export type BackendKind = 'claude-code' | 'codex' | 'antigravity';
-export const BACKEND_LABEL: Readonly<Record<BackendKind, string>> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+export const BACKEND_LABEL: Readonly<Record<BackendKind, string>> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
 export type Effort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
-export interface ModelRef { backend: BackendKind; modelId: string; effort: Effort | null; }
+export interface ModelRef {
+  backend: BackendKind;
+  modelId: string;
+  effort: Effort | null;
+}
 export type PermissionProfile = 'read_only' | 'ask' | 'auto_edit' | 'full_access';
 export type SeatAccess = 'read' | 'write';

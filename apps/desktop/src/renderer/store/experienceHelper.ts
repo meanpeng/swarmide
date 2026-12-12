@@ -1,6 +1,11 @@
 import type {
-  AbsPath, ExperienceCleanupParams, ExperienceCreateParams, ExperienceEntry,
-  ExperienceExportParams, ExperienceListParams, ExperienceScopeAlert,
+  AbsPath,
+  ExperienceCleanupParams,
+  ExperienceCreateParams,
+  ExperienceEntry,
+  ExperienceExportParams,
+  ExperienceListParams,
+  ExperienceScopeAlert,
 } from '@swarmide/shared';
 
 export interface WorkspaceExperienceState {
@@ -15,8 +20,14 @@ export interface WorkspaceExperienceState {
 }
 
 export const EMPTY_EXPERIENCE_STATE: WorkspaceExperienceState = {
-  workspaceKey: null, canonicalKey: null, entries: [], mirrorDir: null,
-  seatHandles: [], overThreshold: [], loading: false, error: null,
+  workspaceKey: null,
+  canonicalKey: null,
+  entries: [],
+  mirrorDir: null,
+  seatHandles: [],
+  overThreshold: [],
+  loading: false,
+  error: null,
 };
 
 type OptionalProjectDir<T> = Omit<T, 'projectDir'> & { projectDir?: AbsPath };

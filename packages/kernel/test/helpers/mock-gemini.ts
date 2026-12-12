@@ -5,9 +5,13 @@
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { asArray, asRecord, type JsonRecord } from '../../src/util/json';
 
-export type MockPart = { text: string } | { functionCall: { name: string; args: Record<string, unknown> } };
-export interface MockReply { parts: MockPart[]; finishReason?: string }
+type MockPart = { text: string } | { functionCall: { name: string; args: Record<string, unknown> } };
+export interface MockReply {
+  parts: MockPart[];
+  finishReason?: string;
+}
 
 /** Reply builders. */
 export const say = (text: string): MockReply => ({ parts: [{ text }] });
@@ -25,12 +29,21 @@ export interface MockRequest {
   lastUser: string;
   /** Names of functionResponse parts in the last turn: tool results the agent sent back. */
   toolResults: { name: string; response: unknown }[];
-  body: any;
+  body: JsonRecord;
 }
 
-interface Route { marker: string | RegExp; replies: MockReply[]; }
+interface Route {
+  marker: string | RegExp;
+  replies: MockReply[];
+}
 
-const textOf = (c: any): string => (c?.parts ?? []).map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('');
+const textOf = (c: unknown): string =>
+  asArray(asRecord(c).parts)
+    .map((p) => {
+      const text = asRecord(p).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .join('');
 
 export class MockGemini {
   readonly requests: MockRequest[] = [];
@@ -50,20 +63,36 @@ export class MockGemini {
   }
 
   /** Env that points a child `agy` at this server. */
-  env(): Record<string, string> { return { GEMINI_API_KEY: 'mock-key', GOOGLE_GEMINI_BASE_URL: this.url }; }
+  env(): Record<string, string> {
+    return { GEMINI_API_KEY: 'mock-key', GOOGLE_GEMINI_BASE_URL: this.url };
+  }
 
   /** Next agent reply, whatever the prompt says. */
-  enqueue(...replies: MockReply[]): this { this.queue.push(...replies); return this; }
+  enqueue(...replies: MockReply[]): this {
+    this.queue.push(...replies);
+    return this;
+  }
 
   /** Replies for agent requests whose system prompt or last user text matches `marker`; consumed in order, checked before the queue. */
-  route(marker: string | RegExp, ...replies: MockReply[]): this { this.routes.push({ marker, replies }); return this; }
+  route(marker: string | RegExp, ...replies: MockReply[]): this {
+    this.routes.push({ marker, replies });
+    return this;
+  }
 
-  agentRequests(): MockRequest[] { return this.requests.filter((r) => r.agent); }
+  agentRequests(): MockRequest[] {
+    return this.requests.filter((r) => r.agent);
+  }
 
   async start(): Promise<void> {
     this.server = http.createServer((req, res) => this.handle(req, res));
-    this.server.on('connection', (s) => { this.sockets.add(s); s.on('close', () => this.sockets.delete(s)); });
-    await new Promise<void>((resolve, reject) => { this.server!.once('error', reject); this.server!.listen(0, '127.0.0.1', resolve); });
+    this.server.on('connection', (s) => {
+      this.sockets.add(s);
+      s.on('close', () => this.sockets.delete(s));
+    });
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once('error', reject);
+      this.server!.listen(0, '127.0.0.1', resolve);
+    });
   }
 
   async stop(): Promise<void> {
@@ -77,7 +106,10 @@ export class MockGemini {
   private pick(r: MockRequest): MockReply {
     if (!r.agent) return this.sideReply;
     for (const route of this.routes) {
-      const hit = typeof route.marker === 'string' ? r.system.includes(route.marker) || r.lastUser.includes(route.marker) : route.marker.test(r.system) || route.marker.test(r.lastUser);
+      const hit =
+        typeof route.marker === 'string'
+          ? r.system.includes(route.marker) || r.lastUser.includes(route.marker)
+          : route.marker.test(r.system) || route.marker.test(r.lastUser);
       if (hit && route.replies.length > 0) return route.replies.shift()!;
     }
     return this.queue.shift() ?? this.fallback;
@@ -87,8 +119,12 @@ export class MockGemini {
     const chunks: Buffer[] = [];
     req.on('data', (d: Buffer) => chunks.push(d));
     req.on('end', () => {
-      let body: any = {};
-      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { /* keep {} */ }
+      let body: JsonRecord = {};
+      try {
+        body = asRecord(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch {
+        /* keep {} */
+      }
       const url = req.url ?? '';
       const m = /\/models\/([^:/?]+):(streamGenerateContent|generateContent)/.exec(url);
       if (req.method !== 'POST' || !m) {
@@ -96,14 +132,21 @@ export class MockGemini {
         res.end(JSON.stringify({ error: { code: 404, message: `mock gemini: no route for ${req.method} ${url}`, status: 'NOT_FOUND' } }));
         return;
       }
-      const contents: any[] = Array.isArray(body.contents) ? body.contents : [];
-      const last = contents[contents.length - 1];
-      const tools = (Array.isArray(body.tools) ? body.tools : []).flatMap((t: any) => (t?.functionDeclarations ?? []).map((f: any) => String(f?.name)));
+      const contents = asArray(body.contents);
+      const last = contents.at(-1);
+      const tools = asArray(body.tools).flatMap((t) => asArray(asRecord(t).functionDeclarations).map((f) => String(asRecord(f).name)));
       const mr: MockRequest = {
-        url, model: m[1]!, stream: m[2] === 'streamGenerateContent', agent: tools.length > 0, tools,
+        url,
+        model: m[1]!,
+        stream: m[2] === 'streamGenerateContent',
+        agent: tools.length > 0,
+        tools,
         system: textOf(body.systemInstruction ?? body.system_instruction),
         lastUser: textOf(last),
-        toolResults: (last?.parts ?? []).filter((p: any) => p?.functionResponse).map((p: any) => ({ name: String(p.functionResponse.name), response: p.functionResponse.response })),
+        toolResults: asArray(asRecord(last).parts)
+          .map((p) => asRecord(p).functionResponse)
+          .filter(Boolean)
+          .map((r) => ({ name: String(asRecord(r).name), response: asRecord(r).response })),
         body,
       };
       this.requests.push(mr);

@@ -1,11 +1,17 @@
-import type {
-  AbsPath, BoardRecord, BoardSeq, ClearIdleRosterResult, Seat, SeatId, Task, TaskId,
-} from '@swarmide/shared';
+import type { AbsPath, BoardRecord, BoardSeq, ClearIdleRosterResult, Seat, SeatId, Task, TaskId } from '@swarmide/shared';
 import { KernelError } from '../../errors';
+import type { McpArgs } from '../../mcp/schemas';
 import { resolveRepoKey } from '../../experience/repo-key';
 import { normalizeProjectDir } from '../../experience/similarity';
 import {
-  emitSeat, emitTask, type OrchestratorContext, RECOVERABLE_RUNTIMES, requireSeat, requireTask, requeueStuckMail, stuckMailOfSeat,
+  emitSeat,
+  emitTask,
+  type OrchestratorContext,
+  RECOVERABLE_RUNTIMES,
+  requireSeat,
+  requireTask,
+  requeueStuckMail,
+  stuckMailOfSeat,
 } from '../context';
 import { IDLE_ROSTER_CLEARED, OPEN_ASSIGNMENT_STATES, type RosterServiceDeps, type RosterState } from './roster-shared';
 import type { WorkspaceRosterSyncPort } from './workspace-roster-sync';
@@ -20,9 +26,9 @@ export class SeatOps {
 
   idleRosterSeatIds(task: Task): SeatId[] {
     if (!task?.projectDir || task.status === 'archived') return [];
-    const candidates = this.ctx.store.tasks.idleRosterCandidateIds(task.id).filter(
-      (id) => !this.deps.turns.has(id) && !this.deps.assignments.isAssigning(id) && !this.deps.sessions.hasActiveContextAction(id),
-    );
+    const candidates = this.ctx.store.tasks
+      .idleRosterCandidateIds(task.id)
+      .filter((id) => !this.deps.turns.has(id) && !this.deps.assignments.isAssigning(id) && !this.deps.sessions.hasActiveContextAction(id));
     if (!candidates.length) return [];
     const nonIdle = this.ctx.store.tasks.nonIdleRosterSeatIds(task.id, candidates);
     return candidates.filter((id) => !nonIdle.has(id));
@@ -34,12 +40,20 @@ export class SeatOps {
     if (!task?.projectDir || task.status === 'archived') return '当前任务无可清理的工作区花名册';
     if (seat.role !== 'member' || seat.lifecycle !== 'active') return '成员当前不在岗';
     if (!store.tasks.isInheritedRosterSeat(taskId, id)) return '成员并非来自其他任务的花名册副本';
-    if (seat.runtime !== 'idle' || this.deps.turns.has(id) || this.deps.assignments.isAssigning(id)
-        || this.deps.sessions.hasActiveContextAction(id)) return '成员正在处理工作';
+    if (
+      seat.runtime !== 'idle' ||
+      this.deps.turns.has(id) ||
+      this.deps.assignments.isAssigning(id) ||
+      this.deps.sessions.hasActiveContextAction(id)
+    )
+      return '成员正在处理工作';
     if (seat.currentSessionId || store.runtime.sessionsOfSeat(taskId, id).length) return '成员已建立过会话';
     if (seat.worktree || store.runtime.worktree(taskId, id)) return '成员已有工作树';
-    if (store.workflow.verdictsByChecker(taskId, id).length
-        || store.workflow.assignmentsOf(taskId).some((a) => a.seatId === id || a.checkerSeatIds.includes(id))) return '成员已有派活或审查记录';
+    if (
+      store.workflow.verdictsByChecker(taskId, id).length ||
+      store.workflow.assignmentsOf(taskId).some((a) => a.seatId === id || a.checkerSeatIds.includes(id))
+    )
+      return '成员已有派活或审查记录';
     if (store.board.listQueued(taskId).some((q) => q.seatId === id)) return '成员有排队消息';
     if (store.board.deliveriesFor(taskId, id, ['pending', 'delivered']).length) return '成员有待投递消息';
     if (store.workflow.pendingApprovals(taskId).some((a) => a.seatId === id)) return '成员有待批审批';
@@ -56,9 +70,12 @@ export class SeatOps {
     for (const seatId of new Set(seatIds)) {
       const seat = store.tasks.getSeat(taskId, seatId);
       try {
-        result.removed.push(await this.dismissSeat(taskId, seatId, false, {
-          cascadeWorkspaceRoster: false, requireIdleRoster: true,
-        }));
+        result.removed.push(
+          await this.dismissSeat(taskId, seatId, false, {
+            cascadeWorkspaceRoster: false,
+            requireIdleRoster: true,
+          }),
+        );
       } catch (err) {
         if (!(err instanceof KernelError)) throw err;
         result.skipped.push({ seatId, handle: seat?.handle ?? seatId, reason: err.message });
@@ -68,7 +85,16 @@ export class SeatOps {
   }
 
   async dismissSeat(
-    taskId: TaskId, seatId: SeatId, discardUnmergedWork: boolean, { cascadeWorkspaceRoster = true, preserveWorkspaceRoster = false, requireIdleRoster = false } = {},
+    taskId: TaskId,
+    seatId: SeatId,
+    discardUnmergedWork: boolean,
+    {
+      cascadeWorkspaceRoster = true,
+      preserveWorkspaceRoster = false,
+      retireIfUnusedNewMember = false,
+      requireIdleRoster = false,
+      persistCleanup = false,
+    } = {},
   ): Promise<Seat> {
     const { store } = this.ctx;
     const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
@@ -91,26 +117,52 @@ export class SeatOps {
       }
       if (cur.lifecycle === 'dismissed') return cur;
       if (store.tasks.getTask(taskId)?.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能解雇成员');
-      const updated = await this.retireSeat(cur, discardUnmergedWork, preserveWorkspaceRoster);
-      if (!preserveWorkspaceRoster && cur.memberId) await this.workspaceSync.leaveWorkspaceRoster(cur, cascadeWorkspaceRoster);
+      const updated = await this.retireSeat(cur, discardUnmergedWork, preserveWorkspaceRoster, persistCleanup);
+      if (!preserveWorkspaceRoster && cur.memberId) {
+        await this.workspaceSync.leaveWorkspaceRoster(cur, cascadeWorkspaceRoster);
+      } else if (retireIfUnusedNewMember && cur.memberId) {
+        // Re-verify inside the roster lock and an atomic transaction after all awaits so a concurrently
+        // created task that inherited this member cannot have its shared workspace member retired.
+        store.tx(() => {
+          const fresh = store.tasks.getSeat(taskId, seatId);
+          if (fresh && fresh.memberId && this.isUnusedNewWorkspaceMember(taskId, fresh)) {
+            store.tasks.retireWorkspaceMember(fresh.memberId, this.ctx.now());
+          }
+        });
+      }
       return updated;
     };
-    const updated = task?.projectDir && seat.role === 'member' ? await this.state.withRosterLock(task.projectDir, seat.handle, run) : await run();
+    const updated =
+      task?.projectDir && seat.role === 'member' ? await this.state.withRosterLock(task.projectDir, seat.handle, run) : await run();
     this.ctx.drainQueue();
     return updated;
   }
 
-  async mcpDismiss(taskId: TaskId, args: Record<string, unknown>): Promise<Seat> {
-    if (args.scope !== undefined && args.scope !== 'task') {
-      throw new KernelError('bad_request', 'dismiss 仅支持将成员移出本任务（scope="task"）；彻底移出工作区花名册或合并成员请使用 revise_roster');
-    }
-    const target = this.ctx.resolveTargetSeat(taskId, String(args.seatHandle ?? ''));
+  private isUnusedNewWorkspaceMember(taskId: TaskId, seat: Seat): boolean {
+    const { store } = this.ctx;
+    if (seat.role !== 'member' || !seat.memberId || seat.ephemeral) return false;
+    if (store.tasks.isInheritedRosterSeat(taskId, seat.id)) return false;
+    if (store.tasks.activeSeatsForMember(seat.memberId).some((s) => s.id !== seat.id)) return false;
+    if (seat.currentSessionId || store.runtime.sessionsOfSeat(taskId, seat.id).length > 0) return false;
+    if (store.workflow.verdictsByChecker(taskId, seat.id).length > 0) return false;
+    if (store.workflow.assignmentsOf(taskId).some((a) => a.seatId === seat.id || a.checkerSeatIds.includes(seat.id))) return false;
+    if (store.execution.seatEventsOfKind(taskId, seat.id, 'agent_message').length > 0) return false;
+    if (store.execution.seatEventsOfKind(taskId, seat.id, 'handoff').length > 0) return false;
+    return true;
+  }
+
+  /** `scope` can only be `task` (enforced by the dismiss runtime schema). */
+  async mcpDismiss(taskId: TaskId, args: McpArgs<'dismiss'>): Promise<Seat> {
+    const target = this.ctx.resolveTargetSeat(taskId, args.seatHandle);
     return this.dismissSeat(taskId, target.id, args.discardUnmergedWork === true, {
-      cascadeWorkspaceRoster: false, preserveWorkspaceRoster: true,
+      cascadeWorkspaceRoster: false,
+      preserveWorkspaceRoster: true,
+      retireIfUnusedNewMember: true,
+      persistCleanup: true,
     });
   }
 
-  async renameSeat(taskId: TaskId, seatId: SeatId, rawHandle: string): Promise<{ seat: Seat; migratedExperiences: number; renamedSeatIds: SeatId[] }> {
+  async renameSeat(taskId: TaskId, seatId: SeatId, rawHandle: string): Promise<{ seat: Seat; renamedSeatIds: SeatId[] }> {
     const { store } = this.ctx;
     const task = requireTask(store, taskId);
     if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能重命名成员');
@@ -122,14 +174,14 @@ export class SeatOps {
     if (newHandle.length > 40) throw new KernelError('bad_request', '岗位名不能超过 40 个字符');
     if (/[\r\n\t\0]/.test(newHandle)) throw new KernelError('bad_request', '岗位名不能包含换行或控制字符');
     if (newHandle.startsWith('@')) throw new KernelError('bad_request', '岗位名无需以 @ 开头');
-    if (newHandle === seat.handle) return { seat, migratedExperiences: 0, renamedSeatIds: [] };
+    if (newHandle === seat.handle) return { seat, renamedSeatIds: [] };
 
     const execute = async () => {
       const curTask = store.tasks.getTask(taskId);
       if (!curTask || curTask.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能重命名成员');
       const curSeat = store.tasks.getSeat(taskId, seatId);
       if (!curSeat || curSeat.lifecycle === 'dismissed') throw new KernelError('conflict', '已解雇成员不能重命名');
-      if (curSeat.handle === newHandle) return { seat: curSeat, migratedExperiences: 0, renamedSeatIds: [] as SeatId[] };
+      if (curSeat.handle === newHandle) return { seat: curSeat, renamedSeatIds: [] as SeatId[] };
 
       const oldHandle = curSeat.handle;
       if (store.tasks.seatByHandle(taskId, newHandle)) throw new KernelError('conflict', `本任务已存在成员 @${newHandle}，请换一个名称`);
@@ -148,7 +200,10 @@ export class SeatOps {
         if (store.tasks.seatByHandle(taskId, newHandle)) throw new KernelError('conflict', `本任务已存在成员 @${newHandle}，请换一个名称`);
         targets = this.workspaceSync.resolveRenameTargets(projectDir, live, newHandle);
         const member = store.tasks.workspaceMember(live.memberId);
-        store.tasks.renameSeatDisplay(targets.map((target) => target.id), newHandle);
+        store.tasks.renameSeatDisplay(
+          targets.map((target) => target.id),
+          newHandle,
+        );
         if (member && normDir) {
           store.tasks.renameWorkspaceMember(member, newHandle, now);
           const dirs = store.experience.renameMemberDisplay(member.id, newHandle);
@@ -158,19 +213,25 @@ export class SeatOps {
           }
         }
         boardEv = store.board.appendEvent({
-          taskId, kind: 'system', from: { kind: 'kernel' }, body: `成员已原位更名：@${oldHandle} → @${newHandle}`,
-          payload: { type: 'seat_renamed', seatId: curSeat.id, oldHandle, newHandle, migratedExperiences: 0, renamedSeatIds: targets.map((s) => s.id) },
+          taskId,
+          kind: 'system',
+          from: { kind: 'kernel' },
+          body: `成员已原位更名：@${oldHandle} → @${newHandle}`,
+          payload: { type: 'seat_renamed', seatId: curSeat.id, oldHandle, newHandle, renamedSeatIds: targets.map((s) => s.id) },
           createdAt: now,
         });
         store.tasks.touchTask(taskId, now);
       });
 
       const affected = new Set<TaskId>([taskId]);
-      for (const t of targets) { affected.add(t.taskId); emitSeat(this.ctx, t.taskId, t.id); }
+      for (const t of targets) {
+        affected.add(t.taskId);
+        emitSeat(this.ctx, t.taskId, t.id);
+      }
       for (const tid of affected) emitTask(this.ctx, tid);
       this.ctx.emit('board/appended', { event: store.board.getEvent(taskId, boardEv.seq)! });
       if (mirrorDirs.length) await this.deps.experience.publishMemberRename(mirrorDirs, newHandle, taskId);
-      return { seat: store.tasks.getSeat(taskId, seatId)!, migratedExperiences: 0, renamedSeatIds: targets.map((s) => s.id) };
+      return { seat: store.tasks.getSeat(taskId, seatId)!, renamedSeatIds: targets.map((s) => s.id) };
     };
 
     if (task.projectDir && seat.role === 'member') {
@@ -180,48 +241,115 @@ export class SeatOps {
     return execute();
   }
 
-  async mcpRenameSeat(taskId: TaskId, args: Record<string, unknown>) {
-    return this.renameSeat(taskId, this.ctx.resolveTargetSeat(taskId, String(args.seatHandle ?? '')).id, String(args.newHandle ?? ''));
-  }
-
-  private async retireSeat(seat: Seat, discardUnmergedWork: boolean, suppressRosterRefill = false): Promise<Seat> {
-    await this.deps.checks.cancel(seat.taskId, seat.id);
-    await this.deps.terminals.closeSeat(seat.taskId, seat.id);
-    if (seat.worktree) {
-      await this.ctx.worktrees.removeSeatWorktree(seat.taskId, seat.id, { discardUnmergedWork });
-      const wt = this.ctx.store.runtime.worktreeByPath(seat.worktree.path);
-      if (wt) this.ctx.emit('worktree/updated', { worktree: wt });
+  private async retireSeat(
+    seat: Seat,
+    discardUnmergedWork: boolean,
+    suppressRosterRefill: boolean,
+    persistCleanup: boolean,
+  ): Promise<Seat> {
+    const { store } = this.ctx;
+    this.state.retiring.add(seat.id);
+    try {
+      await this.deps.checks.cancel(seat.taskId, seat.id);
+      return await this.deps.assignments.runSeatExclusive(seat.taskId, seat.id, async () => {
+        await this.ctx.worktrees.assertRemovableWorktree(seat.taskId, seat.id, { discardUnmergedWork });
+        await this.deps.terminals.closeSeat(seat.taskId, seat.id);
+        const current = requireSeat(store, seat.taskId, seat.id);
+        if (current.currentSessionId) await this.deps.sessions.closeSession(current.currentSessionId);
+        if (store.tasks.getTask(seat.taskId)?.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），成员未解雇');
+        if (!persistCleanup && current.worktree) {
+          await this.ctx.worktrees.removeSeatWorktree(seat.taskId, seat.id, { discardUnmergedWork });
+          const worktree = store.runtime.worktreeByPath(current.worktree.path);
+          if (worktree) this.ctx.emit('worktree/updated', { worktree });
+        }
+        const dismissed = this.markDismissed(
+          seat.taskId,
+          seat.id,
+          undefined,
+          suppressRosterRefill,
+          persistCleanup ? discardUnmergedWork : undefined,
+        );
+        if (persistCleanup) await this.retryPendingWorktreeCleanups(seat.taskId, seat.id);
+        return dismissed;
+      });
+    } finally {
+      this.state.retiring.delete(seat.id);
     }
-    if (seat.currentSessionId) await this.deps.sessions.closeSession(seat.currentSessionId);
-    if (this.ctx.store.tasks.getTask(seat.taskId)?.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），成员未解雇');
-    return this.markDismissed(seat.taskId, seat.id, undefined, suppressRosterRefill);
   }
 
-  markDismissedInTx(taskId: TaskId, seatId: SeatId, now: number, statusReason?: string, suppressRosterRefill = false): SeatId[] {
+  markDismissedInTx(
+    taskId: TaskId,
+    seatId: SeatId,
+    now: number,
+    statusReason?: string,
+    suppressRosterRefill = false,
+    supersededGates?: BoardSeq[],
+  ): SeatId[] {
     const { store } = this.ctx;
     const pending = store.board.deliveriesFor(taskId, seatId, ['pending', 'delivered']).map((d) => d.seq);
     if (pending.length) store.board.setDeliveryState(taskId, seatId, pending, 'failed', now);
     const relinked = store.tasks.clearChecksOf(taskId, seatId);
     const seat = store.tasks.getSeat(taskId, seatId);
-    store.tasks.updateSeat(taskId, seatId, { lifecycle: 'dismissed', runtime: 'idle', dismissedAt: now, statusReason, currentSessionId: null });
+    const cancelledIds = new Set<string>();
+    for (const a of store.workflow.assignmentsOf(taskId, seatId)) {
+      if (OPEN_ASSIGNMENT_STATES.has(a.state)) {
+        store.workflow.updateAssignment(taskId, a.id, { state: 'cancelled' }, now);
+        cancelledIds.add(a.id);
+      }
+    }
+    if (cancelledIds.size > 0) {
+      for (const gate of store.gates.pendingGates(taskId, ['review_escalation'])) {
+        const gp = gate.payload as (Record<string, unknown> & { assignmentId?: string }) | null;
+        if (!gp?.assignmentId || !cancelledIds.has(gp.assignmentId)) continue;
+        store.gates.updatePayload(taskId, gate.seq, 'pending', {
+          ...gp,
+          status: 'resolved',
+          decision: 'superseded',
+          decidedAt: now,
+          resolution: '作者已退场，对应派工单已取消，该升级决策卡已自动收口。',
+        });
+        supersededGates?.push(gate.seq);
+      }
+    }
+    store.tasks.updateSeat(taskId, seatId, {
+      lifecycle: 'dismissed',
+      runtime: 'idle',
+      dismissedAt: now,
+      statusReason,
+      currentSessionId: null,
+    });
     if (store.tasks.nonGitWriter(taskId) === seatId) store.tasks.clearNonGitWriter(taskId);
     if (suppressRosterRefill && seat?.memberId) store.tasks.setSuppressRosterRefill(taskId, seatId, true);
     return relinked;
   }
 
-  markDismissed(taskId: TaskId, seatId: SeatId, statusReason?: string, suppressRosterRefill = false): Seat {
+  markDismissed(taskId: TaskId, seatId: SeatId, statusReason?: string, suppressRosterRefill = false, discardUnmergedWork?: boolean): Seat {
     const { store } = this.ctx;
     void this.deps.checks.cancel(taskId, seatId);
     this.deps.sessions.revokeSeatMcp(seatId);
     this.deps.turns.delete(seatId);
     const now = this.ctx.now();
     let relinked: SeatId[] = [];
+    const supersededGates: BoardSeq[] = [];
     store.tx(() => {
-      relinked = this.markDismissedInTx(taskId, seatId, now, statusReason, suppressRosterRefill);
+      relinked = this.markDismissedInTx(taskId, seatId, now, statusReason, suppressRosterRefill, supersededGates);
+      const wt = store.runtime.worktree(taskId, seatId);
+      if (discardUnmergedWork !== undefined && wt && wt.state !== 'removed') {
+        store.runtime.upsertPendingWorktreeCleanup({
+          worktreePath: wt.path,
+          taskId,
+          seatId,
+          repoRoot: wt.repoRoot,
+          branch: wt.branch,
+          discardUnmergedWork,
+          createdAt: now,
+        });
+      }
     });
     const updated = store.tasks.getSeat(taskId, seatId)!;
     this.ctx.emit('seat/updated', { seat: updated });
     for (const id of relinked) emitSeat(this.ctx, taskId, id);
+    for (const seq of supersededGates) this.deps.gates.emitGateUpdated(taskId, seq);
     return updated;
   }
 
@@ -231,7 +359,8 @@ export class SeatOps {
     if (this.deps.assignments.isAssigning(seat.id)) return '正在被派活';
     if (this.deps.checks.hasPreflight(seat.taskId, seat.id)) return '正在执行提审检查';
     if (this.deps.sessions.hasOpeningSession(seat.id)) return '正在启动会话';
-    if (this.deps.turns.has(seat.id) || this.deps.sessions.hasActiveContextAction(seat.id) || seat.runtime !== 'idle') return '正在工作或有未恢复的回合';
+    if (this.deps.turns.has(seat.id) || this.deps.sessions.hasActiveContextAction(seat.id) || seat.runtime !== 'idle')
+      return '正在工作或有未恢复的回合';
     if (store.board.deliveriesFor(seat.taskId, seat.id, ['pending', 'delivered']).length > 0) return '有待投递的消息';
     if (store.board.listQueued(seat.taskId).some((q) => q.seatId === seat.id)) return '有排队中的消息';
     return null;
@@ -244,26 +373,47 @@ export class SeatOps {
     if (!seat || seat.lifecycle === 'dismissed') return null;
     const busy = this.seatBusyReason(seat);
     if (busy) return busy;
-    if (this.deps.checks.hasReviewForSeat(taskId, seatId)) return '正在执行审查复跑';
     if (store.workflow.pendingApprovals(taskId).some((a) => a.seatId === seatId)) return '有待处理审批';
 
-    const reports = seat.access === 'read'
-      ? store.execution.seatEventsOfKind(taskId, seatId, 'agent_message')
-        .filter((e) => e.payload?.type === 'report_done')
-        .map((e) => ({ createdAt: e.createdAt, assignmentId: typeof e.payload?.assignmentId === 'string' && e.payload.assignmentId ? e.payload.assignmentId : null }))
-      : [];
+    const reports =
+      seat.access === 'read'
+        ? store.execution
+            .seatEventsOfKind(taskId, seatId, 'agent_message')
+            .filter((e) => e.payload?.type === 'report_done')
+            .map((e) => ({
+              createdAt: e.createdAt,
+              assignmentId: typeof e.payload?.assignmentId === 'string' && e.payload.assignmentId ? e.payload.assignmentId : null,
+            }))
+        : [];
 
-    const openAssignments = store.workflow.assignmentsOf(taskId).filter((a) => OPEN_ASSIGNMENT_STATES.has(a.state));
+    const activeSeatIds = new Set(
+      store.tasks
+        .listSeats(taskId)
+        .filter((s) => s.lifecycle === 'active')
+        .map((s) => s.id),
+    );
+    const openAssignments = store.workflow
+      .assignmentsOf(taskId)
+      .filter((a) => activeSeatIds.has(a.seatId) && OPEN_ASSIGNMENT_STATES.has(a.state));
     for (const a of openAssignments) {
       if (a.seatId === seatId) {
         if (seat.access === 'read' && a.checkerSeatIds.length === 0 && a.state !== 'in_review') {
-          const reported = reports.some((r) => r.assignmentId === a.id) || reports.some((r) => r.assignmentId === null && r.createdAt >= a.createdAt);
+          const reported =
+            reports.some((r) => r.assignmentId === a.id) || reports.some((r) => r.assignmentId === null && r.createdAt >= a.createdAt);
           if (reported) continue;
         }
-        return a.state === 'in_review' ? '有待审交付' : a.state === 'escalated' ? '有待裁决的审查升级' : '有未结派活';
+        return a.state === 'in_review'
+          ? '有待审交付'
+          : a.state === 'arbitrating' || a.state === 'needs_user'
+            ? '有待裁决的派工单'
+            : '有未结派活';
       }
       if (a.checkerSeatIds.includes(seatId)) {
-        return a.state === 'in_review' ? '有待完成的审查交付' : a.state === 'escalated' ? '涉及未结审查升级' : '被指定为在途派活的审查人';
+        return a.state === 'in_review'
+          ? '有待完成的审查交付'
+          : a.state === 'arbitrating' || a.state === 'needs_user'
+            ? '涉及待裁决的派工单'
+            : '被指定为在途派活的审查人';
       }
     }
     for (const gate of store.gates.pendingGates(taskId, ['review_escalation'])) {
@@ -281,7 +431,8 @@ export class SeatOps {
     const { store } = this.ctx;
     let seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     const task = store.tasks.getTask(taskId)!;
-    if (task.status === 'archived' || task.status === 'completed') throw new KernelError('conflict', `任务已${task.status === 'archived' ? '归档' : '完成'}，无法重试成员`);
+    if (task.status === 'archived' || task.status === 'completed')
+      throw new KernelError('conflict', `任务已${task.status === 'archived' ? '归档' : '完成'}，无法重试成员`);
     if (this.deps.turns.has(seatId)) throw new KernelError('conflict', `成员 @${seat.handle} 仍有回合在运行`);
     const reprovision = seat.lifecycle === 'failed_provisioning';
     if (reprovision) {
@@ -289,7 +440,11 @@ export class SeatOps {
       seat = await this.deps.wtFlow.ensureSeatWorktree(taskId, seatId);
     }
     if (seat.lifecycle !== 'active') throw new KernelError('conflict', `成员 @${seat.handle} 当前不在岗（${seat.lifecycle}），无法重试`);
-    if (!reprovision && !RECOVERABLE_RUNTIMES.has(seat.runtime) && !(seat.runtime === 'idle' && stuckMailOfSeat(store, taskId, seatId).length > 0)) {
+    if (
+      !reprovision &&
+      !RECOVERABLE_RUNTIMES.has(seat.runtime) &&
+      !(seat.runtime === 'idle' && stuckMailOfSeat(store, taskId, seatId).length > 0)
+    ) {
       throw new KernelError('conflict', `成员 @${seat.handle} 当前状态为 ${seat.runtime}，没有需要重试的消息`);
     }
     const requeued = store.tx(() => {
@@ -303,9 +458,10 @@ export class SeatOps {
     return { seat: store.tasks.getSeat(taskId, seatId)!, requeued };
   }
 
-  async retryPendingWorktreeCleanups(filterTaskId?: TaskId): Promise<void> {
+  async retryPendingWorktreeCleanups(filterTaskId?: TaskId, filterSeatId?: SeatId): Promise<void> {
     const { store } = this.ctx;
     for (const item of store.runtime.listPendingWorktreeCleanups(filterTaskId)) {
+      if (filterSeatId !== undefined && item.seatId !== filterSeatId) continue;
       const wt = store.runtime.worktree(item.taskId, item.seatId);
       if (!wt || wt.state === 'removed') {
         store.runtime.deletePendingWorktreeCleanup(item.worktreePath);
@@ -346,10 +502,18 @@ export class SeatOps {
       if (!probe?.isGit || !probe.repoRoot || probe.dirty) continue;
       const healed: Seat[] = [];
       store.tx(() => {
-        store.tasks.updateTaskExt(task.id, { nonGit: false, repoRoot: probe.repoRoot, targetBranch: probe.targetBranch ?? 'HEAD', mainDirtyAtStart: false });
+        store.tasks.updateTaskExt(task.id, {
+          nonGit: false,
+          repoRoot: probe.repoRoot,
+          targetBranch: probe.targetBranch ?? 'HEAD',
+          mainDirtyAtStart: false,
+        });
         store.tasks.clearNonGitWriter(task.id);
         for (const s of store.tasks.listSeats(task.id)) {
-          if (s.lifecycle === 'failed_provisioning' && ((s.statusReason ?? '').includes('不是 Git 仓库') || (s.statusReason ?? '').includes('历史单写岗锁模式'))) {
+          if (
+            s.lifecycle === 'failed_provisioning' &&
+            ((s.statusReason ?? '').includes('不是 Git 仓库') || (s.statusReason ?? '').includes('历史单写岗锁模式'))
+          ) {
             store.tasks.updateSeat(task.id, s.id, { lifecycle: 'active', runtime: 'idle', statusReason: null });
             healed.push(store.tasks.getSeat(task.id, s.id)!);
           }
@@ -358,5 +522,4 @@ export class SeatOps {
       for (const s of healed) this.ctx.emit('seat/updated', { seat: s });
     }
   }
-
 }

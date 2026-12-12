@@ -31,7 +31,11 @@ function hasForbiddenJsonSchemaNoise(node: unknown, path = '$'): string[] {
   if ('$schema' in obj) issues.push(`${path}.$schema`);
   if (obj.minimum === Number.MIN_SAFE_INTEGER) issues.push(`${path}.minimum(MIN_SAFE_INTEGER)`);
   if (obj.maximum === Number.MAX_SAFE_INTEGER) issues.push(`${path}.maximum(MAX_SAFE_INTEGER)`);
-  if (Array.isArray(obj.anyOf) && obj.anyOf.length === 2 && obj.anyOf.some((x) => x && typeof x === 'object' && (x as Record<string, unknown>).type === 'null')) {
+  if (
+    Array.isArray(obj.anyOf) &&
+    obj.anyOf.length === 2 &&
+    obj.anyOf.some((x) => x && typeof x === 'object' && (x as Record<string, unknown>).type === 'null')
+  ) {
     issues.push(`${path}.anyOf(nullable)`);
   }
   for (const [k, v] of Object.entries(obj)) {
@@ -48,7 +52,7 @@ test('MCP registry consistency: 1:1 tool/handler parity, clean normalized JSON S
 
   for (const def of ALL_MCP_TOOLS) {
     assert.ok(def.description.trim().length > 0, `${def.name} missing description`);
-    assert.ok(['any', 'lead', 'leadFullAccess'].includes(def.auth), `${def.name} invalid auth: ${String(def.auth)}`);
+    assert.ok(['any', 'lead'].includes(def.auth), `${def.name} invalid auth: ${String(def.auth)}`);
     assert.equal(def.leadOnly, def.auth !== 'any', `${def.name} leadOnly must match auth !== 'any'`);
     const noise = hasForbiddenJsonSchemaNoise(def.inputSchema, def.name);
     assert.deepEqual(noise, [], `${def.name} inputSchema contains unnormalized Zod JSON Schema noise: ${noise.join(', ')}`);
@@ -77,15 +81,21 @@ test('MCP registry consistency: 1:1 tool/handler parity, clean normalized JSON S
 
 test('MCP authorization negative matrix & null-optional model compatibility', async (t) => {
   const k = await createKernel({ dbPath: ':memory:', startMcp: true, adapters: makeFakeAdapters() });
-  t.after(async () => { await k.close(); });
+  t.after(async () => {
+    await k.close();
+  });
 
   const t1 = await k.orchestrator.createTask({
-    title: '权限矩阵一', projectDir: null,
-    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+    title: '权限矩阵一',
+    projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'auto_edit',
   });
   const t2 = await k.orchestrator.createTask({
-    title: '权限矩阵二', projectDir: null,
-    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'full_access',
+    title: '权限矩阵二',
+    projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'full_access',
   });
   const [worker, dismissedSeat] = await hireSeats(k.orchestrator, t1.task.id, t1.task.leadSeatId, [
     { handle: '开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
@@ -104,7 +114,6 @@ test('MCP authorization negative matrix & null-optional model compatibility', as
     set_task_contract: { doneCriteria: ['ok'] },
     assign: { seatHandle: '开发', brief: 'do work' },
     dismiss: { seatHandle: '开发' },
-    rename_seat: { seatHandle: '开发', newHandle: '新名' },
     check_resources: { refresh: false },
     experience_promote: { entryId: 'exp_none' },
     seat_context: { action: 'inspect' },
@@ -118,18 +127,16 @@ test('MCP authorization negative matrix & null-optional model compatibility', as
     await assert.rejects(() => k.orchestrator.handleMcpTool(spoofedMemberLeadCtx, tool, args), /lead role required/i);
   }
 
-  // 3. Non-full_access lead and worker rejected on every leadFullAccess tool
-  const fullAccessTools: Array<[string, Record<string, unknown>]> = [
+  // 3. Decision tools are lead-only, whatever the lead's own permission profile
+  const decisionTools: Array<[string, Record<string, unknown>]> = [
     ['pending_decisions', {}],
     ['resolve_decision', { gateSeq: 1, decision: 'wait' }],
-    ['retry_seat', { seatHandle: '开发' }],
-    ['resume_collaboration', {}],
   ];
-  for (const [tool, args] of fullAccessTools) {
-    await assert.rejects(() => k.orchestrator.handleMcpTool(normalLeadCtx, tool, args), /完全放行/);
-    await assert.rejects(() => k.orchestrator.handleMcpTool(workerCtx, tool, args), /只有.*完全放行/);
-    await assert.rejects(() => k.orchestrator.handleMcpTool(spoofedLeadCtx, tool, args), /只有.*完全放行/);
+  for (const [tool, args] of decisionTools) {
+    await assert.rejects(() => k.orchestrator.handleMcpTool(workerCtx, tool, args), /lead role required/i);
+    await assert.rejects(() => k.orchestrator.handleMcpTool(spoofedLeadCtx, tool, args), /lead role required/i);
   }
+  await k.orchestrator.handleMcpTool(normalLeadCtx, 'pending_decisions', {});
 
   // 4. Dismissed seat rejected even on worker read tools
   await assert.rejects(() => k.orchestrator.handleMcpTool(dismissedCtx, 'board_read', {}), /no longer active/);
@@ -138,8 +145,12 @@ test('MCP authorization negative matrix & null-optional model compatibility', as
   await assert.rejects(() => k.orchestrator.handleMcpTool(crossTaskCtx, 'board_read', {}), /no longer active/);
   const grant = k.mcpServer!.issueToken(t1.task.id, worker!.id, 'member');
   const crossResp = await k.mcpServer!.handleRequest({
-    id: 1, seatId: grant.seatId, token: grant.token, op: 'call_tool',
-    name: 'board_read', arguments: { taskId: t2.task.id },
+    id: 1,
+    seatId: grant.seatId,
+    token: grant.token,
+    op: 'call_tool',
+    name: 'board_read',
+    arguments: { taskId: t2.task.id },
   });
   assert.equal(crossResp.ok, false);
   assert.equal(crossResp.error?.code, -32003);
@@ -149,12 +160,12 @@ test('MCP authorization negative matrix & null-optional model compatibility', as
   await assert.rejects(() => k.orchestrator.handleMcpTool(normalLeadCtx, 'non_existent_tool', {}), /unknown MCP tool/);
 
   // 7. Model null-for-optional compatibility: optional non-nullable `null` is stripped to `undefined`
-  const postRes = await k.orchestrator.handleMcpTool(workerCtx, 'board_post', {
+  const postRes = (await k.orchestrator.handleMcpTool(workerCtx, 'board_post', {
     text: '带 null 可选字段的消息',
     silent: true,
     to: null,
     refs: null,
-  }) as { seq: BoardSeq; deliveredTo: string[] };
+  })) as { seq: BoardSeq; deliveredTo: string[] };
   assert.ok(postRes.seq >= 1);
   assert.deepEqual(postRes.deliveredTo, []);
 
@@ -167,79 +178,51 @@ test('MCP authorization negative matrix & null-optional model compatibility', as
   // 8. R1 Blocker #0 regression: propose_staffing & switch_model reject invalid effort before persisting
   //    so staffing/decide can never be stuck on an un-approvable pending proposal.
   await assert.rejects(
-    () => k.orchestrator.handleMcpTool(normalLeadCtx, 'propose_staffing', {
-      rationale: '非法 effort 招聘',
-      rows: [{
-        handle: '测试员',
-        charter: { responsibility: '测试' },
-        model: { backend: 'codex', modelId: 'gpt-5', effort: 'auto' },
-        permission: 'read_only',
-        access: 'read',
-      }],
-    }),
+    () =>
+      k.orchestrator.handleMcpTool(normalLeadCtx, 'propose_staffing', {
+        rationale: '非法 effort 招聘',
+        rows: [
+          {
+            handle: '测试员',
+            charter: { responsibility: '测试' },
+            model: { backend: 'codex', modelId: 'gpt-5', effort: 'auto' },
+            permission: 'read_only',
+            access: 'read',
+          },
+        ],
+      }),
     (err: unknown) => err instanceof KernelError && err.code === 'bad_request' && /effort/.test(err.message),
   );
   assert.equal(k.store.gates.pendingGates(t1.task.id, ['staffing_proposal']).length, 0);
 
   await assert.rejects(
-    () => k.orchestrator.handleMcpTool(normalLeadCtx, 'switch_model', {
-      seatHandle: '开发', backend: 'codex', modelId: 'gpt-5', effort: 'auto',
-    }),
+    () =>
+      k.orchestrator.handleMcpTool(normalLeadCtx, 'switch_model', {
+        seatHandle: '开发',
+        backend: 'codex',
+        modelId: 'gpt-5',
+        effort: 'auto',
+      }),
     (err: unknown) => err instanceof KernelError && err.code === 'bad_request' && /effort/.test(err.message),
   );
 
-  // Valid propose_staffing + staffing/decide round-trip succeeds cleanly
-  const validProp = await k.orchestrator.handleMcpTool(normalLeadCtx, 'propose_staffing', {
+  // Valid propose_staffing hires immediately and persists the parsed rows
+  const validProp = (await k.orchestrator.handleMcpTool(normalLeadCtx, 'propose_staffing', {
     rationale: '合法 effort 招聘',
-    rows: [{
-      handle: '合法测试员',
-      charter: { responsibility: '测试' },
-      model: { backend: 'codex', modelId: 'gpt-5', effort: 'high' },
-      permission: 'read_only',
-      access: 'read',
-    }],
-  }) as { proposalSeq: BoardSeq };
-  const propEv = k.store.board.getEvent(t1.task.id, validProp.proposalSeq)!;
-  const persistedRows = (propEv.payload as { rows: unknown[] }).rows;
-  const rpc = new RpcDispatcher(k.orchestrator);
-  const approved = await rpc.call('staffing/decide', {
-    taskId: t1.task.id, proposalSeq: validProp.proposalSeq, decision: 'approve', rows: persistedRows as never,
-  });
-  assert.equal(approved.seats.length, 1);
-
-  // 9. R1 Blocker #1 regression: revise_roster recursively strips null on optional fields (e.g. dismiss: null)
-  //    while preserving nullable effort: null and domain errors for patch.access / full_access.
-  const reviseWithNulls = await k.orchestrator.handleMcpTool(normalLeadCtx, 'revise_roster', {
-    rationale: '带 null 可选字段修订',
-    changes: [{
-      seat: '开发',
-      patch: {
-        charter: { responsibility: '更新后的核心职责', deliverables: null, ownedPaths: null },
-        permission: null,
-        checks: null,
-        model: { backend: 'codex', modelId: 'gpt-5', effort: null },
-        ephemeral: null,
+    rows: [
+      {
+        handle: '合法测试员',
+        charter: { responsibility: '测试' },
+        model: { backend: 'codex', modelId: 'gpt-5', effort: 'high' },
+        permission: 'read_only',
+        access: 'read',
       },
-      dismiss: null,
-    }],
-  }) as { gateSeq: BoardSeq; status: string };
-  assert.equal(reviseWithNulls.status, 'pending');
-  assert.ok(reviseWithNulls.gateSeq >= 1);
+    ],
+  })) as { proposalSeq: BoardSeq; seats: unknown[] };
+  assert.equal(validProp.seats.length, 1);
+  assert.equal((k.store.board.getEvent(t1.task.id, validProp.proposalSeq)!.payload as { status: string }).status, 'approved');
 
-  await assert.rejects(
-    () => k.orchestrator.handleMcpTool(normalLeadCtx, 'revise_roster', {
-      rationale: '非法切读写',
-      changes: [{ seat: '开发', patch: { access: 'read' }, dismiss: null }],
-    }),
-    /原位切换读写权限/,
-  );
-  await assert.rejects(
-    () => k.orchestrator.handleMcpTool(normalLeadCtx, 'revise_roster', {
-      rationale: '非法全放行',
-      changes: [{ seat: '开发', patch: { permission: 'full_access' }, dismiss: null }],
-    }),
-    /full_access/,
-  );
+  await assert.rejects(() => k.orchestrator.handleMcpTool(normalLeadCtx, 'revise_roster', {}), /unknown MCP tool/);
 });
 
 test('RPC schema type checks reject dropping an optional field from a nested interface', () => {
@@ -252,7 +235,13 @@ test('RPC schema type checks reject dropping an optional field from a nested int
   assert.equal(missingNestedField, null);
 
   const attachment = { id: 'file-1', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', mimeType: 'text/plain' };
-  const parsed = parseRpcParams('queue/update', { taskId: 'task-1', queueId: 'queue-1', text: '', mentions: [], attachments: [attachment] });
+  const parsed = parseRpcParams('queue/update', {
+    taskId: 'task-1',
+    queueId: 'queue-1',
+    text: '',
+    mentions: [],
+    attachments: [attachment],
+  });
   assert.deepEqual(parsed.attachments, [attachment]);
 });
 
@@ -260,6 +249,10 @@ test('RPC registry completeness, Zod boundary validation, undefined-params toler
   const k = await memoryKernel(t);
   const rpc = new RpcDispatcher(k.orchestrator);
 
+  await assert.rejects(
+    () => rpc.call('kernel/hello', { uiVersion: '0.1.0', contractVersion: '0.11.0' }),
+    (err: unknown) => err instanceof KernelError && err.code === 'contract_mismatch',
+  );
   // 1. 1:1 parity between RPC_COMMAND_SCHEMAS and RpcDispatcher handlers
   const schemaMethods = (Object.keys(RPC_COMMAND_SCHEMAS) as CommandName[]).sort();
   const handlerMethods = rpc.registeredMethods().sort();
@@ -271,7 +264,8 @@ test('RPC registry completeness, Zod boundary validation, undefined-params toler
     (err: unknown) => err instanceof KernelError && err.code === 'bad_request',
   );
   await assert.rejects(
-    () => rpc.call('task/create', { projectDir: null, lead: { backend: 'invalid' as never, modelId: 'm', effort: null }, permission: 'ask' }),
+    () =>
+      rpc.call('task/create', { projectDir: null, lead: { backend: 'invalid' as never, modelId: 'm', effort: null }, permission: 'ask' }),
     (err: unknown) => err instanceof KernelError && err.code === 'bad_request',
   );
   await assert.rejects(
@@ -308,9 +302,21 @@ test('RPC registry completeness, Zod boundary validation, undefined-params toler
   // Even if an event is emitted on the very next microtask after `handleFrame` starts,
   // `asOfEventSeq` MUST reflect the eventSeq captured synchronously when `getTaskSnapshot` ran.
   const created = await rpc.call('task/create', {
-    title: '原子采样测试', projectDir: null,
-    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'ask',
+    title: '原子采样测试',
+    projectDir: null,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'ask',
   });
+  const batch = await rpc.call('attention/batch', { taskIds: [created.task.id, created.task.id] });
+  assert.deepEqual(
+    batch.tasks.map((t) => t.taskId),
+    [created.task.id],
+  );
+  assert.deepEqual(batch.tasks[0]?.attention, created.attention);
+  await assert.rejects(
+    () => rpc.call('attention/batch', { taskIds: Array(101).fill(created.task.id) }),
+    (err: unknown) => err instanceof KernelError && err.code === 'bad_request',
+  );
   const frames: RpcFrame[] = [];
   const conn = rpc.attach((f) => frames.push(f));
   t.after(() => conn.detach());
@@ -338,8 +344,10 @@ test('RPC attach samples task/get asOfEventSeq synchronously with snapshot read 
   const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters: makeFakeAdapters() });
   try {
     const snap = await k.orchestrator.createTask({
-      title: 'before', projectDir: null,
-      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null }, permission: 'auto_edit',
+      title: 'before',
+      projectDir: null,
+      lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+      permission: 'auto_edit',
     });
     const frames: RpcFrame[] = [];
     const conn = k.rpc.attach((f) => frames.push(f));

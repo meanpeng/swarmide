@@ -1,4 +1,18 @@
-import type { AbsPath, BackendKind, BoardSeq, Effort, EngineSessionId, EpochMs, MemberId, ModelRef, PermissionProfile, SeatAccess, SeatId, TaskId } from './core';
+import type {
+  AbsPath,
+  BackendKind,
+  BoardSeq,
+  Effort,
+  EngineSessionId,
+  EpochMs,
+  MemberId,
+  ModelRef,
+  PermissionProfile,
+  SeatAccess,
+  SeatId,
+  TaskId,
+} from './core';
+import type { RoleCategory } from './talent';
 
 export type SeatLifecycle = 'proposed' | 'approved' | 'provisioning' | 'failed_provisioning' | 'active' | 'dismissed';
 export type SeatRuntime = 'idle' | 'queued' | 'running' | 'awaiting_approval' | 'quota_blocked' | 'interrupted' | 'failed';
@@ -18,6 +32,7 @@ export interface Seat {
   taskId: TaskId;
   handle: string;
   role: SeatRole;
+  roleCategory: RoleCategory;
   charter: SeatCharter;
   model: ModelRef;
   permission: PermissionProfile;
@@ -57,3 +72,16 @@ export interface WorktreeInfo {
   state: 'creating' | 'ready' | 'merging' | 'conflicted' | 'merged' | 'removed';
   createdAt: EpochMs;
 }
+
+const toMentionCandidate = (s: Seat): MentionCandidate => ({
+  taskId: s.taskId,
+  seatId: s.id,
+  handle: s.handle,
+  backend: s.model.backend,
+  modelId: s.model.modelId,
+  effort: s.model.effort,
+  runtime: s.runtime,
+});
+
+export const deriveCandidatesFromSeats = (taskId: TaskId, seats: readonly Seat[]): MentionCandidate[] =>
+  seats.filter((s) => s.taskId === taskId && s.role === 'member' && s.lifecycle === 'active').map(toMentionCandidate);

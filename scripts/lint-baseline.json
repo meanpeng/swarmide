@@ -1,0 +1,7 @@
+{
+  "files": {
+    "packages/kernel/src/db/database.ts": {
+      "typescript(no-explicit-any)": 1
+    }
+  }
+}

@@ -27,6 +27,7 @@ export const REVIEW_RPC_SCHEMAS = {
   }),
   'delivery/list': z.object({
     taskId: taskIdSchema,
+    summaryOnly: z.boolean().optional(),
   }),
   'delivery/diff': z.object({
     taskId: taskIdSchema,

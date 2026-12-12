@@ -1,9 +1,28 @@
 import { useMemo, useState } from 'react';
 import { Folder, GitBranch, UserMinus, X } from 'lucide-react';
 import type { AssignmentView, EngineSession, QuotaSnapshot, Seat } from '@swarmide/shared';
-import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Progress, SectionLabel, EmptyState } from '@/components/ui';
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Progress,
+  SectionLabel,
+  EmptyState,
+} from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { getActiveSeat, getSeatSession, useSeatLiveStream, useSwarmActions, type LiveSeatStream } from '../store/SwarmContext';
+import {
+  getActiveSeat,
+  getSeatSession,
+  useSeatLiveStream,
+  useSwarmSelector,
+  useSwarmActions,
+  type LiveSeatStream,
+} from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { SeatAvatar, formatModelShortName, shortenPath } from '../lib/avatars';
 import { deriveSeatStatusLine, formatContextUsage, formatTokenRateForRuntime } from '../lib/metricsFormat';
@@ -22,27 +41,40 @@ function SessionMetrics({ session, running }: { session: EngineSession | null; r
   const rate = session?.rate ?? null;
   const speed = formatTokenRateForRuntime(rate, running);
   const cache = session?.inputCache;
-  const hitRate = cache ? `${Math.round(100 * cache.cachedInputTokens / cache.inputTokens)}%` : '—';
+  const hitRate = cache ? `${Math.round((100 * cache.cachedInputTokens) / cache.inputTokens)}%` : '—';
   const speedTitle = speed?.basisLabel ? `${speed.basisLabel}（含思考与正文生成）` : '生成速度';
 
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-2xs text-muted-foreground tabular-nums">
-      <span data-testid="session-cache-rate" title="当前会话已上报的缓存读取 Token ÷ 对应的输入 Token">缓存命中 {hitRate}</span>
-      {speed && <span data-testid="token-rate-display" title={speedTitle}>{speed.text}</span>}
+      <span data-testid="session-cache-rate" title="当前会话已上报的缓存读取 Token ÷ 对应的输入 Token">
+        缓存命中 {hitRate}
+      </span>
+      {speed && (
+        <span data-testid="token-rate-display" title={speedTitle}>
+          {speed.text}
+        </span>
+      )}
     </div>
   );
 }
 
-function SeatStatusText({ seat, runningSince, quotaResetsAt }: { seat: Seat; runningSince: number | null; quotaResetsAt: number | null }) {
+function SeatStatusText({ seat, quotaResetsAt }: { seat: Seat; quotaResetsAt: number | null }) {
+  const runningSince = useSwarmSelector((s) => s.liveStreams[seat.id]?.startedAt ?? null);
   const now = useIntervalNow(seat.runtime === 'running' && runningSince !== null);
   const line = deriveSeatStatusLine({ runtime: seat.runtime, statusReason: seat.statusReason, runningSince, now, quotaResetsAt });
-  return <span data-testid={`seat-status-${seat.id}`} className={cn('text-xs font-medium tabular-nums truncate', line.toneClass)}>{line.text}</span>;
+  return (
+    <span data-testid={`seat-status-${seat.id}`} className={cn('text-xs font-medium tabular-nums truncate', line.toneClass)}>
+      {line.text}
+    </span>
+  );
 }
 
 const ASSIGNMENT_SUFFIX: Partial<Record<AssignmentView['state'], (round: number) => string>> = {
+  verifying: () => ' · 检查中',
   in_review: (r) => (r > 0 ? ` · 第 ${r} 轮审查中` : ' · 审查中'),
   changes_requested: (r) => (r > 0 ? ` · 第 ${r} 轮被退回，待修改` : ' · 待修改'),
-  escalated: () => ' · 等待裁决',
+  arbitrating: () => ' · 主控仲裁中',
+  needs_user: () => ' · 等你决定',
 };
 
 export function deriveSeatDoing(seat: Seat, stream: LiveSeatStream | undefined, assignment?: AssignmentView | null): string | null {
@@ -56,7 +88,11 @@ export function deriveSeatDoing(seat: Seat, stream: LiveSeatStream | undefined, 
 }
 
 function findQuotaResetAt(quotas: QuotaSnapshot[], seat: Seat): number | null {
-  const times = quotas.filter((q) => q.backend === seat.model.backend).flatMap((q) => q.windows).filter((w) => w.status === 'exhausted' && w.resetsAt).map((w) => w.resetsAt as number);
+  const times = quotas
+    .filter((q) => q.backend === seat.model.backend)
+    .flatMap((q) => q.windows)
+    .filter((w) => w.status === 'exhausted' && w.resetsAt)
+    .map((w) => w.resetsAt as number);
   return times.length > 0 ? Math.min(...times) : null;
 }
 
@@ -73,11 +109,13 @@ function MemberDoingLine({ seat, assignment }: { seat: Seat; assignment: Assignm
 
 export function RightPanel() {
   const { updateDraftConfig, setFocusSeatId, setDrawerSeatId, compactSeat, dismissSeat } = useSwarmActions();
-  const {
-    snapshot, draftConfig, draftMentionCandidates, focusSeatId, quotas, boardEvents,
-  } = useShallowSwarm((s) => ({
-    snapshot: s.snapshot, draftConfig: s.draftConfig, draftMentionCandidates: s.draftMentionCandidates,
-    focusSeatId: s.focusSeatId, quotas: s.quotas, boardEvents: s.boardEvents,
+  const { snapshot, draftConfig, draftMentionCandidates, focusSeatId, quotas, boardEvents } = useShallowSwarm((s) => ({
+    snapshot: s.snapshot,
+    draftConfig: s.draftConfig,
+    draftMentionCandidates: s.draftMentionCandidates,
+    focusSeatId: s.focusSeatId,
+    quotas: s.quotas,
+    boardEvents: s.boardEvents,
   }));
 
   const [compacting, setCompacting] = useState(false);
@@ -94,7 +132,10 @@ export function RightPanel() {
             <button
               type="button"
               data-testid="right-panel-pick-dir-btn"
-              onClick={async () => { const dir = await window.swarmDesktop?.selectDirectory(); if (dir) updateDraftConfig({ projectDir: dir }); }}
+              onClick={async () => {
+                const dir = await window.swarmDesktop?.selectDirectory();
+                if (dir) updateDraftConfig({ projectDir: dir });
+              }}
               className="flex-1 min-w-0 flex items-center gap-2 text-left group cursor-pointer rounded-md py-1 -mx-1 px-1 hover:bg-accent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
               title={draftConfig.projectDir ?? '点击绑定本地项目目录（留空则纯对话）'}
             >
@@ -109,7 +150,14 @@ export function RightPanel() {
               )}
             </button>
             {draftConfig.projectDir && (
-              <Button type="button" variant="ghost" size="icon-sm" onClick={() => updateDraftConfig({ projectDir: null })} className="size-6 shrink-0 text-muted-foreground hover:text-foreground" title="取消绑定目录（切回纯对话）">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => updateDraftConfig({ projectDir: null })}
+                className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                title="取消绑定目录（切回纯对话）"
+              >
                 <X className="size-3" />
               </Button>
             )}
@@ -150,7 +198,13 @@ export function RightPanel() {
         <SectionLabel>环境</SectionLabel>
         {activeSeat && (
           <div className="space-y-2 text-ui text-foreground">
-            <button type="button" onClick={() => task.projectDir && void window.swarmDesktop?.openInFinder(task.projectDir)} disabled={!projectInfo} className="w-full flex items-center gap-2 text-left group disabled:cursor-default cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60" title={task.projectDir ?? '纯对话任务（未绑定目录）'}>
+            <button
+              type="button"
+              onClick={() => task.projectDir && void window.swarmDesktop?.openInFinder(task.projectDir)}
+              disabled={!projectInfo}
+              className="w-full flex items-center gap-2 text-left group disabled:cursor-default cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              title={task.projectDir ?? '纯对话任务（未绑定目录）'}
+            >
               <Folder className="size-3.5 text-muted-foreground shrink-0" />
               {projectInfo ? (
                 <span className="truncate text-ui text-foreground group-hover:text-info-subtle-foreground transition-colors">
@@ -164,8 +218,14 @@ export function RightPanel() {
             {(seatWorktree || task.integrationBranch || task.projectDir) && (
               <div className="flex items-center gap-2 min-w-0 text-muted-foreground">
                 <GitBranch className="size-3.5 shrink-0" />
-                <span className="truncate font-mono text-xs text-foreground-secondary">{seatWorktree?.branch ?? task.integrationBranch ?? 'main'}</span>
-                {seatWorktree?.dirty && <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-2xs">未提交</Badge>}
+                <span className="truncate font-mono text-xs text-foreground-secondary">
+                  {seatWorktree?.branch ?? task.integrationBranch ?? 'main'}
+                </span>
+                {seatWorktree?.dirty && (
+                  <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-2xs">
+                    未提交
+                  </Badge>
+                )}
               </div>
             )}
           </div>
@@ -177,18 +237,50 @@ export function RightPanel() {
       <section className="px-4 py-3.5 space-y-2 border-b border-border">
         <div className="flex items-center justify-between">
           <SectionLabel as="span">上下文</SectionLabel>
-          <Button type="button" variant="outline" size="sm" onClick={async () => { if (!activeSeat || compacting) return; setCompacting(true); try { await compactSeat(activeSeat.id); } finally { setCompacting(false); } }} disabled={!activeSeat || compacting || !activeSession?.context} title={!activeSession?.context ? COMPACT_DISABLED_HINT : '把较早的对话压缩成摘要，腾出上下文空间'} className="h-6 px-2 text-2xs">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              if (!activeSeat || compacting) return;
+              setCompacting(true);
+              try {
+                await compactSeat(activeSeat.id);
+              } finally {
+                setCompacting(false);
+              }
+            }}
+            disabled={!activeSeat || compacting || !activeSession?.context}
+            title={!activeSession?.context ? COMPACT_DISABLED_HINT : '把较早的对话压缩成摘要，腾出上下文空间'}
+            className="h-6 px-2 text-2xs"
+          >
             {compacting ? '压缩中…' : '压缩'}
           </Button>
         </div>
         <div className="flex items-baseline justify-between gap-2">
-          <span className={cn('text-xs font-medium', ctx.isUnknown ? 'text-muted-foreground' : 'text-foreground')} data-testid="context-headline" title={ctx.headline === '窗口未知' ? CONTEXT_UNKNOWN_HINT : undefined}>{ctx.headline}</span>
-          <span className="text-2xs text-muted-foreground tabular-nums" data-testid="context-detail" title={ctx.isEstimated ? '包含内核估算口径（标注 ≈）' : undefined}>{ctx.detail}</span>
+          <span
+            className={cn('text-xs font-medium', ctx.isUnknown ? 'text-muted-foreground' : 'text-foreground')}
+            data-testid="context-headline"
+            title={ctx.headline === '窗口未知' ? CONTEXT_UNKNOWN_HINT : undefined}
+          >
+            {ctx.headline}
+          </span>
+          <span
+            className="text-2xs text-muted-foreground tabular-nums"
+            data-testid="context-detail"
+            title={ctx.isEstimated ? '包含内核估算口径（标注 ≈）' : undefined}
+          >
+            {ctx.detail}
+          </span>
         </div>
         <div className="relative">
           {ctx.percent !== null ? (
             <div className="h-1.5 w-full rounded-full bg-secondary overflow-hidden">
-              <div data-testid="context-progress-fill" className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${ctx.percent}%` }} />
+              <div
+                data-testid="context-progress-fill"
+                className="h-full rounded-full bg-primary transition-all duration-300"
+                style={{ width: `${ctx.percent}%` }}
+              />
             </div>
           ) : (
             <Progress value={0} className="h-1.5" />
@@ -203,24 +295,73 @@ export function RightPanel() {
           <div className="-mx-1.5 space-y-0.5">
             {memberSeats.map((seat) => {
               const isFocused = focusSeatId === seat.id;
-              const runningSince = snapshot.activeTurns?.find((t) => t.seatId === seat.id)?.startedAt ?? null;
+
               const assignment = currentAssignmentOf(snapshot.assignments, seat.id);
               const isAlertState = seat.runtime === 'quota_blocked' || seat.runtime === 'failed';
               return (
-                <div key={seat.id} onClick={() => setFocusSeatId(isFocused ? null : seat.id)} className={cn('group relative rounded-lg px-1.5 py-1.5 transition-colors cursor-pointer', isFocused ? 'bg-info-subtle ring-1 ring-inset ring-info-line' : 'hover:bg-accent')}>
+                <div
+                  key={seat.id}
+                  onClick={() => setFocusSeatId(isFocused ? null : seat.id)}
+                  className={cn(
+                    'group relative rounded-lg px-1.5 py-1.5 transition-colors cursor-pointer',
+                    isFocused ? 'bg-info-subtle ring-1 ring-inset ring-info-line' : 'hover:bg-accent',
+                  )}
+                >
                   <div className="flex items-center gap-2">
-                    <button type="button" aria-pressed={isFocused} onClick={(e) => { e.stopPropagation(); setFocusSeatId(isFocused ? null : seat.id); }} className="flex flex-1 items-center gap-2 min-w-0 text-left rounded-sm cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                    <button
+                      type="button"
+                      aria-pressed={isFocused}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFocusSeatId(isFocused ? null : seat.id);
+                      }}
+                      className="flex flex-1 items-center gap-2 min-w-0 text-left rounded-sm cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                    >
                       <SeatAvatar handle={seat.handle} size={22} runtime={seat.runtime} />
                       <span className="text-ui font-medium text-foreground truncate">{seat.handle}</span>
                       {seat.ephemeral && <EphemeralTag />}
                     </button>
                     <div className="flex max-w-[55%] items-center gap-1.5 shrink-0 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
-                      {isAlertState && <Badge variant={seat.runtime === 'failed' ? 'destructive' : 'warning'} className="shrink-0 px-1.5 py-0 text-2xs" title={seat.statusReason ?? undefined}>{seat.runtime === 'quota_blocked' ? '额度耗尽' : '执行异常'}</Badge>}
-                      <SeatStatusText seat={seat} runningSince={runningSince} quotaResetsAt={seat.runtime === 'quota_blocked' ? findQuotaResetAt(quotas, seat) : null} />
+                      {isAlertState && (
+                        <Badge
+                          variant={seat.runtime === 'failed' ? 'destructive' : 'warning'}
+                          className="shrink-0 px-1.5 py-0 text-2xs"
+                          title={seat.statusReason ?? undefined}
+                        >
+                          {seat.runtime === 'quota_blocked' ? '额度耗尽' : '执行异常'}
+                        </Badge>
+                      )}
+                      <SeatStatusText
+                        seat={seat}
+
+                        quotaResetsAt={seat.runtime === 'quota_blocked' ? findQuotaResetAt(quotas, seat) : null}
+                      />
                     </div>
                     <div className="absolute right-1 top-1 flex items-center gap-0.5 rounded-md bg-accent opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
-                      <Button type="button" variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setDrawerSeatId(seat.id); }} className="h-6 px-1.5 text-2xs text-muted-foreground hover:bg-background">详情</Button>
-                      <Button type="button" variant="ghost" size="icon-sm" onClick={(e) => { e.stopPropagation(); setConfirmDismissSeat(seat); }} className="size-6 text-muted-foreground hover:text-destructive-subtle-foreground hover:bg-destructive-subtle" title={`解雇 @${seat.handle}`} aria-label={`解雇 @${seat.handle}`}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDrawerSeatId(seat.id);
+                        }}
+                        className="h-6 px-1.5 text-2xs text-muted-foreground hover:bg-background"
+                      >
+                        详情
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDismissSeat(seat);
+                        }}
+                        className="size-6 text-muted-foreground hover:text-destructive-subtle-foreground hover:bg-destructive-subtle"
+                        title={`解雇 @${seat.handle}`}
+                        aria-label={`解雇 @${seat.handle}`}
+                      >
                         <UserMinus className="size-3.5" />
                       </Button>
                     </div>
@@ -238,18 +379,40 @@ export function RightPanel() {
         <IdleSeatsGroup seats={idleSeats} />
       </section>
 
-      <Dialog open={confirmDismissSeat !== null} onOpenChange={(open) => { if (!open) setConfirmDismissSeat(null); }}>
+      <Dialog
+        open={confirmDismissSeat !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDismissSeat(null);
+        }}
+      >
         <DialogContent className="sm:max-w-[400px]">
           <DialogHeader>
             <DialogTitle>确认解雇 @{confirmDismissSeat?.handle}？</DialogTitle>
             <DialogDescription className="text-ui">
               解雇仅将该成员移出本任务：立即停止接收消息并从 @ 候选中移除，不影响工作区花名册与其他任务，历史看板记录仍会保留。
-              {confirmDismissSeat?.worktree?.dirty && <span className="block mt-1.5 text-warning-subtle-foreground font-medium">注意：该成员工作树存在未合入的本地变更，确认解雇将丢弃未合入工作树。</span>}
+              {confirmDismissSeat?.worktree?.dirty && (
+                <span className="block mt-1.5 text-warning-subtle-foreground font-medium">
+                  注意：该成员工作树存在未合入的本地变更，确认解雇将丢弃未合入工作树。
+                </span>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setConfirmDismissSeat(null)}>取消</Button>
-            <Button variant="destructive" size="sm" onClick={() => { if (!confirmDismissSeat) return; const t = confirmDismissSeat; setConfirmDismissSeat(null); void dismissSeat(t.id, Boolean(t.worktree?.dirty)); }}>确认解雇</Button>
+            <Button variant="outline" size="sm" onClick={() => setConfirmDismissSeat(null)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                if (!confirmDismissSeat) return;
+                const t = confirmDismissSeat;
+                setConfirmDismissSeat(null);
+                void dismissSeat(t.id, Boolean(t.worktree?.dirty));
+              }}
+            >
+              确认解雇
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

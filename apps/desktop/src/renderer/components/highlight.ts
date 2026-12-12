@@ -29,18 +29,30 @@ const hcl: LanguageFn = (h) => ({
     literal: 'true false null',
     built_in: 'string number bool list set map object tuple any',
   },
-  contains: [
-    h.HASH_COMMENT_MODE,
-    h.C_LINE_COMMENT_MODE,
-    h.C_BLOCK_COMMENT_MODE,
-    h.QUOTE_STRING_MODE,
-    h.C_NUMBER_MODE,
-  ],
+  contains: [h.HASH_COMMENT_MODE, h.C_LINE_COMMENT_MODE, h.C_BLOCK_COMMENT_MODE, h.QUOTE_STRING_MODE, h.C_NUMBER_MODE],
 });
 
 const EAGER: Record<string, LanguageFn> = {
-  typescript, javascript, json, bash, python, sql, css, xml, rust, diff,
-  markdown, yaml, go, java, c, cpp, ini, dockerfile, makefile, hcl,
+  typescript,
+  javascript,
+  json,
+  bash,
+  python,
+  sql,
+  css,
+  xml,
+  rust,
+  diff,
+  markdown,
+  yaml,
+  go,
+  java,
+  c,
+  cpp,
+  ini,
+  dockerfile,
+  makefile,
+  hcl,
 };
 
 for (const [name, def] of Object.entries(EAGER)) {
@@ -99,57 +111,135 @@ const LAZY: Record<string, () => Promise<{ default: LanguageFn }>> = {
 };
 
 const ALIAS: Record<string, string> = {
-  ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
-  js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-  jsonc: 'json', json5: 'json', sh: 'bash', shell: 'bash', zsh: 'bash',
-  py: 'python', pyi: 'python', bzl: 'python', html: 'xml', htm: 'xml', svg: 'xml',
-  vue: 'xml', svelte: 'xml', astro: 'xml', plist: 'xml', csproj: 'xml', xaml: 'xml',
-  rs: 'rust', patch: 'diff', md: 'markdown', mdx: 'markdown', yml: 'yaml',
-  golang: 'go', h: 'c', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hxx: 'cpp',
-  toml: 'ini', conf: 'ini', cfg: 'ini', env: 'ini', editorconfig: 'ini',
-  tf: 'hcl', tfvars: 'hcl', terraform: 'hcl', nomad: 'hcl',
-  mk: 'makefile', cs: 'csharp', rb: 'ruby', kt: 'kotlin', kts: 'kotlin',
-  pl: 'perl', ex: 'elixir', exs: 'elixir', erl: 'erlang', hrl: 'erlang',
-  hs: 'haskell', fs: 'fsharp', fsx: 'fsharp', jl: 'julia', gql: 'graphql',
-  proto: 'protobuf', ps1: 'powershell', psm1: 'powershell', bat: 'dos', cmd: 'dos',
-  m: 'objectivec', mm: 'objectivec', ml: 'ocaml', mli: 'ocaml',
-  clj: 'clojure', cljs: 'clojure', tex: 'latex', styl: 'stylus',
-  vert: 'glsl', frag: 'glsl', wgsl: 'glsl', sv: 'verilog', v: 'verilog',
-  wat: 'wasm', ll: 'llvm', adoc: 'asciidoc', feature: 'gherkin',
-  hbs: 'handlebars', coffee: 'coffeescript',
+  ts: 'typescript',
+  tsx: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  js: 'javascript',
+  jsx: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  jsonc: 'json',
+  json5: 'json',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  py: 'python',
+  pyi: 'python',
+  bzl: 'python',
+  html: 'xml',
+  htm: 'xml',
+  svg: 'xml',
+  vue: 'xml',
+  svelte: 'xml',
+  astro: 'xml',
+  plist: 'xml',
+  csproj: 'xml',
+  xaml: 'xml',
+  rs: 'rust',
+  patch: 'diff',
+  md: 'markdown',
+  mdx: 'markdown',
+  yml: 'yaml',
+  golang: 'go',
+  h: 'c',
+  cc: 'cpp',
+  cxx: 'cpp',
+  hpp: 'cpp',
+  hxx: 'cpp',
+  toml: 'ini',
+  conf: 'ini',
+  cfg: 'ini',
+  env: 'ini',
+  editorconfig: 'ini',
+  tf: 'hcl',
+  tfvars: 'hcl',
+  terraform: 'hcl',
+  nomad: 'hcl',
+  mk: 'makefile',
+  cs: 'csharp',
+  rb: 'ruby',
+  kt: 'kotlin',
+  kts: 'kotlin',
+  pl: 'perl',
+  ex: 'elixir',
+  exs: 'elixir',
+  erl: 'erlang',
+  hrl: 'erlang',
+  hs: 'haskell',
+  fs: 'fsharp',
+  fsx: 'fsharp',
+  jl: 'julia',
+  gql: 'graphql',
+  proto: 'protobuf',
+  ps1: 'powershell',
+  psm1: 'powershell',
+  bat: 'dos',
+  cmd: 'dos',
+  m: 'objectivec',
+  mm: 'objectivec',
+  ml: 'ocaml',
+  mli: 'ocaml',
+  clj: 'clojure',
+  cljs: 'clojure',
+  tex: 'latex',
+  styl: 'stylus',
+  vert: 'glsl',
+  frag: 'glsl',
+  wgsl: 'glsl',
+  sv: 'verilog',
+  v: 'verilog',
+  wat: 'wasm',
+  ll: 'llvm',
+  adoc: 'asciidoc',
+  feature: 'gherkin',
+  hbs: 'handlebars',
+  coffee: 'coffeescript',
 };
 
 const BASENAME_MAP: Record<string, string> = {
-  dockerfile: 'dockerfile', makefile: 'makefile', gnumakefile: 'makefile',
-  'cmakelists.txt': 'cmake', gemfile: 'ruby', podfile: 'ruby', rakefile: 'ruby',
-  vagrantfile: 'ruby', jenkinsfile: 'groovy', build: 'python', workspace: 'python',
-  '.env': 'ini', '.editorconfig': 'ini', '.htaccess': 'apache',
+  dockerfile: 'dockerfile',
+  makefile: 'makefile',
+  gnumakefile: 'makefile',
+  'cmakelists.txt': 'cmake',
+  gemfile: 'ruby',
+  podfile: 'ruby',
+  rakefile: 'ruby',
+  vagrantfile: 'ruby',
+  jenkinsfile: 'groovy',
+  build: 'python',
+  workspace: 'python',
+  '.env': 'ini',
+  '.editorconfig': 'ini',
+  '.htaccess': 'apache',
 };
 
 const inflight = new Map<string, Promise<void>>();
 
-export function resolveHighlightLanguage(langOrPath?: string): string | null {
+function resolveHighlightLanguage(langOrPath?: string): string | null {
   if (!langOrPath) return null;
   const raw = langOrPath.trim().toLowerCase();
   const base = raw.split('/').pop() ?? raw;
   const fromBase = BASENAME_MAP[base] ?? (base.startsWith('dockerfile.') ? 'dockerfile' : undefined);
-  const ext = base.includes('.') ? base.split('.').pop() ?? '' : '';
-  const candidate = fromBase ?? ALIAS[raw] ?? (raw in EAGER || raw in LAZY ? raw : ALIAS[ext] ?? ext);
-  return candidate && (candidate in EAGER || candidate in LAZY || hljs.getLanguage(candidate))
-    ? candidate
-    : null;
+  const ext = base.includes('.') ? (base.split('.').pop() ?? '') : '';
+  const candidate = fromBase ?? ALIAS[raw] ?? (raw in EAGER || raw in LAZY ? raw : (ALIAS[ext] ?? ext));
+  return candidate && (candidate in EAGER || candidate in LAZY || hljs.getLanguage(candidate)) ? candidate : null;
 }
 
-export function ensureHighlightLanguage(lang: string): Promise<void> | null {
+function ensureHighlightLanguage(lang: string): Promise<void> | null {
   if (hljs.getLanguage(lang)) return null;
   const loader = LAZY[lang];
   if (!loader) return null;
   let pending = inflight.get(lang);
   if (!pending) {
     pending = loader()
-      .then((mod) => { if (!hljs.getLanguage(lang)) hljs.registerLanguage(lang, mod.default); })
+      .then((mod) => {
+        if (!hljs.getLanguage(lang)) hljs.registerLanguage(lang, mod.default);
+      })
       .catch(() => {})
-      .finally(() => { inflight.delete(lang); });
+      .finally(() => {
+        inflight.delete(lang);
+      });
     inflight.set(lang, pending);
   }
   return pending;
@@ -161,8 +251,12 @@ export function useHighlightLanguage(langOrPath?: string): string | null {
   useEffect(() => {
     if (!lang || hljs.getLanguage(lang)) return;
     let active = true;
-    ensureHighlightLanguage(lang)?.then(() => { if (active) setTick((n) => n + 1); });
-    return () => { active = false; };
+    ensureHighlightLanguage(lang)?.then(() => {
+      if (active) setTick((n) => n + 1);
+    });
+    return () => {
+      active = false;
+    };
   }, [lang]);
   return lang && hljs.getLanguage(lang) ? lang : null;
 }

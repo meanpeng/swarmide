@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 140,
+  "tabWidth": 2,
+  "useTabs": false,
+  "semi": true,
+  "singleQuote": true,
+  "jsxSingleQuote": false,
+  "quoteProps": "as-needed",
+  "trailingComma": "all",
+  "bracketSpacing": true,
+  "arrowParens": "always",
+  "endOfLine": "lf",
+  "sortImports": false,
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/generated/**",
+    "**/*.json",
+    "**/*.jsonl",
+    "**/*.md",
+    "**/*.css",
+    "**/*.html",
+    "**/*.svg",
+    "**/*.sql",
+    "packages/kernel/fixtures/**",
+    "scripts/spike/**",
+    "apps/desktop/src/renderer/lib/grokbot/grokbot.js",
+    "evals/**"
+  ]
+}

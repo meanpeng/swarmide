@@ -1,6 +1,8 @@
 import type { SteerRequests } from '../mailbox/steer-requests';
 import os from 'node:os';
+import path from 'node:path';
 import type { EngineSession, EngineSessionId, ModelRef, NormEvent, Seat, SeatId, SessionHandle, Task, TaskId } from '@swarmide/shared';
+import { seatGrants } from '../assignments/assignment-needs';
 import { sessionPermissionFingerprint, turnMetricsFor, type SessionPermissions } from '../../adapters/types';
 import { KernelError } from '../../errors';
 import type { ExperienceService } from '../../experience/service';
@@ -11,10 +13,20 @@ import { TokenRateMeter } from '../../metrics/rate';
 import { newId } from '../../util/ids';
 import type { ApprovalDesk } from '../approvals';
 import type { AutoApprovalLedger } from '../auto-approval-ledger';
-import { checkpointRelay, forkOrigin } from '../turns/checkpoints';
-import { effectiveSeatPermission, emitSeat, emitSession, filterSessionsAfterResets, isLeadFullAccess, requireSeat, type ActiveTurnState, type OrchestratorContext } from '../context';
+import { checkpointRelay, forkOrigin } from '../turns/checkpoint-history';
+import {
+  effectiveSeatPermission,
+  emitSeat,
+  emitSession,
+  filterSessionsAfterResets,
+  isUnattendedLead,
+  requireSeat,
+  type ActiveTurnState,
+  type OrchestratorContext,
+} from '../context';
 import type { EngineCatalog } from './engine-catalog';
 import { classifyFailure } from '../turns/failures';
+import { paginateVisibleBoardEvents } from '../mcp-compact';
 import { buildSystemPrompt } from '../prompts';
 import type { TurnStream } from '../turns/turn-stream';
 
@@ -53,19 +65,46 @@ export class SessionLifecycle {
     private mcpServer: SwarmMcpServer | null,
   ) {}
 
-  attachMcpServer(server: SwarmMcpServer): void { this.mcpServer = server; }
-  revokeTaskMcp(taskId: TaskId): void { this.mcpServer?.revokeTask(taskId); }
-  revokeSeatMcp(seatId: SeatId): void { this.mcpServer?.revokeSeat(seatId); }
-  getHandle(id: EngineSessionId): SessionHandle | undefined { return this.handles.get(id); }
-  hasHandle(id: EngineSessionId): boolean { return this.handles.has(id); }
-  seatRef(id: EngineSessionId) { return this.sessionToSeat.get(id); }
-  liveSessionSeats() { return [...this.sessionToSeat]; }
-  hasOpeningSession(seatId: SeatId): boolean { return this.openingSessions.has(seatId); }
-  hasClosingSession(id: EngineSessionId): boolean { return this.closingSessions.has(id); }
-  backgroundTasks(id: EngineSessionId): number { return this.bgTasks.get(id) ?? 0; }
-  setBackgroundTasks(id: EngineSessionId, running: number): void { this.bgTasks.set(id, running); }
-  isTurnActive(id: EngineSessionId): boolean { const h = this.handles.get(id); return Boolean(h && this.ctx.adapters[h.backend].isTurnActive(h)); }
-  updateRate(ev: NormEvent): EngineSession['rate'] { return this.rateMeters.get(ev.sessionId)?.onEvent(ev) ?? null; }
+  attachMcpServer(server: SwarmMcpServer): void {
+    this.mcpServer = server;
+  }
+  revokeTaskMcp(taskId: TaskId): void {
+    this.mcpServer?.revokeTask(taskId);
+  }
+  revokeSeatMcp(seatId: SeatId): void {
+    this.mcpServer?.revokeSeat(seatId);
+  }
+  getHandle(id: EngineSessionId): SessionHandle | undefined {
+    return this.handles.get(id);
+  }
+  hasHandle(id: EngineSessionId): boolean {
+    return this.handles.has(id);
+  }
+  seatRef(id: EngineSessionId) {
+    return this.sessionToSeat.get(id);
+  }
+  liveSessionSeats() {
+    return [...this.sessionToSeat];
+  }
+  hasOpeningSession(seatId: SeatId): boolean {
+    return this.openingSessions.has(seatId);
+  }
+  hasClosingSession(id: EngineSessionId): boolean {
+    return this.closingSessions.has(id);
+  }
+  backgroundTasks(id: EngineSessionId): number {
+    return this.bgTasks.get(id) ?? 0;
+  }
+  setBackgroundTasks(id: EngineSessionId, running: number): void {
+    this.bgTasks.set(id, running);
+  }
+  isTurnActive(id: EngineSessionId): boolean {
+    const h = this.handles.get(id);
+    return Boolean(h && this.ctx.adapters[h.backend].isTurnActive(h));
+  }
+  updateRate(ev: NormEvent): EngineSession['rate'] {
+    return this.rateMeters.get(ev.sessionId)?.onEvent(ev) ?? null;
+  }
 
   private forgetHandle(id: EngineSessionId): void {
     this.handles.delete(id);
@@ -80,7 +119,10 @@ export class SessionLifecycle {
     this.deps.experience.clearSessionRecall(ev.sessionId);
     this.deps.ledger.markSandboxSession(ev.sessionId, false);
     this.deps.approvals.expireSession(ev.sessionId);
-    this.ctx.store.runtime.updateSession(ev.sessionId, { state: ev.exitCode !== 0 && ev.exitCode !== null ? 'crashed' : 'closed', closedAt: ev.at });
+    this.ctx.store.runtime.updateSession(ev.sessionId, {
+      state: ev.exitCode !== 0 && ev.exitCode !== null ? 'crashed' : 'closed',
+      closedAt: ev.at,
+    });
     emitSession(this.ctx, ev.sessionId);
   }
 
@@ -102,9 +144,19 @@ export class SessionLifecycle {
     return JSON.stringify([seat.charter.responsibility, seat.charter.deliverables, seat.charter.ownedPaths, seat.charter.forbidden]);
   }
 
+  private readAddDirsFor(seat: Seat): string[] {
+    if (seat.access !== 'read') return [];
+    const integration = this.ctx.store.runtime.worktree(seat.taskId, null);
+    return integration ? [path.dirname(integration.path)] : [];
+  }
+
   private configFingerprint(seat: Seat, permissions: SessionPermissions): string {
     const adapter = this.ctx.adapters[seat.model.backend];
-    return JSON.stringify([sessionPermissionFingerprint(permissions), adapter.sessionConfigFingerprint?.(permissions)]);
+    return JSON.stringify([
+      sessionPermissionFingerprint(permissions),
+      adapter.sessionConfigFingerprint?.(permissions),
+      this.readAddDirsFor(seat),
+    ]);
   }
 
   async interruptSession(taskId: TaskId, seatId: SeatId): Promise<{ ok: boolean }> {
@@ -120,33 +172,77 @@ export class SessionLifecycle {
     return true;
   }
 
+  /**
+   * Compacts a member session for both the UI (session/compact) and the lead (seat_context, assign). A summary relay
+   * records which resumable session it replaces and clears the pointer in one transaction, so a restart before the
+   * next turn cannot resume the uncompacted context.
+   */
   async compactSession(taskId: TaskId, seatId: SeatId): Promise<{ mode: 'native' | 'summary_relay' }> {
     const { store } = this.ctx;
     const seat = requireSeat(store, taskId, seatId);
     const h = seat.currentSessionId ? this.handles.get(seat.currentSessionId) : undefined;
-    if (!h) return { mode: this.ctx.adapters[seat.model.backend].capabilities.compact };
-    const adapter = this.ctx.adapters[h.backend];
-    if (adapter.compactMode(h) === 'native') { await adapter.compact(h); return { mode: 'native' }; }
+    if (!seat.currentSessionId) {
+      const mode = this.ctx.adapters[seat.model.backend].capabilities.compact;
+      this.ctx.emit('board/appended', { event: this.appendCompactFact(seat, mode, null) });
+      return { mode };
+    }
+    if (h && this.ctx.adapters[h.backend].compactMode(h) === 'native') {
+      await this.ctx.adapters[h.backend].compact(h);
+      this.ctx.emit('board/appended', { event: this.appendCompactFact(seat, 'native', seat.currentSessionId) });
+      return { mode: 'native' };
+    }
+    // Native compaction is unavailable, or there is no live handle (e.g. after a restart): relay to a new session.
+    if (h) await this.closeSession(h.sessionId);
+    const prevs = store.runtime.sessionsOfSeat(taskId, seatId);
+    const resets = store.board.contextResetEvents(taskId).filter((r) => r.seatId === seatId);
+    const candidate = [...filterSessionsAfterResets(prevs, resets)].reverse().find((x) => x.nativeId) ?? null;
+    const event = store.tx(() => {
+      const e = this.appendCompactFact(seat, 'summary_relay', candidate?.id ?? seat.currentSessionId);
+      store.tasks.updateSeat(taskId, seatId, { currentSessionId: null });
+      return e;
+    });
+    // Only after the commit: in-memory relay flag and pushes.
     this.summaryRelayPending.add(seatId);
-    await this.closeSession(h.sessionId);
-    store.tasks.updateSeat(taskId, seatId, { currentSessionId: null });
+    this.ctx.emit('board/appended', { event });
     emitSeat(this.ctx, taskId, seatId);
     this.ctx.drainQueue();
     return { mode: 'summary_relay' };
   }
 
+  /** Appends the compaction fact; the caller pushes it after its transaction commits. */
+  private appendCompactFact(seat: Seat, mode: 'native' | 'summary_relay', previousSessionId: EngineSessionId | null) {
+    return this.ctx.store.board.appendEvent({
+      taskId: seat.taskId,
+      kind: 'system',
+      from: { kind: 'kernel' },
+      body: !seat.currentSessionId
+        ? `@${seat.handle} 当前没有可压缩的会话。`
+        : mode === 'native'
+          ? `已请求压缩 @${seat.handle} 的会话上下文（native）。`
+          : `已压缩 @${seat.handle} 的会话上下文（summary_relay）。`,
+      payload: { type: 'context_compact_requested', seatId: seat.id, mode, hadSession: Boolean(seat.currentSessionId), previousSessionId },
+      createdAt: this.ctx.now(),
+    });
+  }
+
   async resetSeatSession(taskId: TaskId, seatId: SeatId, requestedBy: 'user' | 'lead' = 'user'): Promise<{ ok: true }> {
     const { store } = this.ctx;
     const seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
-    if (seat.currentSessionId) { await this.closeSession(seat.currentSessionId); store.tasks.updateSeat(taskId, seatId, { currentSessionId: null, runtime: 'idle', statusReason: null }); }
+    if (seat.currentSessionId) {
+      await this.closeSession(seat.currentSessionId);
+      store.tasks.updateSeat(taskId, seatId, { currentSessionId: null, runtime: 'idle', statusReason: null });
+    }
     this.summaryRelayPending.delete(seatId);
     this.freshSessionPending.add(seatId);
     emitSeat(this.ctx, taskId, seatId);
     this.ctx.emit('board/appended', {
       event: store.board.appendEvent({
-        taskId, kind: 'system', from: { kind: 'kernel' },
+        taskId,
+        kind: 'system',
+        from: { kind: 'kernel' },
         body: `${requestedBy === 'lead' ? '主控' : '用户'}已清空 @${seat.handle} 的模型会话上下文，下一条消息将从全新会话开始。`,
-        payload: { type: 'context_reset', seatId, requestedBy, previousSessionId: seat.currentSessionId }, createdAt: this.ctx.now(),
+        payload: { type: 'context_reset', seatId, requestedBy, previousSessionId: seat.currentSessionId },
+        createdAt: this.ctx.now(),
       }),
     });
     return { ok: true };
@@ -173,9 +269,10 @@ export class SessionLifecycle {
     this.ctx.emit('seat/updated', { seat: this.ctx.store.tasks.getSeat(seat.taskId, seat.id)! });
   }
 
-  private permissionsFor(seat: Seat, leadFullAccess = isLeadFullAccess(this.ctx.store, seat.taskId)): SessionPermissions {
-    const permission = effectiveSeatPermission(seat, leadFullAccess);
-    return { permission, unattended: leadFullAccess && permission === 'full_access' };
+  private permissionsFor(seat: Seat): SessionPermissions {
+    const permission = effectiveSeatPermission(seat);
+    const grants = seat.role === 'member' && permission === 'auto_edit' ? seatGrants(this.ctx.store, seat.taskId, seat.id) : undefined;
+    return { permission, unattended: isUnattendedLead(seat), ...(grants ? { grants } : {}) };
   }
 
   private expectedToolNames(seat: Seat): string[] {
@@ -191,9 +288,11 @@ export class SessionLifecycle {
   }
   sessionPermissionsMatch(seat: Seat, sessionId: EngineSessionId): boolean {
     const actual = this.sessionPermissions.get(sessionId);
-    return actual === this.configFingerprint(seat, this.permissionsFor(seat))
-      && this.sessionCharterMatches(seat, sessionId)
-      && this.sessionToolsCover(seat, sessionId);
+    return (
+      actual === this.configFingerprint(seat, this.permissionsFor(seat)) &&
+      this.sessionCharterMatches(seat, sessionId) &&
+      this.sessionToolsCover(seat, sessionId)
+    );
   }
 
   async ensureHandle(seat: Seat, preparingTurn?: ActiveTurnState): Promise<{ handle: SessionHandle; relayContext: string | null }> {
@@ -209,14 +308,18 @@ export class SessionLifecycle {
     if (pending) return { handle: (await pending).handle, relayContext: null };
     const opening = this.openSeatSession(current);
     this.openingSessions.set(seat.id, opening);
-    try { return await opening; }
-    finally { if (this.openingSessions.get(seat.id) === opening) this.openingSessions.delete(seat.id); }
+    try {
+      return await opening;
+    } finally {
+      if (this.openingSessions.get(seat.id) === opening) this.openingSessions.delete(seat.id);
+    }
   }
 
   closeSession(sessionId: EngineSessionId, preparingTurn?: ActiveTurnState): Promise<void> {
     const pending = this.closingSessions.get(sessionId);
     if (pending) return pending;
-    const close = Promise.resolve().then(() => this.finishSessionClose(sessionId, preparingTurn))
+    const close = Promise.resolve()
+      .then(() => this.finishSessionClose(sessionId, preparingTurn))
       .finally(() => this.closingSessions.delete(sessionId));
     this.closingSessions.set(sessionId, close);
     return close;
@@ -226,18 +329,22 @@ export class SessionLifecycle {
     const seatId = this.sessionToSeat.get(sessionId)?.seatId;
     const finishing = seatId ? this.turnsInFlight.finishing(seatId) : undefined;
     if (finishing) await finishing.catch(() => undefined);
-    const handle = this.handles.get(sessionId), ref = this.sessionToSeat.get(sessionId);
+    const handle = this.handles.get(sessionId),
+      ref = this.sessionToSeat.get(sessionId);
     this.forgetHandle(sessionId);
     this.deps.approvals.expireSession(sessionId);
     let closedTurn: ActiveTurnState | null = null;
     if (ref) {
-      const active = preparingTurn && this.deps.turns.isCurrent(ref.seatId, preparingTurn)
-        ? null : this.deps.turns.releaseForSession(ref.seatId, sessionId);
+      const active =
+        preparingTurn && this.deps.turns.isCurrent(ref.seatId, preparingTurn)
+          ? null
+          : this.deps.turns.releaseForSession(ref.seatId, sessionId);
       if (active) {
         closedTurn = active;
         this.deps.steer.clear(ref.seatId);
         if (this.ctx.isClosed()) this.turnsInFlight.markHostShutdown(active);
-        else if (active.deliveredSeqs.length) this.ctx.store.board.setDeliveryState(ref.taskId, ref.seatId, active.deliveredSeqs, 'unknown_outcome', this.ctx.now());
+        else if (active.deliveredSeqs.length)
+          this.ctx.store.board.setDeliveryState(ref.taskId, ref.seatId, active.deliveredSeqs, 'unknown_outcome', this.ctx.now());
         const cur = this.ctx.store.tasks.getSeat(ref.taskId, ref.seatId);
         if (cur && (cur.runtime === 'running' || cur.runtime === 'awaiting_approval')) {
           this.ctx.store.tasks.updateSeat(ref.taskId, ref.seatId, { runtime: 'idle' });
@@ -277,63 +384,158 @@ export class SessionLifecycle {
     const seatResets = store.board.contextResetEvents(seat.taskId).filter((r) => r.seatId === seat.id);
     const eligiblePrevs = filterSessionsAfterResets(prevs, seatResets);
     const latestNative = [...eligiblePrevs].reverse().find((s) => s.nativeId) ?? null;
-    const isRelay = this.summaryRelayPending.delete(seat.id);
+    const isRelay =
+      this.summaryRelayPending.delete(seat.id) ||
+      (latestNative !== null && store.board.relayedSessionIds(seat.taskId, seat.id).has(latestNative.id));
     const isReset = this.freshSessionPending.delete(seat.id) || (seatResets.length > 0 && latestNative === null);
-    const resumeFrom = !isRelay && !isReset && latestNative && latestNative.backend === seat.model.backend && latestNative.cwd === cwd ? latestNative : null;
+    const resumeFrom =
+      !isRelay && !isReset && latestNative && latestNative.backend === seat.model.backend && latestNative.cwd === cwd ? latestNative : null;
     const ref = latestNative ?? prev;
-    const reason = (resumed: boolean): EngineSession['successionReason'] => !prev ? null : isRelay ? 'summary_relay' : prev.state === 'crashed' ? 'crash_restart' : ref && ref.backend !== seat.model.backend ? 'manual_reassign' : ref && (ref.model.modelId !== seat.model.modelId || ref.model.effort !== seat.model.effort) ? 'model_switch' : resumed || isReset ? null : 'summary_relay';
+    const reason = (resumed: boolean): EngineSession['successionReason'] =>
+      !prev
+        ? null
+        : isRelay
+          ? 'summary_relay'
+          : prev.state === 'crashed'
+            ? 'crash_restart'
+            : ref && ref.backend !== seat.model.backend
+              ? 'manual_reassign'
+              : ref && (ref.model.modelId !== seat.model.modelId || ref.model.effort !== seat.model.effort)
+                ? 'model_switch'
+                : resumed || isReset
+                  ? null
+                  : 'summary_relay';
 
     if (resumeFrom) {
       const sameModel = resumeFrom.model.modelId === seat.model.modelId && resumeFrom.model.effort === seat.model.effort;
       try {
-        return { handle: await this.openSessionRow(seat, task, cwd, prev, resumeFrom.nativeId, reason(true), sameModel ? resumeFrom.context : this.estimatedContext(seat.model), resumeFrom.inputCache), relayContext: null };
+        return {
+          handle: await this.openSessionRow(
+            seat,
+            task,
+            cwd,
+            prev,
+            resumeFrom.nativeId,
+            reason(true),
+            sameModel ? resumeFrom.context : this.estimatedContext(seat.model),
+            resumeFrom.inputCache,
+          ),
+          relayContext: null,
+        };
       } catch (err) {
         if (this.ctx.isClosed() || classifyFailure(err instanceof Error ? err.message : String(err)) === 'content_policy') throw err;
-        this.ctx.emit('kernel/notice', { level: 'warn', message: `@${seat.handle} 的上下文无法恢复（${(err instanceof Error ? err.message : String(err)).slice(0, 120)}），已开新会话并附近期进展摘要接力；更早的对话细节可能需要重新说明。`, taskId: seat.taskId });
+        this.ctx.emit('kernel/notice', {
+          level: 'warn',
+          message: `@${seat.handle} 的上下文无法恢复（${(err instanceof Error ? err.message : String(err)).slice(0, 120)}），已开新会话并附近期进展摘要接力；更早的对话细节可能需要重新说明。`,
+          taskId: seat.taskId,
+        });
         const latest = store.runtime.sessionsOfSeat(seat.taskId, seat.id).at(-1) ?? prev;
-        return { handle: await this.openSessionRow(seat, task, cwd, latest, null, 'summary_relay', this.estimatedContext(seat.model)), relayContext: checkpointRelay(store, seat) ?? this.summaryRelayText(seat.taskId, 'restore_failed') };
+        return {
+          handle: await this.openSessionRow(seat, task, cwd, latest, null, 'summary_relay', this.estimatedContext(seat.model)),
+          relayContext: checkpointRelay(store, seat) ?? this.summaryRelayText(seat, 'restore_failed'),
+        };
       }
     }
     const handle = await this.openSessionRow(seat, task, cwd, prev, null, reason(false), this.estimatedContext(seat.model));
-    const relayContext = isReset ? null : checkpointRelay(store, seat) ?? (prev ? this.summaryRelayText(seat.taskId, isRelay ? 'compacted' : 'fresh') : null);
+    const relayContext = isReset
+      ? null
+      : (checkpointRelay(store, seat) ?? (prev ? this.summaryRelayText(seat, isRelay ? 'compacted' : 'fresh') : null));
     return { handle, relayContext };
   }
 
-  private summaryRelayText(taskId: TaskId, why: 'compacted' | 'restore_failed' | 'fresh'): string | null {
-    const recent = this.ctx.store.board.recentRelayEvents(taskId, 12);
+  private summaryRelayText(seat: Seat, why: 'compacted' | 'restore_failed' | 'fresh'): string | null {
+    const { events: recent } = paginateVisibleBoardEvents({
+      callerSeat: seat,
+      limit: 12,
+      skipNoise: true,
+      fetchAfter: (after, n) => this.ctx.store.board.eventsAfter(seat.taskId, after, n),
+      fetchPage: (before, n) => this.ctx.store.board.page(seat.taskId, before, n),
+    });
     if (!recent.length) return null;
-    const head = why === 'compacted' ? '上一会话已压缩重开' : why === 'restore_failed' ? '上一会话的原生上下文无法恢复，已换新会话' : '这是你在本任务中的新会话（此前的会话已结束）';
+    const head =
+      why === 'compacted'
+        ? '上一会话已压缩重开'
+        : why === 'restore_failed'
+          ? '上一会话的原生上下文无法恢复，已换新会话'
+          : '这是你在本任务中的新会话（此前的会话已结束）';
     return `[摘要接力包：${head}，以下是近期看板关键进展]\n${recent.map((e) => `- [#${e.seq}] ${e.body.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n')}`;
   }
 
-  private async openSessionRow(seat: Seat, task: Task, cwd: string, previous: EngineSession | null, resumeNativeId: string | null, successionReason: EngineSession['successionReason'], context: EngineSession['context'], inputCache?: EngineSession['inputCache']): Promise<SessionHandle> {
+  private async openSessionRow(
+    seat: Seat,
+    task: Task,
+    cwd: string,
+    previous: EngineSession | null,
+    resumeNativeId: string | null,
+    successionReason: EngineSession['successionReason'],
+    context: EngineSession['context'],
+    inputCache?: EngineSession['inputCache'],
+  ): Promise<SessionHandle> {
     const { store } = this.ctx;
     const adapter = this.ctx.adapters[seat.model.backend];
     const sessionId = newId('es') as EngineSessionId;
-    store.runtime.insertSession({ id: sessionId, taskId: seat.taskId, seatId: seat.id, backend: seat.model.backend, nativeId: null, model: seat.model, cwd, state: 'starting', successionReason, previousSessionId: previous?.id ?? null, context, inputCache, rate: null, pid: null, createdAt: this.ctx.now(), closedAt: null });
+    store.runtime.insertSession({
+      id: sessionId,
+      taskId: seat.taskId,
+      seatId: seat.id,
+      backend: seat.model.backend,
+      nativeId: null,
+      model: seat.model,
+      cwd,
+      state: 'starting',
+      successionReason,
+      previousSessionId: previous?.id ?? null,
+      context,
+      inputCache,
+      rate: null,
+      pid: null,
+      createdAt: this.ctx.now(),
+      closedAt: null,
+    });
     this.sessionToSeat.set(sessionId, { taskId: seat.taskId, seatId: seat.id });
     this.rateMeters.set(sessionId, new TokenRateMeter(turnMetricsFor(adapter)));
 
     const fail = () => {
-      this.sessionToSeat.delete(sessionId); this.rateMeters.delete(sessionId); this.mcpServer?.revokeSeat(seat.id);
+      this.sessionToSeat.delete(sessionId);
+      this.rateMeters.delete(sessionId);
+      this.mcpServer?.revokeSeat(seat.id);
       store.runtime.updateSession(sessionId, { state: this.ctx.isClosed() ? 'closed' : 'crashed', closedAt: this.ctx.now() });
       emitSession(this.ctx, sessionId);
     };
     const exposedTools = new Set(this.expectedToolNames(seat));
-    const mcpServers = this.mcpServer ? [this.mcpServer.buildServerSpec(seat.taskId, seat.id, seat.role, { SWARM_PORT_OFFSET: String(this.ctx.worktrees.portOffsetForSeat(seat.id)) })] : [];
-    let handle: SessionHandle, sandbox = false, fingerprint: string;
-    const leadFullAccess = isLeadFullAccess(store, seat.taskId);
-    const permissions = this.permissionsFor(seat, leadFullAccess);
+    const mcpServers = this.mcpServer
+      ? [
+          this.mcpServer.buildServerSpec(seat.taskId, seat.id, seat.role, {
+            SWARM_PORT_OFFSET: String(this.ctx.worktrees.portOffsetForSeat(seat.id)),
+          }),
+        ]
+      : [];
+    let handle: SessionHandle,
+      sandbox = false,
+      fingerprint: string;
+    const permissions = this.permissionsFor(seat);
     try {
       sandbox = await this.catalog.wantSandbox(seat, permissions.permission);
       const expPromptSection = this.deps.experience.buildPromptSection(task, seat);
       fingerprint = this.configFingerprint(seat, permissions);
+      const readAddDirs = this.readAddDirsFor(seat);
       handle = await adapter.open({
-        sessionId, cwd, modelId: seat.model.modelId, effort: seat.model.effort, sandbox, ...permissions,
-        systemAppend: buildSystemPrompt(task, seat, expPromptSection, leadFullAccess),
-        mcpServers, trimUserExtensions: seat.role === 'member', resumeNativeId, addDirs: [],
+        sessionId,
+        cwd,
+        modelId: seat.model.modelId,
+        effort: seat.model.effort,
+        sandbox,
+        ...permissions,
+        systemAppend: buildSystemPrompt(task, seat, expPromptSection),
+        mcpServers,
+        trimUserExtensions: seat.role === 'member',
+        resumeNativeId,
+        addDirs: readAddDirs,
       });
-    } catch (err) { fail(); throw err; }
+    } catch (err) {
+      fail();
+      throw err;
+    }
 
     try {
       const holder = handle.nativeId ? store.runtime.sessionByNative(seat.model.backend, handle.nativeId) : null;
@@ -343,7 +545,11 @@ export class SessionLifecycle {
       store.runtime.transferNativeId(seat.model.backend, handle.nativeId, sessionId);
       store.runtime.updateSession(sessionId, { pid: handle.pid, state: 'ready' });
       store.tasks.updateSeat(seat.taskId, seat.id, { currentSessionId: sessionId });
-    } catch (err) { await adapter.close(handle).catch(() => undefined); fail(); throw err; }
+    } catch (err) {
+      await adapter.close(handle).catch(() => undefined);
+      fail();
+      throw err;
+    }
 
     this.handles.set(sessionId, handle);
     this.sessionPermissions.set(sessionId, fingerprint);

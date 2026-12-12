@@ -7,8 +7,17 @@ export function streamToSteps(stream: LiveSeatStream): TurnStep[] {
     ...(stream.thought ? [{ kind: 'thought' as const, text: stream.thought }] : []),
     ...(stream.text ? [{ kind: 'text' as const, text: stream.text }] : []),
     ...stream.activeTools.map((t) => ({
-      kind: 'tool' as const, toolCallId: t.toolCallId, name: t.name, toolKind: t.kind, title: t.title,
-      status: t.status, input: t.input, output: t.output, error: t.error, startedAt: t.startedAt, endedAt: t.completedAt,
+      kind: 'tool' as const,
+      toolCallId: t.toolCallId,
+      name: t.name,
+      toolKind: t.kind,
+      title: t.title,
+      status: t.status,
+      input: t.input,
+      output: t.output,
+      error: t.error,
+      startedAt: t.startedAt,
+      endedAt: t.completedAt,
     })),
   ];
 }

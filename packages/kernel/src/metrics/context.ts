@@ -25,8 +25,8 @@ export function inputCacheUsage(backend: BackendKind, totals: TokenTotals): Inpu
   if (inputTokens === null || cachedInputTokens === null || inputTokens < 0 || cachedInputTokens < 0) return null;
   // Codex includes cached tokens in inputTokens. Claude and agy report cache counts separately.
   const totalInput = backend === 'codex' ? inputTokens : inputTokens + cachedInputTokens + (cacheWriteTokens ?? 0);
-  if (!Number.isSafeInteger(totalInput) || !Number.isSafeInteger(cachedInputTokens)
-    || totalInput <= 0 || cachedInputTokens > totalInput) return null;
+  if (!Number.isSafeInteger(totalInput) || !Number.isSafeInteger(cachedInputTokens) || totalInput <= 0 || cachedInputTokens > totalInput)
+    return null;
   return { inputTokens: totalInput, cachedInputTokens };
 }
 

@@ -1,6 +1,10 @@
 import type { TurnMessagePayload, BoardEvent, EngineEvent, SeatId, TaskId, TurnItemEvent, TurnSummary } from '@swarmide/shared';
 import {
-  applyNormEventToTaskStreams, applyBoardTurnMessageToTaskStreams, applyTurnSummaryToTaskStreams, applyTurnItemEventToTaskStreams, replayTaskStreamsFromSnapshot,
+  applyNormEventToTaskStreams,
+  applyBoardTurnMessageToTaskStreams,
+  applyTurnSummaryToTaskStreams,
+  applyTurnItemEventToTaskStreams,
+  replayTaskStreamsFromSnapshot,
 } from '../streamState';
 import type { SwarmState } from '../swarmTypes';
 import { SKIP, type SyncContext } from '../sync/context';
@@ -34,7 +38,41 @@ export class StreamSlice {
     const batch = this.pending;
     this.pending = [];
     let next = this.ctx.state.liveStreamsByTask;
-    for (const item of batch) next = applyTurnItemEventToTaskStreams(next, item);
+    for (let i = 0; i < batch.length; i++) {
+      const first = batch[i]!;
+      let last = first;
+      const stream = next[first.taskId]?.[first.seatId];
+      // Only fold contiguous revisions of an existing item. A replayed prefix must not be appended twice.
+      if (
+        first.phase === 'delta' &&
+        first.itemKind !== 'tool' &&
+        stream?.kernelTurnId === first.kernelTurnId &&
+        first.seq !== undefined &&
+        first.seq === (stream.itemRevs?.[first.itemId] ?? 0) + 1 &&
+        stream.steps.at(-1)?.itemId === first.itemId
+      ) {
+        let delta = first.delta ?? '';
+        while (i + 1 < batch.length) {
+          const candidate = batch[i + 1]!;
+          if (
+            candidate.phase !== 'delta' ||
+            candidate.taskId !== first.taskId ||
+            candidate.seatId !== first.seatId ||
+            candidate.kernelTurnId !== first.kernelTurnId ||
+            candidate.turnId !== first.turnId ||
+            candidate.itemId !== first.itemId ||
+            candidate.itemKind !== first.itemKind ||
+            candidate.seq !== last.seq! + 1
+          )
+            break;
+          delta += candidate.delta ?? '';
+          last = candidate;
+          i++;
+        }
+        if (last !== first) last = { ...last, delta };
+      }
+      next = applyTurnItemEventToTaskStreams(next, last);
+    }
     return next;
   }
 
@@ -45,7 +83,10 @@ export class StreamSlice {
 
   private scheduleFlush(): void {
     if (this.rafHandle !== null) return;
-    const run = () => { this.rafHandle = null; this.flush(); };
+    const run = () => {
+      this.rafHandle = null;
+      this.flush();
+    };
     this.rafIsTimeout = typeof requestAnimationFrame !== 'function';
     this.rafHandle = this.rafIsTimeout ? setTimeout(run, 16) : requestAnimationFrame(run);
   }

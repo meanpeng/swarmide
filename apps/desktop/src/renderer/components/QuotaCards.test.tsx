@@ -5,15 +5,35 @@ import { QuotaCards } from './QuotaCards';
 import { backendHasQuota } from './cards/QuotaBlockedCard';
 import { upsertQuotaSnapshot } from '../store/taskState';
 
-const win = (name: string, used: number, status: QuotaSnapshot['windows'][number]['status'] = 'allowed') => ({ name, windowMinutes: 300, usedFraction: used, resetsAt: null, status });
-const snap = (backend: QuotaSnapshot['backend'], group: string | null, used: number, status: QuotaSnapshot['windows'][number]['status'] = 'allowed'): QuotaSnapshot => ({
-  backend, group, plan: backend === 'codex' ? 'Plus' : null, provenance: 'reported', fetchedAt: 0, windows: [win(`${group ?? 'default'}-5h`, used, status)],
+const win = (name: string, used: number, status: QuotaSnapshot['windows'][number]['status'] = 'allowed') => ({
+  name,
+  windowMinutes: 300,
+  usedFraction: used,
+  resetsAt: null,
+  status,
+});
+const snap = (
+  backend: QuotaSnapshot['backend'],
+  group: string | null,
+  used: number,
+  status: QuotaSnapshot['windows'][number]['status'] = 'allowed',
+): QuotaSnapshot => ({
+  backend,
+  group,
+  plan: backend === 'codex' ? 'Plus' : null,
+  provenance: 'reported',
+  fetchedAt: 0,
+  windows: [win(`${group ?? 'default'}-5h`, used, status)],
 });
 
 describe('QuotaCards', () => {
   it('always renders exactly one card per backend; agy model groups stay inside the Antigravity card', () => {
     // Real-world shape: Claude Code has not pushed yet, agy returns two model groups.
-    render(<QuotaCards quotas={[snap('codex', null, 0.3), snap('antigravity', 'Gemini Models', 0.1), snap('antigravity', 'Claude and GPT models', 0.4)]} />);
+    render(
+      <QuotaCards
+        quotas={[snap('codex', null, 0.3), snap('antigravity', 'Gemini Models', 0.1), snap('antigravity', 'Claude and GPT models', 0.4)]}
+      />,
+    );
 
     const cards = screen.getAllByTestId(/^quota-card-/);
     expect(cards.map((c) => c.dataset.testid)).toEqual(['quota-card-codex', 'quota-card-antigravity', 'quota-card-claude-code']);

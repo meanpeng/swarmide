@@ -27,7 +27,10 @@ function makeRealEnv(t: TestContext, opts: { startMs?: number; models?: Partial<
   const dbPath = path.join(tmpDir, 'swarm.db');
   let clock = opts.startMs ?? Date.UTC(2026, 11, 5, 10, 0, 0);
   const now = () => clock;
-  const advance = (ms: number) => { clock += ms; return clock; };
+  const advance = (ms: number) => {
+    clock += ms;
+    return clock;
+  };
 
   const store = new Store(dbPath);
   const adapters = makeFakeAdapters(false);
@@ -89,7 +92,11 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
   assert.ok(devHandle1, 'expected dev turn to start on antigravity adapter');
   env.advance(4 * 60_000);
   env.agy.finish(devHandle1, 'end_turn', {
-    inputTokens: 100, outputTokens: 321, cachedInputTokens: null, cacheWriteTokens: null, reasoningTokens: null,
+    inputTokens: 100,
+    outputTokens: 321,
+    cachedInputTokens: null,
+    cacheWriteTokens: null,
+    reasoningTokens: null,
   });
   for (let i = 0; i < 100 && env.store.tasks.getSeat(taskId, devId)!.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(env.store.tasks.getSeat(taskId, devId)!.runtime, 'idle');
@@ -111,7 +118,10 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
   const reviewerTurn = env.codex.sent.find(({ handle }) => handle.sessionId === reviewerSession);
   assert.ok(reviewerTurn);
   await env.orch.handleMcpTool(leadCtx, 'switch_model', {
-    seatHandle: '审查', backend: 'codex', modelId: 'gpt-6.2-sol', effort: 'medium',
+    seatHandle: '审查',
+    backend: 'codex',
+    modelId: 'gpt-6.2-sol',
+    effort: 'medium',
   });
   env.codex.finish(reviewerTurn.handle);
   for (let i = 0; i < 100 && env.store.tasks.getSeat(taskId, revId)?.runtime !== 'idle'; i++) await new Promise((r) => setTimeout(r, 20));
@@ -119,7 +129,12 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
 
   // Switch dev to codex / gpt-6.2-astra (xhigh) -> opens segment 2
   env.advance(5 * 60_000);
-  await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: '开发', backend: 'codex', modelId: 'gpt-6.2-astra', effort: 'xhigh' });
+  await env.orch.handleMcpTool(leadCtx, 'switch_model', {
+    seatHandle: '开发',
+    backend: 'codex',
+    modelId: 'gpt-6.2-astra',
+    effort: 'xhigh',
+  });
   const segs1 = env.store.execution.segmentsOfSeat(taskId, devId);
   assert.equal(segs1.length, 2);
   assert.ok(segs1[0]!.endedAt !== null);
@@ -133,18 +148,30 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
   env.advance(60_000);
   fs.writeFileSync(path.join(devWt1.path, 'f2.txt'), 'draft\n', 'utf8');
   const sub2r1 = await submitDelivery(env.orch, devCtx, asg2, '功能二初版');
-  const reqEv2 = env.store.board.getEvent(taskId, env.store.execution.seatEventsOfKind(taskId, devId, 'review_request').at(-1)!.seq as BoardSeq)!;
+  const reqEv2 = env.store.board.getEvent(
+    taskId,
+    env.store.execution.seatEventsOfKind(taskId, devId, 'review_request').at(-1)!.seq as BoardSeq,
+  )!;
   assert.equal(reqEv2.fromSnapshot?.effort, 'xhigh');
 
   env.advance(60_000);
   await env.orch.handleMcpTool(revCtx, 'review_verdict', {
-    assignmentId: asg2.assignmentId, round: 1, reviewedSha: sub2r1.deliverySha, verdict: 'changes_requested',
-    blockers: [{ file: 'f2.txt', line: 1, repro: 'check', why: '未处理边界' }], suggestions: [],
+    assignmentId: asg2.assignmentId,
+    round: 1,
+    reviewedSha: sub2r1.deliverySha,
+    verdict: 'changes_requested',
+    blockers: [{ file: 'f2.txt', line: 1, repro: 'check', why: '未处理边界' }],
+    suggestions: [],
   });
 
   // Mid-delivery switch to gemini-4-neon (medium) -> segment 3
   env.advance(60_000);
-  await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: '开发', backend: 'antigravity', modelId: 'gemini-4-neon', effort: 'medium' });
+  await env.orch.handleMcpTool(leadCtx, 'switch_model', {
+    seatHandle: '开发',
+    backend: 'antigravity',
+    modelId: 'gemini-4-neon',
+    effort: 'medium',
+  });
   const segs2 = env.store.execution.segmentsOfSeat(taskId, devId);
   assert.equal(segs2.length, 3);
 
@@ -155,11 +182,22 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
   await approveDelivery(env.orch, revCtx, asg2, 2, sub2r2);
   await env.orch.handleMcpTool(leadCtx, 'accept_and_merge', { assignmentId: asg2.assignmentId });
 
-  const observed = await env.orch.handleMcpTool(leadCtx, 'model_scorecard_get', {
-    backend: 'antigravity', modelId: 'gemini-4-neon',
-  }) as Pick<ModelScorecard, 'slices'>;
+  const observed = (await env.orch.handleMcpTool(leadCtx, 'model_scorecard_get', {
+    backend: 'antigravity',
+    modelId: 'gemini-4-neon',
+  })) as Pick<ModelScorecard, 'slices'>;
   const scorecards = await env.rpc.call('model/scorecards', {});
   assert.deepEqual(scorecards.find(({ modelId }) => modelId === 'gemini-4-neon')?.slices, observed.slices);
+  env.agy.listModels = async () => ({
+    backend: 'antigravity',
+    fetchedAt: env.now(),
+    error: null,
+    models: [{ modelId: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['medium', 'high'], isDefault: true }],
+  });
+  const resources = (await env.orch.handleMcpTool(leadCtx, 'check_resources', { refresh: false })) as {
+    backends: { backend: BackendKind; models: { modelId: string; scorecard?: string }[] }[];
+  };
+  assert.match(resources.backends.find(({ backend }) => backend === 'antigravity')?.models[0]?.scorecard ?? '', /首审 1\/1/);
   assert.deepEqual(observed.slices.find((slice) => slice.effort === 'high')?.firstReview, { passed: 1, total: 1 });
   assert.equal(observed.slices.find((slice) => slice.effort === 'high')?.activeWorkMinutes, 4);
   assert.deepEqual(observed.slices.find((slice) => slice.effort === 'medium')?.firstReview, { passed: 0, total: 0 });
@@ -176,79 +214,43 @@ test('Scorecards attribute execution to the pinned model and exclude mixed-model
   assert.equal(health.mcpCalls.knowledgeWrites, 0);
   assert.ok(health.mcpCalls.total > 1);
   assert.deepEqual((await env.rpc.call('task/metrics', { taskId })).mcpCalls, health.mcpCalls);
-
-});
-
-test('Scorecards preserve the role at each segment and distinguish missing tokens from a reported zero', async (t) => {
-  const env = makeRealEnv(t);
-  const repoDir = path.join(env.tmpDir, 'role-history');
-  await initGitRepo(repoDir);
-  const { task, leadCtx } = await createTalentTask(env.orch, '职责变更', repoDir);
-  const model: ModelRef = { backend: 'codex', modelId: 'gpt-role-history', effort: null };
-  const { seats: [developer] } = await proposeTalentStaffing(env.orch, leadCtx, [seatSpec('成员', '实现功能', model, 'write')]);
-  assert.ok(developer);
-  const copyTask = await createTalentTask(env.orch, '同工作区的任务', repoDir);
-  const copy = copyTask.seats.find((seat) => seat.handle === developer.handle);
-  assert.ok(copy);
-  const { id: taskId } = task;
-  const { id: seatId } = developer;
-
-  const recordFinishedTurn = (id: string, outputTokens: number | null) => {
-    const segment = env.store.execution.openSegment(taskId, seatId);
-    assert.ok(segment);
-    env.store.execution.openTurnSpan(id, taskId, seatId, segment.id, env.now());
-    env.store.execution.closeTurnSpan(id, env.advance(1_000));
-    env.store.execution.addSegmentOutputTokens(taskId, seatId, segment.id, outputTokens);
-  };
-  recordFinishedTurn('impl-turn', null);
-
-  const revisionAt = env.advance(1_000);
-  await env.orch.handleMcpTool(leadCtx, 'revise_roster', {
-    rationale: '改为验收职责',
-    changes: [{ seat: developer.handle, patch: { charter: { responsibility: '验收功能' } } }],
-  });
-  recordFinishedTurn('verify-reported-turn', 0);
-  recordFinishedTurn('verify-unreported-turn', null);
-
-  const switchedModel = { ...model, modelId: 'gpt-role-switched' };
-  await env.orch.handleMcpTool(leadCtx, 'switch_model', { seatHandle: developer.handle, ...switchedModel });
-  recordFinishedTurn('after-switch-turn', null);
-
-  const segments = env.store.execution.segmentsOfSeat(taskId, seatId);
-  assert.deepEqual(segments.map(({ modelId, roleCategory }) => [modelId, roleCategory]), [
-    [model.modelId, 'impl'], [model.modelId, 'verify'], [switchedModel.modelId, 'verify'],
-  ]);
-  assert.equal(segments[0]!.endedAt, revisionAt);
-  assert.equal(segments[1]!.startedAt, revisionAt);
-  assert.deepEqual(env.store.execution.segmentsOfSeat(copyTask.task.id, copy.id).map(({ modelId, roleCategory }) => [modelId, roleCategory]), [
-    [model.modelId, 'impl'], [model.modelId, 'verify'],
-  ]);
-  const cards = await env.rpc.call('model/scorecards', {});
-  const slices = cards.find((card) => card.modelId === model.modelId)?.slices;
-  assert.deepEqual(slices?.map(({ roleCategory, output }) => [roleCategory, output]), [
-    ['impl', { tokens: null, reportedTurns: 0, finishedTurns: 1 }],
-    ['verify', { tokens: 0, reportedTurns: 1, finishedTurns: 2 }],
-  ]);
-  const switched = cards.find((card) => card.modelId === switchedModel.modelId)?.slices[0];
-  assert.equal(switched?.roleCategory, 'verify');
-  assert.deepEqual(switched?.output, { tokens: null, reportedTurns: 0, finishedTurns: 1 });
 });
 
 test('Staffing approval edits update the initial segment before the seat starts', async (t) => {
   const env = makeRealEnv(t);
   const { task, leadCtx } = await createTalentTask(env.orch, '招聘审批', null, 'ask');
   const model: ModelRef = { backend: 'codex', modelId: 'gpt-proposed', effort: null };
-  const original = seatSpec('成员', '设计方案', model);
-  const { proposalSeq } = await proposeTalentStaffing<{ proposalSeq: BoardSeq }>(env.orch, leadCtx, [original]);
+  const original = seatSpec('成员', '设计方案', model, 'read', [], 'design');
+  // The MCP tool hires immediately; the user-edit path stays reachable through the service until step 6.
+  const { proposalSeq } = env.orch.proposeStaffing(task.id, leadCtx.seatId, '招聘', [original]);
   const proposed = env.store.tasks.seatByHandle(task.id, original.handle);
   assert.ok(proposed);
   const initial = env.store.execution.openSegment(task.id, proposed.id);
   assert.equal(initial?.roleCategory, 'design');
 
-  const revised = seatSpec(original.handle, '验收功能', { ...model, modelId: 'gpt-approved' });
+  const revised = seatSpec(original.handle, '验收功能', { ...model, modelId: 'gpt-approved' }, 'read', [], 'verify');
   await env.orch.decideStaffing({ taskId: task.id, proposalSeq, decision: 'approve', rows: [revised] });
   const segments = env.store.execution.segmentsOfSeat(task.id, proposed.id);
-  assert.deepEqual(segments.map(({ id, modelId, roleCategory }) => [id, modelId, roleCategory]), [
-    [initial?.id, 'gpt-approved', 'verify'],
-  ]);
+  assert.deepEqual(
+    segments.map(({ id, modelId, roleCategory }) => [id, modelId, roleCategory]),
+    [[initial?.id, 'gpt-approved', 'verify']],
+  );
+});
+
+test('Scorecards use explicit roleCategory and ignore handle or responsibility wording', async (t) => {
+  const env = makeRealEnv(t);
+  const { task, leadCtx } = await createTalentTask(env.orch, '显式岗位分类', null, 'full_access');
+  const model: ModelRef = { backend: 'codex', modelId: 'gpt-explicit-role', effort: null };
+  const {
+    seats: [hybrid],
+  } = await proposeTalentStaffing(env.orch, leadCtx, [seatSpec('实现兼审查', '负责核心实现并参与交叉审查', model, 'write', [], 'impl')]);
+  assert.ok(hybrid);
+  assert.equal(hybrid.roleCategory, 'impl');
+  assert.equal(env.store.execution.openSegment(task.id, hybrid.id)?.roleCategory, 'impl');
+
+  // Revising responsibility text or renaming without changing roleCategory must keep impl and not split segments.
+  await env.orch.renameSeat(task.id, hybrid.id, '代码审查员');
+  const segments = env.store.execution.segmentsOfSeat(task.id, hybrid.id);
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0]?.roleCategory, 'impl');
 });

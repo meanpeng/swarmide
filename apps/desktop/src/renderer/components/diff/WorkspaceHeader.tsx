@@ -10,9 +10,24 @@ import { errorMessage } from '../shared';
  * Head of the main workspace on the Diff page: what is uncommitted, the remote bar and a commit box.
  * `onChanged` refreshes git status after a commit, pull or push.
  */
-export function WorkspaceHeader({ taskId, projectDir, branch, isGitRepo, fileCount, gitFileCount, onChanged, actions }: {
-  taskId: TaskId | null; projectDir: AbsPath | null; branch: string | null; isGitRepo: boolean;
-  fileCount: number; gitFileCount: number; onChanged: () => Promise<void> | void; actions?: ReactNode;
+export function WorkspaceHeader({
+  taskId,
+  projectDir,
+  branch,
+  isGitRepo,
+  fileCount,
+  gitFileCount,
+  onChanged,
+  actions,
+}: {
+  taskId: TaskId | null;
+  projectDir: AbsPath | null;
+  branch: string | null;
+  isGitRepo: boolean;
+  fileCount: number;
+  gitFileCount: number;
+  onChanged: () => Promise<void> | void;
+  actions?: ReactNode;
 }) {
   const { pushNotice } = useSwarmActions();
   const ctl = useSwarmControllers();
@@ -27,8 +42,11 @@ export function WorkspaceHeader({ taskId, projectDir, branch, isGitRepo, fileCou
       setMessage('');
       pushNotice('info', `已提交到 ${res.branch ?? '当前分支'}：${res.summary}`, taskId);
       await onChanged();
-    } catch (err) { pushNotice('error', `提交失败：${errorMessage(err)}`, taskId); }
-    finally { setCommitting(false); }
+    } catch (err) {
+      pushNotice('error', `提交失败：${errorMessage(err)}`, taskId);
+    } finally {
+      setCommitting(false);
+    }
   };
 
   return (
@@ -41,16 +59,34 @@ export function WorkspaceHeader({ taskId, projectDir, branch, isGitRepo, fileCou
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
-      {isGitRepo && projectDir && <GitRemoteBar projectDir={projectDir} taskId={taskId} branch={branch} onChanged={() => void onChanged()} />}
+      {isGitRepo && projectDir && (
+        <GitRemoteBar projectDir={projectDir} taskId={taskId} branch={branch} onChanged={() => void onChanged()} />
+      )}
       {isGitRepo && gitFileCount > 0 && (
-        <div data-testid="git-commit-bar" className="mx-5 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
+        <div
+          data-testid="git-commit-bar"
+          className="mx-5 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5"
+        >
           <GitCommitHorizontal className="size-4 shrink-0 text-muted-foreground" />
           <Input
-            value={message} onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void commit(); } }}
-            placeholder={`输入提交说明（将暂存并提交当前 ${gitFileCount} 个变更文件，⌘Enter 提交）…`} className="min-w-[220px] flex-1"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void commit();
+              }
+            }}
+            placeholder={`输入提交说明（将暂存并提交当前 ${gitFileCount} 个变更文件，⌘Enter 提交）…`}
+            className="min-w-[220px] flex-1"
           />
-          <Button type="button" size="sm" data-testid="git-commit-btn" onClick={() => void commit()} disabled={committing || !message.trim()}>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="git-commit-btn"
+            onClick={() => void commit()}
+            disabled={committing || !message.trim()}
+          >
             {committing ? '提交中…' : '提交变更'}
           </Button>
         </div>

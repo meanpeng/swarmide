@@ -1,4 +1,7 @@
-export interface LocalFileLink { path: string; line?: number; }
+export interface LocalFileLink {
+  path: string;
+  line?: number;
+}
 
 export function parseLineAnchor(hash: string): number | undefined {
   const m = /^#?L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i.exec(hash.trim());
@@ -22,7 +25,9 @@ export function parseLocalFileLink(href: string | undefined | null): LocalFileLi
     } else {
       filePath = decodeURIComponent(base);
     }
-  } catch { return null; }
+  } catch {
+    return null;
+  }
   const isAbs = (filePath.startsWith('/') && !filePath.startsWith('//')) || /^[A-Za-z]:[\\/]/.test(filePath);
   if (!isAbs || filePath.includes('\0')) return null;
   const line = parseLineAnchor(hash);

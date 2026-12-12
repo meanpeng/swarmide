@@ -1,13 +1,23 @@
 import type {
-  AbsPath, BackendModelList, BoardSeq, ClearIdleRosterResult, MentionCandidate,
-  ModelRef, PermissionProfile, RosterChangeAppliedItem, RosterChangeDecisionResult, RosterChangePlanItem,
-  Seat, SeatId, StaffingRow, Task, TaskId, TaskSummary,
+  AbsPath,
+  BackendModelList,
+  BoardSeq,
+  ClearIdleRosterResult,
+  MentionCandidate,
+  ModelRef,
+  PermissionProfile,
+  Seat,
+  SeatId,
+  StaffingRow,
+  Task,
+  TaskId,
+  TaskSummary,
 } from '@swarmide/shared';
 import type { GitCheckpoint } from '../../worktree/checkpoints';
-import type { CheckpointForkOrigin } from '../turns/checkpoints';
+import type { CheckpointForkOrigin } from '../turns/checkpoint-history';
 import type { OrchestratorContext } from '../context';
-import { RosterChangeService } from './roster-change-plan';
 import type { RosterState, RosterServiceDeps } from './roster-shared';
+import type { McpArgs } from '../../mcp/schemas';
 import { SeatOps } from './seat-ops';
 import { StaffingService } from './staffing';
 import { TaskLifecycle } from './task-lifecycle';
@@ -20,9 +30,12 @@ export class RosterService {
   private readonly seatOps: SeatOps;
   private readonly tasks: TaskLifecycle;
   private readonly staffing: StaffingService;
-  private readonly changes: RosterChangeService;
 
-  constructor(private readonly ctx: OrchestratorContext, private readonly deps: RosterServiceDeps, private readonly state: RosterState) {
+  constructor(
+    private readonly ctx: OrchestratorContext,
+    private readonly deps: RosterServiceDeps,
+    private readonly state: RosterState,
+  ) {
     this.workspaceSync = new WorkspaceRosterSync(this.ctx, this.deps, this.state, {
       idleRosterSeatReason: (task, seat) => this.seatOps.idleRosterSeatReason(task, seat),
       seatBusyReason: (seat) => this.seatOps.seatBusyReason(seat),
@@ -32,7 +45,6 @@ export class RosterService {
     this.seatOps = new SeatOps(this.ctx, this.deps, this.state, this.workspaceSync);
     this.tasks = new TaskLifecycle(this.ctx, this.deps, this.workspaceSync, (taskId) => this.seatOps.retryPendingWorktreeCleanups(taskId));
     this.staffing = new StaffingService(this.ctx, this.deps, this.state, this.workspaceSync);
-    this.changes = new RosterChangeService(this.ctx, this.deps, this.state, this.workspaceSync, this.seatOps);
   }
 
   listTasks(opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
@@ -68,8 +80,9 @@ export class RosterService {
     rationale: string | undefined,
     rows: StaffingRow[],
     availableModels?: readonly BackendModelList[],
-  ): { proposalSeq: BoardSeq; proposedSeats: Seat[] } {
-    return this.staffing.proposeStaffing(taskId, callerSeatId, rationale, rows, availableModels);
+    leadOwned = false,
+  ): { proposalSeq: BoardSeq; proposedSeats: Seat[]; autoApply: boolean } {
+    return this.staffing.proposeStaffing(taskId, callerSeatId, rationale, rows, availableModels, leadOwned);
   }
 
   decideStaffing(
@@ -77,10 +90,6 @@ export class RosterService {
     actor: 'user' | 'lead' = 'user',
   ): Promise<{ seats: Seat[] }> {
     return this.staffing.decideStaffing(params, actor);
-  }
-
-  requestStaff(taskId: TaskId, fromSeat: Seat, args: Record<string, unknown>): { seq: BoardSeq } {
-    return this.staffing.requestStaff(taskId, fromSeat, args);
   }
 
   idleRosterSeatIds(task: Task): SeatId[] {
@@ -100,16 +109,12 @@ export class RosterService {
     return this.seatOps.dismissSeat(taskId, seatId, discardUnmergedWork, opts);
   }
 
-  mcpDismiss(taskId: TaskId, args: Record<string, unknown>): Promise<Seat> {
+  mcpDismiss(taskId: TaskId, args: McpArgs<'dismiss'>): Promise<Seat> {
     return this.seatOps.mcpDismiss(taskId, args);
   }
 
-  renameSeat(taskId: TaskId, seatId: SeatId, rawHandle: string): Promise<{ seat: Seat; migratedExperiences: number; renamedSeatIds: SeatId[] }> {
+  renameSeat(taskId: TaskId, seatId: SeatId, rawHandle: string): Promise<{ seat: Seat; renamedSeatIds: SeatId[] }> {
     return this.seatOps.renameSeat(taskId, seatId, rawHandle);
-  }
-
-  mcpRenameSeat(taskId: TaskId, args: Record<string, unknown>) {
-    return this.seatOps.mcpRenameSeat(taskId, args);
   }
 
   outstandingWorkReason(taskId: TaskId, seatId: SeatId): string | null {
@@ -126,31 +131,5 @@ export class RosterService {
 
   reconcileOnStartup(): Promise<void> {
     return this.seatOps.reconcileOnStartup();
-  }
-
-
-  proposeRosterChange(
-    taskId: TaskId,
-    callerSeatId: SeatId,
-    args: Record<string, unknown>,
-    availableModels?: readonly BackendModelList[],
-  ): Promise<{ gateSeq: BoardSeq; status: 'pending'; seatIds: SeatId[]; items: RosterChangePlanItem[] }> {
-    return this.changes.proposeRosterChange(taskId, callerSeatId, args, availableModels);
-  }
-
-  applyRosterChangeImmediate(
-    taskId: TaskId,
-    callerSeatId: SeatId,
-    args: Record<string, unknown>,
-    availableModels?: readonly BackendModelList[],
-  ): Promise<{ status: 'approved'; mode: 'auto_applied'; auditSeq: BoardSeq; applied: RosterChangeAppliedItem[] }> {
-    return this.changes.applyRosterChangeImmediate(taskId, callerSeatId, args, availableModels);
-  }
-
-  decideRosterChange(
-    params: { taskId: TaskId; gateSeq: BoardSeq; decision: 'approve' | 'reject' },
-    actor: 'user' | 'lead' = 'user',
-  ): Promise<RosterChangeDecisionResult> {
-    return this.changes.decideRosterChange(params, actor);
   }
 }

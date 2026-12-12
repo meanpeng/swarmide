@@ -1,9 +1,15 @@
 import type {
-  CommandName, CommandParams, CommandResult,
-  RpcEventFrame, RpcEvents, RpcFrame, RpcRequestFrame, RpcResponseFrame,
+  CommandName,
+  CommandParams,
+  CommandResult,
+  RpcEventFrame,
+  RpcFrame,
+  RpcRequestFrame,
+  RpcResponseFrame,
 } from '@swarmide/shared';
 import { KernelError, toRpcError } from '../errors';
 import type { Coordinator } from '../orchestrator/coordinator';
+import type { KernelEvents } from '../util/kernel-events';
 import { createKnowledgeHandlers } from './handlers/knowledge';
 import { createReviewGateHandlers } from './handlers/review-gate';
 import { createTaskBoardHandlers } from './handlers/task-board';
@@ -11,7 +17,7 @@ import { createTeamSessionHandlers } from './handlers/team-session';
 import type { RpcHandlerMap } from './handlers/types';
 import { createWorkspaceHandlers } from './handlers/workspace';
 import { parseRpcParams } from './schemas/index';
-import { boardFeedEvent } from '../util/turn-message';
+import { projectLiveBoardEvent } from './board-feed';
 
 export const KERNEL_VERSION = '0.1.0';
 
@@ -25,7 +31,10 @@ export class RpcDispatcher {
   private accepting = true;
   private readonly inflight = new Set<Promise<unknown>>();
 
-  constructor(private readonly orch: Coordinator, private readonly kernelVersion: string = KERNEL_VERSION) {
+  constructor(
+    private readonly orch: Coordinator,
+    private readonly kernelVersion: string = KERNEL_VERSION,
+  ) {
     this.handlers = {
       ...createTaskBoardHandlers(this.orch, this.kernelVersion),
       ...createTeamSessionHandlers(this.orch),
@@ -39,7 +48,9 @@ export class RpcDispatcher {
     return Object.keys(this.handlers) as CommandName[];
   }
 
-  stopAccepting(): void { this.accepting = false; }
+  stopAccepting(): void {
+    this.accepting = false;
+  }
 
   async drain(): Promise<void> {
     while (this.inflight.size > 0) {
@@ -59,8 +70,11 @@ export class RpcDispatcher {
     const validated = parseRpcParams(method, params);
     const p = Promise.resolve(fn(validated, currentEventSeq));
     this.inflight.add(p);
-    try { return await p; }
-    finally { this.inflight.delete(p); }
+    try {
+      return await p;
+    } finally {
+      this.inflight.delete(p);
+    }
   }
 
   call<M extends CommandName>(method: M, params: CommandParams<M>): Promise<CommandResult<M>> {
@@ -73,13 +87,23 @@ export class RpcDispatcher {
     const unsub = this.orch.onEvent((event, payload) => {
       if (detached) return;
       eventSeq++;
-      const projected = event === 'board/appended' || event === 'board/updated'
-        ? { event: boardFeedEvent((payload as RpcEvents['board/appended']).event) }
-        : payload;
-      try { send({ kind: 'evt', eventSeq, event, payload: projected } as RpcEventFrame); }
-      catch { detach(); }
+      try {
+        if (event === 'board/appended' || event === 'board/updated') {
+          const record = (payload as KernelEvents['board/appended']).event;
+          send({ kind: 'evt', eventSeq, event, payload: { event: projectLiveBoardEvent(record) } });
+        } else {
+          send({ kind: 'evt', eventSeq, event, payload } as RpcEventFrame);
+        }
+      } catch {
+        detach();
+      }
     });
-    const detach = () => { if (!detached) { detached = true; unsub(); } };
+    const detach = () => {
+      if (!detached) {
+        detached = true;
+        unsub();
+      }
+    };
     const handleFrame = async (raw: unknown): Promise<void> => {
       if (detached || !raw || typeof raw !== 'object') return;
       const req = raw as Partial<RpcRequestFrame>;
@@ -91,7 +115,13 @@ export class RpcDispatcher {
       } catch (err) {
         res = { kind: 'res', id: req.id, ok: false, error: toRpcError(err) };
       }
-      if (!detached) { try { send(res); } catch { detach(); } }
+      if (!detached) {
+        try {
+          send(res);
+        } catch {
+          detach();
+        }
+      }
     };
     return { handleFrame, detach };
   }

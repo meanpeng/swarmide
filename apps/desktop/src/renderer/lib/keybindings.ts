@@ -1,9 +1,16 @@
 import { safeLocalStorage } from './utils';
 
 export type CommandId =
-  | 'palette.open' | 'search.open' | 'task.new' | 'task.export'
-  | 'view.chat' | 'view.board' | 'view.diff' | 'view.files'
-  | 'panel.toggleRight' | 'nav.settings';
+  | 'palette.open'
+  | 'search.open'
+  | 'task.new'
+  | 'task.export'
+  | 'view.chat'
+  | 'view.board'
+  | 'view.diff'
+  | 'view.files'
+  | 'panel.toggleRight'
+  | 'nav.settings';
 
 export interface CommandDef {
   id: CommandId;
@@ -29,23 +36,52 @@ export const COMMAND_DEFS: readonly CommandDef[] = [
 const MODIFIER_ORDER = ['Mod', 'Alt', 'Shift'] as const;
 const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Shift', 'Alt', 'AltGraph', 'Dead']);
 const MODIFIER_ALIASES = new Map<string, (typeof MODIFIER_ORDER)[number]>([
-  ['mod', 'Mod'], ['cmd', 'Mod'], ['meta', 'Mod'], ['ctrl', 'Mod'], ['control', 'Mod'], ['command', 'Mod'],
-  ['alt', 'Alt'], ['option', 'Alt'], ['shift', 'Shift'],
+  ['mod', 'Mod'],
+  ['cmd', 'Mod'],
+  ['meta', 'Mod'],
+  ['ctrl', 'Mod'],
+  ['control', 'Mod'],
+  ['command', 'Mod'],
+  ['alt', 'Alt'],
+  ['option', 'Alt'],
+  ['shift', 'Shift'],
 ]);
 const KEY_ALIASES = new Map<string, string>([
-  ['esc', 'Escape'], ['escape', 'Escape'], ['return', 'Enter'], ['enter', 'Enter'], ['space', 'Space'], [' ', 'Space'],
-  ['up', 'ArrowUp'], ['down', 'ArrowDown'], ['left', 'ArrowLeft'], ['right', 'ArrowRight'],
-  ['del', 'Delete'], ['delete', 'Delete'], ['backspace', 'Backspace'], ['tab', 'Tab'],
+  ['esc', 'Escape'],
+  ['escape', 'Escape'],
+  ['return', 'Enter'],
+  ['enter', 'Enter'],
+  ['space', 'Space'],
+  [' ', 'Space'],
+  ['up', 'ArrowUp'],
+  ['down', 'ArrowDown'],
+  ['left', 'ArrowLeft'],
+  ['right', 'ArrowRight'],
+  ['del', 'Delete'],
+  ['delete', 'Delete'],
+  ['backspace', 'Backspace'],
+  ['tab', 'Tab'],
 ]);
-const MAC_MODS = new Map<string, string>([['Mod', '⌘'], ['Alt', '⌥'], ['Shift', '⇧']]);
-const OTHER_MODS = new Map<string, string>([['Mod', 'Ctrl'], ['Alt', 'Alt'], ['Shift', 'Shift']]);
+const MAC_MODS = new Map<string, string>([
+  ['Mod', '⌘'],
+  ['Alt', '⌥'],
+  ['Shift', '⇧'],
+]);
+const OTHER_MODS = new Map<string, string>([
+  ['Mod', 'Ctrl'],
+  ['Alt', 'Alt'],
+  ['Shift', 'Shift'],
+]);
 
 function normalizeKey(raw: string): string {
   return KEY_ALIASES.get(raw.toLowerCase()) ?? (raw.length === 1 ? raw.toUpperCase() : raw[0]!.toUpperCase() + raw.slice(1));
 }
 
 export function normalizeCombo(combo: string): string | null {
-  const parts = combo.split('+').map((p) => p.trim()).filter(Boolean);
+  const parts = combo
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
   const keyIsPlus = combo.trim().endsWith('++');
   const mods = new Set<string>();
   let key: string | null = null;
@@ -70,11 +106,7 @@ interface KeyEventLike {
 
 export function comboFromEvent(e: KeyEventLike): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
-  const mods = [
-    ...(e.metaKey || e.ctrlKey ? ['Mod'] : []),
-    ...(e.altKey ? ['Alt'] : []),
-    ...(e.shiftKey ? ['Shift'] : []),
-  ];
+  const mods = [...(e.metaKey || e.ctrlKey ? ['Mod'] : []), ...(e.altKey ? ['Alt'] : []), ...(e.shiftKey ? ['Shift'] : [])];
   if (!mods.length) return null;
   let key = e.key;
   if (e.altKey && e.code) {
@@ -87,7 +119,10 @@ export function comboFromEvent(e: KeyEventLike): string | null {
 export function formatCombo(combo: string | null, isMac: boolean): string {
   if (!combo) return '未设置';
   const labels = isMac ? MAC_MODS : OTHER_MODS;
-  return combo.split('+').map((p) => labels.get(p) ?? p).join(isMac ? '' : '+');
+  return combo
+    .split('+')
+    .map((p) => labels.get(p) ?? p)
+    .join(isMac ? '' : '+');
 }
 
 export function resolveBindings(overrides: BindingMap = {}): Record<CommandId, string | null> {
@@ -95,7 +130,7 @@ export function resolveBindings(overrides: BindingMap = {}): Record<CommandId, s
   for (const def of COMMAND_DEFS) {
     if (Object.prototype.hasOwnProperty.call(overrides, def.id)) {
       const v = overrides[def.id];
-      out[def.id] = v === null ? null : (typeof v === 'string' ? normalizeCombo(v) : null) ?? def.defaultCombo;
+      out[def.id] = v === null ? null : ((typeof v === 'string' ? normalizeCombo(v) : null) ?? def.defaultCombo);
     } else {
       out[def.id] = def.defaultCombo;
     }
@@ -113,13 +148,11 @@ export function findConflicts(bindings: Record<CommandId, string | null>): Map<s
 }
 
 export const conflictsFor = (bindings: Record<CommandId, string | null>, id: CommandId, combo: string): CommandId[] =>
-  (Object.entries(bindings) as [CommandId, string | null][])
-    .filter(([other, c]) => other !== id && c === combo)
-    .map(([other]) => other);
+  (Object.entries(bindings) as [CommandId, string | null][]).filter(([other, c]) => other !== id && c === combo).map(([other]) => other);
 
 export function matchCommand(bindings: Record<CommandId, string | null>, e: KeyEventLike): CommandId | null {
   const combo = comboFromEvent(e);
-  return combo ? COMMAND_DEFS.find((d) => bindings[d.id] === combo)?.id ?? null : null;
+  return combo ? (COMMAND_DEFS.find((d) => bindings[d.id] === combo)?.id ?? null) : null;
 }
 
 export const KEYBINDINGS_STORAGE_KEY = 'tutti.keybindings.v1';

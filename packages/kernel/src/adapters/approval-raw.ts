@@ -15,6 +15,11 @@ export interface ApprovalRaw {
   input: unknown;
   /** Claude: the model retried a command OUTSIDE the OS sandbox (`dangerouslyDisableSandbox`). Never auto-approved. */
   sandboxEscape?: boolean;
+  /**
+   * The command will run inside the session's OS sandbox if approved (Claude: sandboxed session, Bash, no
+   * `dangerouslyDisableSandbox`). The CLI still asks for some shapes, e.g. `cd dir && <write>`; the sandbox bounds them.
+   */
+  confined?: boolean;
   /** Claude: the OS sandbox asks to open a network connection to this host (`SandboxNetworkAccess`). Hard gate. */
   networkHost?: string;
   /**
@@ -26,7 +31,10 @@ export interface ApprovalRaw {
 
 /** The adapter answered the request, but the engine could not honor the requested decision. */
 export class ApprovalDeliveryError extends Error {
-  constructor(readonly state: 'denied' | 'expired', message: string) {
+  constructor(
+    readonly state: 'denied' | 'expired',
+    message: string,
+  ) {
     super(message);
   }
 }

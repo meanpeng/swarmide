@@ -6,12 +6,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import type { ReviewCheckResult } from '@swarmide/shared';
-import { augmentedPath, resolveNodeBin } from '../../adapters/bins';
+import { augmentedPath, resolveNodeBin } from '../../util/bins';
 import { killGroup } from '../../util/transport';
 import { execCmd, gitOrThrow } from '../../worktree/git';
-import { detectSandboxLimitation } from './sandbox-limitation';
-
-export { detectSandboxLimitation };
 
 const SANDBOX = '/usr/bin/sandbox-exec';
 export const CHECK_TIMEOUT_MS = 120_000;
@@ -20,25 +17,30 @@ const CLASSIFY_OUTPUT_BYTES = 256_000;
 const READY = 'swarmide-review-check-ready\n';
 const TOOL_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const RUNTIME_READS = [
-  ...TOOL_PATHS, '/usr/lib', '/usr/share', '/usr/local/lib', '/opt/homebrew/lib', '/opt/homebrew/Cellar',
-  '/System/Library', '/System/Volumes/Preboot/Cryptexes/OS', '/Library/Apple', '/Library/Developer/CommandLineTools',
+  ...TOOL_PATHS,
+  '/usr/lib',
+  '/usr/share',
+  '/usr/local/lib',
+  '/opt/homebrew/lib',
+  '/opt/homebrew/Cellar',
+  '/System/Library',
+  '/System/Volumes/Preboot/Cryptexes/OS',
+  '/Library/Apple',
+  '/Library/Developer/CommandLineTools',
   '/private/var/db/timezone',
 ];
 
-export interface ExtendedReviewCheckResult extends ReviewCheckResult {
-  sandboxLimited?: true;
-  sandboxNotice?: string;
-}
+/** A check failure is reported as a failure; nothing is inferred from its output (plan C §5). */
+export type ExtendedReviewCheckResult = ReviewCheckResult;
 
 const SAFE_FILTER_TOKEN = /^[\w@.+:,/*-]+$/;
 const SAFE_WORKSPACE = /^[\w@.+-]+(?:\/[\w@.+-]+)*$/;
 
-export function isSafeReviewCheckWorkspace(workspace: string): boolean {
-  return SAFE_WORKSPACE.test(workspace) && !workspace.startsWith('-') &&
-    !workspace.includes('..') && !workspace.split('/').includes('.');
+function isSafeReviewCheckWorkspace(workspace: string): boolean {
+  return SAFE_WORKSPACE.test(workspace) && !workspace.startsWith('-') && !workspace.includes('..') && !workspace.split('/').includes('.');
 }
 
-export function splitReviewCheckFilter(filter?: string): string[] {
+function splitReviewCheckFilter(filter?: string): string[] {
   if (typeof filter !== 'string') return [];
   return filter.trim().split(/\s+/).filter(Boolean);
 }
@@ -49,16 +51,32 @@ export function isSafeReviewCheckFilter(filter: string): boolean {
   if (!trimmed || trimmed.length > 200 || /[\r\n\0]/.test(trimmed)) return false;
   const tokens = trimmed.split(/\s+/).filter(Boolean);
   if (tokens.length === 0 || tokens.length > 8) return false;
-  return tokens.every((tok) =>
-    !tok.startsWith('-') && !tok.startsWith('/') && !tok.startsWith('~') &&
-    !tok.split(/[\\/]/).includes('..') && SAFE_FILTER_TOKEN.test(tok));
+  return tokens.every(
+    (tok) =>
+      !tok.startsWith('-') &&
+      !tok.startsWith('/') &&
+      !tok.startsWith('~') &&
+      !tok.split(/[\\/]/).includes('..') &&
+      SAFE_FILTER_TOKEN.test(tok),
+  );
 }
 
-export function findNpm(): { node: string; cli: string } {
+function findNpm(): { node: string; cli: string } {
   const node = fs.realpathSync(resolveNodeBin());
-  for (const dir of new Set([path.dirname(node), ...augmentedPath().split(path.delimiter).filter((d) => path.isAbsolute(d))])) {
+  for (const dir of new Set([
+    path.dirname(node),
+    ...augmentedPath()
+      .split(path.delimiter)
+      .filter((d) => path.isAbsolute(d)),
+  ])) {
     const npm = path.join(dir, 'npm');
-    try { fs.accessSync(npm, fs.constants.X_OK); const cli = fs.realpathSync(npm); if (path.basename(cli) === 'npm-cli.js') return { node, cli }; } catch { /* next */ }
+    try {
+      fs.accessSync(npm, fs.constants.X_OK);
+      const cli = fs.realpathSync(npm);
+      if (path.basename(cli) === 'npm-cli.js') return { node, cli };
+    } catch {
+      /* next */
+    }
   }
   throw new Error('找不到 npm CLI，请先在本机安装 Node.js 和 npm。');
 }
@@ -66,19 +84,39 @@ export function findNpm(): { node: string; cli: string } {
 function sandboxProfile(root: string, node: string, npm: string): string {
   const tree = (dir: string) => `(subpath ${JSON.stringify(dir)})`;
   const readTrees = [root, ...RUNTIME_READS, path.dirname(path.dirname(npm))].map(tree).join(' ');
-  const readFiles = ['/', node, '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero', '/private/etc/localtime', '/private/etc/passwd'].map((f) => `(literal ${JSON.stringify(f)})`).join(' ');
+  const readFiles = [
+    '/',
+    node,
+    '/dev/null',
+    '/dev/random',
+    '/dev/urandom',
+    '/dev/zero',
+    '/private/etc/hosts',
+    '/private/etc/localtime',
+    '/private/etc/passwd',
+  ]
+    .map((f) => `(literal ${JSON.stringify(f)})`)
+    .join(' ');
   return [
-    '(version 1)', '(deny default)', '(allow process-exec process-fork)', '(allow process-info* signal (target same-sandbox))',
+    '(version 1)',
+    '(deny default)',
+    '(allow process-exec process-fork)',
+    '(allow process-info* signal (target same-sandbox))',
     '(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name "kern.hostname") (sysctl-name "kern.osrelease") (sysctl-name "kern.ostype") (sysctl-name "kern.version") (sysctl-name "kern.osproductversion") (sysctl-name "kern.osvariant_status"))',
     '(allow file-read-metadata file-test-existence)',
     `(allow file-read* file-map-executable ${readTrees} ${readFiles})`,
-    `(allow file-write* ${tree(root)})`, '(allow file-write-data (literal "/dev/null"))',
+    `(allow file-write* ${tree(root)})`,
+    '(allow file-write-data (literal "/dev/null"))',
   ].join('\n');
 }
 
 async function regularFile(file: string): Promise<Buffer | null> {
-  try { return (await fsp.lstat(file)).isFile() ? await fsp.readFile(file) : null; }
-  catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return null; }
+  try {
+    return (await fsp.lstat(file)).isFile() ? await fsp.readFile(file) : null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return null;
+  }
 }
 
 type DependencyReuse = { roots: string[] } | { reason: string };
@@ -88,12 +126,15 @@ const LOCK_NOT_COMPARABLE = '无法确认候选与本机依赖锁定信息一致
 
 function jsonObject(file: Buffer | null): Record<string, unknown> | null {
   if (!file) return null;
-  try { return asObject(JSON.parse(file.toString('utf8'))); }
-  catch { return null; }
+  try {
+    return asObject(JSON.parse(file.toString('utf8')));
+  } catch {
+    return null;
+  }
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function portableParts(loc: string): string[] | null {
@@ -102,15 +143,20 @@ function portableParts(loc: string): string[] | null {
 }
 
 async function entryStat(file: string): Promise<fs.Stats | null> {
-  try { return await fsp.lstat(file); }
-  catch (error) {
+  try {
+    return await fsp.lstat(file);
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
 }
 
 async function installedPackageLocation(
-  repo: string, snapshot: string, location: string, entry: Record<string, unknown>, mayBeOmitted: boolean,
+  repo: string,
+  snapshot: string,
+  location: string,
+  entry: Record<string, unknown>,
+  mayBeOmitted: boolean,
 ): Promise<'present' | 'omitted' | 'mismatch'> {
   const dir = path.join(repo, location);
   const stat = await entryStat(dir);
@@ -125,7 +171,7 @@ async function installedPackageLocation(
     const candidate = await fsp.realpath(path.join(snapshot, target)).catch(() => null);
     return local === path.join(repo, target) && candidate === path.join(snapshot, target) ? 'present' : 'mismatch';
   }
-  if (!stat.isDirectory() || await fsp.realpath(dir) !== dir) return 'mismatch';
+  if (!stat.isDirectory() || (await fsp.realpath(dir)) !== dir) return 'mismatch';
   const manifest = jsonObject(await regularFile(path.join(dir, 'package.json')));
   return typeof entry.version === 'string' && manifest?.version === entry.version ? 'present' : 'mismatch';
 }
@@ -140,8 +186,10 @@ export async function hasMatchingDependencies(repo: string, snapshot: string): P
     if (!local && !candidate) continue;
     if (!local || !candidate) return { reason: LOCK_NOT_COMPARABLE };
     locked = true;
-    const localLock = jsonObject(local), candidateLock = jsonObject(candidate);
-    const localPackages = asObject(localLock?.packages), candidatePackages = asObject(candidateLock?.packages);
+    const localLock = jsonObject(local),
+      candidateLock = jsonObject(candidate);
+    const localPackages = asObject(localLock?.packages),
+      candidatePackages = asObject(candidateLock?.packages);
     if (!localPackages || !candidatePackages) {
       // npm v1 lockfiles lack packages paths. Preserve exact-match reuse for those files.
       if (localLock?.lockfileVersion !== 1 || !local.equals(candidate)) return { reason: LOCK_NOT_COMPARABLE };
@@ -153,15 +201,23 @@ export async function hasMatchingDependencies(repo: string, snapshot: string): P
     for (const [location, value] of Object.entries(candidatePackages)) {
       const parts = location === '' ? [] : portableParts(location);
       if (!parts) return { reason: LOCK_NOT_COMPARABLE };
-      const entry = asObject(value), original = Object.hasOwn(localPackages, location) ? asObject(localPackages[location]) : null;
+      const entry = asObject(value),
+        original = Object.hasOwn(localPackages, location) ? asObject(localPackages[location]) : null;
       if (!entry) return { reason: LOCK_NOT_COMPARABLE };
-      if (!original || entry.version !== original.version || entry.resolved !== original.resolved ||
-        entry.integrity !== original.integrity || entry.link !== original.link) return { reason: DEPENDENCIES_CHANGED };
+      if (
+        !original ||
+        entry.version !== original.version ||
+        entry.resolved !== original.resolved ||
+        entry.integrity !== original.integrity ||
+        entry.link !== original.link
+      )
+        return { reason: DEPENDENCIES_CHANGED };
       const modules = parts.indexOf('node_modules');
       if (modules !== -1) {
-        const mayBeOmitted = entry.link !== true
-          && (original.optional === true || original.devOptional === true)
-          && (entry.optional === true || entry.devOptional === true);
+        const mayBeOmitted =
+          entry.link !== true &&
+          (original.optional === true || original.devOptional === true) &&
+          (entry.optional === true || entry.devOptional === true);
         installed.push({ location, root: parts.slice(0, modules).join('/'), entry, mayBeOmitted });
       }
     }
@@ -172,7 +228,10 @@ export async function hasMatchingDependencies(repo: string, snapshot: string): P
     }
   }
   if (locked) return { roots: [...roots] };
-  const [local, candidate] = await Promise.all([regularFile(path.join(repo, 'package.json')), regularFile(path.join(snapshot, 'package.json'))]);
+  const [local, candidate] = await Promise.all([
+    regularFile(path.join(repo, 'package.json')),
+    regularFile(path.join(snapshot, 'package.json')),
+  ]);
   return local && candidate && local.equals(candidate) ? { roots: [''] } : { reason: LOCK_NOT_COMPARABLE };
 }
 
@@ -216,7 +275,7 @@ async function copyDependencyRoots(
   if (roots.length === 0) return null;
   for (const relative of roots) {
     const target = path.join(snapshot, relative);
-    if (await fsp.realpath(target).catch(() => null) !== target || await entryStat(path.join(target, 'node_modules'))) {
+    if ((await fsp.realpath(target).catch(() => null)) !== target || (await entryStat(path.join(target, 'node_modules')))) {
       return '候选依赖目录无法安全写入，未复用本机 node_modules。';
     }
   }
@@ -243,24 +302,20 @@ async function copyDependencyRoots(
 }
 
 const cleanOutput = (output: string): string =>
-  stripVTControlCharacters(output).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+  stripVTControlCharacters(output)
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .trim();
 
-export function excerpt(output: string): string {
+function excerpt(output: string): string {
   const clean = cleanOutput(output);
   return clean.length > 4_000 ? '…（仅保留末尾 4000 字符）\n' + clean.slice(-4_000) : clean;
 }
 
-const missingTool = (logs: string) => /(?:^|\n)(?:sh: .*: (?:command )?not found|Error: Cannot find (?:module|package) ['"](?:@?[\w][\w./-]*)['"])/m.test(logs);
-
-function withSandboxNotice(result: ExtendedReviewCheckResult, classifyLogs: string, truncated: boolean): ExtendedReviewCheckResult {
-  if (result.status === 'passed' || truncated) return result;
-  const limit = detectSandboxLimitation(classifyLogs);
-  if (!limit) return result;
-  const output = result.output.includes(limit.sandboxNotice)
-    ? result.output
-    : [result.output, `[沙箱环境限制] ${limit.sandboxNotice}`].filter(Boolean).join('\n');
-  return { ...result, ...limit, output };
-}
+// Only recognize the runner's startup diagnostic; assertion failures may contain the same errno.
+const viteNetworkStartupFailure = (logs: string) =>
+  /Startup Error[^\n]*\n(?:[ \t]*\n)*Error: (?:getaddrinfo E(?:NOTFOUND|AI_AGAIN) localhost\b|(?:listen|connect|bind) EPERM\b)/.test(logs);
+const missingTool = (logs: string) =>
+  /(?:^|\n)(?:sh: .*: (?:command )?not found|Error: Cannot find (?:module|package) ['"](?:@?[\w][\w./-]*)['"])/m.test(logs);
 
 export interface CapturedProcessResult {
   exitCode: number | null;
@@ -277,16 +332,27 @@ export interface CapturedProcessResult {
 export function spawnCapturedProcess(
   bin: string,
   args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; outputBytes: number; classifyBytes?: number; signal: AbortSignal; readyMarker?: string },
+  opts: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    outputBytes: number;
+    classifyBytes?: number;
+    signal: AbortSignal;
+    readyMarker?: string;
+  },
 ): Promise<CapturedProcessResult> {
   return new Promise((resolve) => {
     const child = spawn(bin, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const marker = opts.readyMarker;
     const classifyLimit = Math.max(opts.outputBytes, opts.classifyBytes ?? opts.outputBytes);
-    let output: Buffer<ArrayBufferLike> = Buffer.alloc(0), prefix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    let output: Buffer<ArrayBufferLike> = Buffer.alloc(0),
+      prefix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let classifyBuf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let fullLogsTruncated = false;
-    let ready = !marker, timedOut = false, settled = false;
+    let ready = !marker,
+      timedOut = false,
+      settled = false;
     const capture = (data: Buffer) => {
       output = Buffer.concat([output, data]).subarray(-opts.outputBytes);
       if (classifyBuf.length + data.length > classifyLimit) {
@@ -305,7 +371,10 @@ export function spawnCapturedProcess(
     });
     child.stderr.on('data', capture);
     const stop = () => killGroup(child.pid, 'SIGKILL');
-    const timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, opts.timeoutMs);
     opts.signal.addEventListener('abort', stop, { once: true });
     if (opts.signal.aborted) stop();
     const settle = (exitCode: number | null, startupError: string | null) => {
@@ -323,29 +392,60 @@ export function spawnCapturedProcess(
         startupError,
       });
     };
-    child.once('error', (error) => { stop(); settle(null, error.message); });
+    child.once('error', (error) => {
+      stop();
+      settle(null, error.message);
+    });
     child.once('exit', stop);
     child.once('close', (exitCode) => settle(exitCode, null));
   });
 }
 
-async function execute(root: string, cwd: string, env: NodeJS.ProcessEnv, node: string, npm: string, npmArgs: string[], signal: AbortSignal): Promise<ExtendedReviewCheckResult> {
+async function execute(
+  root: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  node: string,
+  npm: string,
+  npmArgs: string[],
+  signal: AbortSignal,
+): Promise<ExtendedReviewCheckResult> {
   const command = ['npm', ...npmArgs].join(' ');
   const { exitCode, logs, fullLogs, fullLogsTruncated, timedOut, ready, startupError } = await spawnCapturedProcess(
     SANDBOX,
-    ['-p', sandboxProfile(root, node, npm), '/bin/sh', '-c', 'printf "%s" "$1"; shift; exec "$@"', 'review-check', READY, node, npm, ...npmArgs],
+    [
+      '-p',
+      sandboxProfile(root, node, npm),
+      '/bin/sh',
+      '-c',
+      'printf "%s" "$1"; shift; exec "$@"',
+      'review-check',
+      READY,
+      node,
+      npm,
+      ...npmArgs,
+    ],
     { cwd, env, timeoutMs: CHECK_TIMEOUT_MS, outputBytes: OUTPUT_BYTES, classifyBytes: CLASSIFY_OUTPUT_BYTES, signal, readyMarker: READY },
   );
   if (timedOut) return { command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') };
   const dependencyOrCommandMissing = exitCode === 127 || (exitCode !== 0 && missingTool(logs));
-  if (!ready || signal.aborted || exitCode === null || exitCode === 126 || dependencyOrCommandMissing) {
-    const reason = dependencyOrCommandMissing && ready ? '检查所需的命令或模块不可用。' : '沙箱或检查命令未能正常运行。';
+  const networkDenied = exitCode !== 0 && exitCode !== null && !fullLogsTruncated && viteNetworkStartupFailure(fullLogs);
+  if (!ready || signal.aborted || exitCode === null || exitCode === 126 || dependencyOrCommandMissing || networkDenied) {
+    const reason = !ready
+      ? '沙箱或检查命令未能正常运行。'
+      : dependencyOrCommandMissing
+        ? '检查所需的命令或模块不可用。'
+        : networkDenied
+          ? '检查需要网络或本机回环连接，检查沙箱不提供网络。'
+          : '沙箱或检查命令未能正常运行。';
     return {
-      command, status: 'unavailable', exitCode: ready ? exitCode : null,
-      output: [signal.aborted ? '检查已取消。' : startupError ?? reason, logs].filter(Boolean).join('\n'),
+      command,
+      status: 'unavailable',
+      exitCode: ready ? exitCode : null,
+      output: [signal.aborted ? '检查已取消。' : (startupError ?? reason), logs].filter(Boolean).join('\n'),
     };
   }
-  return withSandboxNotice({ command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs }, fullLogs, fullLogsTruncated);
+  return { command, status: exitCode === 0 ? 'passed' : 'failed', exitCode, output: logs };
 }
 
 /** Remove a temp tree bypassing Electron's ASAR fs interceptor (which can deadlock on node_modules/.../*.asar). */
@@ -359,8 +459,11 @@ export async function removeDirTree(dir: string): Promise<void> {
   const proc = process as { noAsar?: boolean };
   const prev = proc.noAsar;
   proc.noAsar = true;
-  try { await fsp.rm(dir, { recursive: true, force: true, maxRetries: 2 }); }
-  finally { proc.noAsar = prev; }
+  try {
+    await fsp.rm(dir, { recursive: true, force: true, maxRetries: 2 });
+  } finally {
+    proc.noAsar = prev;
+  }
 }
 
 interface ReviewCheckOptions {
@@ -381,7 +484,14 @@ export function reviewCheckCommand(script: string, options: ReviewCheckOptions):
 }
 
 async function prepareSnapshot(
-  root: string, cwd: string, repo: string, sha: string, env: NodeJS.ProcessEnv, node: string, npm: string, signal: AbortSignal,
+  root: string,
+  cwd: string,
+  repo: string,
+  sha: string,
+  env: NodeJS.ProcessEnv,
+  node: string,
+  npm: string,
+  signal: AbortSignal,
 ): Promise<void> {
   const opts = { env, signal };
   const format = sha.length === 64 ? '--object-format=sha256' : '--object-format=sha1';
@@ -399,8 +509,12 @@ async function prepareSnapshot(
 }
 
 export async function runReviewCheck(
-  repo: string, sha: string, script: string, signal: AbortSignal,
-  cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>, options: ReviewCheckOptions = {},
+  repo: string,
+  sha: string,
+  script: string,
+  signal: AbortSignal,
+  cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>,
+  options: ReviewCheckOptions = {},
 ): Promise<ExtendedReviewCheckResult> {
   const { depSources = [repo], workspace, filter } = options;
   if (workspace !== undefined && !isSafeReviewCheckWorkspace(workspace)) {
@@ -416,13 +530,22 @@ export async function runReviewCheck(
     await fsp.access(SANDBOX, fs.constants.X_OK);
     const { node, cli } = findNpm();
     root = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'swarmide-review-'));
-    const cwd = path.join(root, 'repo'), home = path.join(root, 'home'), tmp = path.join(root, 'tmp');
+    const cwd = path.join(root, 'repo'),
+      home = path.join(root, 'home'),
+      tmp = path.join(root, 'tmp');
     await Promise.all([cwd, home, tmp].map((d) => fsp.mkdir(d)));
     const env: NodeJS.ProcessEnv = {
       PATH: [...new Set([path.dirname(node), ...TOOL_PATHS])].join(path.delimiter),
-      HOME: home, TMPDIR: tmp, CI: 'true', LC_ALL: 'C', NO_COLOR: '1',
-      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
-      npm_config_globalconfig: '/dev/null', npm_config_offline: 'true',
+      HOME: home,
+      TMPDIR: tmp,
+      CI: 'true',
+      LC_ALL: 'C',
+      NO_COLOR: '1',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+      npm_config_globalconfig: '/dev/null',
+      npm_config_offline: 'true',
     };
     if (workspace !== undefined) env.npm_config_include_workspace_root = 'false';
     await prepareSnapshot(root, cwd, repo, sha, env, node, cli, signal);

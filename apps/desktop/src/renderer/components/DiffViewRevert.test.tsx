@@ -9,11 +9,20 @@ import { useSwarmSelector } from '../store/SwarmContext';
 
 function Notices() {
   const notices = useSwarmSelector((s) => s.notices);
-  return <ul>{notices.map((n) => <li key={n.id}>{n.message}</li>)}</ul>;
+  return (
+    <ul>
+      {notices.map((n) => (
+        <li key={n.id}>{n.message}</li>
+      ))}
+    </ul>
+  );
 }
 
 const status = (fingerprint: string, unifiedDiff: string | null = null): GitWorkspaceStatus => ({
-  isGitRepo: true, branch: 'main', headSha: 'abc', rawDiffStat: '',
+  isGitRepo: true,
+  branch: 'main',
+  headSha: 'abc',
+  rawDiffStat: '',
   files: [{ path: 'a.ts', status: 'modified', staged: false, additions: 1, deletions: 0, unifiedDiff, fingerprint }],
 });
 const conflict = () => Object.assign(new Error('file changed'), { code: 'conflict' });
@@ -21,15 +30,32 @@ const conflict = () => Object.assign(new Error('file changed'), { code: 'conflic
 async function setup(onRevert: (params: { expectedFingerprint?: string }) => Promise<unknown>) {
   const h = createKernelTestHarness();
   const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
-  const state = { fingerprint: 'fp-1', gitDiff: null as string | null, statusCalls: 0, reverts: [] as Array<{ path: string; expectedFingerprint?: string }> };
+  const state = {
+    fingerprint: 'fp-1',
+    gitDiff: null as string | null,
+    statusCalls: 0,
+    reverts: [] as Array<{ path: string; expectedFingerprint?: string }>,
+  };
   const { client, emit } = wrapKernelClient(h.client, ((method: string, params: never, fallback: () => Promise<unknown>) => {
-    if (method === 'git/status') { state.statusCalls++; return Promise.resolve(status(state.fingerprint, state.gitDiff)); }
-    if (method === 'git/revert') { state.reverts.push(params); return onRevert(params); }
+    if (method === 'git/status') {
+      state.statusCalls++;
+      return Promise.resolve(status(state.fingerprint, state.gitDiff));
+    }
+    if (method === 'git/revert') {
+      state.reverts.push(params);
+      return onRevert(params);
+    }
     if (method === 'delivery/list') return Promise.resolve([]);
     return fallback();
   }) as never);
   const user = userEvent.setup();
-  renderWithSwarm(client, <><DiffView /><Notices /></>);
+  renderWithSwarm(
+    client,
+    <>
+      <DiffView />
+      <Notices />
+    </>,
+  );
   await user.click(await screen.findByTestId('delivery-item-workspace', {}, { timeout: 4000 }));
   return { state, user, emit, seed };
 }
@@ -72,10 +98,24 @@ describe('DiffView file revert fingerprint guard', () => {
 
   it('previews and pins the git/status record even when an agent-captured patch exists for the same path', async () => {
     const { state, user, emit, seed } = await setup(async () => ({ ok: true }));
-    emit('engine/event', {
-      taskId: seed.taskUiId, seatId: seed.backendId,
-      event: { type: 'diff', sessionId: 'sess-t1-backend' as never, backend: 'codex', turnId: null, at: Date.now(), toolCallId: 'tc-1', path: 'a.ts', unifiedDiff: '@@ -1,1 +1,1 @@\n-old\n+capturedVersionA\n' },
-    }, 901);
+    emit(
+      'engine/event',
+      {
+        taskId: seed.taskUiId,
+        seatId: seed.backendId,
+        event: {
+          type: 'diff',
+          sessionId: 'sess-t1-backend' as never,
+          backend: 'codex',
+          turnId: null,
+          at: Date.now(),
+          toolCallId: 'tc-1',
+          path: 'a.ts',
+          unifiedDiff: '@@ -1,1 +1,1 @@\n-old\n+capturedVersionA\n',
+        },
+      },
+      901,
+    );
     state.fingerprint = 'fp-B';
     state.gitDiff = '@@ -1,1 +1,1 @@\n-old\n+workspaceVersionB\n';
     await user.click(screen.getByRole('button', { name: /刷新变更/ }));

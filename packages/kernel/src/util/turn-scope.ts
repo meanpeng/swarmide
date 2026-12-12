@@ -25,9 +25,8 @@ function actorScope(e: ScopedEvent): ToolTurnScope | null {
   const scope = toolTurnScope.getStore();
   if (!scope || scope.taskId !== e.taskId) return null;
   const p = e.payload && typeof e.payload === 'object' ? (e.payload as Record<string, unknown>) : null;
-  const actedBySeat = e.from.kind === 'seat'
-    ? e.from.seatId === scope.seatId
-    : e.from.kind === 'kernel' && ACTOR_KEYS.some((k) => p?.[k] === scope.seatId);
+  const actedBySeat =
+    e.from.kind === 'seat' ? e.from.seatId === scope.seatId : e.from.kind === 'kernel' && ACTOR_KEYS.some((k) => p?.[k] === scope.seatId);
   return actedBySeat ? scope : null;
 }
 

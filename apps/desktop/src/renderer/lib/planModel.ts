@@ -82,8 +82,11 @@ export function buildLeadBarModel(params: LeadBarParams): LeadBarModel {
 }
 
 function resolveMember(
-  member: NonNullable<PlanStepView['members']>[number], step: PlanStepView, isCurrent: boolean,
-  seatById: ReadonlyMap<SeatId, Seat>, activityBySeatId: LeadBarParams['activityBySeatId'],
+  member: NonNullable<PlanStepView['members']>[number],
+  step: PlanStepView,
+  isCurrent: boolean,
+  seatById: ReadonlyMap<SeatId, Seat>,
+  activityBySeatId: LeadBarParams['activityBySeatId'],
 ): LeadBarMember {
   const seat = member.seatId ? seatById.get(member.seatId) : undefined;
   if (!seat) {
@@ -98,8 +101,13 @@ function resolveMember(
   }
   const activity = state === 'running' ? activityBySeatId?.[seat.id] : undefined;
   return {
-    seatId: seat.id, label: seat.handle, state, runtime: seat.runtime,
-    ephemeral: Boolean(seat.ephemeral), dismissed, ...(activity ? { activity } : {}),
+    seatId: seat.id,
+    label: seat.handle,
+    state,
+    runtime: seat.runtime,
+    ephemeral: Boolean(seat.ephemeral),
+    dismissed,
+    ...(activity ? { activity } : {}),
   };
 }
 
