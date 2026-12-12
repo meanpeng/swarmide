@@ -49,8 +49,7 @@ export const SANDBOX_DENY_READ: readonly string[] = [
 /**
  * Kernel-owned entries of the data directory no agent may read: the database (board, settings, the AI review key),
  * its backups, and the private CLI homes that hold copied login credentials. Worktrees and attachments under the same
- * directory stay readable, so the data directory itself is not denied. So does `agy-mcp` (`AGY_MCP_SCHEMA_DIR`): it
- * holds only the swarm MCP tool schemas agy members must read.
+ * directory stay readable, so the data directory itself is not denied.
  */
 const KERNEL_PROTECTED_ENTRIES: readonly string[] = [
   'kernel.sqlite',

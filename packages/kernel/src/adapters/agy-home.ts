@@ -31,15 +31,27 @@ export interface AgyHomeInput {
 
 const SETTINGS_KEYS = ['toolPermission', 'enableTerminalSandbox'] as const;
 export const AGY_SHARED_STORE = ['conversations', 'brain', 'annotations', 'implicit'] as const;
-/**
- * agy lazy-loads MCP tool schemas: the model reads `<appDataDir>/mcp/<server>/<tool>.json` with `read_file`. The homes
- * are read-denied as kernel data (credentials, other sessions' conversations); an agy deny always beats a narrower
- * allow, but agy checks the resolved path. So in a home that never loads the user's MCP config (read-only and member
- * profiles), `mcp/swarm` is a link into this sibling of the homes root, where agy writes the schemas of the kernel's
- * own swarm server. Nothing else of a home is linked, and nothing is moved out of it.
- */
-export const AGY_MCP_SCHEMA_DIR = 'agy-mcp';
 const SWARM_MCP_SERVER = 'swarm';
+/** Fixed profile directory names under `agy-home` that a sibling profile must never read even before they exist. */
+const KNOWN_PROFILE_KEYS: readonly string[] = [
+  'read-only',
+  'full-lead',
+  'standard-lead',
+  'full-member',
+  'full-member-guarded',
+  'standard-member',
+];
+/** Sensitive files/directories under `<home>/antigravity-cli` (outside `mcp/swarm`) that must remain read-denied. */
+const AGY_APP_DENY_ENTRIES: readonly string[] = [
+  'settings.json',
+  'conversation_summaries.db',
+  'jetbox_summaries_proto.pb',
+  'jetski_state.pbtxt',
+  'installation_id',
+  'log',
+  'cache',
+  'crashes',
+];
 export const AGY_SANDBOX_SETTINGS: Readonly<Record<string, unknown>> = {
   enableTerminalSandbox: true,
   toolPermission: 'proceed-in-sandbox',
@@ -148,51 +160,66 @@ function linkShared(app: string, store: string, name: string): void {
   fs.symlinkSync(shared, local, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-/** True when every listed entry below `base` is a real directory (no symlink planted on the way). */
-function realDirs(base: string, parts: readonly string[]): boolean {
-  let p = base;
-  for (const part of parts) {
-    p = path.join(p, part);
-    try {
-      if (!fs.lstatSync(p).isDirectory()) return false;
-    } catch {
-      return false;
-    }
+function listDirNames(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
   }
-  return true;
 }
 
 /**
- * Points `<app>/mcp/swarm` at `<schemaRoot>/<key>/swarm` (see `AGY_MCP_SCHEMA_DIR`). Best effort: on any doubt the home
- * keeps what it has (schemas then stay unreadable, never more readable). A swarm schema directory agy wrote before is
- * renamed aside inside the private home, never moved out or deleted. Profiles that load the user's MCP config (leads)
- * are left untouched: a user server named `swarm`, or an agy process started with one, could write its schemas there.
+ * Removes any legacy symlink at `<app>/mcp/swarm` left by older versions (which pointed outside `--gemini-dir`).
+ * Newer agy versions enforce a hardcoded system protection boundary that rejects symlinks escaping `--gemini-dir`,
+ * so `mcp/swarm` must remain a real directory inside the home.
  */
-function linkSwarmSchemas(app: string, schemaRoot: string, profile: AgyHomeProfile): void {
+function clearSwarmSchemaLink(app: string, profile: AgyHomeProfile): void {
   if (profile.userMcp) return;
-  const mcp = path.join(app, 'mcp'),
-    local = path.join(mcp, SWARM_MCP_SERVER);
-  const target = path.join(schemaRoot, profile.key, SWARM_MCP_SERVER);
+  const local = path.join(app, 'mcp', SWARM_MCP_SERVER);
   try {
-    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(mcp, { recursive: true, mode: 0o700 });
-    if (!realDirs(path.dirname(schemaRoot), [path.basename(schemaRoot), profile.key, SWARM_MCP_SERVER]) || !realDirs(app, ['mcp'])) return;
-    let st: fs.Stats | null = null;
-    try {
-      st = fs.lstatSync(local);
-    } catch {
-      /* missing */
-    }
-    if (st?.isSymbolicLink()) {
-      if (path.resolve(mcp, fs.readlinkSync(local)) === target) return;
-      fs.unlinkSync(local);
-    } else if (st?.isDirectory()) {
-      fs.renameSync(local, path.join(mcp, `.${SWARM_MCP_SERVER}-local-${Date.now()}-${process.pid}`));
-    } else if (st) return;
-    fs.symlinkSync(target, local, process.platform === 'win32' ? 'junction' : 'dir');
+    if (fs.lstatSync(local).isSymbolicLink()) fs.unlinkSync(local);
   } catch {
-    /* a concurrent agy recreated the entry, or the fs refused: leave the home as it is */
+    /* missing or already a real directory */
   }
+}
+
+/**
+ * agy lazy-loads MCP tool schemas by reading `<home>/antigravity-cli/mcp/swarm/<tool>.json` with `read_file`.
+ * Because agy checks deny rules against the caller's path (and a deny always beats a narrower allow), denying the
+ * entire `agy-home` root blocks `mcp/swarm` too. For non-userMcp profiles, replace a whole-root `read_file(<root>)`
+ * entry with fine-grained denies covering `shared-store`, all sibling profiles, `<home>/config`, all non-`mcp`
+ * entries under `<home>/antigravity-cli`, and any non-`swarm` entries under `<home>/antigravity-cli/mcp`.
+ */
+function scopeHomeRootDeny(root: string, dir: string, app: string, profile: AgyHomeProfile): string[] {
+  if (profile.userMcp) return [...profile.deny];
+  const rootTargets = new Set([`read_file(${root})`, `read_file(${realpath(root)})`]);
+  if (!profile.deny.some((rule) => rootTargets.has(rule))) return [...profile.deny];
+
+  const scoped: string[] = [];
+  const add = (p: string) => scoped.push(`read_file(${p})`);
+
+  add(path.join(root, 'shared-store'));
+  const siblings = new Set([...KNOWN_PROFILE_KEYS, ...listDirNames(root)]);
+  siblings.delete(profile.key);
+  siblings.delete('shared-store');
+  for (const name of siblings) add(path.join(root, name));
+
+  add(path.join(dir, 'config'));
+  const appEntries = new Set([...AGY_SHARED_STORE, ...AGY_APP_DENY_ENTRIES, ...listDirNames(app)]);
+  appEntries.delete('mcp');
+  for (const name of appEntries) add(path.join(app, name));
+
+  const mcpDir = path.join(app, 'mcp');
+  for (const name of listDirNames(mcpDir)) {
+    if (name !== SWARM_MCP_SERVER) add(path.join(mcpDir, name));
+  }
+
+  const out: string[] = [];
+  for (const rule of profile.deny) {
+    if (rootTargets.has(rule)) out.push(...scoped);
+    else out.push(rule);
+  }
+  return [...new Set(out)];
 }
 
 function copyIfPresent(source: string, target: string): void {
@@ -217,7 +244,7 @@ export function prepareAgyHome(root: string, profile: AgyHomeProfile, userHome: 
   fs.mkdirSync(app, { recursive: true, mode: 0o700 });
   const store = path.join(root, 'shared-store');
   for (const name of AGY_SHARED_STORE) linkShared(app, store, name);
-  linkSwarmSchemas(app, path.join(path.dirname(root), AGY_MCP_SCHEMA_DIR), profile);
+  clearSwarmSchemaLink(app, profile);
   // Without `.migrated`, agy's first-run migration overwrites config.json from the app data dir.
   const marker = path.join(config, '.migrated');
   if (!fs.existsSync(marker)) writePrivate(marker, '');
@@ -228,7 +255,7 @@ export function prepareAgyHome(root: string, profile: AgyHomeProfile, userHome: 
     cfg.userSettings && typeof cfg.userSettings === 'object' && !Array.isArray(cfg.userSettings)
       ? { ...(cfg.userSettings as Record<string, unknown>) }
       : {};
-  userSettings.globalPermissionGrants = { allow: [...profile.allow], deny: [...profile.deny] };
+  userSettings.globalPermissionGrants = { allow: [...profile.allow], deny: scopeHomeRootDeny(root, dir, app, profile) };
   writePrivate(configFile, `${JSON.stringify({ ...cfg, userSettings }, null, 2)}\n`);
 
   const settingsFile = path.join(app, 'settings.json');
