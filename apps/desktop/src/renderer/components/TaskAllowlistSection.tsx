@@ -1,8 +1,7 @@
 import { attentionApprovals } from '../store/taskState';
 import { useCallback, useEffect, useState } from 'react';
-import { X } from 'lucide-react';
 import type { SeatId, TaskAllowEntry } from '@swarmide/shared';
-import { Button } from '@/components/ui';
+import { Button, ListGroup, SectionLabel } from '@/components/ui';
 import { useSwarmControllers } from '../store/SwarmContext';
 import { errorMessage } from './shared';
 import { useShallowSwarm } from './useShallowSelector';
@@ -50,19 +49,13 @@ export function TaskAllowlistSection({ seatId }: { seatId: SeatId }) {
 
   return (
     <div data-testid="task-allowlist" className="space-y-2 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-foreground">本任务白名单</span>
-        <span className="text-2xs text-muted-foreground">仅本任务有效，不会带到别的任务</span>
-      </div>
+      <SectionLabel>本任务自动放行的命令</SectionLabel>
       {!entries.length ? (
-        <p className="text-xs text-muted-foreground">还没有记住任何命令。审批时选「本任务内同类都允许」会出现在这里。</p>
+        <p className="text-xs text-muted-foreground">暂无。审批时选「本任务内同类都允许」的命令会列在这里，只在本任务有效。</p>
       ) : (
-        <ul className="space-y-1.5">
+        <ListGroup role="list">
           {entries.map((e) => (
-            <li
-              key={e.pattern}
-              className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5"
-            >
+            <div role="listitem" key={e.pattern} className="flex items-center justify-between gap-2 py-1.5 pr-1.5 pl-3.5">
               <code className="min-w-0 truncate font-mono text-xs text-foreground" title={e.display}>
                 {e.display}
               </code>
@@ -73,14 +66,13 @@ export function TaskAllowlistSection({ seatId }: { seatId: SeatId }) {
                 disabled={busy === e.pattern}
                 onClick={() => void revoke(e.pattern)}
                 aria-label={`撤销 ${e.display}`}
-                className="h-6 shrink-0 gap-0.5 px-1.5 text-2xs text-muted-foreground hover:text-destructive-subtle-foreground"
+                className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-destructive-subtle-foreground"
               >
-                <X className="size-3" />
                 撤销
               </Button>
-            </li>
+            </div>
           ))}
-        </ul>
+        </ListGroup>
       )}
       {error && (
         <p role="alert" className="text-2xs text-destructive-subtle-foreground">

@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, FolderGit2, GitBranch, GitCommitHorizontal, Loader2, Minimize2, Pencil, RotateCcw, Shield, Square, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, Loader2, Pencil, Square, X } from 'lucide-react';
 import { BACKEND_LABEL } from '@swarmide/shared';
 import {
-  Badge,
   Button,
+  ListGroup,
   Progress,
-  Separator,
   Sheet,
   SheetClose,
   SheetContent,
@@ -13,7 +12,6 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
-  SectionLabel,
 } from '@/components/ui';
 import { getSeatSession, useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
@@ -34,6 +32,19 @@ import { TaskAllowlistSection } from './TaskAllowlistSection';
 import { SeatExperienceSection } from './experience/SeatExperienceSection';
 import { errorMessage } from './shared';
 import { EphemeralTag } from './EphemeralTag';
+
+/** One line of the member's setup: what it is on the left, its value on the right. */
+function Fact({ label, note, children }: { label: string; note?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-1.5">
+      <span className="text-muted-foreground">
+        {label}
+        {note && <span className="ml-2 text-xs text-info-subtle-foreground">{note}</span>}
+      </span>
+      <span className="flex flex-wrap items-center gap-1.5">{children}</span>
+    </div>
+  );
+}
 
 export function SeatDrawer() {
   const {
@@ -56,6 +67,7 @@ export function SeatDrawer() {
 
   const [contextBusy, setContextBusy] = useState<'compact' | 'reset' | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
@@ -74,6 +86,7 @@ export function SeatDrawer() {
     prevDrawerSeatIdRef.current = drawerSeatId;
     setRenaming(false);
     setRenameError(null);
+    setConfirmingReset(false);
     if (wasOpen && !drawerSeatId) {
       const target = returnFocusElRef.current;
       returnFocusElRef.current = null;
@@ -153,7 +166,7 @@ export function SeatDrawer() {
       >
         <SheetHeader className="flex-row items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <SeatAvatar handle={seat.handle} size={32} runtime={seat.runtime} />
+            <SeatAvatar handle={seat.handle} size={40} runtime={seat.runtime} />
             <div className="min-w-0">
               {renaming ? (
                 <div className="space-y-1">
@@ -233,20 +246,11 @@ export function SeatDrawer() {
                       <Pencil className="size-3" />
                     </Button>
                   )}
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium ${rt.badgeClass}`}
-                  >
-                    <span className={`size-1.5 rounded-full ${rt.dotClass}`} />
-                    {rt.text}
-                  </span>
                 </div>
               )}
               <SheetDescription className="mt-0.5 flex items-center gap-1.5 text-xs">
-                <BackendIcon backend={seat.model.backend} size={12} />
-                <span className="truncate">
-                  {formatModelShortName(seat.model.modelId)}
-                  {seat.model.effort ? ` (${formatEffortLabel(seat.model.effort)})` : ''} · {BACKEND_LABEL[seat.model.backend]}
-                </span>
+                <span aria-hidden="true" className={`size-1.5 rounded-full ${rt.dotClass}`} />
+                {rt.text}
               </SheetDescription>
             </div>
           </div>
@@ -263,7 +267,7 @@ export function SeatDrawer() {
           </SheetClose>
         </SheetHeader>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+        <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
           {isRecoverableSeatFailure(seat) && (
             <SeatRecoveryBanner
               seat={seat}
@@ -274,145 +278,134 @@ export function SeatDrawer() {
             />
           )}
 
-          <section className="space-y-1.5" data-testid="seat-drawer-charter">
-            <SectionLabel>成员职责</SectionLabel>
-            <div className="rounded-xl border border-border bg-surface px-3 py-2.5 text-ui leading-relaxed text-foreground">
-              <MarkdownContent
-                content={
-                  seat.role === 'lead'
-                    ? seat.charter.responsibility.replace(/^任务主理(?=[:：]|$)/, '任务主控')
-                    : seat.charter.responsibility
-                }
-                compact
-                preserveLineBreaks
-              />
-            </div>
+          <section data-testid="seat-drawer-charter" aria-label="成员职责" className="text-ui leading-relaxed text-foreground">
+            <MarkdownContent
+              content={
+                seat.role === 'lead' ? seat.charter.responsibility.replace(/^任务主理(?=[:：]|$)/, '任务主控') : seat.charter.responsibility
+              }
+              compact
+              preserveLineBreaks
+            />
           </section>
 
-          <section className="space-y-2.5" data-testid="seat-drawer-config">
-            <SectionLabel>模型与权限配置</SectionLabel>
-            <div className="space-y-3 rounded-xl border border-border bg-card p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <span className="text-xs text-muted-foreground">当前模型</span>
-                  {pendingSeatModels[seat.id] && <span className="text-2xs text-info-subtle-foreground">待切换 · 发送新消息时生效</span>}
-                </div>
-                {modelLists.length > 0 && !isRunning ? (
-                  <ModelPicker
-                    value={displayedModel}
-                    modelLists={modelLists}
-                    open={modelPickerOpen}
-                    onOpenChange={setModelPickerOpen}
-                    onChange={(m) => {
-                      setModelPickerOpen(false);
-                      stageSeatModel(seat.id, m);
-                    }}
-                  />
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
-                    <BackendIcon backend={displayedModel.backend} size={12} />
-                    {formatModelShortName(displayedModel.modelId)}
-                  </span>
-                )}
-              </div>
-              <Separator />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Shield className="size-3.5" />
-                  权限策略
+          <ListGroup data-testid="seat-drawer-config" className="text-ui">
+            <Fact label="模型" note={pendingSeatModels[seat.id] && '发送新消息时切换'}>
+              {modelLists.length > 0 && !isRunning ? (
+                <ModelPicker
+                  value={displayedModel}
+                  modelLists={modelLists}
+                  open={modelPickerOpen}
+                  onOpenChange={setModelPickerOpen}
+                  onChange={(m) => {
+                    setModelPickerOpen(false);
+                    stageSeatModel(seat.id, m);
+                  }}
+                />
+              ) : (
+                <span className="inline-flex items-center gap-1.5" title={BACKEND_LABEL[displayedModel.backend]}>
+                  <BackendIcon backend={displayedModel.backend} size={12} />
+                  {formatModelShortName(displayedModel.modelId)}
+                  {displayedModel.effort && <span className="text-muted-foreground">{formatEffortLabel(displayedModel.effort)}</span>}
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={seat.permission === 'full_access' ? 'destructive' : 'secondary'}>
-                    {seat.access === 'read' ? '只读岗' : '写入岗'} · {formatPermissionLabel(seat.permission)}
-                  </Badge>
-                  <SandboxBadge backend={seat.model.backend} permission={seat.permission} />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section className="space-y-2.5" data-testid="seat-drawer-context">
-            <div className="flex items-center justify-between gap-2">
-              <SectionLabel as="span">上下文用量</SectionLabel>
-              <span className="text-xs font-medium tabular-nums text-foreground">
-                {ctx.headline} <span className="font-normal text-muted-foreground">({ctx.detail})</span>
+              )}
+            </Fact>
+            <Fact label="权限">
+              <span className={seat.permission === 'full_access' ? 'text-destructive-subtle-foreground' : undefined}>
+                {seat.access === 'read' ? '只读岗' : '写入岗'}，{formatPermissionLabel(seat.permission)}
               </span>
-            </div>
-            <div className="space-y-3 rounded-xl border border-border bg-card p-3">
+              <SandboxBadge backend={seat.model.backend} permission={seat.permission} />
+            </Fact>
+            <div data-testid="seat-drawer-context" className="space-y-2.5 px-3.5 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">上下文</span>
+                <span className="tabular-nums">
+                  {ctx.headline} <span className="text-muted-foreground">{ctx.detail}</span>
+                </span>
+              </div>
               <Progress
                 value={contextPct}
+                className="h-1 bg-border"
                 indicatorClassName={contextPct >= 85 ? 'bg-destructive' : contextPct >= 65 ? 'bg-warning' : 'bg-primary'}
               />
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isRunning || contextBusy !== null}
-                  data-testid="seat-drawer-compact-btn"
-                  onClick={() => void runContextAction('compact')}
-                >
-                  {contextBusy === 'compact' ? <Loader2 className="size-3 animate-spin" /> : <Minimize2 className="size-3" />}压缩上下文
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isRunning || contextBusy !== null}
-                  data-testid="seat-drawer-reset-btn"
-                  onClick={() => void runContextAction('reset')}
-                  className="text-muted-foreground hover:border-destructive-line hover:text-destructive-subtle-foreground"
-                >
-                  {contextBusy === 'reset' ? <Loader2 className="size-3 animate-spin" /> : <RotateCcw className="size-3" />}重置上下文
-                </Button>
-              </div>
+              {confirmingReset ? (
+                <div role="group" aria-label="确认重置上下文" className="space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    @{seat.handle} 会忘掉之前的对话，下一条消息从全新会话开始。代码改动不受影响，重置后不能撤销。
+                  </p>
+                  <div className="flex justify-end gap-1.5">
+                    <Button type="button" variant="ghost" size="sm" autoFocus onClick={() => setConfirmingReset(false)}>
+                      取消
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      disabled={isRunning || contextBusy !== null}
+                      data-testid="seat-drawer-reset-confirm"
+                      onClick={() => {
+                        setConfirmingReset(false);
+                        void runContextAction('reset');
+                      }}
+                    >
+                      确认重置
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isRunning || contextBusy !== null}
+                    data-testid="seat-drawer-reset-btn"
+                    onClick={() => setConfirmingReset(true)}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    {contextBusy === 'reset' && <Loader2 className="size-3 animate-spin" />}
+                    重置
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isRunning || contextBusy !== null}
+                    data-testid="seat-drawer-compact-btn"
+                    onClick={() => void runContextAction('compact')}
+                  >
+                    {contextBusy === 'compact' && <Loader2 className="size-3 animate-spin" />}
+                    压缩
+                  </Button>
+                </div>
+              )}
               {contextError && (
-                <p role="alert" className="text-2xs text-destructive-subtle-foreground">
+                <p role="alert" className="text-xs text-destructive-subtle-foreground">
                   {contextError}
                 </p>
               )}
             </div>
-          </section>
-
-          {seat.worktree && (
-            <section className="space-y-2" data-testid="seat-drawer-worktree">
-              <div className="flex items-center justify-between gap-2">
-                <SectionLabel as="span">工作树状态</SectionLabel>
-                <div className="flex items-center gap-1.5">
-                  <Badge variant={seat.worktree.dirty ? 'warning' : 'success'}>
-                    {seat.worktree.dirty ? '存在未提交改动' : '工作树干净'}
-                  </Badge>
-                  {seat.worktree.headSha && seat.worktree.headSha !== seat.worktree.baseSha && (
-                    <Badge variant="info" className="font-mono">
-                      HEAD {seat.worktree.headSha.slice(0, 7)}
-                    </Badge>
-                  )}
-                </div>
-              </div>
-              <div className="space-y-1.5 rounded-xl border border-border bg-card p-3 font-mono text-xs text-foreground">
-                <div className="flex items-center gap-2">
-                  <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate" title={seat.worktree.branch}>
+            {seat.worktree && (
+              <div data-testid="seat-drawer-worktree" className="space-y-1 px-3.5 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="shrink-0 text-muted-foreground">分支</span>
+                  <span className="truncate" title={`${seat.worktree.branch}\n${seat.worktree.path}`}>
                     {seat.worktree.branch}
                   </span>
                 </div>
-                <div className="flex items-center gap-2 text-muted-foreground">
-                  <GitCommitHorizontal className="size-3.5 shrink-0" />
-                  <span>基线 {seat.worktree.baseSha.slice(0, 7)}</span>
-                </div>
-                <div className="flex items-center gap-2 text-muted-foreground">
-                  <FolderGit2 className="size-3.5 shrink-0" />
-                  <span className="truncate text-2xs" title={seat.worktree.path}>
-                    {seat.worktree.path}
+                <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                  <span className={seat.worktree.dirty ? 'text-warning-subtle-foreground' : undefined}>
+                    {seat.worktree.dirty ? '有未提交的改动' : '没有未提交的改动'}
+                  </span>
+                  <span className="font-mono">
+                    {seat.worktree.baseSha.slice(0, 7)}
+                    {seat.worktree.headSha && seat.worktree.headSha !== seat.worktree.baseSha && ` → ${seat.worktree.headSha.slice(0, 7)}`}
                   </span>
                 </div>
               </div>
-            </section>
-          )}
+            )}
+          </ListGroup>
 
-          <Separator />
           <SeatExperienceSection seat={seat} />
-          <Separator />
           <TaskAllowlistSection seatId={seat.id} />
         </div>
 
@@ -427,7 +420,7 @@ export function SeatDrawer() {
               setDrawerSeatId(null);
             }}
           >
-            切入聚焦对话视角
+            只看与 TA 的对话
           </Button>
           {isRunning && (
             <Button

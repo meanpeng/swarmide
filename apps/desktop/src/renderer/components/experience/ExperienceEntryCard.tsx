@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { Archive, ArrowUpRight, Check, Edit3, FolderCode, Loader2, Pin, PinOff, RotateCcw, Trash2 } from 'lucide-react';
-import { BACKEND_LABEL, EXPERIENCE_CATEGORY_LABEL, type ExperienceEntry } from '@swarmide/shared';
-import { Badge, Button, Card } from '@/components/ui';
+import { Archive, ArrowUpRight, Loader2, Pencil, Pin, PinOff, RotateCcw, Trash2 } from 'lucide-react';
+import { EXPERIENCE_CATEGORY_LABEL, type ExperienceEntry } from '@swarmide/shared';
+import { Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { formatModelShortName } from '../../lib/avatars';
 import { errorMessage } from '../shared';
-import { EXPERIENCE_CATEGORY_BADGE_VARIANT, formatExperienceTime } from './experienceHelpers';
+import { formatExperienceTime } from './experienceHelpers';
 
 export interface ExperienceEntryCardProps {
   entry: ExperienceEntry;
@@ -48,7 +48,7 @@ function CardActionButton({
       aria-label={ariaLabel ?? title}
       data-testid={testId}
       onClick={onClick}
-      className={cn('h-6 px-1.5 text-2xs text-muted-foreground hover:text-foreground', className)}
+      className={cn('h-6 min-w-6 px-1.5 text-xs text-muted-foreground hover:text-foreground [&_svg]:size-3.5', className)}
     >
       {children}
     </Button>
@@ -89,48 +89,49 @@ export function ExperienceEntryCard({
     }
   };
 
-  const modelParts = [
-    entry.sourceModelId && formatModelShortName(entry.sourceModelId),
-    entry.sourceBackend && BACKEND_LABEL[entry.sourceBackend],
+  const source = [
+    sourceTaskTitle && `来源任务：${sourceTaskTitle}`,
+    entry.sourceModelId && `来源模型：${formatModelShortName(entry.sourceModelId)}`,
+    entry.hitCount > 0 && `主动查阅 ${entry.hitCount} 次`,
   ].filter(Boolean);
   const updatedText = formatExperienceTime(entry.updatedAt);
 
   return (
-    <Card
+    <article
       data-testid={`experience-entry-${entry.id}`}
       data-status={entry.status}
       data-pinned={entry.pinned ? 'true' : 'false'}
-      className={cn(
-        'gap-2 rounded-xl shadow-none transition-colors',
-        compact ? 'p-3' : 'p-3.5',
-        isExpired ? 'border-dashed border-border bg-surface opacity-80' : entry.pinned ? 'border-faint-foreground bg-card' : 'bg-card',
-      )}
+      className={cn('group/exp space-y-1.5 rounded-xl bg-muted', compact ? 'px-3.5 py-3' : 'px-4 py-3.5')}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <div className="flex min-h-6 items-start justify-between gap-3">
+        <h3 className={cn('min-w-0 break-words text-ui font-medium leading-6', isExpired ? 'text-muted-foreground' : 'text-foreground')}>
           {entry.pinned && (
-            <Badge variant="default" data-testid="exp-badge-pinned" className="gap-1">
-              <Pin className="size-2.5" />
-              置顶
-            </Badge>
+            <Pin role="img" aria-label="已置顶" data-testid="exp-badge-pinned" className="mr-1.5 inline size-3 fill-current" />
           )}
-          <Badge variant={EXPERIENCE_CATEGORY_BADGE_VARIANT[entry.category]}>{EXPERIENCE_CATEGORY_LABEL[entry.category]}</Badge>
-          {showScopeBadge && (
-            <Badge variant={entry.scope === 'shared' ? 'success' : 'muted'}>
-              {entry.scope === 'shared' ? '工作区公共' : `@${entry.seatHandle ?? '未指定成员'}${isHistoricalSeat ? ' · 历史档案' : ''}`}
-            </Badge>
+          {entry.title}
+        </h3>
+        {/* A pending entry waits for a decision, so its buttons stay; the rest appear on hover or keyboard focus. */}
+        <div
+          className={cn(
+            'flex shrink-0 items-center gap-0.5',
+            !isPending &&
+              !confirmingDelete &&
+              !busy &&
+              'opacity-0 transition-opacity group-focus-within/exp:opacity-100 group-hover/exp:opacity-100',
           )}
-          {isPending && <Badge variant="warning">待确认</Badge>}
-          {isExpired && (
-            <Badge variant="muted" data-testid="exp-badge-expired">
-              已过期
-            </Badge>
-          )}
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        >
           {confirmingDelete ? (
             <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => setConfirmingDelete(false)}
+                className="h-6 px-2 text-xs"
+              >
+                取消
+              </Button>
               <Button
                 type="button"
                 variant="destructive"
@@ -138,46 +139,35 @@ export function ExperienceEntryCard({
                 disabled={busy}
                 data-testid={`exp-confirm-delete-${entry.id}`}
                 onClick={() => void runAction('delete', () => onDelete(entry))}
-                className="h-6 px-2 text-2xs"
+                className="h-6 px-2 text-xs"
               >
                 {busyAction === 'delete' && <Loader2 className="size-3 animate-spin" />}
                 {isPending ? '确认驳回' : '确认删除'}
               </Button>
+            </>
+          ) : isPending ? (
+            <>
+              <CardActionButton title="编辑" testId={`exp-edit-${entry.id}`} disabled={busy} onClick={() => onEdit(entry)}>
+                编辑
+              </CardActionButton>
+              <CardActionButton title="驳回" testId={`exp-delete-${entry.id}`} disabled={busy} onClick={() => setConfirmingDelete(true)}>
+                驳回
+              </CardActionButton>
               <Button
                 type="button"
-                variant="ghost"
                 size="sm"
                 disabled={busy}
-                onClick={() => setConfirmingDelete(false)}
-                className="h-6 px-2 text-2xs"
+                data-testid={`exp-status-${entry.id}`}
+                onClick={() => void runAction('status', () => onToggleStatus(entry))}
+                className="ml-1 h-6 px-2.5 text-xs"
               >
-                取消
+                {busyAction === 'status' && <Loader2 className="size-3 animate-spin" />}
+                批准生效
               </Button>
             </>
           ) : (
             <>
-              {!isPending && (
-                <CardActionButton
-                  title={entry.pinned ? '取消置顶' : '置顶'}
-                  testId={`exp-pin-${entry.id}`}
-                  disabled={busy}
-                  onClick={() => void runAction('pin', () => onTogglePin(entry))}
-                >
-                  {busyAction === 'pin' ? (
-                    <Loader2 className="size-3 animate-spin" />
-                  ) : entry.pinned ? (
-                    <PinOff className="size-3" />
-                  ) : (
-                    <Pin className="size-3" />
-                  )}
-                  <span className="hidden sm:inline">{entry.pinned ? '取消置顶' : '置顶'}</span>
-                </CardActionButton>
-              )}
-              <CardActionButton title="编辑" testId={`exp-edit-${entry.id}`} disabled={busy} onClick={() => onEdit(entry)}>
-                <Edit3 className="size-3" />
-                <span className="hidden sm:inline">编辑</span>
-              </CardActionButton>
-              {!isPending && showPromote && entry.scope === 'seat' && onPromote && (
+              {showPromote && entry.scope === 'seat' && onPromote && (
                 <CardActionButton
                   title="提升为工作区公共经验"
                   ariaLabel="提升为公共"
@@ -185,77 +175,75 @@ export function ExperienceEntryCard({
                   disabled={busy}
                   onClick={() => void runAction('promote', () => onPromote(entry))}
                 >
-                  {busyAction === 'promote' ? <Loader2 className="size-3 animate-spin" /> : <ArrowUpRight className="size-3" />}
-                  <span>提升为公共</span>
+                  {busyAction === 'promote' ? <Loader2 className="animate-spin" /> : <ArrowUpRight />}
                 </CardActionButton>
               )}
               <CardActionButton
-                title={isPending ? '批准生效' : isExpired ? '恢复生效' : '标记过期'}
+                title={entry.pinned ? '取消置顶' : '置顶'}
+                testId={`exp-pin-${entry.id}`}
+                disabled={busy}
+                onClick={() => void runAction('pin', () => onTogglePin(entry))}
+              >
+                {busyAction === 'pin' ? <Loader2 className="animate-spin" /> : entry.pinned ? <PinOff /> : <Pin />}
+              </CardActionButton>
+              <CardActionButton title="编辑" testId={`exp-edit-${entry.id}`} disabled={busy} onClick={() => onEdit(entry)}>
+                <Pencil />
+              </CardActionButton>
+              <CardActionButton
+                title={isExpired ? '恢复生效' : '标记过期'}
                 testId={`exp-status-${entry.id}`}
                 disabled={busy}
                 onClick={() => void runAction('status', () => onToggleStatus(entry))}
               >
-                {busyAction === 'status' ? (
-                  <Loader2 className="size-3 animate-spin" />
-                ) : isPending ? (
-                  <Check className="size-3" />
-                ) : isExpired ? (
-                  <RotateCcw className="size-3" />
-                ) : (
-                  <Archive className="size-3" />
-                )}
-                <span>{isPending ? '批准生效' : isExpired ? '恢复' : '标记过期'}</span>
+                {busyAction === 'status' ? <Loader2 className="animate-spin" /> : isExpired ? <RotateCcw /> : <Archive />}
               </CardActionButton>
               <CardActionButton
-                title={isPending ? '驳回' : '删除'}
+                title="删除"
                 testId={`exp-delete-${entry.id}`}
                 disabled={busy}
                 onClick={() => setConfirmingDelete(true)}
                 className="hover:text-destructive-subtle-foreground"
               >
-                <Trash2 className="size-3" />
+                <Trash2 />
               </CardActionButton>
             </>
           )}
         </div>
       </div>
 
-      <div className="space-y-1">
-        <div
-          className={cn(
-            'break-words text-ui font-medium leading-snug text-foreground',
-            isExpired && 'text-muted-foreground line-through decoration-muted-foreground/60',
-          )}
-        >
-          {entry.title}
-        </div>
-        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">{entry.detail}</p>
-      </div>
+      <p className="whitespace-pre-wrap break-words text-ui leading-relaxed text-foreground-secondary">{entry.detail}</p>
 
-      {entry.paths.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <FolderCode className="size-3 shrink-0 text-muted-foreground" />
-          {entry.paths.map((p) => (
-            <span key={p} className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-              {p}
-            </span>
-          ))}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-2xs text-muted-foreground">
-        {sourceTaskTitle && <span className="max-w-[180px] truncate">来源任务：{sourceTaskTitle}</span>}
-        {modelParts.length > 0 && <span>来源模型：{modelParts.join(' · ')}</span>}
-        {entry.hitCount > 0 && <span className="tabular-nums">主动查阅 {entry.hitCount} 次</span>}
-        {updatedText && <span className="tabular-nums">更新于 {updatedText}</span>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 text-xs text-muted-foreground">
+        {isPending && <span className="font-medium text-warning-subtle-foreground">待确认</span>}
+        {isExpired && (
+          <span data-testid="exp-badge-expired" className="font-medium">
+            已过期
+          </span>
+        )}
+        <span>{EXPERIENCE_CATEGORY_LABEL[entry.category]}</span>
+        {showScopeBadge && (
+          <span>
+            {entry.scope === 'shared' ? '工作区公共' : `@${entry.seatHandle ?? '未指定成员'}${isHistoricalSeat ? '（历史）' : ''}`}
+          </span>
+        )}
+        {entry.paths.map((p) => (
+          <code key={p} className="font-mono">
+            {p}
+          </code>
+        ))}
+        {updatedText && (
+          <span className="tabular-nums" title={source.join('\n') || undefined}>
+            {updatedText.slice(0, 10)}
+          </span>
+        )}
       </div>
 
       {actionError && (
-        <p role="alert" className="text-2xs text-destructive-subtle-foreground">
+        <p role="alert" className="text-xs text-destructive-subtle-foreground">
           {actionError}
         </p>
       )}
-    </Card>
+    </article>
   );
 }
 

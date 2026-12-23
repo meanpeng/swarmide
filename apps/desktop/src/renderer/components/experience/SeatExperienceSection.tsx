@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import { AlertTriangle, BookMarked, Loader2, Plus, Sparkles } from 'lucide-react';
+import { AlertTriangle, Loader2, Plus, Sparkles } from 'lucide-react';
 import type { ExperienceEntry, Seat } from '@swarmide/shared';
-import { Alert, AlertDescription, Button, EmptyState } from '@/components/ui';
+import { Alert, AlertDescription, Button, EmptyState, SectionLabel } from '@/components/ui';
 import { useExperienceSlice, useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
 import { ExperienceCleanupDialog } from './ExperienceCleanupDialog';
 import { ExperienceFormDialog, type ExperienceFormSubmitValues } from './ExperienceFormDialog';
@@ -27,7 +27,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
   const { onTogglePin, onToggleStatus, onDelete } = useExperienceCardActions(q.reload);
 
   const activeCount = useMemo(() => q.entries.filter((e) => e.status === 'active').length, [q.entries]);
-  const expiredCount = q.entries.length - activeCount;
+  const pendingCount = useMemo(() => q.entries.filter((e) => e.status === 'pending').length, [q.entries]);
   const seatAlert = useMemo(
     () => experienceOverThreshold.find((a) => a.scope === 'seat' && a.seatHandle === seat.handle) ?? null,
     [experienceOverThreshold, seat.handle],
@@ -56,28 +56,26 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
   return (
     <section className="space-y-2.5" data-testid="seat-drawer-experience">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <BookMarked className="size-3.5" />
-          <span>项目经验</span>
-          {activeProjectDir && (
-            <span className="tabular-nums text-2xs font-normal">
-              {q.hasMore && q.totalCount !== null
-                ? `(已加载 ${q.entries.length} / 共 ${q.totalCount})`
-                : `(${activeCount} 生效${expiredCount > 0 ? ` · ${expiredCount} 已过期` : ''})`}
+        <SectionLabel>
+          项目经验
+          {activeProjectDir && (q.entries.length > 0 || pendingCount > 0) && (
+            <span className="ml-2 font-normal tabular-nums">
+              {q.hasMore && q.totalCount !== null ? `已加载 ${q.entries.length}，共 ${q.totalCount}` : `${activeCount} 条生效`}
+              {pendingCount > 0 && <span className="text-warning-subtle-foreground">，{pendingCount} 条待确认</span>}
             </span>
           )}
-        </div>
+        </SectionLabel>
         {activeProjectDir && (
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             data-testid="seat-exp-add-btn"
             onClick={() => {
               setEditingEntry(null);
               setFormOpen(true);
             }}
-            className="h-6 px-2 text-2xs"
+            className="h-7 px-2 text-xs"
           >
             <Plus className="size-3" />
             新增经验
@@ -86,10 +84,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
       </div>
 
       {!activeProjectDir ? (
-        <div
-          data-testid="seat-exp-no-workspace"
-          className="rounded-xl border border-dashed border-border bg-surface px-3.5 py-4 text-xs leading-relaxed text-muted-foreground"
-        >
+        <div data-testid="seat-exp-no-workspace" className="rounded-xl bg-muted px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
           当前为纯对话模式，未绑定项目目录，暂不启用工作区项目经验。绑定项目目录后，@{seat.handle} 的经验会自动沉淀并跨会话继承。
         </div>
       ) : (
@@ -122,7 +117,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
             </Alert>
           )}
           {isInitialLoading ? (
-            <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-surface py-6 text-xs text-muted-foreground">
+            <div className="flex items-center justify-center gap-2 rounded-xl bg-muted py-6 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
               <span>正在加载项目经验…</span>
             </div>

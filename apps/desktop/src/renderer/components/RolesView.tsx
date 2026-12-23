@@ -59,7 +59,7 @@ export function RolesView() {
             <button
               type="button"
               onClick={() => setView('roster')}
-              className="inline-flex cursor-pointer items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
             >
               <ChevronLeft className="size-4" />
               成员
