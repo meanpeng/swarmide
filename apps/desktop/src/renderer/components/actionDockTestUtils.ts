@@ -10,7 +10,7 @@ export async function expandActionDock(): Promise<HTMLElement> {
   return dock;
 }
 
-/** The dock shows one item at a time: page forward from the first until `find` returns the wanted element. */
+/** The dock shows one item at a time: page forward from the first until `find` returns an element on screen. */
 export async function pageDockTo<T extends HTMLElement>(find: (dock: HTMLElement) => T | null): Promise<T> {
   const dock = await expandActionDock();
   const press = (name: string) => {
@@ -20,8 +20,12 @@ export async function pageDockTo<T extends HTMLElement>(find: (dock: HTMLElement
     return true;
   };
   while (press('上一项'));
-  let hit = find(dock);
-  while (!hit && press('下一项')) hit = find(dock);
+  const onScreen = () => {
+    const el = find(dock);
+    return el && !el.closest('[hidden]') ? el : null;
+  };
+  let hit = onScreen();
+  while (!hit && press('下一项')) hit = onScreen();
   if (!hit) throw new Error('No dock page matches');
   return hit;
 }

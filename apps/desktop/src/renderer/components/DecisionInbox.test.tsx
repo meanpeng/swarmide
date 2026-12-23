@@ -6,7 +6,7 @@ import { formatLocalClock } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTestHarness';
 import { expandActionDock, pageDockTo } from './actionDockTestUtils';
-import { bootStandardApp } from '../test/componentTestHelpers';
+import { bootStandardApp, makeStaffingRow } from '../test/componentTestHelpers';
 
 beforeEach(() => {
   cleanup();
@@ -47,13 +47,33 @@ describe('待你处理 inbox', () => {
     const before = position();
     act(() => h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, null));
     await waitFor(() => expect(position()).not.toBe(before));
-    expect(screen.getByTestId(`approval-card-${seed.regularApprovalId}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`approval-card-${seed.regularApprovalId}`)).toBeVisible();
 
     await user.click(within(card).getByRole('button', { name: '拒绝' }));
     await waitFor(() => expect(screen.queryByTestId(`approval-card-${seed.regularApprovalId}`)).not.toBeInTheDocument());
     // The next item took the same spot: it ignores input for a moment, then accepts it.
     expect(screen.getByTestId('action-dock-body')).toHaveAttribute('inert');
     await waitFor(() => expect(screen.getByTestId('action-dock-body')).not.toHaveAttribute('inert'));
+  });
+
+  it('keeps edits to a staffing proposal when paging away or collapsing, and approves the edited rows', async () => {
+    const { h, seed, user } = await bootStandardApp();
+    const seq = await h.proposeStaffing(seed.taskUiId, '补充人手', [makeStaffingRow('调研员', { access: 'read' })]);
+    await screen.findByTestId(`staffing-card-${seq}`);
+    const showCard = () => pageDockTo((dock) => within(dock).queryByTestId(`staffing-card-${seq}`));
+
+    let card = await showCard();
+    await user.click(within(card).getByRole('button', { name: '调整 调研员 配置' }));
+    await user.selectOptions(within(card).getByRole('combobox', { name: '读写权限' }), 'write');
+
+    await user.click(screen.getByRole('button', { name: '上一项' }));
+    expect(card).not.toBeVisible();
+    await user.click(screen.getByRole('button', { name: '收起' }));
+    card = await showCard();
+    expect(within(card).getByRole('combobox', { name: '读写权限' })).toHaveValue('write');
+
+    await user.click(within(card).getByRole('button', { name: /批准开工/ }));
+    await waitFor(() => expect(h.store.tasks.seatByHandle(seed.taskUiId, '调研员')?.access).toBe('write'));
   });
 
   it('top bar, sidebar and dock count the same thing: approvals + pending decision gates', async () => {

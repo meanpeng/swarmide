@@ -240,24 +240,34 @@ export function ActionDock() {
         </Button>
       </div>
 
-      {expanded && (
-        <div key={page.key} data-testid="action-dock-body" inert={settling} className="max-h-[30vh] overflow-y-auto pt-1">
-          {page.kind === 'approvals' ? (
-            <ApprovalGroups approvals={page.approvals} inDock />
-          ) : (
-            <div
-              id={`action-dock-gate-${page.entry.id}`}
-              data-testid={`action-dock-gate-${page.entry.id}`}
-              role="group"
-              tabIndex={-1}
-              aria-label={gateLabel(page.entry.gate, assignments)}
-              className="rounded-lg p-1 outline-none focus:ring-2 focus:ring-inset focus:ring-ring/60"
-            >
-              <GateCard entry={page.entry} />
-            </div>
-          )}
-        </div>
-      )}
+      {/* Every page stays mounted: cards hold unsaved edits (e.g. a staffing proposal's rows) that paging or collapsing must not drop. */}
+      {pages.map((p) => {
+        const shown = expanded && p.key === page.key;
+        return (
+          <div
+            key={p.key}
+            data-testid={shown ? 'action-dock-body' : undefined}
+            hidden={!shown}
+            inert={settling}
+            className="max-h-[30vh] overflow-y-auto pt-1"
+          >
+            {p.kind === 'approvals' ? (
+              <ApprovalGroups approvals={p.approvals} inDock />
+            ) : (
+              <div
+                id={`action-dock-gate-${p.entry.id}`}
+                data-testid={`action-dock-gate-${p.entry.id}`}
+                role="group"
+                tabIndex={-1}
+                aria-label={gateLabel(p.entry.gate, assignments)}
+                className="rounded-lg p-1 outline-none focus:ring-2 focus:ring-inset focus:ring-ring/60"
+              >
+                <GateCard entry={p.entry} />
+              </div>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }
