@@ -54,7 +54,6 @@ export function TimelineView() {
     setSeatModel,
     retrySeat,
     setTimelineActivityMode,
-    updateDraftConfig,
     setCenterTab,
     jumpToSeq,
   } = useSwarmActions();
@@ -65,13 +64,11 @@ export function TimelineView() {
     turnSummaries,
     attention,
     activeTaskId,
-    tasks,
     boardEvents,
     modelLists,
     focusSeatId,
     timelineActivityMode,
     highlightedSeq,
-    draftConfig,
   } = useShallowSwarm((s) => ({
     task: s.snapshot?.task,
     seats: s.snapshot?.seats,
@@ -79,13 +76,11 @@ export function TimelineView() {
     turnSummaries: s.snapshot?.turnSummaries,
     attention: s.snapshot?.attention,
     activeTaskId: s.activeTaskId,
-    tasks: s.snapshot ? null : s.tasks,
     boardEvents: s.boardEvents,
     modelLists: s.modelLists,
     focusSeatId: s.focusSeatId,
     timelineActivityMode: s.timelineActivityMode,
     highlightedSeq: s.highlightedSeq,
-    draftConfig: s.draftConfig,
   }));
   const switchingTask = useSwarmSelector((s) => s.switchingTask);
   const hasActiveStreams = useSwarmSelector((s) => Object.keys(s.liveStreams).length > 0);
@@ -293,12 +288,6 @@ export function TimelineView() {
     if (effectiveHighlightedSeq !== null)
       document.getElementById(`board-seq-${effectiveHighlightedSeq}`)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [effectiveHighlightedSeq, expandedRuns, focusSeatId, sourceFilterState]);
-
-  const handlePickDraftDir = async () => {
-    const chosen = await window.swarmDesktop?.selectDirectory(draftConfig.projectDir ?? undefined);
-    if (chosen) updateDraftConfig({ projectDir: chosen });
-  };
-
   if (!task && activeTaskId && !switchingTask)
     return (
       <div role="alert" className="flex flex-1 items-center justify-center gap-3 text-ui">
@@ -329,15 +318,7 @@ export function TimelineView() {
   }
 
   if (!task || !seats || !assignments) {
-    return (
-      <DraftWelcome
-        projectDir={draftConfig.projectDir ?? null}
-        tasks={tasks ?? []}
-        onPickDir={() => void handlePickDraftDir()}
-        onClearDir={() => updateDraftConfig({ projectDir: null })}
-        onSelectTask={(id) => void selectTask(id)}
-      />
-    );
+    return <DraftWelcome />;
   }
 
   const hasMemberSeats = seats.some((s) => s.role === 'member' && s.lifecycle !== 'dismissed');

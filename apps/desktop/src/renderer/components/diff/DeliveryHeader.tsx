@@ -3,7 +3,13 @@ import { ArrowRight } from 'lucide-react';
 import { formatCommitRef, type ReviewBlocker } from '@swarmide/shared';
 import { Badge, Button } from '@/components/ui';
 import { SeatAvatar } from '../../lib/avatars';
-import { DELIVERY_STATUS_BADGE_VARIANT, DELIVERY_STATUS_LABEL, openBlockerCount, type DeliveryEntry } from '../../lib/deliveryView';
+import {
+  DELIVERY_STATUS_BADGE_VARIANT,
+  DELIVERY_STATUS_LABEL,
+  blockerAuthor,
+  openBlockerCount,
+  type DeliveryEntry,
+} from '../../lib/deliveryView';
 import { formatRelativeTime } from '../../lib/metricsFormat';
 import { MarkdownContent } from '../MarkdownContent';
 import { formatDiffStats } from '../../lib/deliveryView';
@@ -32,6 +38,8 @@ export function DeliveryHeader({
   const open = openBlockerCount(delivery);
   const round = delivery.latestVerdict?.round ?? delivery.reviewRound;
   const verdict = delivery.latestVerdict;
+  // Named only when every blocker listed is that reviewer's own.
+  const soleAuthor = delivery.blockers.every((b) => blockerAuthor(delivery, b)) ? verdict?.checkerHandle : undefined;
   return (
     <div data-testid="delivery-header" className="shrink-0 space-y-2 border-b border-border px-5 py-3">
       <div className="flex items-start justify-between gap-3">
@@ -98,28 +106,22 @@ export function DeliveryHeader({
       </div>
 
       {delivery.blockers.length > 0 && (open > 0 || settledOpen) && (
-        <div
-          data-testid="delivery-blockers"
-          className={
-            open > 0
-              ? 'rounded-md border border-warning-line bg-warning-subtle px-3 py-2'
-              : 'rounded-md border border-border bg-surface px-3 py-2'
-          }
-        >
-          <div className={`text-xs font-medium ${open > 0 ? 'text-warning-subtle-foreground' : 'text-muted-foreground'}`}>
-            最近一次审查（第 {round} 轮 · {verdict?.checkerHandle ?? '审查人'}）退回，阻断项 {delivery.blockers.length} 条
+        <div data-testid="delivery-blockers" className="rounded-xl bg-muted px-3 py-2">
+          <div className="text-xs font-medium text-muted-foreground">
+            最近一次审查（第 {round} 轮{soleAuthor ? ` · ${soleAuthor}` : ''}）退回，阻断项 {delivery.blockers.length} 条
             {open === 0 && '（验收时已放行）'}
           </div>
-          <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+          <ul className="mt-1.5 max-h-24 space-y-1 overflow-y-auto">
             {delivery.blockers.map((b, i) => (
               <li key={`${b.file}:${b.line}:${i}`}>
                 <button
                   type="button"
                   data-testid={`blocker-${i}`}
+                  title={b.why}
                   onClick={() => onJumpToBlocker(b)}
-                  className="w-full cursor-pointer rounded-sm px-1.5 py-1 text-left text-xs leading-snug text-foreground transition-colors hover:bg-warning-subtle"
+                  className="line-clamp-2 w-full cursor-pointer rounded-md px-1.5 py-1 -mx-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
                 >
-                  <code className="font-mono text-xs text-warning-subtle-foreground">
+                  <code className="font-mono text-xs text-foreground-secondary">
                     {b.file}
                     {b.line !== null ? `:${b.line}` : ''}
                   </code>

@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { cn } from '@/lib/utils';
+import { SeatAvatar } from '../lib/avatars';
 import { MarkdownContent } from './MarkdownContent';
 import { highlightCode, useHighlightLanguage } from './highlight';
 import { errorMessage } from './shared';
@@ -7,6 +9,10 @@ export interface DiffLineNote {
   line: number;
   text: string;
   detail?: string;
+  /** Who raised it. */
+  author?: string;
+  /** The note the user jumped to: it scrolls into view. */
+  focused?: boolean;
 }
 
 export interface CodeDiffViewerProps {
@@ -200,25 +206,32 @@ const ROW_CLASS: Record<DiffRow['kind'], string> = {
 };
 const NOTE_RING = 'outline outline-1 -outline-offset-1 outline-warning/60';
 
-function NoteBox({ note, scroll }: { note: DiffLineNote; scroll: boolean }) {
+function NoteBox({ note }: { note: DiffLineNote }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const focused = note.focused === true;
+  useEffect(() => {
+    if (focused) ref.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [focused, note.line]);
   return (
     <div
-      ref={(el) => {
-        if (el && scroll) el.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-      }}
+      ref={ref}
       data-testid={`diff-line-note-${note.line}`}
-      className="my-1 mx-2 whitespace-normal rounded-md border border-warning-line bg-warning-subtle px-2.5 py-1.5 font-sans text-xs leading-snug text-warning-subtle-foreground"
+      className="my-2 ml-[84px] mr-4 flex max-w-[680px] gap-2.5 whitespace-normal rounded-xl bg-muted px-3 py-2.5 font-sans text-ui text-foreground"
     >
-      <div className="font-medium">
-        <span>审查阻断 · 第 {note.line} 行：</span>
-        <MarkdownContent content={note.text} inline />
-      </div>
-      {note.detail && (
-        <div className="mt-0.5 text-warning-subtle-foreground">
-          <span>复现：</span>
-          <MarkdownContent content={note.detail} inline />
+      {note.author && <SeatAvatar handle={note.author} size={20} />}
+      <div className="min-w-0 flex-1 break-words">
+        <div>
+          {note.author && <span className="font-medium">{note.author}</span>}
+          <span className={cn('text-xs text-destructive-subtle-foreground', note.author && 'ml-2')}>审查阻断</span>
         </div>
-      )}
+        <MarkdownContent content={note.text} inline />
+        {note.detail && (
+          <div className="mt-1 text-xs text-muted-foreground">
+            <span>复现：</span>
+            <MarkdownContent content={note.detail} inline />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -361,7 +374,7 @@ function RowExtras({
         <CommentBox line={row.newLine} lineText={row.text} onSubmit={onLineComment} onCancel={onCloseComment} />
       )}
       {notes.map((n, i) => (
-        <NoteBox key={i} note={n} scroll />
+        <NoteBox key={i} note={n} />
       ))}
     </>
   );

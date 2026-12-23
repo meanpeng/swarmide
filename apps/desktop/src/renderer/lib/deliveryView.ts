@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AssignmentId, DiffStats, DeliveryStatus, DeliverySummary, KernelClient, TaskId } from '@swarmide/shared';
+import type { AssignmentId, DiffStats, DeliveryStatus, DeliverySummary, KernelClient, ReviewBlocker, TaskId } from '@swarmide/shared';
 import type { BadgeProps } from '@/components/ui';
 import { useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 
@@ -49,6 +49,17 @@ export const DELIVERY_STATUS_BADGE_VARIANT: Record<DeliveryStatus, BadgeProps['v
 
 export const openBlockerCount = (d: DeliveryEntry): number =>
   d.status === 'accepted' || d.status === 'merged' || d.status === 'merge_unknown' ? 0 : d.blockers.length;
+
+/**
+ * Who raised a blocker, when that is certain. `blockers` merges every reviewer of the round, while the summary names
+ * only the latest one, so a blocker missing from that verdict has no known author here.
+ */
+export function blockerAuthor(d: DeliveryEntry, blocker: ReviewBlocker): string | undefined {
+  const v = d.latestVerdict;
+  const same = (b: ReviewBlocker) =>
+    b.file === blocker.file && b.line === blocker.line && b.why === blocker.why && b.repro === blocker.repro;
+  return v?.verdict === 'changes_requested' && v.blockers.some(same) ? v.checkerHandle : undefined;
+}
 
 export function groupDeliveries(list: DeliveryEntry[]): Record<DeliveryColumn, DeliveryEntry[]> {
   const out: Record<DeliveryColumn, DeliveryEntry[]> = {

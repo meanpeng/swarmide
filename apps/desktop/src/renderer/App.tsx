@@ -24,6 +24,7 @@ import { TerminalDrawer } from './components/TerminalDrawer';
 import { terminalDrawer } from './lib/terminalDrawer';
 import { Composer } from './components/Composer';
 import { DraftTeamBar } from './components/timeline/DraftTeamBar';
+import { DraftProjectBar, DraftResumeList } from './components/timeline/DraftProject';
 import { AskUserPanel } from './components/cards/AskUserPanel';
 import { RightPanel } from './components/RightPanel';
 import { SeatDrawer } from './components/SeatDrawer';
@@ -176,14 +177,16 @@ function SwarmShell() {
                     <TimelineView />
                     <ConnectedQueueBar />
                     <AskUserPanel />
-                    <div className="shrink-0 bg-background px-6 pb-4 pt-2">
+                    <div className={cn('shrink-0 bg-background px-6 pb-4', activeTaskId && 'pt-2')}>
+                      {!activeTaskId && <DraftTeamBar />}
                       {/* With something to decide, dock and composer share one surface (outer radius = composer radius + 4px gap). */}
                       <div className="mx-auto max-w-[780px] rounded-[20px] has-data-dock:bg-muted has-data-dock:p-1">
                         <ActionDock />
                         <Composer />
+                        {!activeTaskId && <DraftProjectBar />}
                       </div>
+                      {!activeTaskId && <DraftResumeList />}
                     </div>
-                    {!activeTaskId && <DraftTeamBar />}
                   </TabsContent>
                   {EXTRA_TABS.map(([tab, View]) => (
                     <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
