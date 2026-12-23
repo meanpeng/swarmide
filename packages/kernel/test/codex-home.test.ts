@@ -36,7 +36,9 @@ test('Codex keeps private config and imports only the requested legacy session o
     reopened.importSession(id);
     assert.equal(readFileSync(path.join(directory, rollout), 'utf8'), 'continued history');
     assert.equal(readFileSync(path.join(directory, 'config.toml'), 'utf8'), 'model = "new"\nkeep = true\n');
-    assert.equal(readFileSync(path.join(directory, 'auth.json'), 'utf8'), 'private auth');
+    assert.equal(readFileSync(path.join(directory, 'auth.json'), 'utf8'), 'late auth');
+    writeFileSync(path.join(source, 'auth.json'), 'switched account');
+    assert.equal(readFileSync(path.join(directory, 'auth.json'), 'utf8'), 'switched account');
     writeFileSync(missing, '{}');
     reopened.prepare();
     assert.match(readFileSync(path.join(directory, 'config.toml'), 'utf8'), /model_catalog_json/);

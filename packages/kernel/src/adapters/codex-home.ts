@@ -1,4 +1,16 @@
-import { copyFileSync, constants, existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  constants,
+  existsSync,
+  globSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AdapterError } from './types';
@@ -35,10 +47,27 @@ export class CodexHome {
   prepare(): void {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     this.syncConfig();
-    // Seed independently writable copies. In particular, Codex can refresh its own auth file.
-    for (const name of ['auth.json', 'AGENTS.md']) {
-      seedFile(path.join(this.source, name), path.join(this.directory, name));
+    this.linkAuth();
+    seedFile(path.join(this.source, 'AGENTS.md'), path.join(this.directory, 'AGENTS.md'));
+  }
+
+  /**
+   * Credentials are shared with the user's Codex, not copied: a copy goes stale once either side refreshes the token,
+   * and switching the local account would not reach the app.
+   */
+  private linkAuth(): void {
+    const source = path.join(this.source, 'auth.json');
+    if (!existsSync(source)) return;
+    const target = path.join(this.directory, 'auth.json');
+    try {
+      if (readlinkSync(target) === source) return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'EINVAL') throw error;
     }
+    rmSync(`${target}.tmp`, { force: true });
+    symlinkSync(source, `${target}.tmp`);
+    renameSync(`${target}.tmp`, target);
   }
 
   /**
