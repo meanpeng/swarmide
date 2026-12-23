@@ -1,7 +1,7 @@
 import { BACKEND_LABEL, type BackendKind, type QuotaSnapshot } from '@swarmide/shared';
 import { Card, CardContent, CardHeader, Progress } from '@/components/ui';
 import { BackendIcon } from '../lib/avatars';
-import { formatQuotaRemaining, formatQuotaWindowLabel, formatResetTime } from '../lib/metricsFormat';
+import { formatQuotaRemaining, formatQuotaStaleness, formatQuotaWindowLabel, formatResetTime } from '../lib/metricsFormat';
 
 const QUOTA_BACKENDS: readonly BackendKind[] = ['codex', 'antigravity', 'claude-code'];
 
@@ -22,6 +22,7 @@ const STATUS_STYLE = {
 } as const;
 
 function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
+  const stale = formatQuotaStaleness(q.fetchedAt);
   return (
     <div className="space-y-2">
       {showGroup && q.group && (
@@ -29,6 +30,7 @@ function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
           {q.group}
         </div>
       )}
+      {stale && <div className="text-xs text-warning-subtle-foreground">{stale}</div>}
       {q.windows.length === 0 ? (
         <div className="text-xs text-muted-foreground">额度未知</div>
       ) : (

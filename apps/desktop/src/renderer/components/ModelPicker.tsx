@@ -14,8 +14,8 @@ import { BackendIcon, formatEffortLabel, formatModelShortName } from '../lib/ava
 
 const BACKEND_ORDER: readonly BackendKind[] = ['claude-code', 'codex', 'antigravity'];
 const PRIMARY_IDS = new Set([
-  'claude-opus-5-5',
-  'claude-sonnet-5-5',
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
   'gemini-4-neon',

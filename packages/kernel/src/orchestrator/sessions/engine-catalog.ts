@@ -14,6 +14,7 @@ import { KernelError } from '../../errors';
 import { listSlashCommands } from '../../worktree/workspace';
 import { ALL_BACKENDS, type OrchestratorContext } from '../context';
 import { readStoredPermissionSettings } from '../permission-settings';
+import { labelQuotaAccounts } from './quota-accounts';
 
 export function supportsNativeSandbox(adapter: KernelAdapter): boolean {
   return adapter.supportsNativeSandbox?.() ?? adapter.capabilities.sandbox === 'cli';
@@ -77,8 +78,9 @@ export class EngineCatalog {
           const cached = () => this.ctx.store.runtime.latestQuotas().filter((q) => q.backend === kind);
           try {
             const extra = supplemental.flatMap((quotas) => quotas[kind] ?? []);
-            const snaps = await (adapter.refreshQuota ? adapter.refreshQuota(extra) : adapter.readQuota());
-            if (!snaps.length) return cached();
+            const read = await (adapter.refreshQuota ? adapter.refreshQuota(extra) : adapter.readQuota());
+            if (!read.length) return cached();
+            const snaps = labelQuotaAccounts(this.ctx.store, kind, read);
             this.ctx.store.runtime.replaceBackendQuotas(kind, snaps);
             for (const snapshot of snaps) this.ctx.emit('quota/updated', { snapshot });
             return snaps;

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fetchMagpieQuotas, parseMagpieQuotasPayload, parseWindowMinutes, resolveMagpieGateway } from '../src/adapters/magpie-quota';
+import { labelQuotaAccounts } from '../src/orchestrator/sessions/quota-accounts';
 import { memoryKernel } from './helpers/kernel';
 
 test('magpie-quota: parses config.toml gateway and multi-account quotas payload', async () => {
@@ -28,6 +29,18 @@ test('magpie-quota: parses config.toml gateway and multi-account quotas payload'
       quotasUrl: 'http://127.0.0.1:3425/v1/magpie/quotas',
       bearerToken: 'secret-magpie',
     });
+
+    // magpie 把 provider 段写成 custom 时仍能识别；非 magpie 的本地 provider 不认
+    const custom = (token: string) =>
+      fs.writeFileSync(
+        path.join(dir, 'config.toml'),
+        ['[model_providers.custom]', 'base_url = "http://127.0.0.1:3425/v1"', `experimental_bearer_token = "${token}"`].join('\n'),
+      );
+    custom('magpie');
+    assert.equal(resolveMagpieGateway(dir)?.origin, 'http://127.0.0.1:3425');
+    custom('other');
+    assert.equal(resolveMagpieGateway(dir), null);
+    custom('magpie');
 
     // 解析窗口分钟数
     assert.equal(parseWindowMinutes('5 hours'), 300);
@@ -173,4 +186,25 @@ test('replaceBackendQuotas clears stale groups and check_resources reports multi
     () => k.orchestrator.handleMcpTool({ taskId: created.task.id, seatId: leadId, role: 'member' }, 'check_resources', { refresh: false }),
     /lead role required/i,
   );
+});
+
+test('quota account numbers stay with the account when the source reorders, adds or drops accounts', async (t) => {
+  const k = await memoryKernel(t);
+  const label = (...keys: string[]) =>
+    labelQuotaAccounts(
+      k.store,
+      'codex',
+      keys.map((accountKey) => ({
+        backend: 'codex' as const,
+        accountKey,
+        group: null,
+        plan: accountKey.toUpperCase(),
+        provenance: 'reported' as const,
+        fetchedAt: 1,
+        windows: [],
+      })),
+    ).map((s) => s.group);
+  assert.deepEqual(label('a', 'b'), ['账号 1 · A', '账号 2 · B']);
+  assert.deepEqual(label('c', 'b', 'a'), ['账号 1 · A', '账号 2 · B', '账号 3 · C']);
+  assert.deepEqual(label('c'), ['账号 3 · C']);
 });

@@ -70,7 +70,7 @@ export const EMPTY_SEAT_PLANS: SeatPlanMap = Object.freeze({}) as SeatPlanMap;
 export const EMPTY_QUEUED_MESSAGES: QueuedMessageItem[] = [];
 const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
   projectDir: null,
-  model: { backend: 'claude-code', modelId: 'claude-opus-5-5', effort: 'high' },
+  model: { backend: 'claude-code', modelId: 'claude-opus-5-6', effort: 'high' },
   permission: 'auto_edit',
 };
 const VALID_PERMISSIONS = new Set<PermissionProfile>(['read_only', 'ask', 'auto_edit', 'full_access']);

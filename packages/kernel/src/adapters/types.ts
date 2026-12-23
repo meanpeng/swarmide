@@ -132,9 +132,12 @@ export function sessionPermissionFingerprint({ permission, unattended, grants }:
   return `${permission}:${unattended}${g}`;
 }
 
+/** `accountKey`: the source's stable account identity, used to keep account numbering fixed; never persisted on the snapshot. */
+export type SupplementalSnapshot = QuotaSnapshot & { accountKey?: string };
+
 export interface SupplementalQuotaSource {
   readonly backends: readonly BackendKind[];
-  read(now: number): Promise<Partial<Record<BackendKind, QuotaSnapshot[]>>>;
+  read(now: number): Promise<Partial<Record<BackendKind, SupplementalSnapshot[]>>>;
 }
 
 export interface AdapterTurnMetrics {

@@ -113,6 +113,16 @@ export function formatQuotaRemaining(win: QuotaWindow, provenance: Provenance = 
   return `${approxPrefix(provenance === 'estimated')}剩余 ${clampPct(1 - win.usedFraction)}%`;
 }
 
+const QUOTA_STALE_MS = 30 * 60_000;
+
+/** 额度超过半小时没刷新时给出数据时间（刷新失败会沿用缓存）；`fetchedAt` 缺省或仍新鲜返回 null。 */
+export function formatQuotaStaleness(fetchedAt: number): string | null {
+  if (!fetchedAt || Date.now() - fetchedAt <= QUOTA_STALE_MS) return null;
+  const d = new Date(fetchedAt);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `数据截至 ${d.getMonth() + 1} 月 ${d.getDate()} 日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function formatResetTime(resetsAt: number | null): string {
   if (!resetsAt) return '重置时间未知';
   const diffMs = resetsAt - Date.now();

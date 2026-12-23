@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { BackendKind, QuotaSnapshot, QuotaWindow } from '@swarmide/shared';
+import type { BackendKind, QuotaWindow } from '@swarmide/shared';
 import { num, quotaStatus } from '../metrics/context';
-import { clamp01, parseIsoMs } from './types';
+import { clamp01, parseIsoMs, type SupplementalSnapshot } from './types';
 
 export interface MagpieGatewayConfig {
   origin: string;
@@ -11,7 +11,7 @@ export interface MagpieGatewayConfig {
   bearerToken: string;
 }
 export interface MagpieQuotaResult {
-  byBackend: Partial<Record<BackendKind, QuotaSnapshot[]>>;
+  byBackend: Partial<Record<BackendKind, SupplementalSnapshot[]>>;
   gatewayOrigin: string;
 }
 
@@ -26,7 +26,25 @@ function parseLocalOrigin(rawUrl: string): string | null {
   }
 }
 
-/** 从 ~/.codex/config.toml 中解析 Magpie 本地网关地址与凭证（仅显式配置时返回）。 */
+/** 解析各 `[model_providers.*]` 段中本文件关心的字段。 */
+function parseProviderSections(raw: string): Array<{ id: string; fields: Map<string, string> }> {
+  const sections: Array<{ id: string; fields: Map<string, string> }> = [];
+  let current: Map<string, string> | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[')) {
+      const id = trimmed.match(/^\[model_providers\.([^\]]+)\]$/)?.[1];
+      current = id ? new Map() : null;
+      if (id && current) sections.push({ id, fields: current });
+      continue;
+    }
+    const field = trimmed.match(/^(name|base_url|experimental_bearer_token)\s*=\s*"([^"]+)"/);
+    if (current && field?.[1] && field[2]) current.set(field[1], field[2]);
+  }
+  return sections;
+}
+
+/** 从 ~/.codex/config.toml 中解析 Magpie 本地网关地址与凭证（仅显式配置时返回）。provider 段名可任意（magpie 可能写成 `custom`）。 */
 export function resolveMagpieGateway(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')): MagpieGatewayConfig | null {
   let raw: string;
   try {
@@ -34,20 +52,16 @@ export function resolveMagpieGateway(codexHome = process.env.CODEX_HOME || path.
   } catch {
     return null;
   }
+  const candidates = parseProviderSections(raw)
+    .filter((s) => s.id === 'magpie' || s.fields.get('name') === 'magpie' || s.fields.get('experimental_bearer_token') === 'magpie')
+    .sort((a, b) => Number(b.id === 'magpie') - Number(a.id === 'magpie'));
   let origin: string | null = null,
-    token = 'magpie',
-    inSection = false;
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (/^\[.+\]$/.test(trimmed)) {
-      inSection = trimmed === '[model_providers.magpie]';
-      continue;
-    }
-    if (!inSection) continue;
-    const urlMatch = trimmed.match(/^base_url\s*=\s*"([^"]+)"/);
-    if (urlMatch?.[1]) origin = parseLocalOrigin(urlMatch[1]);
-    const tokenMatch = trimmed.match(/^experimental_bearer_token\s*=\s*"([^"]+)"/);
-    if (tokenMatch?.[1]) token = tokenMatch[1];
+    token = 'magpie';
+  for (const { fields } of candidates) {
+    origin = parseLocalOrigin(fields.get('base_url') ?? '');
+    if (!origin) continue;
+    token = fields.get('experimental_bearer_token') ?? token;
+    break;
   }
   if (!origin && /magpie/i.test(raw)) {
     const topUrl = raw.match(/^\s*openai_base_url\s*=\s*"([^"]+)"/m);
@@ -98,7 +112,7 @@ function parseMagpieWindow(raw: unknown): QuotaWindow | null {
   };
 }
 
-export function parseMagpieQuotasPayload(doc: unknown, now: number): Partial<Record<BackendKind, QuotaSnapshot[]>> {
+export function parseMagpieQuotasPayload(doc: unknown, now: number): Partial<Record<BackendKind, SupplementalSnapshot[]>> {
   const data = doc && typeof doc === 'object' ? (doc as { data?: unknown }).data : null;
   if (!Array.isArray(data)) return {};
   const grouped: Record<BackendKind, Record<string, unknown>[]> = { 'claude-code': [], codex: [], antigravity: [] };
@@ -109,7 +123,7 @@ export function parseMagpieQuotasPayload(doc: unknown, now: number): Partial<Rec
     if (!backend || (rec.kind !== undefined && rec.kind !== 'subscription') || !Array.isArray(rec.windows) || !rec.windows.length) continue;
     grouped[backend].push(rec);
   }
-  const out: Partial<Record<BackendKind, QuotaSnapshot[]>> = {};
+  const out: Partial<Record<BackendKind, SupplementalSnapshot[]>> = {};
   for (const backend of ['codex', 'claude-code'] as const) {
     const items = grouped[backend];
     if (!items.length) continue;
@@ -118,6 +132,7 @@ export function parseMagpieQuotasPayload(doc: unknown, now: number): Partial<Rec
       const plan = rawPlan ? rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1) : null;
       return {
         backend,
+        ...(typeof rec.pin === 'string' && rec.pin ? { accountKey: rec.pin } : {}),
         group: items.length > 1 ? `账号 ${idx + 1}${plan ? ` · ${plan}` : ''}` : null,
         plan,
         windows: (rec.windows as unknown[]).map(parseMagpieWindow).filter((w): w is QuotaWindow => w !== null),

@@ -53,7 +53,7 @@ flowchart LR
 
 - 三个后端的只读都由 CLI 自身强制：Claude 用工具白名单（并默认通过 `--disallowedTools AskUserQuestion` 屏蔽原生提问工具，避免与 swarm MCP `ask_user` 冲突；成员侧另带子代理护栏），Codex 用进程沙箱，Antigravity 用私有 home 里的拒绝规则（禁命令、写文件、联网）。命令被禁后只读 Antigravity 无法列目录，内核为这类席位（含只读主控）额外开放 swarm MCP `list_files`，沿用同一份拒读名单；其他席位看不到也调不动它。宿主审批是第二道防线。即使从基线识别出验证命令，沙箱关闭时仍可能运行成员改过的测试。
 - Antigravity 跑在应用私有的 home（`--gemini-dir`，按权限档分进程），不继承用户 `~/.gemini` 的全局放行；规则写在 `config/config.json` 的 `globalPermissionGrants`，ACP 下 `settings.json` 的 `permissions` 不生效。各 home 的会话目录链接到同一个共享存储，成员换权限档后仍能原生恢复。自动编辑的沙箱兜底用终端沙箱加 `proceed-in-sandbox`，沙箱外重试回到宿主审批，不走 agy 的 auto 审核。登录走系统钥匙串，与本机 agy 共用。原生恢复失败或缺少压缩能力时，可用近期看板进展接力。
-- Codex 中断可能留下工具进程。无法唯一确认残留进程时冻结对应工作树的写锁。成员会话裁剪插件与 MCP 时保留 swarm MCP 和网关配置。应用使用私有 Codex home，并在初始化时沿用本机配置和文件凭证。
+- Codex 中断可能留下工具进程。无法唯一确认残留进程时冻结对应工作树的写锁。成员会话裁剪插件与 MCP 时保留 swarm MCP 和网关配置。应用使用私有 Codex home：`config.toml` 每次启动 Codex 时跟随本机配置（指向缺失文件的模型目录行会去掉），文件凭证只在首次沿用。
 - 主控权限只作用于自己的会话。可写成员使用原生沙箱中的 `auto_edit`，只读成员使用 `read_only`。可写成员缺少原生沙箱时拒绝启动。成员只能为自己进行中的派工申请命令，由本任务的主控作一次性决定。内核在成员的独立工作树中隔离执行，认领和结果持久留痕，重启时不重复执行。
 - 额度有明确恢复时间时自动重试一次。其他后端明确耗尽时，成员额度问题转用户。模型切换由主控或用户显式决定。
 

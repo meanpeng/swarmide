@@ -45,6 +45,14 @@ describe('QuotaCards', () => {
     expect(within(screen.getByTestId('quota-card-claude-code')).getByText(/首轮对话后由 CLI 推送/)).toBeInTheDocument();
   });
 
+  it('dates a snapshot that has not refreshed recently, and only that one', () => {
+    const old = { ...snap('codex', null, 0.3), fetchedAt: Date.now() - 60 * 60_000 };
+    const fresh = { ...snap('claude-code', null, 0.3), fetchedAt: Date.now() };
+    render(<QuotaCards quotas={[old, fresh]} />);
+    expect(within(screen.getByTestId('quota-card-codex')).getByText(/^数据截至 /)).toBeInTheDocument();
+    expect(within(screen.getByTestId('quota-card-claude-code')).queryByText(/^数据截至 /)).not.toBeInTheDocument();
+  });
+
   it('renders multi-account Codex subscriptions cleanly and evaluates pool availability accurately', () => {
     const acct1 = snap('codex', '账号 1 · Plus', 1, 'exhausted');
     const acct2 = snap('codex', '账号 2 · Plus', 0.2, 'allowed');

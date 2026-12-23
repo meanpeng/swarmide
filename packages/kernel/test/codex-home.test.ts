@@ -27,12 +27,19 @@ test('Codex keeps private config and imports only the requested legacy session o
     assert.equal(existsSync(path.join(directory, date, 'other.jsonl')), false);
 
     writeFileSync(path.join(directory, rollout), 'continued history');
-    writeFileSync(path.join(directory, 'config.toml'), 'private config');
+    writeFileSync(path.join(source, 'auth.json'), 'late auth');
+    writeFileSync(path.join(directory, 'auth.json'), 'private auth');
+    const missing = path.join(source, 'gone.json');
+    writeFileSync(path.join(source, 'config.toml'), `model = "new"\nmodel_catalog_json = "${missing}"\nkeep = true\n`);
     const reopened = new CodexHome(directory, { CODEX_HOME: source });
     reopened.prepare();
     reopened.importSession(id);
     assert.equal(readFileSync(path.join(directory, rollout), 'utf8'), 'continued history');
-    assert.equal(readFileSync(path.join(directory, 'config.toml'), 'utf8'), 'private config');
+    assert.equal(readFileSync(path.join(directory, 'config.toml'), 'utf8'), 'model = "new"\nkeep = true\n');
+    assert.equal(readFileSync(path.join(directory, 'auth.json'), 'utf8'), 'private auth');
+    writeFileSync(missing, '{}');
+    reopened.prepare();
+    assert.match(readFileSync(path.join(directory, 'config.toml'), 'utf8'), /model_catalog_json/);
     assert.equal(readFileSync(path.join(source, rollout), 'utf8'), 'legacy history');
   } finally {
     rmSync(root, { recursive: true, force: true });

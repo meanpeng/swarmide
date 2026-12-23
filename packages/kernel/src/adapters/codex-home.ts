@@ -1,4 +1,4 @@
-import { copyFileSync, constants, globSync, mkdirSync } from 'node:fs';
+import { copyFileSync, constants, existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AdapterError } from './types';
@@ -9,6 +9,15 @@ function seedFile(source: string, target: string): void {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'EEXIST') throw error;
+  }
+}
+
+function readIfPresent(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 }
 
@@ -25,10 +34,27 @@ export class CodexHome {
 
   prepare(): void {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    this.syncConfig();
     // Seed independently writable copies. In particular, Codex can refresh its own auth file.
-    for (const name of ['config.toml', 'auth.json', 'AGENTS.md']) {
+    for (const name of ['auth.json', 'AGENTS.md']) {
       seedFile(path.join(this.source, name), path.join(this.directory, name));
     }
+  }
+
+  /**
+   * The user's config.toml is the source of truth for providers and models, so the private copy follows it on every
+   * start. A `model_catalog_json` pointing at a missing file is dropped: Codex refuses to load such a config at all.
+   */
+  private syncConfig(): void {
+    const source = readIfPresent(path.join(this.source, 'config.toml'));
+    if (source === null) return;
+    const config = source.replace(/^[ \t]*model_catalog_json[ \t]*=[ \t]*"([^"\n]*)".*(?:\r?\n|$)/gm, (line, file: string) =>
+      existsSync(path.resolve(this.directory, file)) ? line : '',
+    );
+    const target = path.join(this.directory, 'config.toml');
+    if (readIfPresent(target) === config) return;
+    writeFileSync(`${target}.tmp`, config, { mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
   }
 
   importSession(id: string): void {

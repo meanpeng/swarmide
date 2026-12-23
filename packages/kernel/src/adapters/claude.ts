@@ -273,8 +273,8 @@ export class ClaudeCodeAdapter extends ClaudeEventMapper implements KernelAdapte
   async listModels(): Promise<BackendModelList> {
     const efforts: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
     const models = [
-      { modelId: 'claude-opus-5-5', label: 'Opus 5.5', efforts, isDefault: false },
-      { modelId: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts, isDefault: true },
+      { modelId: 'claude-opus-5-6', label: 'Opus 5.6', efforts, isDefault: false },
+      { modelId: 'claude-sonnet-5-6', label: 'Sonnet 5.6', efforts, isDefault: true },
       { modelId: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts, isDefault: false },
     ];
     for (const m of this.seenModels)
