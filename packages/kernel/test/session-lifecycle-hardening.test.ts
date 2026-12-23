@@ -490,3 +490,20 @@ test('agent_message payload referencing idle seatIds keeps them idle while syste
     'non-message system event payload referencing a seatId still counts as participation',
   );
 });
+
+test('quota retry requeues the original member request immediately on the same thread', async (t) => {
+  const env = makeEnv();
+  t.after(env.cleanup);
+  const { taskId, leadId } = await newTask(env, 'claude-code');
+  const [seat] = await hireSeats(env.orch, taskId, leadId, specs('审查'));
+  send(env, taskId, '核对改动', 'quota', { focusSeatId: seat!.id });
+  await waitFor(() => env.codex.sent.length === 1, 'member running');
+  const first = env.codex.sent[0]!;
+  env.codex.finish(first.handle, 'quota_exhausted');
+  await waitFor(() => env.store.gates.pendingGates(taskId, ['quota_blocked']).length === 1, 'quota gate');
+  await new RpcDispatcher(env.orch).call('seat/retry', { taskId, seatId: seat!.id });
+  await waitFor(() => env.codex.sent.length === 2, 'retried');
+  assert.match(env.codex.sent[1]!.input.text, /核对改动/);
+  assert.equal(env.codex.sent[1]!.handle.nativeId, first.handle.nativeId);
+  assert.equal(env.store.gates.pendingGates(taskId, ['quota_blocked']).length, 0);
+});

@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import { safeLocalStorage } from '../../lib/utils';
+import { useWorkspaceValue } from './workspaceMemory';
+import { DiffSearch } from './DiffSearch';
 import { Check, Copy, FileCode2, RotateCcw } from '@/lib/icons';
 import { Button, EmptyState } from '@/components/ui';
 import { CodeDiffViewer, type DiffLineNote } from '../CodeDiffViewer';
@@ -30,9 +34,16 @@ export function FilePatchPane({
   onLineComment?: (input: { line: number; lineText: string; comment: string }) => Promise<void>;
   revert?: FileRevertControl;
 }) {
+  const [finding, setFinding] = useState(false);
+  const [ignore, setIgnore] = useState(() => safeLocalStorage()?.getItem('diff.ignore') === 'true');
+  const [comment, setComment, getComment] = useWorkspaceValue<{ line: number; lineText: string; text: string } | null>(
+    'comment:' + viewerKey,
+    null,
+  );
   const [copied, copy] = useCopyFeedback(1600);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-patch className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <DiffSearch onOpen={setFinding} version={layout + ignore + viewerKey + activeFile?.unifiedDiff} />
       {activeFile && (
         <>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2">
@@ -42,6 +53,17 @@ export function FilePatchPane({
               <DiffCountStat additions={activeFile.additions} deletions={activeFile.deletions} />
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              <label className="text-xs">
+                <input
+                  type="checkbox"
+                  checked={ignore}
+                  onChange={(e) => {
+                    setIgnore(e.target.checked);
+                    safeLocalStorage()?.setItem('diff.ignore', String(e.target.checked));
+                  }}
+                />{' '}
+                忽略空白
+              </label>
               {onLineComment && activeFile.unifiedDiff !== null && (
                 <span className="text-xs text-muted-foreground">在行号上点击可评论</span>
               )}
@@ -90,6 +112,15 @@ export function FilePatchPane({
             <div className="min-h-0 flex-1 overflow-auto">
               <CodeDiffViewer
                 key={viewerKey}
+                draft={{
+                  comment,
+                  setComment: (next) => {
+                    if (next || getComment() === comment) setComment(next);
+                  },
+                  workspace: !!revert,
+                }}
+                ignoreWhitespace={ignore}
+                finding={finding}
                 filePath={activeFile.path}
                 unifiedDiff={activeFile.unifiedDiff}
                 diffStyle={layout}

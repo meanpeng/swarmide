@@ -1,3 +1,5 @@
+import { useWorkspaceValue, useWorkspaceRefresh } from './diff/workspaceMemory';
+import { useDraftBook } from './composer/drafts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from '@/lib/icons';
 import type { DeliveryDiffResult, GitStatusFile, GitWorkspaceStatus, ReviewBlocker } from '@swarmide/shared';
@@ -31,6 +33,7 @@ import { FilePatchPane } from './diff/FilePatchPane';
  */
 export function DiffView() {
   const { pushNotice, clearDeliveryFocus, openActionDockGate } = useSwarmActions();
+  const book = useDraftBook();
   const ctl = useSwarmControllers();
   const { client, snapshot, capturedDiffsByTask, deliveryFocus } = useShallowSwarm((s) => ({
     client: s.client,
@@ -45,12 +48,14 @@ export function DiffView() {
   // git/status results are tagged with the (task, projectDir) scope they were fetched for and are
   // only rendered while that scope is still current.
   const scopeKey = taskId && projectDir ? `${taskId}\u0000${projectDir}` : null;
+  const [subset, setSubset, getSubset] = useWorkspaceValue<{ scope: string | null; paths: string[] } | null>('subset:' + scopeKey, null);
   const [gitStatusEntry, setGitStatusEntry] = useState<{ scopeKey: string; status: GitWorkspaceStatus } | null>(null);
   const gitStatus = gitStatusEntry && gitStatusEntry.scopeKey === scopeKey ? gitStatusEntry.status : null;
   const [refreshing, setRefreshing] = useState(false);
   const [diffStyle, setDiffStyle] = useState<DiffLayout>('unified');
-  const [selection, setSelection] = useState<DiffSelection | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [selection, setSelection] = useWorkspaceValue<DiffSelection | null>('selection:' + taskId, null);
+  const [selectedPath, setSelectedPath] = useWorkspaceValue<string | null>('path:' + taskId, null);
+  const [refreshId, setRefreshId] = useState(0);
   const [focusedBlocker, setFocusedBlocker] = useState<ReviewBlocker | null>(null);
   const [missingBlocker, setMissingBlocker] = useState<ReviewBlocker | null>(null);
   // Pending second-click revert: locks the file fingerprint (and scope) the user saw when arming it.
@@ -87,12 +92,12 @@ export function DiffView() {
         const next = await ctl.git.status({ projectDir: dir });
         if (current()) setGitStatusEntry({ scopeKey: key, status: next });
       } catch {
-        if (current()) setGitStatusEntry(null);
+        if (current()) pushNotice('error', '读取 Git 状态失败', scopeRef.current.taskId);
       } finally {
         if (epoch === gitStatusEpochRef.current) setRefreshing(false);
       }
     },
-    [ctl],
+    [ctl, pushNotice],
   );
   useEffect(
     () => () => {
@@ -102,8 +107,6 @@ export function DiffView() {
   );
 
   useEffect(() => {
-    setSelection(null);
-    setSelectedPath(null);
     setFocusedBlocker(null);
     setMissingBlocker(null);
     setRevertConfirm(null);
@@ -122,6 +125,11 @@ export function DiffView() {
     }
   }, [deliveryFocus, taskId, clearDeliveryFocus]);
 
+  useWorkspaceRefresh(() => {
+    void loadGitStatus(scopeKey);
+    void refreshDeliveries();
+    setRefreshId((i) => i + 1);
+  }, !!confirmRevertPath || !!revertingPath);
   const grouped = useMemo(() => groupDeliveries(deliveries), [deliveries]);
 
   const effectiveSelection = useMemo<DiffSelection | null>(() => {
@@ -175,7 +183,7 @@ export function DiffView() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, ctl, taskId, diffKey]);
+  }, [client, ctl, taskId, diffKey, refreshId]);
 
   const workspaceFiles = useMemo<RenderableDiffFile[]>(() => {
     if (!taskId) return [];
@@ -239,7 +247,15 @@ export function DiffView() {
   const blockerFile = (b: ReviewBlocker) => matchDiffFile(deliveryFiles, b.file);
   const blockedPaths = new Set(blockersOfPatch.flatMap((b) => blockerFile(b) ?? []));
   const activeFile = files.find((f) => f.path === selectedPath) ?? files.find((f) => blockedPaths.has(f.path)) ?? files[0] ?? null;
-  const gitFileCount = gitStatus?.isGitRepo ? gitStatus.files.length : 0;
+  const gitFileCount = gitStatus?.isGitRepo ? gitStatus.totalFiles : 0;
+  const visiblePaths = gitStatus?.files.map((file) => file.path) ?? [];
+  const paths = subset?.scope === scopeKey ? visiblePaths.filter((p) => subset.paths.includes(p)) : undefined;
+  const togglePath = (path: string) => {
+    const next = new Set(paths ?? visiblePaths);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setSubset(next.size === gitFileCount ? null : { scope: scopeKey, paths: [...next] });
+  };
   const currentDiff = deliveryDiff?.key === diffKey ? deliveryDiff : null;
   const noted = focusedBlocker && !blockersOfPatch.includes(focusedBlocker) ? [...blockersOfPatch, focusedBlocker] : blockersOfPatch;
   const lineNotes: DiffLineNote[] = noted.flatMap((b) =>
@@ -298,7 +314,12 @@ export function DiffView() {
             throw new Error(`@${activeDelivery.authorHandle} 当前无法接收消息（${res.rejections.map((r) => r.reason).join('、')}）`);
           pushNotice('info', `已把第 ${line} 行评论发给 @${activeDelivery.authorHandle}`, taskId);
         }
-      : undefined;
+      : isWorkspace && taskId && activeFile
+        ? async ({ line, lineText, comment }: { line: number; lineText: string; comment: string }) => {
+            book.append(taskId, { text: ['> ' + activeFile.path + ' 第 ' + line + ' 行', '> ' + lineText, '', comment.trim()].join('\n') });
+            pushNotice('info', '已加入输入框', taskId);
+          }
+        : undefined;
 
   /** `file` is the record on screen: its fingerprint belongs to the very patch the user is looking at. */
   const handleRevert = async (file: RenderableDiffFile) => {
@@ -348,7 +369,7 @@ export function DiffView() {
         refreshing={refreshing}
         canRefresh={Boolean(projectDir)}
         onRefresh={() => void loadGitStatus(scopeKey)}
-        workspaceFileCount={workspaceFiles.length}
+        workspaceFileCount={Math.max(gitFileCount, workspaceFiles.length)}
         showMerge={showMerge}
         mergeHint={[
           acceptedCount && `待合入 ${acceptedCount}`,
@@ -368,6 +389,8 @@ export function DiffView() {
           files.length > 0 && (
             <DiffFileList
               files={files}
+              paths={paths}
+              togglePath={isWorkspace ? togglePath : undefined}
               activePath={activeFile?.path ?? null}
               blockedPaths={blockedPaths}
               onSelect={(path) => {
@@ -394,7 +417,7 @@ export function DiffView() {
                 key={snapshot.task.id}
                 taskId={snapshot.task.id}
                 autoRefresh={deliveriesLoaded}
-                refreshKey={`${acceptedCount}:${mergedCount}:${worktreeHeadKey}:${(snapshot?.task.contract?.deliveryChecks ?? []).join(',')}`}
+                refreshKey={`${refreshId}:${acceptedCount}:${mergedCount}:${worktreeHeadKey}:${(snapshot?.task.contract?.deliveryChecks ?? []).join(',')}`}
                 hideWhenEmpty={acceptedCount === 0 && mergedCount === 0}
               />
             </div>
@@ -420,6 +443,11 @@ export function DiffView() {
             isGitRepo={Boolean(gitStatus?.isGitRepo)}
             fileCount={workspaceFiles.length}
             gitFileCount={gitFileCount}
+            visible={visiblePaths.length}
+            paths={paths}
+            selectAll={(all) => {
+              if (getSubset() === subset) setSubset(all ? null : { scope: scopeKey, paths: [] });
+            }}
             onChanged={() => loadGitStatus(scopeKey)}
             actions={layoutControl}
           />

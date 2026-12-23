@@ -29,6 +29,9 @@ export const TASK_RPC_SCHEMAS = {
     taskId: taskIdSchema,
     title: z.string(),
   }),
+  'task/unarchive': z.object({
+    taskId: taskIdSchema,
+  }),
   'task/archive': z.object({
     taskId: taskIdSchema,
   }),

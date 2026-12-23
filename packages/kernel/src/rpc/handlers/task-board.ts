@@ -14,6 +14,7 @@ type TaskBoardCommands =
   | 'task/get'
   | 'task/metrics'
   | 'task/rename'
+  | 'task/unarchive'
   | 'task/archive'
   | 'checkpoint/get'
   | 'checkpoint/rollback'
@@ -48,6 +49,7 @@ export function createTaskBoardHandlers(o: Coordinator, kernelVersion: string): 
     'task/get': (p, eventSeq) => ({ ...o.getTaskSnapshot(p.taskId), asOfEventSeq: eventSeq?.() ?? 0 }),
     'task/metrics': (p) => taskMetrics(o.store, requireTask(o.store, p.taskId).id),
     'task/rename': (p) => o.renameTask(p.taskId, p.title),
+    'task/unarchive': (p) => o.unarchiveTask(p.taskId),
     'task/archive': (p) => o.archiveTask(p.taskId),
     'checkpoint/get': (p) => o.getTurnCheckpoint(p),
     'checkpoint/rollback': (p) => o.rollbackTurn(p),

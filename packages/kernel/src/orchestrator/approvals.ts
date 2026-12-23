@@ -1,3 +1,5 @@
+import { DEFAULT_APPROVAL_DENIAL } from '@swarmide/shared';
+import { appendUserMessage } from './mailbox/user-input';
 import type {
   ApprovalBatchItem,
   ApprovalDecision,
@@ -397,6 +399,29 @@ export class ApprovalDesk {
       emitSeat(ctx, req.taskId, req.seatId);
     }
     if (deliveryError !== null) throw new KernelError('conflict', deliveryError);
+    // ACP and app-server only accept option IDs. Deliver a custom denial via
+    // the seat mailbox (native steer when possible, otherwise next turn).
+    if (
+      decidedBy === 'user' &&
+      native.decision === 'deny' &&
+      native.message.trim() &&
+      native.message !== DEFAULT_APPROVAL_DENIAL &&
+      handle.backend !== 'claude-code'
+    ) {
+      const sent = appendUserMessage(
+        ctx,
+        {
+          taskId: req.taskId,
+          focusSeatId: req.seatId,
+          mentions: [],
+          text: '已拒绝「' + req.title + '」。原因：' + native.message,
+          clientMessageId: newId('deny'),
+        },
+        {},
+      );
+      if (sent.ok) ctx.drainQueue();
+      else ctx.emit('kernel/notice', { level: 'warn', message: '操作已拒绝，成员已离岗，未能送达原因', taskId: req.taskId });
+    }
     return updated;
   }
 

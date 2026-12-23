@@ -1,5 +1,8 @@
+import { setThemePreference } from '../lib/theme';
+import { GitRemoteBar } from './GitRemoteBar';
+import type { TaskId } from '@swarmide/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { CommandName, CommandParams, CommandResult, TerminalSession } from '@swarmide/shared';
 import { App } from '../App';
@@ -12,6 +15,7 @@ import { TerminalDrawer } from './TerminalDrawer';
 const fakes = vi.hoisted(() => ({
   terms: [] as Array<{
     text: string;
+    options: { theme: { background?: string } };
     disposed: boolean;
     host: HTMLElement | null;
     focus: number;
@@ -21,9 +25,24 @@ const fakes = vi.hoisted(() => ({
 }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
+    options = { theme: {} };
+    onSelectionChange() {}
+    hasSelection() {
+      return true;
+    }
+    getSelection() {
+      return '终端输出';
+    }
+    clear() {
+      this.state.text = '';
+    }
+    paste(data: string) {
+      this.state.emitData(data);
+    }
     private dataCbs: Array<(d: string) => void> = [];
     private resizeCbs: Array<(s: { cols: number; rows: number }) => void> = [];
     state = {
+      options: this.options,
       text: '',
       disposed: false,
       host: null as HTMLElement | null,
@@ -113,6 +132,18 @@ describe('terminal drawer + git remote bar', () => {
     expect(calls[0]![0]).toBe('terminal/open');
     await waitFor(() => expect(fakes.terms[0]!.host).toBe(out));
     expect(fakes.terms[0]!.focus).toBeGreaterThan(0);
+    act(() => setThemePreference('dark'));
+    expect(fakes.terms[0]!.options.theme.background).toBe('#0b0b0c');
+    act(() => setThemePreference('light'));
+    expect(fakes.terms[0]!.options.theme.background).toBe('#ffffff');
+    const grip = screen.getByLabelText('调整终端高度');
+    grip.setPointerCapture = vi.fn();
+    fireEvent(grip, new MouseEvent('pointerdown', { clientY: 450, bubbles: true }));
+    fireEvent(grip, new MouseEvent('pointermove', { clientY: 400, bubbles: true }));
+    fireEvent.lostPointerCapture(grip);
+    expect(localStorage.getItem('terminal.height')).toBe('350');
+    localStorage.removeItem('terminal.height');
+
     emit('terminal/output', { terminalId: 'term_x', data: '$ ' });
     await waitFor(() => expect(out).toHaveTextContent('$'));
     fakes.terms[0]!.emitData('ls\r');
@@ -137,6 +168,14 @@ describe('terminal drawer + git remote bar', () => {
     await waitFor(() =>
       expect(calls.filter(([m]) => m === 'terminal/write').at(-1)).toEqual(['terminal/write', { terminalId: 'term_x', data: 'pwd\r' }]),
     );
+    vi.stubGlobal('swarmDesktop', { getPathForFile: () => "/tmp/a b'c$\n" });
+    fireEvent.drop(again, { dataTransfer: { files: [new File(['x'], 'x')] } });
+    vi.unstubAllGlobals();
+    expect(calls.at(-1)).toEqual(['terminal/write', { terminalId: 'term_x', data: "$'/tmp/a b\\'c$\\x0a'" }]);
+    fireEvent.keyDown(again, { metaKey: true, key: 'k' });
+    expect(fakes.terms[0]!.text).toBe('');
+    await user.click(screen.getByText('加入输入框'));
+    expect(screen.getByTestId('composer-editor')).toHaveTextContent('终端输出');
     await user.click(screen.getByTestId('terminal-close-term_x'));
     await waitFor(() => expect(screen.queryByTestId('terminal-output')).toBeNull());
     expect(calls.some(([m]) => m === 'terminal/close')).toBe(true);
@@ -392,6 +431,47 @@ describe('terminal drawer + git remote bar', () => {
     await waitFor(() => expect(screen.queryByTestId('terminal-tab-term_1')).toBeNull());
     for (let i = 2; i <= 5; i++) expect(screen.getByTestId(`terminal-tab-term_${i}`)).toBeInTheDocument();
     terminalDrawer.set(false);
+  });
+
+  it('opens local branches and read-only commit details from the main workspace', async () => {
+    const { client, repo, user } = await setupWithRepo();
+    renderWithSwarm(client, <GitRemoteBar taskId={null} projectDir={repo.repoDir} branch="main" />);
+    await user.click(screen.getByRole('button', { name: '分支' }));
+    const input = await screen.findByPlaceholderText('新分支名');
+    await user.type(input, 'next');
+    await user.click(screen.getByRole('button', { name: '提交历史' }));
+    const commit = await screen.findByRole('button', { name: /^[a-f0-9]{8} ·/ });
+    await user.click(commit);
+    expect(await screen.findByText(/diff --git a\/a.txt/)).toBeVisible();
+  });
+  it('keeps PR drafts by task across remount and clears all fields on success', async () => {
+    const { client, repo, user } = await setupWithRepo(async (m, p, fb) =>
+      m === 'git/prCreate' ? ({ url: 'https://example.org/pr', output: '' } as never) : fb(),
+    );
+    const mount = async (id: string) => {
+      const view = renderWithSwarm(client, <GitRemoteBar taskId={id as TaskId} projectDir={repo.repoDir} branch="main" />);
+      await user.click(screen.getByTestId('git-pr-toggle-btn'));
+      return view;
+    };
+    const first = await mount('a');
+    await user.type(screen.getByLabelText('PR 标题'), '标题');
+    await user.type(screen.getByLabelText('PR 说明'), '正文');
+    await user.click(screen.getByRole('checkbox'));
+    first.unmount();
+    const other = await mount('b');
+    expect(screen.getByLabelText('PR 标题')).toHaveValue('');
+    other.unmount();
+    const again = await mount('a');
+    expect(screen.getByLabelText('PR 标题')).toHaveValue('标题');
+    expect(screen.getByLabelText('PR 说明')).toHaveValue('正文');
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    await user.click(screen.getByTestId('git-pr-submit-btn'));
+    await screen.findByTestId('git-pr-url');
+    again.unmount();
+    await mount('a');
+    expect(screen.getByLabelText('PR 标题')).toHaveValue('');
+    expect(screen.getByLabelText('PR 说明')).toHaveValue('');
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
   });
 
   it('push needs a confirming second click; PR creation and CI checks render results', async () => {

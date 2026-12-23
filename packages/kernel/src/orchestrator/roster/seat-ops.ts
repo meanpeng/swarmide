@@ -1,3 +1,5 @@
+import { newId } from '../../util/ids';
+import { appendUserMessage } from '../mailbox/user-input';
 import type { AbsPath, BoardRecord, BoardSeq, ClearIdleRosterResult, Seat, SeatId, Task, TaskId } from '@swarmide/shared';
 import { KernelError } from '../../errors';
 import type { McpArgs } from '../../mcp/schemas';
@@ -434,6 +436,7 @@ export class SeatOps {
     if (task.status === 'archived' || task.status === 'completed')
       throw new KernelError('conflict', `任务已${task.status === 'archived' ? '归档' : '完成'}，无法重试成员`);
     if (this.deps.turns.has(seatId)) throw new KernelError('conflict', `成员 @${seat.handle} 仍有回合在运行`);
+    const interrupted = seat.runtime === 'idle' && (seat.statusReason === 'host_crash' || seat.statusReason === 'host_shutdown');
     const reprovision = seat.lifecycle === 'failed_provisioning';
     if (reprovision) {
       store.tasks.updateSeat(taskId, seatId, { lifecycle: 'active', runtime: 'idle', statusReason: null });
@@ -441,6 +444,7 @@ export class SeatOps {
     }
     if (seat.lifecycle !== 'active') throw new KernelError('conflict', `成员 @${seat.handle} 当前不在岗（${seat.lifecycle}），无法重试`);
     if (
+      !interrupted &&
       !reprovision &&
       !RECOVERABLE_RUNTIMES.has(seat.runtime) &&
       !(seat.runtime === 'idle' && stuckMailOfSeat(store, taskId, seatId).length > 0)
@@ -450,6 +454,20 @@ export class SeatOps {
     const requeued = store.tx(() => {
       const r = requeueStuckMail(store, taskId, seatId, this.ctx.now());
       store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: null });
+      if (interrupted) {
+        const sent = appendUserMessage(
+          this.ctx,
+          {
+            taskId,
+            focusSeatId: seatId,
+            mentions: [],
+            clientMessageId: newId('continue'),
+            text: '上次运行被中断。请先核对已完成的操作和当前状态，不要盲目重做，只继续未完成的部分。',
+          },
+          {},
+        );
+        if (!sent.ok) throw new KernelError('conflict', '无法继续该成员的会话');
+      }
       return r;
     });
     this.ctx.emit('seat/updated', { seat: store.tasks.getSeat(taskId, seatId)! });

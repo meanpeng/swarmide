@@ -1,3 +1,4 @@
+import { RpcDispatcher } from '../src/rpc/dispatcher';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ import { isVerifiedProjectScript, systemProjectScriptEnv } from '../src/orchestr
 import { parseShellLine } from '../src/orchestrator/shell-safety';
 import { gitEnv, gitExec, gitOrThrow } from '../src/worktree/git';
 import { WorktreeManager } from '../src/worktree/manager';
-import { getGitWorkspaceStatus, revertWorkspaceFile } from '../src/worktree/workspace';
+import { commitWorkspace, listWorkspaceFiles, getGitWorkspaceStatus, revertWorkspaceFile } from '../src/worktree/workspace';
 import { hireSeats, makeFakeAdapters } from './helpers/flow';
 
 function makeTempDir(t: TestContext, prefix: string): string {
@@ -186,7 +187,7 @@ test('non-git directory degrades to single write seat lock', async (t) => {
   const nonGitDir = makeTempDir(t, 'swarmide-nongit-');
   const store = new Store(':memory:');
   t.after(() => store.close());
-  const wtMgr = new WorktreeManager(store);
+  const wtMgr = new WorktreeManager(store, { worktreeRoot: path.join(nonGitDir, 'wt') });
   const taskId = 'tsk_ng' as TaskId;
   const leadId = 'seat_l' as SeatId;
   const w1 = makeSeat(taskId, 'seat_w1' as SeatId, '写岗1', 'member', 'write');
@@ -536,4 +537,153 @@ test('git/status fingerprint & git/revert expectedFingerprint guard on real Git 
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('test runner isolates both roots and explicit dataDir determines implicit worktree path', async (t) => {
+  const root = process.env.SWARMIDE_WORKTREE_ROOT!;
+  assert.ok(root && path.basename(path.dirname(root)).startsWith('swarmide-kernel-tests-'));
+  assert.equal(process.env.SWARMIDE_DATA_DIR, path.join(path.dirname(root), 'data'));
+  const dataDir = makeTempDir(t, 'kernel-local-');
+  const open = async (worktreeRoot?: string) => {
+    const k = await createKernel({ dataDir, dbPath: ':memory:', adapters: makeFakeAdapters(), startMcp: false, worktreeRoot });
+    try {
+      return k.worktrees.rootDir;
+    } finally {
+      await k.close();
+    }
+  };
+  assert.equal(await open(), root);
+  assert.equal(await open(dataDir), dataDir);
+  delete process.env.SWARMIDE_WORKTREE_ROOT;
+  try {
+    assert.equal(await open(), path.join(dataDir, 'worktrees'));
+  } finally {
+    process.env.SWARMIDE_WORKTREE_ROOT = root;
+  }
+});
+
+test('partial commit includes rename source and deletion but preserves unrelated index and worktree', async (t) => {
+  const dir = makeTempDir(t, 'partial-');
+  await initTempRepo(dir);
+  const git = (...args: string[]) => gitOrThrow(dir, args);
+  const dest = '说明 [1].md';
+  await git('mv', 'README.md', dest);
+  await git('rm', 'shared.txt');
+  fs.writeFileSync(path.join(dir, 'other'), 'staged');
+  await git('add', 'other');
+  fs.writeFileSync(path.join(dir, 'other'), 'unstaged');
+  fs.writeFileSync(path.join(dir, '新 文件'), 'new');
+  const source = path.join(dir, 'README.md');
+  fs.writeFileSync(source, 'new work at old path');
+  await assert.rejects(commitWorkspace(dir, 'rename only', [dest]), /原路径已有新文件/);
+  assert.equal(fs.readFileSync(source, 'utf8'), 'new work at old path');
+  fs.unlinkSync(source);
+  await commitWorkspace(dir, 'partial', [dest, 'shared.txt', '新 文件']);
+  assert.equal(await git('show', 'HEAD:' + dest), '# Demo\n');
+  assert.equal(await git('show', 'HEAD:新 文件'), 'new');
+  for (const p of ['README.md', 'shared.txt', 'other']) assert.notEqual((await gitExec(dir, ['cat-file', '-e', 'HEAD:' + p])).code, 0);
+  assert.equal(await git('show', ':other'), 'staged');
+  assert.equal(fs.readFileSync(path.join(dir, 'other'), 'utf8'), 'unstaged');
+  await assert.rejects(commitWorkspace(dir, 'empty', []));
+});
+
+test('revert removes staged additions before and after initial commit and restores renames', async (t) => {
+  const dir = makeTempDir(t, 'restore-');
+  const git = (...args: string[]) => gitOrThrow(dir, args);
+  await git('init', '-b', 'main');
+  const revert = async (p: string) => {
+    const file = (await getGitWorkspaceStatus(dir)).files.find((f) => f.path === p)!;
+    await revertWorkspaceFile(dir, p, file.fingerprint);
+    assert.equal(fs.existsSync(path.join(dir, p)), false);
+    assert.equal(await git('status', '--porcelain'), '');
+  };
+  for (const initial of [false, true]) {
+    if (initial) await initTempRepo(dir);
+    fs.writeFileSync(path.join(dir, '新 文件'), 'new');
+    await git('add', '新 文件');
+    await revert('新 文件');
+  }
+  await git('mv', 'README.md', '改名 文件');
+  await revert('改名 文件');
+  assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), '# Demo\n');
+});
+
+test('status counts beyond previews and file picker returns 20000 entries', async (t) => {
+  const dir = makeTempDir(t, 'preview-');
+  await initTempRepo(dir);
+  for (let i = 0; i < 65; i++) fs.writeFileSync(path.join(dir, 'file' + i), 'sample');
+  const status = await getGitWorkspaceStatus(dir);
+  assert.equal(status.totalFiles, 65);
+  assert.equal(status.files.length, 60);
+  await commitWorkspace(dir, 'all');
+  assert.equal((await getGitWorkspaceStatus(dir)).totalFiles, 0);
+  const blob = (await gitOrThrow(dir, ['rev-parse', 'HEAD:README.md'])).trim();
+  await gitOrThrow(dir, ['update-index', '--index-info'], 30000, {
+    input: Array.from({ length: 20001 }, (_, i) => '100644 ' + blob + '\tindexed' + i + '\n').join(''),
+  });
+  assert.equal((await listWorkspaceFiles(dir, 30000)).length, 20000);
+});
+
+test('local branches, occupied worktrees, fast-forward only pull, bounded history and injected restore', async (t) => {
+  const base = makeTempDir(t, 'branch-switch-');
+  const dir = path.join(base, 'repo');
+  fs.mkdirSync(dir);
+  const initial = await initTempRepo(dir);
+  const git = (...args: string[]) => gitOrThrow(dir, args);
+  const k = await createKernel({ dbPath: ':memory:', startMcp: false, adapters: makeFakeAdapters() });
+  t.after(() => k.close());
+  const rpc = new RpcDispatcher(k.orchestrator);
+  const p = { projectDir: dir };
+  const change = (branch: string) => rpc.call('git/switchBranch', { ...p, branch });
+  await rpc.call('git/createBranch', { ...p, branch: 'topic' });
+  assert.deepEqual(await rpc.call('git/branches', p), ['main', 'topic']);
+  await assert.rejects(change('--detach'));
+  await assert.rejects(change('@{-1}'));
+  fs.writeFileSync(path.join(dir, 'shared.txt'), 'x'.repeat(300000));
+  await git('commit', '-am', 'topic');
+  const history = await rpc.call('git/history', p);
+  assert.deepEqual(
+    history.map((c) => c.subject),
+    ['topic', 'initial commit'],
+  );
+  assert.match(await rpc.call('git/patch', { ...p, sha: history[0]!.sha }), /已截断/);
+  assert.match(await rpc.call('git/patch', { ...p, sha: initial }), /README/);
+  await assert.rejects(rpc.call('git/patch', { ...p, sha: '--help' }));
+  await change('main');
+  fs.writeFileSync(path.join(dir, 'shared.txt'), 'local');
+  await assert.rejects(change('topic'), /overwritten/);
+  await assert.rejects(
+    revertWorkspaceFile(dir, 'shared.txt', undefined, (cwd, args) =>
+      args.includes('restore') ? Promise.resolve({ code: 1, stdout: '', stderr: 'injected' }) : gitExec(cwd, args),
+    ),
+    /injected/,
+  );
+  assert.equal(fs.readFileSync(path.join(dir, 'shared.txt'), 'utf8'), 'local');
+  await revertWorkspaceFile(dir, 'shared.txt');
+  await git('worktree', 'add', path.join(base, 'wt'), 'topic');
+  await assert.rejects(change('topic'), /占用/);
+  const remote = path.join(base, 'remote.git');
+  await git('init', '--bare', remote);
+  await git('remote', 'add', 'origin', remote);
+  await git('push', '-u', 'origin', 'main');
+  await git('push', 'origin', 'topic:main');
+  await rpc.call('git/pull', p);
+  assert.equal((await git('rev-parse', 'HEAD')).trim(), history[0]!.sha);
+  await git('commit', '--allow-empty', '-m', 'local');
+  const local = await git('rev-parse', 'HEAD');
+  await git('-C', path.join(base, 'wt'), 'commit', '--allow-empty', '-m', 'remote');
+  await git('push', 'origin', 'topic:main');
+  await git('config', 'pull.rebase', 'true');
+  await assert.rejects(rpc.call('git/pull', p), /无法快进/);
+  assert.equal(await git('rev-parse', 'HEAD'), local);
+  const { task } = await k.orchestrator.createTask({ ...p, lead: { backend: 'codex', modelId: 'm', effort: null }, permission: 'ask' });
+  await rpc.call('git/createBranch', { ...p, branch: 'other' });
+  await assert.rejects(k.worktrees.ensureIntegration(task.id), /切回/);
+  assert.equal(k.store.tasks.taskExt(task.id).targetBranch, 'main');
+  await change('main');
+  fs.writeFileSync(path.join(dir, '.git', 'MERGE_HEAD'), initial + '\n');
+  await assert.rejects(change('other'), /合入/);
+  fs.unlinkSync(path.join(dir, '.git', 'MERGE_HEAD'));
+  k.store.tasks.updateSeat(task.id, task.leadSeatId, { runtime: 'running' });
+  await assert.rejects(rpc.call('git/pull', p), /正在运行/);
 });

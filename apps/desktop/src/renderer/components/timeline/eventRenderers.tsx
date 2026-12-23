@@ -434,7 +434,11 @@ function renderAgentMessageEvent({ ev, isHighlighted, ctx, trigger, inFold }: Ti
   return (
     <div id={`board-seq-${ev.seq}`} className={cn('group/msg relative', isHighlighted && 'seq-highlight rounded-xl')}>
       <MessageHoverMeta at={ev.createdAt} className="absolute -bottom-4 right-0 h-4" />
-      {ev.body && <MarkdownContent content={ev.body} />}
+      {ev.body && (
+        <div data-reply>
+          <MarkdownContent content={ev.body} />
+        </div>
+      )}
     </div>
   );
 }

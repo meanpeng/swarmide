@@ -59,6 +59,9 @@ if (trusted) {
   });
 
   const api: SwarmDesktopApi = {
+    reportActivity: (running, todo) => ipcRenderer.invoke('desktop:activity', running, todo),
+    openLogs: () => ipcRenderer.invoke('desktop:openLogs'),
+    imageAction: (action, data) => ipcRenderer.invoke('desktop:image', action, data),
     getRuntimeInfo: () => ipcRenderer.invoke('desktop:getRuntimeInfo'),
     retryKernel: () => ipcRenderer.invoke('desktop:retryKernel'),
     requestKernelPort: async () => {
@@ -112,6 +115,7 @@ if (trusted) {
     openFileAt: (filePath, line) => ipcRenderer.invoke('desktop:openFileAt', filePath, line),
     notify: (opts) => ipcRenderer.invoke('desktop:notify', opts),
     pickFiles: (opts): Promise<DraftAttachment[]> => ipcRenderer.invoke('desktop:pickFiles', opts),
+    saveClipboardText: (text) => ipcRenderer.invoke('desktop:saveClipboardText', text),
     saveClipboardImage: (opts): Promise<DraftAttachment | null> => ipcRenderer.invoke('desktop:saveClipboardImage', opts),
     readImageDataUrl: (filePath): Promise<string | null> => ipcRenderer.invoke('desktop:readImageDataUrl', filePath),
     setThemeSource: (source) => ipcRenderer.invoke('desktop:setThemeSource', source),

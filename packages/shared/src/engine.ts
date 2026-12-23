@@ -49,6 +49,7 @@ export interface UserTurnInput {
   text: string;
   images?: AbsPath[];
 }
+export const DEFAULT_APPROVAL_DENIAL = '用户拒绝了此操作';
 export type ApprovalDecision =
   | { decision: 'allow'; scope: 'once' | 'session'; updatedInput?: unknown }
   | { decision: 'deny'; message: string };

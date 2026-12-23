@@ -16,6 +16,9 @@ export interface DiffLineNote {
 }
 
 export interface CodeDiffViewerProps {
+  ignoreWhitespace?: boolean;
+  finding?: boolean;
+  draft?: { comment: Comment | null; setComment: (value: Comment | null) => void; workspace: boolean };
   filePath: string;
   unifiedDiff?: string | null;
   oldContent?: string;
@@ -26,6 +29,12 @@ export interface CodeDiffViewerProps {
   onLineComment?: (c: { line: number; lineText: string; comment: string }) => Promise<void> | void;
 }
 
+interface Comment {
+  line: number;
+  lineText: string;
+  text: string;
+}
+const DraftContext = React.createContext<CodeDiffViewerProps['draft']>(undefined);
 interface DiffRow {
   kind: 'meta' | 'hunk' | 'ctx' | 'add' | 'del';
   oldLine: number | null;
@@ -247,7 +256,10 @@ function CommentBox({
   onSubmit: (c: { line: number; lineText: string; comment: string }) => Promise<void> | void;
   onCancel: () => void;
 }) {
-  const [text, setText] = useState('');
+  const draft = React.useContext(DraftContext);
+  const [local, setLocal] = useState('');
+  const text = draft?.comment?.text ?? local;
+  const setText = (value: string) => (draft ? draft.setComment({ line, lineText, text: value }) : setLocal(value));
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const submit = async () => {
@@ -264,7 +276,9 @@ function CommentBox({
   };
   return (
     <div data-testid={`diff-comment-box-${line}`} className="my-1 mx-2 whitespace-normal rounded-md bg-info-subtle p-2 font-sans text-xs">
-      <div className="mb-1 text-muted-foreground">评论第 {line} 行，将发送给负责该交付的成员</div>
+      <div className="mb-1 text-muted-foreground">
+        评论第 {line} 行，{draft?.workspace ? '将加入输入框' : '将发送给负责该交付的成员'}
+      </div>
       <textarea
         autoFocus
         value={text}
@@ -282,7 +296,8 @@ function CommentBox({
         }}
         rows={3}
         className="w-full resize-y rounded border border-border bg-background p-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        placeholder="写下修改意见…（⌘/Ctrl+Enter 发送）"
+        disabled={sending}
+        placeholder="写下修改意见…（⌘/Ctrl+Enter 确认）"
       />
       {err && (
         <div role="alert" className="mt-1 text-destructive-subtle-foreground">
@@ -300,7 +315,7 @@ function CommentBox({
           data-testid="diff-comment-send"
           className="rounded bg-primary px-2 py-0.5 text-primary-foreground disabled:opacity-50"
         >
-          {sending ? '发送中…' : '发送给成员'}
+          {sending ? '发送中…' : draft?.workspace ? '加入输入框' : '发送给成员'}
         </button>
       </div>
     </div>
@@ -347,7 +362,9 @@ function SplitCell({
     >
       <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{lineNo ?? ''}</span>
       <span className="w-3 shrink-0 select-none opacity-70">{row?.prefix ?? ''}</span>
-      <span className="min-w-0 flex-1">{row && <CodeText text={row.text} lang={lang} />}</span>
+      <span data-diff-text className="min-w-0 flex-1">
+        {row && <CodeText text={row.text} lang={lang} />}
+      </span>
     </div>
   );
 }
@@ -378,6 +395,9 @@ function RowExtras({
 }
 
 export const CodeDiffViewer = React.memo(function CodeDiffViewer({
+  ignoreWhitespace,
+  finding,
+  draft,
   filePath,
   unifiedDiff,
   oldContent,
@@ -388,19 +408,39 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
   onLineComment,
 }: CodeDiffViewerProps) {
   const [expanded, setExpanded] = useState(false);
-  const [commentLine, setCommentLine] = useState<number | null>(null);
+  const [localLine, setLocalLine] = useState<number | null>(null);
   const contentKey = `${filePath}\0${unifiedDiff ?? ''}`;
   const [seenKey, setSeenKey] = useState(contentKey);
   if (seenKey !== contentKey) {
     setSeenKey(contentKey);
-    setCommentLine(null);
+    setLocalLine(null);
   }
   const lang = useHighlightLanguage(filePath);
 
-  const rows = useMemo(() => {
+  const raw = useMemo(() => {
     if (oldContent !== undefined && newContent !== undefined) return buildContentDiff(oldContent, newContent);
     return unifiedDiff ? parseUnifiedDiff(unifiedDiff) : null;
   }, [oldContent, newContent, unifiedDiff]);
+
+  const rows = useMemo(() => {
+    if (!raw || !ignoreWhitespace) return raw;
+    return toSplitPairs(raw).flatMap(({ left, right, full }) => {
+      if (full) return [full];
+      if (left && right && left.text.replace(/\s/g, '') === right.text.replace(/\s/g, ''))
+        return [mkRow('ctx', left.oldLine, right.newLine, ' ', right.text)];
+      return [...(left ? [left] : []), ...(right ? [right] : [])];
+    });
+  }, [raw, ignoreWhitespace]);
+  const requestedLine = draft ? (draft.comment?.line ?? null) : localLine;
+  const staleLine = draft?.comment && !rows?.some((r) => r.newLine === draft.comment?.line && r.text === draft.comment.lineText);
+  const commentLine = staleLine ? null : requestedLine;
+  const setCommentLine = (line: number | null) => {
+    if (!draft) return setLocalLine(line);
+    const row = rows?.find((r) => r.newLine === line);
+    if (line !== null && draft.comment?.text && line !== commentLine) return;
+    if (line === null) draft.setComment(null);
+    else if (row && line !== commentLine) draft.setComment({ line, lineText: row.text, text: '' });
+  };
 
   const notesByLine = useMemo(() => {
     const map = new Map<number, DiffLineNote[]>();
@@ -414,8 +454,8 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
 
   const visibleRows = useMemo(() => {
     if (!rows) return [];
-    if (expanded || rows.length <= MAX_INITIAL_ROWS) return rows;
-    let limit = MAX_INITIAL_ROWS;
+    if (finding || expanded || rows.length <= MAX_INITIAL_ROWS) return rows;
+    let limit = Math.max(MAX_INITIAL_ROWS, commentLine ? rows.findIndex((r) => r.newLine === commentLine) + 1 : 0);
     if (notesByLine.size > 0) {
       for (let i = MAX_INITIAL_ROWS; i < rows.length; i++) {
         const nl = rows[i]!.newLine;
@@ -423,7 +463,7 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
       }
     }
     return limit >= rows.length ? rows : rows.slice(0, limit);
-  }, [rows, expanded, notesByLine]);
+  }, [rows, expanded, notesByLine, finding, commentLine]);
 
   const splitPairs = useMemo(() => (diffStyle === 'split' ? toSplitPairs(visibleRows) : []), [diffStyle, visibleRows]);
 
@@ -432,81 +472,89 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
   const closeComment = () => setCommentLine(null);
 
   return (
-    <div className={`overflow-x-auto bg-background py-2 font-mono text-xs leading-relaxed ${className}`} data-testid="code-diff-viewer">
-      {diffStyle === 'split' ? (
-        <div className="min-w-full">
-          {splitPairs.map((pair, idx) => {
-            if (pair.full)
+    <DraftContext.Provider value={draft}>
+      <div className={`overflow-x-auto bg-background py-2 font-mono text-xs leading-relaxed ${className}`} data-testid="code-diff-viewer">
+        {staleLine && draft?.comment && onLineComment && (
+          <>
+            <p>原行已变更，以下评论引用刷新前的代码</p>
+            <CommentBox line={draft.comment.line} lineText={draft.comment.lineText} onSubmit={onLineComment} onCancel={closeComment} />
+          </>
+        )}
+        {diffStyle === 'split' ? (
+          <div className="min-w-full">
+            {splitPairs.map((pair, idx) => {
+              if (pair.full)
+                return (
+                  <div data-diff-text key={idx} className={`whitespace-pre px-3 py-0.5 ${ROW_CLASS[pair.full.kind]}`}>
+                    {pair.full.text}
+                  </div>
+                );
+              const rNotes = pair.right?.newLine != null ? (notesByLine.get(pair.right.newLine) ?? []) : [];
               return (
-                <div key={idx} className={`whitespace-pre px-3 py-0.5 ${ROW_CLASS[pair.full.kind]}`}>
-                  {pair.full.text}
-                </div>
+                <React.Fragment key={idx}>
+                  <div className="grid grid-cols-2 divide-x divide-border/60">
+                    <SplitCell row={pair.left} lineNo={pair.left?.oldLine} lang={lang} />
+                    <div className="group/row relative min-w-0">
+                      {onLineComment && pair.right && pair.right.newLine != null && pair.right.kind !== 'del' && (
+                        <CommentTrigger line={pair.right.newLine} onOpen={setCommentLine} />
+                      )}
+                      <SplitCell
+                        row={pair.right}
+                        lineNo={pair.right?.newLine}
+                        lang={lang}
+                        ring={rNotes.length ? NOTE_RING : ''}
+                        dataNewLine={pair.right?.newLine ?? undefined}
+                      />
+                    </div>
+                  </div>
+                  <RowExtras
+                    row={pair.right}
+                    notes={rNotes}
+                    commentLine={commentLine}
+                    onLineComment={onLineComment}
+                    onCloseComment={closeComment}
+                  />
+                </React.Fragment>
               );
-            const rNotes = pair.right?.newLine != null ? (notesByLine.get(pair.right.newLine) ?? []) : [];
+            })}
+          </div>
+        ) : (
+          visibleRows.map((row, idx) => {
+            const rNotes = row.newLine != null ? (notesByLine.get(row.newLine) ?? []) : [];
             return (
               <React.Fragment key={idx}>
-                <div className="grid grid-cols-2 divide-x divide-border/60">
-                  <SplitCell row={pair.left} lineNo={pair.left?.oldLine} lang={lang} />
-                  <div className="group/row relative min-w-0">
-                    {onLineComment && pair.right && pair.right.newLine != null && pair.right.kind !== 'del' && (
-                      <CommentTrigger line={pair.right.newLine} onOpen={setCommentLine} />
-                    )}
-                    <SplitCell
-                      row={pair.right}
-                      lineNo={pair.right?.newLine}
-                      lang={lang}
-                      ring={rNotes.length ? NOTE_RING : ''}
-                      dataNewLine={pair.right?.newLine ?? undefined}
-                    />
-                  </div>
+                <div
+                  data-new-line={row.newLine ?? undefined}
+                  data-diff-kind={row.kind}
+                  className={`group/row relative flex whitespace-pre px-2 ${ROW_CLASS[row.kind]} ${rNotes.length ? NOTE_RING : ''}`}
+                >
+                  {onLineComment && row.newLine != null && row.kind !== 'del' && (
+                    <CommentTrigger line={row.newLine} onOpen={setCommentLine} />
+                  )}
+                  <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{row.oldLine ?? ''}</span>
+                  <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{row.newLine ?? ''}</span>
+                  <span className="w-3 shrink-0 select-none opacity-70">{row.prefix}</span>
+                  <span data-diff-text className="min-w-0 flex-1">
+                    {row.kind === 'meta' || row.kind === 'hunk' ? row.text : <CodeText text={row.text} lang={lang} />}
+                  </span>
                 </div>
-                <RowExtras
-                  row={pair.right}
-                  notes={rNotes}
-                  commentLine={commentLine}
-                  onLineComment={onLineComment}
-                  onCloseComment={closeComment}
-                />
+                <RowExtras row={row} notes={rNotes} commentLine={commentLine} onLineComment={onLineComment} onCloseComment={closeComment} />
               </React.Fragment>
             );
-          })}
-        </div>
-      ) : (
-        visibleRows.map((row, idx) => {
-          const rNotes = row.newLine != null ? (notesByLine.get(row.newLine) ?? []) : [];
-          return (
-            <React.Fragment key={idx}>
-              <div
-                data-new-line={row.newLine ?? undefined}
-                data-diff-kind={row.kind}
-                className={`group/row relative flex whitespace-pre px-2 ${ROW_CLASS[row.kind]} ${rNotes.length ? NOTE_RING : ''}`}
-              >
-                {onLineComment && row.newLine != null && row.kind !== 'del' && (
-                  <CommentTrigger line={row.newLine} onOpen={setCommentLine} />
-                )}
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{row.oldLine ?? ''}</span>
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{row.newLine ?? ''}</span>
-                <span className="w-3 shrink-0 select-none opacity-70">{row.prefix}</span>
-                <span className="min-w-0 flex-1">
-                  {row.kind === 'meta' || row.kind === 'hunk' ? row.text : <CodeText text={row.text} lang={lang} />}
-                </span>
-              </div>
-              <RowExtras row={row} notes={rNotes} commentLine={commentLine} onLineComment={onLineComment} onCloseComment={closeComment} />
-            </React.Fragment>
-          );
-        })
-      )}
-      {hiddenCount > 0 && (
-        <div className="px-3 pt-2">
-          <button
-            type="button"
-            onClick={() => setExpanded(true)}
-            className="cursor-pointer font-sans text-xs text-info-subtle-foreground hover:underline"
-          >
-            展开剩余 {hiddenCount} 行（共 {rows.length} 行）
-          </button>
-        </div>
-      )}
-    </div>
+          })
+        )}
+        {hiddenCount > 0 && (
+          <div className="px-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              className="cursor-pointer font-sans text-xs text-info-subtle-foreground hover:underline"
+            >
+              展开剩余 {hiddenCount} 行（共 {rows.length} 行）
+            </button>
+          </div>
+        )}
+      </div>
+    </DraftContext.Provider>
   );
 });

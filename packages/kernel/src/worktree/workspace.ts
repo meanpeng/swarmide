@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AbsPath, GitStatusFile, GitWorkspaceStatus, SlashCommandItem, WorkspaceFileEntry } from '@swarmide/shared';
 import { KernelError } from '../errors';
-import { gitExec as git, gitOrThrow, type GitResult } from './git';
+import { gitExec as git, gitOrThrow, truncatePatch, type GitResult } from './git';
 
 const HASH_CHUNK_BYTES = 64 * 1024;
 
@@ -45,49 +45,51 @@ export function hashWorkingTreeFile(absPath: string): string {
 
 type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>;
 
-async function inspectWorkspaceFile(
-  root: string,
-  relPath: string,
-  precomputed?: { headSha?: string | null; statusCode?: string },
-  runGit: GitRunner = git,
-): Promise<{ fingerprint: string; tracked: boolean }> {
-  const absPath = assertSafePathInside(root, relPath);
-  const headSha =
-    precomputed && 'headSha' in precomputed
-      ? (precomputed.headSha ?? 'no-head')
-      : (await runGit(root, ['rev-parse', 'HEAD'])).stdout.trim() || 'no-head';
-
-  let statusCode = precomputed?.statusCode;
-  if (statusCode === undefined) {
-    const stRes = await runGit(root, ['status', '--porcelain=v1', '-uall', '-z', '--', relPath]);
-    const entry = stRes.code === 0 ? stRes.stdout.split('\0').find((t) => t.length >= 4 && t.slice(3) === relPath) : undefined;
-    statusCode = entry ? entry.slice(0, 2) : 'clean';
+function parseStatus(stdout: string) {
+  const tokens = stdout.split('\0').filter(Boolean);
+  const parsed: { path: string; status: GitStatusFile['status']; staged: boolean; statusCode: string; oldPath?: string }[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const e = tokens[i]!;
+    if (e.length < 4) continue;
+    const [x, y] = [e[0]!, e[1]!];
+    const oldPath = /[RC]/.test(x + y) ? tokens[++i] : undefined;
+    const status: GitStatusFile['status'] =
+      x === '?' && y === '?'
+        ? 'untracked'
+        : x === 'A' || y === 'A'
+          ? 'added'
+          : x === 'D' || y === 'D'
+            ? 'deleted'
+            : x === 'R' || y === 'R'
+              ? 'renamed'
+              : 'modified';
+    parsed.push({
+      ...(/[R]/.test(x + y) ? { oldPath } : {}),
+      path: e.slice(3),
+      status,
+      staged: x !== ' ' && x !== '?',
+      statusCode: `${x}${y}`,
+    });
   }
 
-  const idxRes = await runGit(root, ['ls-files', '-s', '--', relPath]);
-  const indexEntry = idxRes.code === 0 ? idxRes.stdout.trim() : '';
-  // Compute working-tree content digest synchronously AFTER all Git subprocesses complete
-  // so no await separates content verification from subsequent untracked deletion / checkout.
-  const worktreeDigest = hashWorkingTreeFile(absPath);
-
-  const hash = crypto
-    .createHash('sha256')
-    .update(JSON.stringify([headSha, statusCode, indexEntry, worktreeDigest]))
-    .digest('hex')
-    .slice(0, 32);
-  return { fingerprint: `fp_${hash}`, tracked: indexEntry.length > 0 };
+  return parsed;
+}
+type Change = ReturnType<typeof parseStatus>[number];
+function changePaths(item: Change) {
+  return item.oldPath ? [item.path, item.oldPath] : [item.path];
 }
 
-/**
- * Compute a deterministic fingerprint for a single file in a Git workspace based on
- * HEAD, porcelain XY status, index blob entry, and full working-tree content.
- */
-async function computeWorkspaceFileFingerprint(
-  projectDir: AbsPath,
-  relPath: string,
-  precomputed?: { headSha?: string | null; statusCode?: string },
-): Promise<string> {
-  return (await inspectWorkspaceFile(path.resolve(projectDir), relPath, precomputed)).fingerprint;
+async function fingerprintOf(root: string, item: Change, headSha: string | null, runGit: GitRunner = git) {
+  const paths = changePaths(item);
+  const idx = await runGit(root, ['ls-files', '-s', '-z', '--', ...paths.map((p) => ':(literal)' + p)]);
+  if (idx.code !== 0) throw new Error(idx.stderr);
+  const digests = paths.map((p) => hashWorkingTreeFile(assertSafePathInside(root, p)));
+  const hash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([headSha, item, idx.stdout, digests]))
+    .digest('hex')
+    .slice(0, 32);
+  return 'fp_' + hash;
 }
 
 const IGNORED_DIRS = new Set([
@@ -115,7 +117,7 @@ function assertSafePathInside(rootDir: string, relPath: string): AbsPath {
 
 export async function listWorkspaceFiles(projectDir: AbsPath, limit = 1500): Promise<WorkspaceFileEntry[]> {
   const root = path.resolve(projectDir);
-  const cap = Math.min(Math.max(limit, 1), 4000);
+  const cap = Math.min(Math.max(limit, 1), 20_000);
   if (!fs.existsSync(root)) return [];
   const gitRes = await git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
   if (gitRes.code === 0 && gitRes.stdout.length > 0) {
@@ -172,7 +174,7 @@ function makeSyntheticUntrackedDiff(relPath: string, absPath: string): { diff: s
 export async function getGitWorkspaceStatus(projectDir: AbsPath): Promise<GitWorkspaceStatus> {
   const root = path.resolve(projectDir);
   if (!fs.existsSync(root) || (await git(root, ['rev-parse', '--is-inside-work-tree'])).stdout.trim() !== 'true') {
-    return { isGitRepo: false, branch: null, headSha: null, files: [], rawDiffStat: '' };
+    return { isGitRepo: false, branch: null, headSha: null, files: [], totalFiles: 0, rawDiffStat: '' };
   }
   const [branchRes, headRes, statusRes, statRes] = await Promise.all([
     git(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
@@ -184,68 +186,55 @@ export async function getGitWorkspaceStatus(projectDir: AbsPath): Promise<GitWor
   const headSha = headRes.code === 0 ? headRes.stdout.trim() : null;
   const rawDiffStat = statRes.code === 0 ? statRes.stdout.trim() : '';
 
-  const tokens = statusRes.stdout.split('\0').filter(Boolean);
-  const parsed: { path: string; status: GitStatusFile['status']; staged: boolean; statusCode: string }[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const e = tokens[i]!;
-    if (e.length < 4) continue;
-    const [x, y] = [e[0]!, e[1]!];
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
-    const status: GitStatusFile['status'] =
-      x === '?' && y === '?'
-        ? 'untracked'
-        : x === 'A' || y === 'A'
-          ? 'added'
-          : x === 'D' || y === 'D'
-            ? 'deleted'
-            : x === 'R' || y === 'R'
-              ? 'renamed'
-              : 'modified';
-    parsed.push({ path: e.slice(3), status, staged: x !== ' ' && x !== '?', statusCode: `${x}${y}` });
-  }
-
-  const files: GitStatusFile[] = await Promise.all(
-    parsed.slice(0, 60).map(async (item): Promise<GitStatusFile> => {
-      const fingerprint = await computeWorkspaceFileFingerprint(root as AbsPath, item.path, { headSha, statusCode: item.statusCode });
-      if (item.status === 'untracked') {
-        const syn = makeSyntheticUntrackedDiff(item.path, path.join(root, item.path));
-        return {
-          path: item.path,
-          status: 'untracked',
-          staged: false,
-          additions: syn.additions,
-          deletions: syn.additions !== null ? 0 : null,
-          unifiedDiff: syn.diff,
-          fingerprint,
-        };
-      }
-      const diffRes = await git(
-        root,
-        headSha ? ['diff', 'HEAD', '--no-color', '--', item.path] : ['diff', '--cached', '--no-color', '--', item.path],
-      );
-      const raw = diffRes.code === 0 ? diffRes.stdout.trimEnd() : '';
-      if (!raw)
-        return {
-          path: item.path,
-          status: item.status,
-          staged: item.staged,
-          additions: null,
-          deletions: null,
-          unifiedDiff: null,
-          fingerprint,
-        };
-      const trimmed = raw.length > 240_000 ? `${raw.slice(0, 240_000)}\n... (diff 已截断)` : raw;
-      let additions = 0,
-        deletions = 0;
-      for (const l of trimmed.split('\n')) {
-        if (l.startsWith('+++') || l.startsWith('---')) continue;
-        if (l.startsWith('+')) additions++;
-        else if (l.startsWith('-')) deletions++;
-      }
-      return { path: item.path, status: item.status, staged: item.staged, additions, deletions, unifiedDiff: trimmed, fingerprint };
-    }),
-  );
-  return { isGitRepo: true, branch, headSha, files, rawDiffStat };
+  if (statusRes.code !== 0) throw new Error(statusRes.stderr);
+  const parsed = parseStatus(statusRes.stdout);
+  const preview = async (item: Change): Promise<GitStatusFile> => {
+    const fingerprint = await fingerprintOf(root, item, headSha);
+    if (item.status === 'untracked') {
+      const syn = makeSyntheticUntrackedDiff(item.path, path.join(root, item.path));
+      return {
+        path: item.path,
+        status: 'untracked',
+        staged: false,
+        additions: syn.additions,
+        deletions: syn.additions !== null ? 0 : null,
+        unifiedDiff: syn.diff,
+        fingerprint,
+      };
+    }
+    const diffRes = await git(root, [
+      '--literal-pathspecs',
+      'diff',
+      headSha ? 'HEAD' : '--cached',
+      '--no-color',
+      '--',
+      ...changePaths(item),
+    ]);
+    const raw = diffRes.code === 0 ? diffRes.stdout.trimEnd() : '';
+    if (!raw)
+      return {
+        path: item.path,
+        status: item.status,
+        staged: item.staged,
+        additions: null,
+        deletions: null,
+        unifiedDiff: null,
+        fingerprint,
+      };
+    const trimmed = truncatePatch(raw);
+    let additions = 0,
+      deletions = 0;
+    for (const l of trimmed.split('\n')) {
+      if (l.startsWith('+++') || l.startsWith('---')) continue;
+      if (l.startsWith('+')) additions++;
+      else if (l.startsWith('-')) deletions++;
+    }
+    return { path: item.path, status: item.status, staged: item.staged, additions, deletions, unifiedDiff: trimmed, fingerprint };
+  };
+  const files: GitStatusFile[] = [];
+  const visible = parsed.slice(0, 60);
+  for (let i = 0; i < visible.length; i += 6) files.push(...(await Promise.all(visible.slice(i, i + 6).map(preview))));
+  return { isGitRepo: true, branch, headSha, files, totalFiles: parsed.length, rawDiffStat };
 }
 
 export async function commitWorkspace(
@@ -256,12 +245,28 @@ export async function commitWorkspace(
   const root = path.resolve(projectDir);
   const cleanMsg = message.trim();
   if (!cleanMsg) throw new KernelError('bad_request', '提交说明不能为空');
-  if (paths?.length) {
-    for (const p of paths) assertSafePathInside(root, p);
-    await gitOrThrow(root, ['add', '--', ...paths]);
-  } else await gitOrThrow(root, ['add', '-A']);
-  if ((await git(root, ['diff', '--cached', '--quiet'])).code === 0) throw new KernelError('conflict', '当前没有可提交的变更');
-  await gitOrThrow(root, ['commit', '-m', cleanMsg]);
+  if (paths) {
+    if (!paths.length) throw new KernelError('bad_request', '请选择要提交的文件');
+    const changes = parseStatus(await gitOrThrow(root, ['status', '--porcelain=v1', '-uall', '-z']));
+    const selected = new Set<string>();
+    const untracked: string[] = [];
+    for (const p of paths) {
+      assertSafePathInside(root, p);
+      const item = changes.find((c) => c.path === p);
+      if (!item) throw new KernelError('conflict', '文件状态已变化，请刷新后重试');
+      if (item.oldPath && !paths.includes(item.oldPath) && hashWorkingTreeFile(assertSafePathInside(root, item.oldPath)) !== 'missing')
+        throw new KernelError('conflict', '原路径已有新文件，请同时选择或先移走新文件');
+      for (const name of changePaths(item)) selected.add(name);
+      if (item.status === 'untracked') untracked.push(p);
+    }
+    // --only reads the worktree for known paths, including staged deletions.
+    if (untracked.length) await gitOrThrow(root, ['--literal-pathspecs', 'add', '--', ...untracked]);
+    await gitOrThrow(root, ['--literal-pathspecs', 'commit', '--only', '-m', cleanMsg, '--', ...selected]);
+  } else {
+    await gitOrThrow(root, ['add', '-A']);
+    if ((await git(root, ['diff', '--cached', '--quiet'])).code === 0) throw new KernelError('conflict', '当前没有可提交的变更');
+    await gitOrThrow(root, ['commit', '-m', cleanMsg]);
+  }
   const [shaOut, branchOut] = await Promise.all([
     gitOrThrow(root, ['rev-parse', 'HEAD']),
     git(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
@@ -278,22 +283,29 @@ export async function revertWorkspaceFile(
 ): Promise<{ ok: true }> {
   const root = path.resolve(projectDir);
   const absPath = assertSafePathInside(root, relPath);
-  let tracked: boolean;
-  if (expectedFingerprint !== undefined) {
-    const inspected = await inspectWorkspaceFile(root, relPath, undefined, runGit);
-    if (inspected.fingerprint !== expectedFingerprint) {
-      throw new KernelError('conflict', `文件 ${relPath} 在查看后已发生变化，请刷新状态后重试撤回`, {
-        path: relPath,
-        expectedFingerprint,
-        actualFingerprint: inspected.fingerprint,
-      });
-    }
-    tracked = inspected.tracked;
-  } else {
-    tracked = (await runGit(root, ['ls-files', '--error-unmatch', '--', relPath])).code === 0;
-  }
-  if (tracked) await gitOrThrow(root, ['checkout', 'HEAD', '--', relPath]);
-  else if (fs.existsSync(absPath)) fs.rmSync(absPath, { recursive: false, force: true });
+  const status = await runGit(root, ['status', '--porcelain=v1', '-uall', '-z']);
+  if (status.code !== 0) throw new Error(status.stderr);
+  const item = parseStatus(status.stdout).find((c) => c.path === relPath);
+  if (!item) throw new KernelError('conflict', '文件状态已变化，请刷新后重试');
+  const head = await runGit(root, ['rev-parse', '--verify', 'HEAD']);
+  const sha = head.code === 0 ? head.stdout.trim() : null;
+  const actualFingerprint = await fingerprintOf(root, item, sha, runGit);
+  if (expectedFingerprint !== undefined && actualFingerprint !== expectedFingerprint)
+    throw new KernelError('conflict', `文件 ${relPath} 在查看后已发生变化，请刷新状态后重试撤回`, {
+      path: relPath,
+      expectedFingerprint,
+      actualFingerprint,
+    });
+  if (item.oldPath && hashWorkingTreeFile(assertSafePathInside(root, item.oldPath)) !== 'missing')
+    throw new KernelError('conflict', '原路径已有文件，无法还原重命名');
+  const write = async (args: string[]) => {
+    const result = await runGit(root, args);
+    if (result.code !== 0) throw new KernelError('conflict', result.stderr.trim() || '撤回失败');
+  };
+  if (item.status === 'untracked') fs.rmSync(absPath, { recursive: false, force: true });
+  else if (sha) await write(['--literal-pathspecs', 'restore', '--source=' + sha, '--staged', '--worktree', '--', ...changePaths(item)]);
+  else if (item.statusCode.startsWith('A')) await write(['--literal-pathspecs', 'rm', '-f', '--', relPath]);
+  else throw new KernelError('conflict', '无法确定原文件版本');
   return { ok: true };
 }
 

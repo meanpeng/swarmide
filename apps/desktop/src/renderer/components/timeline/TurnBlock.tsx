@@ -467,7 +467,7 @@ export function TurnBlock({
       item.kind === 'visible' ? (
         <Fragment key={`v${item.ev.seq}`}>{renderEvent(item.ev)}</Fragment>
       ) : (
-        <div key={item.key} data-testid="turn-text">
+        <div key={item.key} data-reply data-testid="turn-text">
           <MarkdownContent content={item.text} streaming={item.streaming} className={markdownClassName} />
         </div>
       ),

@@ -23,6 +23,9 @@ export interface DesktopNotificationOptions {
 }
 
 export interface SwarmDesktopApi {
+  reportActivity?(running: number, todo: number): Promise<void>;
+  openLogs?(): Promise<string>;
+  imageAction?(action: 'copy' | 'save', data: string): Promise<boolean>;
   getRuntimeInfo(): Promise<DesktopRuntimeInfo>;
   retryKernel(): Promise<DesktopRuntimeInfo>;
   requestKernelPort(): Promise<{ ok: boolean; error?: string }>;
@@ -41,6 +44,7 @@ export interface SwarmDesktopApi {
   notify(opts: DesktopNotificationOptions): Promise<boolean | void>;
   /** V1.2 harness attachment helpers (optional for backwards-compatible test stubs). */
   pickFiles?(opts?: { imagesOnly?: boolean; defaultPath?: string }): Promise<DraftAttachment[]>;
+  saveClipboardText?(text: string): Promise<DraftAttachment>;
   saveClipboardImage?(opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null>;
   readImageDataUrl?(filePath: string): Promise<string | null>;
   getPathForFile?(file: File): string | null;

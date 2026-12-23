@@ -30,7 +30,7 @@ export interface UseComposerTriggersParams {
   effectiveProjectDir: string | null;
   effectiveModel: ModelRef;
   appendAttachments: (incoming: DraftAttachment[]) => void;
-  onClearDraft: () => void;
+
   startDraftTask: (presetProjectDir?: string | null) => void;
   setCenterTab: (tab: CenterTab) => void;
   compactSeat: (seatId: SeatId) => Promise<void>;
@@ -49,7 +49,7 @@ export function useComposerTriggers({
   effectiveProjectDir,
   effectiveModel,
   appendAttachments,
-  onClearDraft,
+
   startDraftTask,
   setCenterTab,
   compactSeat,
@@ -112,17 +112,11 @@ export function useComposerTriggers({
   selectedIndexRef.current = selectedIndex;
 
   useEffect(() => {
-    if (
-      !fileTrigger.open ||
-      !client ||
-      !effectiveProjectDir ||
-      (loadedFilesDirRef.current === effectiveProjectDir && workspaceFiles.length > 0)
-    )
-      return;
+    if (!fileTrigger.open || !client || !effectiveProjectDir) return;
     let cancelled = false;
     setFilesLoading(true);
     void ctl.workspace
-      .listFiles({ projectDir: effectiveProjectDir, limit: 1500 })
+      .listFiles({ projectDir: effectiveProjectDir, limit: 20000 })
       .then((list) => {
         if (!cancelled) {
           loadedFilesDirRef.current = effectiveProjectDir;
@@ -136,7 +130,7 @@ export function useComposerTriggers({
     return () => {
       cancelled = true;
     };
-  }, [fileTrigger.open, client, ctl, effectiveProjectDir, workspaceFiles.length]);
+  }, [fileTrigger.open, client, ctl, effectiveProjectDir]);
 
   useEffect(() => {
     if (loadedFilesDirRef.current !== effectiveProjectDir) {
@@ -243,7 +237,7 @@ export function useComposerTriggers({
         return;
       }
       ed.commands.clearContent(true);
-      onClearDraft();
+
       if (cmd.name === 'new') startDraftTask();
       else if (cmd.name === 'diff') {
         if (task) setCenterTab('diff');
@@ -259,7 +253,7 @@ export function useComposerTriggers({
         else pushNotice('info', '当前处于空白草稿页，无需清空会话', null);
       }
     },
-    [activeSeat, compactSeat, onClearDraft, pushNotice, resetSeatSession, setCenterTab, startDraftTask, task],
+    [activeSeat, compactSeat, pushNotice, resetSeatSession, setCenterTab, startDraftTask, task],
   );
 
   const executeSlashRef = useRef(executeSlashCommand);

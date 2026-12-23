@@ -1,3 +1,6 @@
+import { statSync } from 'node:fs';
+import path from 'node:path';
+import { KeyedMutex } from '../util/emitter';
 import os from 'node:os';
 import type {
   ApprovalDecision,
@@ -55,6 +58,7 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
     backends: ['codex', 'claude-code'] as const,
     read: async (now: number) => (await fetchMagpieQuotas({ now }))?.byBackend ?? {},
   };
+  private readonly locks = new KeyedMutex();
   private readonly servers = new Map<string, CodexServer>();
   private readonly keepMcp: string[];
   private readonly home: CodexHome | undefined;
@@ -73,21 +77,49 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
     return this.capabilities;
   }
 
+  // stat follows the login symlink, including atomic replacements. Never read credentials.
+  private authStamp(): string {
+    const env = this.deps.env;
+    const dir = this.home?.directory ?? env.CODEX_HOME ?? (env.HOME && path.join(env.HOME, '.codex'));
+    if (!dir) return '';
+    try {
+      const stat = statSync(path.join(dir, 'auth.json'), { bigint: true });
+      return [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].join('/');
+    } catch {
+      return '';
+    }
+  }
+
   private async server(key: string, cwd: string): Promise<CodexServer> {
     const existing = this.servers.get(key);
     if (existing && !existing.peer.isClosed) {
       await existing.ready;
-      return existing;
+      if (
+        existing.authStamp === this.authStamp() ||
+        [...existing.sessions].some((id) => {
+          const s = this.sessions.get(id);
+          return s?.turn || s?.compactRequested || s?.frozen.size;
+        })
+      )
+        return existing;
+      // Detach before exit so the stale process cannot report a crash. Each
+      // thread reattaches lazily, independent of failures on other seats.
+      existing.sessions.clear();
+      this.servers.delete(key);
+      this.lastQuota = null;
+      await existing.proc.close();
     }
     const env = childEnv(this.deps.env);
     if (this.home) {
       this.home.prepare();
       env.CODEX_HOME = env.CODEX_SQLITE_HOME = this.home.directory;
     }
+    const authStamp = this.authStamp();
     const proc = this.deps.spawn(this.requireBin(), ['app-server', '--listen', 'stdio://'], { cwd, env });
     const peer = new JsonRpcPeer(proc);
     const srv: CodexServer = {
       key,
+      authStamp,
       proc,
       peer,
       ready: Promise.resolve(),
@@ -148,7 +180,11 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
   }
 
   async open(opts: SessionOpenOptions): Promise<SessionHandle> {
-    const srv = await this.server(opts.permission === 'read_only' ? 'shared' : `seat:${opts.sessionId}`, opts.cwd);
+    const key = opts.permission === 'read_only' ? 'shared' : `seat:${opts.sessionId}`;
+    return this.locks.run(key, async () => this.openThread(opts, await this.server(key, opts.cwd)));
+  }
+
+  private async openThread(opts: SessionOpenOptions, srv: CodexServer): Promise<SessionHandle> {
     const perm = codexPermission(opts.permission);
     const profile =
       perm.sandbox === 'workspace-write' ? ('workspace' as const) : perm.sandbox === 'read-only' ? ('read-only' as const) : null;
@@ -190,6 +226,7 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
       handle,
       opts,
       server: srv,
+      resumeParams: { threadId, excludeTurns: true, ...common },
       threadId,
       modelId: res.model ?? opts.modelId,
       configuredModelId: opts.modelId,
@@ -254,20 +291,37 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
     ];
   }
 
-  async send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId> {
+  private async withCurrentServer<T>(handle: SessionHandle, run: (s: CodexSession) => Promise<T>): Promise<T> {
     const s = this.get(handle);
-    if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
-    const params: v2.TurnStartParams = {
-      threadId: s.threadId,
-      input: this.input(input),
-      model: s.modelId || null,
-      ...(s.effort && CODEX_EFFORTS.has(s.effort) ? { effort: s.effort } : {}),
-    };
-    const res = await s.server.peer.request<{ turn?: { id?: string } }>('turn/start', params, 120000);
-    const id = String(res?.turn?.id ?? '') as TurnId;
-    if (!id) throw new AdapterError('protocol', 'turn/start returned no turn id');
-    this.beginTurn(s, id, false);
-    return id;
+    return this.locks.run(s.server.key, async () => {
+      this.get(handle);
+      const srv = await this.server(s.server.key, s.opts.cwd);
+      if (srv !== s.server) {
+        const res = await this.resumeThread(srv, { ...s.resumeParams, model: s.configuredModelId || null });
+        if (res.thread.id !== s.threadId) throw new AdapterError('protocol', '恢复的会话与原会话不一致');
+        s.server = srv;
+        srv.sessions.add(handle.sessionId);
+        s.handle.pid = srv.proc.pid;
+      }
+      return run(s);
+    });
+  }
+
+  async send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId> {
+    return this.withCurrentServer(handle, async (s) => {
+      if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
+      const params: v2.TurnStartParams = {
+        threadId: s.threadId,
+        input: this.input(input),
+        model: s.modelId || null,
+        ...(s.effort && CODEX_EFFORTS.has(s.effort) ? { effort: s.effort } : {}),
+      };
+      const res = await s.server.peer.request<{ turn?: { id?: string } }>('turn/start', params, 120000);
+      const id = String(res?.turn?.id ?? '') as TurnId;
+      if (!id) throw new AdapterError('protocol', 'turn/start returned no turn id');
+      this.beginTurn(s, id, false);
+      return id;
+    });
   }
 
   async steer(handle: SessionHandle, input: UserTurnInput): Promise<void> {
@@ -310,15 +364,16 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
   }
 
   async compact(handle: SessionHandle): Promise<void> {
-    const s = this.get(handle);
-    if (s.turn) throw new AdapterError('busy', 'cannot compact while a turn is running');
-    s.compactRequested = true;
-    try {
-      await s.server.peer.request('thread/compact/start', { threadId: s.threadId } as v2.ThreadCompactStartParams, 60000);
-    } catch (err) {
-      s.compactRequested = false;
-      throw err;
-    }
+    return this.withCurrentServer(handle, async (s) => {
+      if (s.turn) throw new AdapterError('busy', 'cannot compact while a turn is running');
+      s.compactRequested = true;
+      try {
+        await s.server.peer.request('thread/compact/start', { threadId: s.threadId } as v2.ThreadCompactStartParams, 60000);
+      } catch (err) {
+        s.compactRequested = false;
+        throw err;
+      }
+    });
   }
 
   compactMode(): 'native' | 'summary_relay' {
@@ -338,26 +393,31 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
   async close(handle: SessionHandle): Promise<void> {
     const s = this.sessions.get(handle.sessionId);
     if (!s) return;
-    s.closing = true;
-    const hadFreeze = s.frozen.size > 0,
-      srv = s.server;
-    srv.sessions.delete(s.handle.sessionId);
-    this.sessions.delete(s.handle.sessionId);
-    this.byThread.delete(s.threadId);
-    if (srv.key === 'shared') await this.unsubscribeThread(srv, s.threadId);
-    else {
-      await srv.proc.close();
-      if (hadFreeze) {
-        s.frozen.clear();
-        this.control.emit({
-          type: 'write_lock',
-          sessionId: handle.sessionId,
-          frozen: false,
-          reason: '专属 app-server 已关闭，残留子进程随进程组终止',
-        });
+    return this.locks.run(s.server.key, async () => {
+      if (!this.sessions.has(handle.sessionId)) return;
+      s.closing = true;
+      const hadFreeze = s.frozen.size > 0,
+        srv = s.server;
+      srv.sessions.delete(s.handle.sessionId);
+      this.sessions.delete(s.handle.sessionId);
+      this.byThread.delete(s.threadId);
+      if (srv.key === 'shared') {
+        if (!srv.peer.isClosed) await this.unsubscribeThread(srv, s.threadId);
+      } else {
+        // A failed resume can leave a fresh private server without an attached thread.
+        await (this.servers.get(srv.key) ?? srv).proc.close();
+        if (hadFreeze) {
+          s.frozen.clear();
+          this.control.emit({
+            type: 'write_lock',
+            sessionId: handle.sessionId,
+            frozen: false,
+            reason: '专属 app-server 已关闭，残留子进程随进程组终止',
+          });
+        }
       }
-    }
-    this.emitEv(handle.sessionId, null, { type: 'session_closed', exitCode: null, signal: null });
+      this.emitEv(handle.sessionId, null, { type: 'session_closed', exitCode: null, signal: null });
+    });
   }
 
   private async unsubscribeThread(srv: CodexServer, threadId: string): Promise<void> {
@@ -385,16 +445,21 @@ export class CodexAdapter extends CodexEventMapper implements KernelAdapter {
   }
 
   async readQuota(): Promise<QuotaSnapshot[]> {
-    const srv = await this.server('shared', os.homedir());
-    const res = await srv.peer.request<unknown>('account/rateLimits/read', undefined, 60000);
-    const snap = codexQuota(asRecord(res).rateLimits, this.deps.now());
-    if (snap) this.lastQuota = snap;
-    return snap ? [snap] : this.lastQuota ? [this.lastQuota] : [];
+    return this.locks.run('shared', async () => {
+      const srv = await this.server('shared', os.homedir());
+      const res = await srv.peer.request<unknown>('account/rateLimits/read', undefined, 60000);
+      const snap = codexQuota(asRecord(res).rateLimits, this.deps.now());
+      if (snap) this.lastQuota = snap;
+      return snap ? [snap] : this.lastQuota ? [this.lastQuota] : [];
+    });
   }
 
   async listModels(): Promise<BackendModelList> {
     try {
-      const srv = await this.server('shared', os.homedir());
+      // Catalog reads must stay independent of pending thread unload/resume.
+      const live = this.servers.get('shared');
+      const srv = live && !live.peer.isClosed ? live : await this.locks.run('shared', () => this.server('shared', os.homedir()));
+      await srv.ready;
       const res = await srv.peer.request<unknown>('model/list', {}, 60000);
       const data = asRecord(res).data ?? [];
       if (!Array.isArray(data)) throw new Error('model/list returned a non-array data field');

@@ -1,3 +1,7 @@
+import { useAppliedTheme } from '../lib/theme';
+import { useDraftBook } from './composer/drafts';
+import { transferFiles } from './composer/clipboard';
+import { safeLocalStorage } from '../lib/utils';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, SquareTerminal, X } from '@/lib/icons';
 import { Terminal } from '@xterm/xterm';
@@ -34,6 +38,10 @@ type QueuedChunk = TerminalChunk & { raw?: boolean };
 /** Bottom drawer with one xterm.js tab per terminal of the active task. Sessions live in the kernel, so they survive hiding the drawer. */
 export function TerminalDrawer() {
   const open = useTerminalDrawerOpen();
+  const book = useDraftBook();
+  const theme = useAppliedTheme();
+  const [height, setHeight] = useState(() => Number(safeLocalStorage()?.getItem('terminal.height')) || 300);
+  const drag = useRef<{ y: number; h: number } | null>(null);
   const { pushNotice } = useSwarmActions();
   const ctl = useSwarmControllers();
   const { client, snapshot } = useShallowSwarm((s) => ({ client: s.client, snapshot: s.snapshot }));
@@ -52,6 +60,14 @@ export function TerminalDrawer() {
   /** Bumped when the drawer is collapsed: an `open` reply landing while hidden is dropped and re-attached by the resync on reopen. */
   const shownEpoch = useRef(0);
 
+  const active = activeId ? views.current.get(activeId)?.term : null;
+  useEffect(() => {
+    for (const v of views.current.values())
+      v.term.options.theme =
+        theme === 'dark'
+          ? { background: '#0b0b0c', foreground: '#e5e5e5' }
+          : { background: '#ffffff', foreground: '#222222', cursor: '#222222', selectionBackground: '#c7defa' };
+  }, [theme, order]);
   const dispose = useCallback((id: string) => {
     const v = views.current.get(id);
     if (!v) return;
@@ -97,6 +113,7 @@ export function TerminalDrawer() {
     (view: TermView) => {
       if (!client) return;
       const id = view.session.id;
+      view.term.onSelectionChange(() => bump((i) => i + 1));
       view.term.onData((data) => {
         void ctl.terminal.write({ terminalId: id, data }).catch(() => undefined);
       });
@@ -293,8 +310,26 @@ export function TerminalDrawer() {
       data-testid="terminal-drawer"
       aria-label="内置终端"
       hidden={!open}
-      className={cn('h-[300px] shrink-0 flex-col border-t border-border bg-background', open && 'flex')}
+      style={{ height, maxHeight: '75vh' }}
+      className={cn('relative shrink-0 flex-col border-t border-border bg-background', open && 'flex')}
     >
+      <div
+        role="separator"
+        aria-label="调整终端高度"
+        className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize touch-none"
+        onPointerDown={(e) => {
+          drag.current = { h: e.currentTarget.parentElement?.offsetHeight || height, y: e.clientY };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (drag.current)
+            setHeight(Math.round(Math.max(140, Math.min(window.innerHeight * 0.75, drag.current.h + drag.current.y - e.clientY))));
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null;
+          safeLocalStorage()?.setItem('terminal.height', String(height));
+        }}
+      />
       <div className="flex h-10 items-center gap-1 px-2.5 text-ui">
         <SquareTerminal className="size-3.5 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
@@ -333,6 +368,22 @@ export function TerminalDrawer() {
             );
           })}
         </div>
+        {active?.hasSelection() && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const text = active.getSelection();
+              if (text) {
+                book.append(taskId, { text });
+                pushNotice('info', '已加入输入框', taskId);
+              }
+            }}
+          >
+            加入输入框
+          </Button>
+        )}
         {seatOptions.length > 0 && (
           <select
             aria-label="终端工作树"
@@ -373,7 +424,30 @@ export function TerminalDrawer() {
           <X className="size-3.5" />
         </Button>
       </div>
-      <div ref={areaRef} className="relative mx-2 mb-2 min-h-0 flex-1 overflow-hidden rounded-xl bg-[#0b0b0c] p-2">
+      <div
+        ref={areaRef}
+        onKeyDownCapture={(e) => {
+          if (active && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'k' && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            active.clear();
+          }
+        }}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const files = transferFiles(e.dataTransfer);
+          if (!active || !files.length) return;
+          if (files.some((f) => !f.path)) {
+            pushNotice('warn', '无法获取文件路径', taskId);
+            return;
+          }
+          active.paste(files.map((f) => shellPath(f.path!)).join(' '));
+          active.focus();
+        }}
+        className="relative mx-2 mb-2 min-h-0 flex-1 overflow-hidden rounded-xl bg-white dark:bg-[#0b0b0c] p-2"
+      >
         {order.map((id) => (
           <div
             key={id}
@@ -392,5 +466,16 @@ export function TerminalDrawer() {
         )}
       </div>
     </section>
+  );
+}
+
+// ANSI-C quoting keeps control characters (especially newline) out of terminal input.
+function shellPath(path: string) {
+  return (
+    "$'" +
+    path.replace(/[\\'\x00-\x1f\x7f]/g, (c) =>
+      c === "'" || c === '\\' ? '\\' + c : '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'),
+    ) +
+    "'"
   );
 }

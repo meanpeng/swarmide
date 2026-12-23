@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { ChevronLeft, ChevronRight, ImageOff, Loader2, X } from '@/lib/icons';
 import { cn } from '@/lib/utils';
@@ -74,8 +74,37 @@ export function ImageViewer() {
 
 function ViewerStage({ image }: { image: ViewerImage }) {
   const resolved = useResolvedImage(image.src, image.path ?? null);
+  const ref = useRef<HTMLImageElement>(null);
+  const imageRef = useRef(image);
+  imageRef.current = image;
+  const [feedback, setFeedback] = useState('');
+  async function invoke(action: 'copy' | 'save') {
+    try {
+      const img = ref.current;
+      if (!img?.naturalWidth || !window.swarmDesktop?.imageAction) throw new Error();
+      let data = img.src;
+      if (!data.startsWith('data:image/png;base64,')) {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error();
+        ctx.drawImage(img, 0, 0);
+        data = canvas.toDataURL();
+      }
+      const ok = await window.swarmDesktop.imageAction(action, data);
+      if (imageRef.current !== image) return;
+      setFeedback(ok ? (action === 'copy' ? '已复制' : '已保存') : '');
+    } catch {
+      if (imageRef.current !== image) return;
+      setFeedback(action === 'copy' ? '无法复制图片' : '无法保存图片');
+    }
+  }
   const [actualSize, setActualSize] = useState(false);
-  useEffect(() => setActualSize(false), [image]);
+  useEffect(() => {
+    setActualSize(false);
+    setFeedback('');
+  }, [image]);
 
   if (resolved.status === 'loading') return <Loader2 className="size-6 animate-spin text-white/60" aria-label="正在载入图片" />;
   if (resolved.status === 'failed') {
@@ -89,7 +118,13 @@ function ViewerStage({ image }: { image: ViewerImage }) {
   }
   return (
     <div className={cn('max-h-full max-w-full', actualSize ? 'overflow-auto' : 'flex items-center justify-center')}>
+      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 flex gap-4 text-ui text-white">
+        <button onClick={() => void invoke('copy')}>复制图片</button>
+        <button onClick={() => void invoke('save')}>另存为</button>
+        <span role="status">{feedback}</span>
+      </div>
       <img
+        ref={ref}
         src={resolved.src}
         alt={image.name}
         draggable={false}

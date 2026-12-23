@@ -155,7 +155,7 @@ export function ComposerTriggerPopups({
           </div>
           {!effectiveProjectDir ? (
             <EmptyState variant="popup">当前为纯对话模式，未绑定项目目录；先绑定目录即可用 `#` 引用项目文件，或直接拖文件进来。</EmptyState>
-          ) : filesLoading ? (
+          ) : filesLoading && !filteredFiles.length ? (
             <EmptyState variant="popup">正在索引项目文件…</EmptyState>
           ) : !filteredFiles.length ? (
             <EmptyState variant="popup">未找到匹配「{fileTrigger.query}」的文件</EmptyState>

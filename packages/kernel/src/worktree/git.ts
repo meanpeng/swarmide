@@ -2,6 +2,11 @@ import { execFile } from 'node:child_process';
 import type { AbsPath } from '@swarmide/shared';
 import { augmentedPath, stripInheritedGitConfigEnv } from '../util/bins';
 
+export const PATCH_LIMIT = 240_000;
+export function truncatePatch(raw: string) {
+  return raw.length > PATCH_LIMIT ? raw.slice(0, PATCH_LIMIT) + '\n... (diff 已截断)' : raw;
+}
+
 export interface GitResult {
   code: number;
   stdout: string;

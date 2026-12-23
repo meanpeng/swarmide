@@ -1,3 +1,4 @@
+import { openLocalFile } from '../lib/localFileOpener';
 import { useEffect, useState } from 'react';
 import { FileCode2, FileText, Image as ImageIcon, X } from '@/lib/icons';
 import type { DraftAttachment } from '@swarmide/shared';
@@ -122,12 +123,14 @@ export function AttachmentStrip({
             className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs text-foreground"
             title={att.path}
           >
-            {CODE_EXT_RE.test(att.name) ? (
-              <FileCode2 className="size-3.5 shrink-0 text-info-subtle-foreground" />
-            ) : (
-              <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
-            <span className="truncate font-mono text-xs">{att.relativePath ?? att.name}</span>
+            <button type="button" className="flex items-center gap-1.5 min-w-0 hover:underline" onClick={() => openLocalFile(att.path)}>
+              {CODE_EXT_RE.test(att.name) ? (
+                <FileCode2 className="size-3.5 shrink-0 text-info-subtle-foreground" />
+              ) : (
+                <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className="truncate font-mono text-xs">{att.relativePath ?? att.name}</span>
+            </button>
             {onRemove && (
               <Button
                 type="button"

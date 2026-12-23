@@ -10,8 +10,10 @@ import { errorMessage } from '../shared';
 
 const TRANSIENT_RE = /503|capacity|overload|rate\s*limit|temporarily|timeout|容量|繁忙|过载|限流|瞬时|超时|服务暂不可用/i;
 
+const interrupted = (seat: Seat) =>
+  seat.lifecycle === 'active' && seat.runtime === 'idle' && (seat.statusReason === 'host_crash' || seat.statusReason === 'host_shutdown');
 export const isRecoverableSeatFailure = (seat: Seat): boolean =>
-  seat.runtime === 'failed' || seat.runtime === 'quota_blocked' || seat.lifecycle === 'failed_provisioning';
+  interrupted(seat) || seat.runtime === 'failed' || seat.runtime === 'quota_blocked' || seat.lifecycle === 'failed_provisioning';
 
 const isTransientCapacityError = (reason: string | null | undefined): boolean => typeof reason === 'string' && TRANSIENT_RE.test(reason);
 
@@ -34,11 +36,12 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
 
   const isQuotaBlocked = seat.runtime === 'quota_blocked';
   const isTransient = !isQuotaBlocked && isTransientCapacityError(seat.statusReason);
-  const reasonText =
-    seat.statusReason?.trim() ||
-    (isQuotaBlocked ? '后端额度已耗尽，请切换模型或等待额度重置。' : '当前成员执行异常，请重试或切换模型恢复。');
+  const reasonText = interrupted(seat)
+    ? '继续后会先核对已完成的操作。'
+    : seat.statusReason?.trim() ||
+      (isQuotaBlocked ? '后端额度已耗尽，请切换模型或等待额度重置。' : '当前成员执行异常，请重试或切换模型恢复。');
   const canInlineSwitch = Boolean(onSelectModel && modelLists?.length);
-  const showSwitchButton = canInlineSwitch || Boolean(onSwitchModel);
+  const showSwitchButton = !interrupted(seat) && (canInlineSwitch || Boolean(onSwitchModel));
 
   const run = async (mode: 'retry' | 'switch', fallbackMsg: string, fn: () => Promise<void> | void) => {
     if (busyRef.current) return;
@@ -71,7 +74,7 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
               className={`text-ui font-medium ${isQuotaBlocked ? 'text-warning-subtle-foreground' : 'text-destructive-subtle-foreground'}`}
             >
               <span>
-                @{seat.handle} {isQuotaBlocked ? '额度已耗尽' : '执行异常'}
+                @{seat.handle} {interrupted(seat) ? '上次运行被中断' : isQuotaBlocked ? '额度已耗尽' : '执行异常'}
               </span>
             </span>
             {isTransient && (
@@ -138,7 +141,7 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
               ) : (
                 <>
                   <RotateCcw className="size-3" />
-                  <span>一键重试</span>
+                  <span>{interrupted(seat) ? '继续' : '一键重试'}</span>
                 </>
               )}
             </Button>

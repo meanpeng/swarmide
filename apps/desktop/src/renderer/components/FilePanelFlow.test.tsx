@@ -266,3 +266,21 @@ describe('review regressions: stale async results and same-path link', () => {
     expect(JSON.parse(localStorage.getItem(FILE_TREE_STORAGE_KEY)!).projects[0].expanded).toEqual([]);
   });
 });
+
+it('restores the open file and scroll on return, refreshes expanded folders and preview on focus', async () => {
+  const { dir, user } = await openFilesPanel();
+  for (const path of ['src', 'src/lib', 'src/lib/util.ts']) await user.click(await screen.findByTestId('tree-node-' + path));
+  const code = await screen.findByTestId('file-preview-code');
+  code.scrollTop = 223;
+  fireEvent.scroll(code);
+  await user.click(screen.getByRole('tab', { name: '对话' }));
+  await user.click(screen.getByRole('tab', { name: '文件' }));
+  expect((await screen.findByTestId('file-preview-code')).scrollTop).toBe(223);
+  await screen.findByTestId('tree-node-src/lib/util.ts');
+  fs.appendFileSync(dir + '/src/lib/util.ts', 'updated');
+  fs.writeFileSync(dir + '/src/lib/new.ts', '');
+  fireEvent.focus(window);
+  await screen.findByTestId('tree-node-src/lib/new.ts');
+  await waitFor(() => expect(screen.getByTestId('file-preview-code')).toHaveTextContent('updated'));
+  expect(screen.getByTestId('file-preview-code').scrollTop).toBe(223);
+});

@@ -77,6 +77,7 @@ function LimitRow({ id, title, description, value, disabled, onChange }: LimitRo
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commitDraft}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (e.key === 'Enter') {
               e.currentTarget.blur();
             }

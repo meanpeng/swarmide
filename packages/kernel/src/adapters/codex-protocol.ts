@@ -16,6 +16,7 @@ import type { LineTransport } from '../util/transport';
 
 export interface CodexServer {
   key: string;
+  authStamp: string;
   proc: LineTransport;
   peer: JsonRpcPeer;
   ready: Promise<void>;
@@ -42,6 +43,7 @@ export interface CodexSession {
   handle: SessionHandle;
   opts: SessionOpenOptions;
   server: CodexServer;
+  resumeParams: v2.ThreadResumeParams;
   threadId: string;
   modelId: string;
   configuredModelId: string;

@@ -202,3 +202,20 @@ test('attention projection: pending approvals join the single 「需要你」lis
     await env.cleanup();
   }
 });
+
+for (const backend of ['codex', 'antigravity', 'claude-code'] as const)
+  test('deny reason reaches ' + backend, async (t) => {
+    const env = makeEnv();
+    t.after(env.cleanup);
+    const adapter = backend === 'claude-code' ? env.claude : backend === 'codex' ? env.codex : env.agy;
+    const { task } = await env.orch.createTask({ projectDir: null, lead: { backend, modelId: 'm', effort: null }, permission: 'ask' });
+    send(env, task.id, '开工', 'deny');
+    await waitFor(() => adapter.sent.length === 1, 'started');
+    adapter.emitNorm(approvalEvent(adapter.sent[0]!.handle, 'denied', 'git push'));
+    const approval = approvalDetails(env.orch.getTaskSnapshot(task.id))[0]!;
+    const decision = { decision: 'deny' as const, message: '等测试通过' };
+    await new RpcDispatcher(env.orch).call('approval/respond', { approvalId: approval.id, decision });
+    assert.deepEqual(adapter.approvalAnswers[0]!.decision, decision);
+    if (backend !== 'claude-code')
+      await waitFor(() => adapter.steered.some((s) => s.input.text.includes(decision.message)), 'reason forwarded');
+  });

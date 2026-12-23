@@ -62,6 +62,9 @@ export class RosterService {
     return this.tasks.renameTask(taskId, title);
   }
 
+  unarchiveTask(taskId: TaskId) {
+    return this.tasks.unarchiveTask(taskId);
+  }
   archiveTask(taskId: TaskId): Promise<Task> {
     return this.tasks.archiveTask(taskId);
   }

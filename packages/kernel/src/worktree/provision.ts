@@ -58,6 +58,11 @@ export async function ensureIntegration(deps: WorktreeProvisionDeps, taskId: Tas
     const again = deps.store.runtime.worktree(taskId, null);
     if (again && fs.existsSync(again.path)) return again;
 
+    // A task may hire its first writer long after the main checkout has changed.
+    const target = deps.store.tasks.taskExt(taskId).targetBranch;
+    if (target && target !== (info.targetBranch ?? 'HEAD'))
+      throw new KernelError('conflict', '任务的目标分支是 ' + target + '，请先切回后再创建工作树');
+
     let upgradeHolder: Seat | null = null;
     if (pendingNonGitUpgrade || deps.store.tasks.taskExt(taskId).nonGit) {
       const liveHolder = nonGitLockHolder(deps.store, taskId, null);

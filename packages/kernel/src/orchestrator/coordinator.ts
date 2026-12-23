@@ -327,6 +327,9 @@ export class Coordinator {
   renameTask(taskId: TaskId, title: string) {
     return this.rosterService.renameTask(taskId, title);
   }
+  unarchiveTask(taskId: TaskId) {
+    return this.rosterService.unarchiveTask(taskId);
+  }
   archiveTask(taskId: TaskId) {
     this.assertNotRewinding(taskId);
     return this.rosterService.archiveTask(taskId);

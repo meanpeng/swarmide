@@ -10,6 +10,11 @@ export type CommandId =
   | 'view.diff'
   | 'view.files'
   | 'panel.toggleRight'
+  | 'chat.find'
+  | 'turn.stop'
+  | 'task.next'
+  | 'task.prev'
+  | 'terminal.toggle'
   | 'nav.settings';
 
 export interface CommandDef {
@@ -30,17 +35,22 @@ export const COMMAND_DEFS: readonly CommandDef[] = [
   { id: 'view.diff', title: '切换到 Diff', defaultCombo: 'Mod+3' },
   { id: 'view.files', title: '切换到文件', defaultCombo: 'Mod+4' },
   { id: 'panel.toggleRight', title: '显示/隐藏右侧成员栏', defaultCombo: 'Mod+Shift+B' },
+  { id: 'chat.find', title: '查找当前对话', defaultCombo: 'Mod+F' },
+  { id: 'turn.stop', title: '停止当前回合', defaultCombo: 'Escape' },
+  { id: 'task.next', title: '下一个任务', defaultCombo: 'Ctrl+Tab' },
+  { id: 'task.prev', title: '上一个任务', defaultCombo: 'Ctrl+Shift+Tab' },
+  { id: 'terminal.toggle', title: '显示/隐藏终端', defaultCombo: 'Ctrl+`' },
   { id: 'nav.settings', title: '打开设置', defaultCombo: 'Mod+,' },
 ];
 
-const MODIFIER_ORDER = ['Mod', 'Alt', 'Shift'] as const;
+const MODIFIER_ORDER = ['Mod', 'Ctrl', 'Alt', 'Shift'] as const;
 const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Shift', 'Alt', 'AltGraph', 'Dead']);
 const MODIFIER_ALIASES = new Map<string, (typeof MODIFIER_ORDER)[number]>([
   ['mod', 'Mod'],
   ['cmd', 'Mod'],
   ['meta', 'Mod'],
-  ['ctrl', 'Mod'],
-  ['control', 'Mod'],
+  ['ctrl', 'Ctrl'],
+  ['control', 'Ctrl'],
   ['command', 'Mod'],
   ['alt', 'Alt'],
   ['option', 'Alt'],
@@ -63,6 +73,7 @@ const KEY_ALIASES = new Map<string, string>([
   ['tab', 'Tab'],
 ]);
 const MAC_MODS = new Map<string, string>([
+  ['Ctrl', '⌃'],
   ['Mod', '⌘'],
   ['Alt', '⌥'],
   ['Shift', '⇧'],
@@ -92,7 +103,7 @@ export function normalizeCombo(combo: string): string | null {
     else return null;
   }
   if (keyIsPlus && key === null) key = '+';
-  return key && mods.size > 0 ? [...MODIFIER_ORDER.filter((m) => mods.has(m)), key].join('+') : null;
+  return key && (mods.size > 0 || key === 'Escape') ? [...MODIFIER_ORDER.filter((m) => mods.has(m)), key].join('+') : null;
 }
 
 interface KeyEventLike {
@@ -106,8 +117,13 @@ interface KeyEventLike {
 
 export function comboFromEvent(e: KeyEventLike): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
-  const mods = [...(e.metaKey || e.ctrlKey ? ['Mod'] : []), ...(e.altKey ? ['Alt'] : []), ...(e.shiftKey ? ['Shift'] : [])];
-  if (!mods.length) return null;
+  const mods = [
+    ...(e.metaKey ? ['Mod'] : []),
+    ...(e.ctrlKey ? ['Ctrl'] : []),
+    ...(e.altKey ? ['Alt'] : []),
+    ...(e.shiftKey ? ['Shift'] : []),
+  ];
+  if (!mods.length) return e.key === 'Escape' ? 'Escape' : null;
   let key = e.key;
   if (e.altKey && e.code) {
     if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
@@ -152,7 +168,12 @@ export const conflictsFor = (bindings: Record<CommandId, string | null>, id: Com
 
 export function matchCommand(bindings: Record<CommandId, string | null>, e: KeyEventLike): CommandId | null {
   const combo = comboFromEvent(e);
-  return combo ? (COMMAND_DEFS.find((d) => bindings[d.id] === combo)?.id ?? null) : null;
+  if (!combo) return null;
+  const exact = COMMAND_DEFS.find((d) => bindings[d.id] === combo);
+  if (exact) return exact.id;
+  if (e.ctrlKey && !e.metaKey && !navigator.platform.includes('Mac'))
+    return COMMAND_DEFS.find((d) => bindings[d.id] === combo.replace('Ctrl+', 'Mod+'))?.id ?? null;
+  return null;
 }
 
 export const KEYBINDINGS_STORAGE_KEY = 'tutti.keybindings.v1';

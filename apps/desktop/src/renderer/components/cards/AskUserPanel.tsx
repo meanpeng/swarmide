@@ -1,3 +1,4 @@
+import { transferFiles, clipboardContent } from '../composer/clipboard';
 import {
   isRecommendedLabel,
   recommendedOptionIndex,
@@ -22,7 +23,7 @@ import {
   Timer,
   X,
 } from '@/lib/icons';
-import { Alert, AlertDescription, Badge, Button, Input } from '@/components/ui';
+import { Alert, AlertDescription, Badge, Button, Textarea } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
 import { MarkdownContent } from '../MarkdownContent';
@@ -98,7 +99,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
   const [pausedLocally, setPausedLocally] = useState(false);
   const busyRef = useRef(false);
   const pauseSentRef = useRef(false);
-  const otherInputRef = useRef<HTMLInputElement>(null);
+  const otherInputRef = useRef<HTMLTextAreaElement>(null);
   const submitBtnRef = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -192,6 +193,19 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
     }
   };
 
+  const insertFiles = (event: React.SyntheticEvent<HTMLTextAreaElement>, files: ReturnType<typeof transferFiles>) => {
+    if (!files.length) return;
+    event.preventDefault();
+    if (busyRef.current) return;
+    const input = event.currentTarget;
+    const paths = files.map((f) => f.path).filter(Boolean);
+    if (paths.length) {
+      input.focus();
+      input.setRangeText(paths.join('\n'), input.selectionStart, input.selectionEnd, 'end');
+      setCustom(input.value);
+    }
+    if (paths.length < files.length) setError('无法获取文件路径，请拖入本地文件');
+  };
   const advance = () => {
     if (busy) return;
     if (!isLast) goTo(index + 1);
@@ -200,7 +214,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
 
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (collapsed || busy || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (collapsed || busy || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
     const idle = !target || target === document.body || target === document.documentElement;
     if (!idle && !rootRef.current?.contains(target)) return;
@@ -397,9 +411,12 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
                 <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground tabular-nums">
                   {q.options.length + 1}
                 </span>
-                <Input
+                <Textarea
+                  rows={1}
                   ref={otherInputRef}
-                  type="text"
+                  onPaste={(e) => insertFiles(e, clipboardContent(e.clipboardData).files)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => insertFiles(e, transferFiles(e.dataTransfer))}
                   value={draft.custom}
                   disabled={busy !== null}
                   data-testid="ask-user-custom-input"
@@ -408,12 +425,12 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
                   onFocus={markInteracted}
                   onChange={(e) => setCustom(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                       e.preventDefault();
                       advance();
                     }
                   }}
-                  className="h-7 min-w-0 flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
+                  className="min-h-7 max-h-44 field-sizing-content resize-none py-1 min-w-0 flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
                 />
               </div>
             </div>

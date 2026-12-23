@@ -35,7 +35,7 @@ function memStorage(initial: Record<string, string> = {}) {
 describe('normalizeCombo', () => {
   it.each<[string, string | null]>([
     ['shift+cmd+p', 'Mod+Shift+P'],
-    ['Ctrl+Alt+k', 'Mod+Alt+K'],
+    ['Ctrl+Alt+k', 'Ctrl+Alt+K'],
     ['Mod+esc', 'Mod+Escape'],
     ['Mod+,', 'Mod+,'],
     ['Mod++', 'Mod++'],
@@ -51,7 +51,7 @@ describe('normalizeCombo', () => {
 describe('comboFromEvent / matchCommand', () => {
   it.each<[Parameters<typeof ev>[0], string | null]>([
     [{ key: 'k', metaKey: true }, 'Mod+K'],
-    [{ key: 'k', ctrlKey: true, shiftKey: true }, 'Mod+Shift+K'],
+    [{ key: 'k', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+K'],
     [{ key: 'Meta', metaKey: true }, null],
     [{ key: 'k' }, null],
     [{ key: 'Shift', shiftKey: true }, null],

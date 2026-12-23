@@ -131,6 +131,7 @@ export class MailboxScheduler {
     const queuedAlready = store.board.queuedByClientId(params.taskId, params.clientMessageId);
     if (queuedAlready) return { ok: true, seq: null, route: queuedAlready.route, delivery: 'queued', queued: queuedAlready };
 
+    if (store.tasks.getTask(params.taskId)?.status === 'archived') throw new KernelError('conflict', '任务已归档，请先恢复再发送');
     const pre = resolveRoute(store, params);
     if (pre.rejections.length > 0 || !pre.route) return { ok: false, rejections: pre.rejections };
     const recipient = recipientOf(pre);

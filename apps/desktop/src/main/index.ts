@@ -1,4 +1,24 @@
-import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, Notification, shell, utilityProcess } from 'electron';
+import { saveClipboardText } from './clipboardText';
+import { captureLogs } from './kernelLogs';
+import { claimInstance, contextItems, createActivity, restoreWindow, trackWindow } from './shell';
+import {
+  app,
+  Menu,
+  powerSaveBlocker,
+  powerMonitor,
+  screen,
+  nativeImage,
+  ClipboardItem,
+  clipboard,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  MessageChannelMain,
+  nativeTheme,
+  Notification,
+  shell,
+  utilityProcess,
+} from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -35,6 +55,12 @@ if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', path.join(app.getPath('appData'), 'SwarmIDE'));
 }
 
+const primary = claimInstance(app, () => {
+  if (app.isReady() && !app.isQuitting) focusOrCreateWindowForNotification(null);
+});
+const activity = createActivity(powerSaveBlocker, (text) => app.dock?.setBadge(text));
+const logsDir = () => path.join(getSwarmDataDir(), 'logs');
+let shutdown = false;
 let mainWindow: BrowserWindow | null = null;
 let portSeq = 0;
 const activeNotifications = new Map<Notification, ReturnType<typeof setTimeout>>();
@@ -133,6 +159,7 @@ function findKernelEntry(): string | null {
 }
 
 function broadcastRuntimeInfo(info: DesktopRuntimeInfo): void {
+  if (!info.kernelReady) activity.reset();
   if (mainWindow && !mainWindow.isDestroyed() && isTrustedRendererUrl(mainWindow.webContents.getURL())) {
     mainWindow.webContents.send('swarmide:kernel-status', info);
   }
@@ -153,8 +180,8 @@ const kernelController = new KernelProcessController({
       stdio: 'pipe',
       env: { ...cleanEnv, SWARMIDE_DATA_DIR: getSwarmDataDir() },
     });
-    child.stdout?.on('data', (chunk: Buffer) => process.stdout.write(`[kernel] ${chunk.toString()}`));
-    child.stderr?.on('data', (chunk: Buffer) => process.stderr.write(`[kernel:err] ${chunk.toString()}`));
+    if (child.stdout) captureLogs(logsDir(), child.stdout, 'stdout');
+    if (child.stderr) captureLogs(logsDir(), child.stderr, 'stderr');
     return {
       proc: child,
       requestShutdown: () => child.postMessage({ type: 'shutdown' }),
@@ -186,11 +213,10 @@ function attachPortToWindow(win: BrowserWindow): { ok: boolean; error?: string; 
 const windowBackground = (): string => (nativeTheme.shouldUseDarkColors ? '#161618' : '#FFFFFF');
 
 function createMainWindow(): BrowserWindow {
+  const file = path.join(app.getPath('userData'), 'window.json');
+  const saved = restoreWindow(file, [screen.getPrimaryDisplay().workArea, ...screen.getAllDisplays().map((d) => d.workArea)]);
   const win = new BrowserWindow({
-    width: 1380,
-    height: 860,
-    minWidth: 1040,
-    minHeight: 680,
+    ...saved.options,
     backgroundColor: windowBackground(),
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 15, y: 15 },
@@ -210,7 +236,23 @@ function createMainWindow(): BrowserWindow {
   win.webContents.on('will-navigate', (event, targetUrl) => {
     if (!isTrustedRendererUrl(targetUrl)) event.preventDefault();
   });
-  win.once('ready-to-show', () => win.show());
+  trackWindow(win, file);
+  win.once('ready-to-show', () => {
+    if (saved.maximized) win.maximize();
+    win.show();
+  });
+  // Keep task reports live while the Mac window is closed.
+  win.on('close', (e) => {
+    if (process.platform === 'darwin' && !app.isQuitting && !shutdown && !win.webContents.isCrashed()) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
+  win.webContents.on('context-menu', (_, p) => {
+    const items = contextItems(p, () => win.webContents.copyImageAt(p.x, p.y));
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+
   win.webContents.on('did-finish-load', () => {
     if (isTrustedRendererUrl(win.webContents.getURL())) broadcastRuntimeInfo(kernelController.getRuntimeInfo());
   });
@@ -225,6 +267,32 @@ function handleTrusted<Args extends unknown[], R>(channel: string, fn: (win: Bro
 }
 
 function registerIpcHandlers(): void {
+  handleTrusted('desktop:activity', (_, running: unknown, todo: unknown) => {
+    if (kernelController.getCurrentProcess()) activity.report(running, todo);
+  });
+  handleTrusted('desktop:openLogs', async () => {
+    await fs.promises.mkdir(logsDir(), { recursive: true });
+    return shell.openPath(logsDir());
+  });
+  handleTrusted('desktop:image', async (win, action: unknown, data: unknown) => {
+    if (
+      (action !== 'copy' && action !== 'save') ||
+      typeof data !== 'string' ||
+      data.length > 64 * 1024 * 1024 ||
+      !data.startsWith('data:image/png;base64,')
+    )
+      throw new Error('图片无效或过大');
+    const image = nativeImage.createFromDataURL(data);
+    if (image.isEmpty()) throw new Error('无法读取图片');
+    if (action === 'copy') {
+      await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' }) })]);
+      return true;
+    }
+    const result = await dialog.showSaveDialog(win, { defaultPath: '图片.png', filters: [{ name: 'PNG 图片', extensions: ['png'] }] });
+    if (result.canceled || !result.filePath) return false;
+    await fs.promises.writeFile(result.filePath, image.toPNG());
+    return true;
+  });
   handleTrusted('desktop:getRuntimeInfo', () => kernelController.getRuntimeInfo());
   handleTrusted('desktop:retryKernel', () => kernelController.retry());
   handleTrusted('desktop:requestKernelPort', (win) => attachPortToWindow(win));
@@ -301,6 +369,7 @@ function registerIpcHandlers(): void {
     return next;
   });
 
+  handleTrusted('desktop:saveClipboardText', (_win, text: unknown) => saveClipboardText(getSwarmDataDir(), makeAttId(), text));
   handleTrusted('desktop:pickFiles', async (win, opts?: { imagesOnly?: boolean; defaultPath?: string }): Promise<DraftAttachment[]> => {
     const res = await dialog.showOpenDialog(win, {
       title: opts?.imagesOnly ? '选择图片' : '添加文件或图片',
@@ -373,26 +442,53 @@ declare global {
   }
 }
 
-app.whenReady().then(() => {
-  registerIpcHandlers();
-  kernelController.start();
-  mainWindow = createMainWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
+if (primary)
+  app.whenReady().then(() => {
+    powerMonitor.on('shutdown', () => {
+      shutdown = true;
+      app.quit();
+    });
+    registerIpcHandlers();
+    kernelController.start();
+    mainWindow = createMainWindow();
+    app.on('activate', () => {
+      if (!app.isQuitting) focusOrCreateWindowForNotification(null);
+    });
   });
-});
 
 let kernelStoppedForQuit = false;
-app.on('before-quit', (event) => {
-  if (kernelStoppedForQuit) return;
-  event.preventDefault();
-  if (app.isQuitting) return;
-  app.isQuitting = true;
-  void kernelController.stopForQuit().finally(() => {
-    kernelStoppedForQuit = true;
-    app.quit();
+if (primary)
+  app.on('before-quit', (event) => {
+    if (kernelStoppedForQuit) return;
+    event.preventDefault();
+    if (app.isQuitting) return;
+    activity.requestQuit(
+      shutdown,
+      async (count, signal) => {
+        const options: Electron.MessageBoxOptions = {
+          type: 'warning',
+          message: '退出会中断 ' + count + ' 个正在运行的任务',
+          buttons: ['取消', '退出'],
+          cancelId: 0,
+          defaultId: 0,
+          signal,
+        };
+        const win = mainWindow;
+        if (!win || win.isDestroyed()) return dialog.showMessageBoxSync(options) === 1;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        return (await dialog.showMessageBox(win, options)).response === 1;
+      },
+      () => {
+        app.isQuitting = true;
+        activity.reset();
+        void kernelController.stopForQuit().finally(() => {
+          kernelStoppedForQuit = true;
+          app.quit();
+        });
+      },
+    );
   });
-});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

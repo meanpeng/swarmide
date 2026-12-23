@@ -146,6 +146,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
             ? 'high'
             : (item.efforts[0] ?? 'medium');
     void onChange({ backend: item.backend, modelId: item.modelId, effort: nextEffort });
+    onOpenChange(false);
   };
 
   const renderRow = (item: NormalizedModelEntry) => {
@@ -156,6 +157,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
         type="button"
         variant="ghost"
         aria-pressed={isActive}
+        data-model-row=""
         title={item.modelId}
         onClick={() => selectModel(item)}
         className={cn(
@@ -194,6 +196,21 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
       </PopoverTrigger>
       <PopoverContent
         data-testid="model-picker-popover"
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+          const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-model-row]'));
+          if (!rows.length) return;
+          const i = rows.findIndex((row) => row === e.target);
+          if (e.key === 'Enter' && (i >= 0 || e.target instanceof HTMLInputElement)) {
+            e.preventDefault();
+            rows[Math.max(i, 0)]?.click();
+          }
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            const index = e.key === 'ArrowDown' ? i + 1 : (i < 0 ? 0 : i) - 1;
+            rows[(index + rows.length) % rows.length]?.focus();
+          }
+        }}
         side="top"
         align="start"
         sideOffset={8}

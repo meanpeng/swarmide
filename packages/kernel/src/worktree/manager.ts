@@ -1,3 +1,4 @@
+import { changeBranch } from './branches';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -256,6 +257,9 @@ export class WorktreeManager {
     return prepareMergeCheckOp(this.syncDeps(), taskId, targetHead, candidateSha, signal);
   }
 
+  changeBranch(dir: string, change: { branch: string; create: boolean } | null) {
+    return changeBranch(this.store, this.mutex, dir, change);
+  }
   async mergeApply(
     taskId: TaskId,
     expectedTargetHead: string,

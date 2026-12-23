@@ -1,3 +1,4 @@
+import { localBranches, recentCommits, commitPatch } from '../../worktree/branches';
 import type { Coordinator } from '../../orchestrator/coordinator';
 import { listWorkspaceDir, readWorkspaceFilePreview } from '../../worktree/filePreview';
 import { ghChecks, ghPrCreate, gitPush } from '../../worktree/remote';
@@ -15,6 +16,12 @@ type WorkspaceCommands =
   | 'terminal/write'
   | 'terminal/resize'
   | 'terminal/close'
+  | 'git/branches'
+  | 'git/switchBranch'
+  | 'git/createBranch'
+  | 'git/pull'
+  | 'git/history'
+  | 'git/patch'
   | 'git/push'
   | 'git/prCreate'
   | 'git/checks'
@@ -33,6 +40,12 @@ export function createWorkspaceHandlers(o: Coordinator): DomainHandlers<Workspac
     'terminal/write': (p) => o.terminals.write(p.terminalId, p.data),
     'terminal/resize': (p) => o.terminals.resize(p.terminalId, p.cols, p.rows),
     'terminal/close': (p) => o.terminals.close(p.terminalId),
+    'git/branches': (p) => localBranches(p.projectDir),
+    'git/switchBranch': (p) => o.worktrees.changeBranch(p.projectDir, { branch: p.branch, create: false }),
+    'git/createBranch': (p) => o.worktrees.changeBranch(p.projectDir, { branch: p.branch, create: true }),
+    'git/pull': (p) => o.worktrees.changeBranch(p.projectDir, null),
+    'git/history': (p) => recentCommits(p.projectDir),
+    'git/patch': (p) => commitPatch(p.projectDir, p.sha),
     'git/push': (p) => gitPush(p.projectDir, p.remote),
     'git/prCreate': (p) => ghPrCreate(p.projectDir, p),
     'git/checks': (p) => ghChecks(p.projectDir),

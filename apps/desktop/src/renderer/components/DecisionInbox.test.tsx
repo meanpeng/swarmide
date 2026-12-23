@@ -40,6 +40,23 @@ describe('待你处理 inbox', () => {
     await expandActionDock();
   });
 
+  it('forwards custom denial only after IME confirmation', async () => {
+    const { seed, calls } = await bootStandardApp();
+    const card = await pageDockTo((dock) => within(dock).queryByTestId('approval-card-' + seed.regularApprovalId));
+    const input = within(card).getByLabelText('拒绝原因');
+    fireEvent.change(input, { target: { value: '等测试通过' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(calls.some((c) => c.method === 'approval/respond')).toBe(false);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'approval/respond')?.params).toEqual({
+        approvalId: seed.regularApprovalId,
+        decision: { decision: 'deny', message: '等测试通过' },
+      }),
+    );
+  });
+
   it('keeps the item on screen when a new one arrives, and moves on only once it is decided', async () => {
     const { h, seed, user } = await bootStandardApp();
     const card = await pageDockTo((dock) => within(dock).queryByTestId(`approval-card-${seed.regularApprovalId}`));
@@ -102,6 +119,17 @@ describe('待你处理 inbox', () => {
     await waitFor(() => expect(calls.filter((c) => c.method === 'seat/setModel')).toHaveLength(1));
     expect(calls.filter((c) => c.method === 'composer/send')).toHaveLength(0);
     await waitFor(() => expect(screen.queryByRole('button', { name: /^换成 / })).not.toBeInTheDocument());
+  });
+
+  it('retries directly after an account switch without waiting for the reset', async () => {
+    const { calls, seed } = await bootStandardApp({
+      onSeed: ({ h, seed }) => h.triggerQuotaBlocked(seed.taskUiId, seed.designerId, Date.now() + 3600000),
+    });
+    fireEvent.click(await pageDockTo((dock) => within(dock).queryByRole('button', { name: '一键重试' })));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'seat/retry')?.params).toEqual({ taskId: seed.taskUiId, seatId: seed.designerId }),
+    );
+    await waitFor(() => expect(screen.queryAllByRole('button', { name: '一键重试' })).toHaveLength(0));
   });
 
   it('waiting for the quota reset resolves the card through gate/decideQuotaBlocked', async () => {

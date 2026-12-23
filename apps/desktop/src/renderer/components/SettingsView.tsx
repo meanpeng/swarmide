@@ -7,6 +7,7 @@ import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { BackendIcon } from '../lib/avatars';
 import { QuotaCards } from './QuotaCards';
+import { SendKeySetting } from './composer/SendKeySetting';
 import { PermissionNoiseSettings } from './PermissionNoiseSettings';
 import { AppearanceSettings, HiringModelsSettings, KeybindingsSettings, SubscriptionTierSettings } from './SettingsPanels';
 import { ConcurrencySettings } from './ConcurrencySettings';
@@ -43,7 +44,12 @@ const CATEGORIES: { id: CategoryId; label: string; icon: IconType; keywords: str
   },
   { id: 'appearance', label: '外观', icon: Palette, keywords: ['外观', '主题', '深色', '浅色', '暗色', '跟随系统'] },
   { id: 'keybindings', label: '快捷键', icon: Keyboard, keywords: ['快捷键', '命令面板'] },
-  { id: 'diagnostics', label: '开发者诊断', icon: Wrench, keywords: ['开发者诊断', '能力检测', '运行环境', '只读保护', '命令沙箱'] },
+  {
+    id: 'diagnostics',
+    label: '开发者诊断',
+    icon: Wrench,
+    keywords: ['日志', '开发者诊断', '能力检测', '运行环境', '只读保护', '命令沙箱'],
+  },
 ];
 
 type Fact = { text: string; tone?: string };
@@ -112,7 +118,7 @@ function CapabilityTable({ capabilities }: { capabilities: EngineCapabilities[] 
 }
 
 export function SettingsView() {
-  const { refreshQuotas } = useSwarmActions();
+  const { refreshQuotas, pushNotice } = useSwarmActions();
   const { capabilities, quotas, runtimeInfo } = useShallowSwarm((s) => ({
     capabilities: s.capabilities,
     quotas: s.quotas,
@@ -204,10 +210,29 @@ export function SettingsView() {
             {current?.id === 'permissions' && <PermissionNoiseSettings />}
             {current?.id === 'notifications' && <NotificationSettings />}
             {current?.id === 'appearance' && <AppearanceSettings />}
-            {current?.id === 'keybindings' && <KeybindingsSettings />}
+            {current?.id === 'keybindings' && (
+              <>
+                <SendKeySetting />
+                <KeybindingsSettings />
+              </>
+            )}
             {current?.id === 'diagnostics' && (
               <PageSection title="开发者诊断" desc="本机编程工具各自支持什么。" testId="settings-diagnostics" className="space-y-4">
                 <div data-testid="settings-diagnostics-content" className="space-y-4">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        const err = await window.swarmDesktop?.openLogs?.();
+                        if (err !== '') pushNotice('error', err || '无法打开日志文件夹');
+                      } catch {
+                        pushNotice('error', '无法打开日志文件夹');
+                      }
+                    }}
+                  >
+                    打开日志文件夹
+                  </Button>
                   <CapabilityTable capabilities={capabilities} />
                   {runtimeInfo && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">

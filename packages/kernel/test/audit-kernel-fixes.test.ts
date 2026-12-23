@@ -368,3 +368,35 @@ test('finalizing a failed member turn budgets an oversized failure reason', asyn
   assert.ok(payloadBytes(failure.payload) <= payloadBudgetFor('system:member_stopped'));
   assert.equal(env.orch.getTaskSnapshot(taskId).turnSummaries!.find((s) => s.seatId === author!.id)?.stopReason, 'error');
 });
+
+for (const statusReason of ['host_shutdown', 'host_crash'])
+  test('restart waits for explicit continuation: ' + statusReason, async (t) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'continue-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const opts = { dataDir, dbPath: path.join(dataDir, 'kernel.sqlite'), startMcp: false };
+    const original = makeFakeAdapters(false);
+    const first = await createKernel({ ...opts, adapters: original });
+    const { task } = await first.orchestrator.createTask({
+      projectDir: null,
+      lead: { backend: 'codex', modelId: 'm', effort: null },
+      permission: 'ask',
+    });
+    first.orchestrator.sendMessage({ taskId: task.id, text: '检查', mentions: [], focusSeatId: null, clientMessageId: 'start' });
+    await waitFor(() => original.codex.sent.length === 1, 'running');
+    const nativeId = original.codex.sent[0]!.handle.nativeId;
+    await first.close();
+    if (statusReason === 'host_crash') {
+      const db = new Store(opts.dbPath);
+      db.tasks.updateSeat(task.id, task.leadSeatId, { runtime: 'running', statusReason: null });
+      db.close();
+    }
+    const adapters = makeFakeAdapters(false);
+    const next = await createKernel({ ...opts, adapters });
+    t.after(() => next.close());
+    assert.equal(next.store.tasks.getSeat(task.id, task.leadSeatId)?.statusReason, statusReason);
+    assert.equal(adapters.codex.sent.length, 0);
+    await next.orchestrator.retrySeat(task.id, task.leadSeatId);
+    await waitFor(() => adapters.codex.sent.length === 1, 'continued');
+    assert.match(adapters.codex.sent[0]!.input.text, /先核对.*不要盲目重做/);
+    assert.equal(adapters.codex.opened[0]!.opts.resumeNativeId, nativeId);
+  });

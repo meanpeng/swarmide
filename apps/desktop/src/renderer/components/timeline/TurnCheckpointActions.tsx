@@ -1,3 +1,5 @@
+import { useDraftBook } from '../composer/drafts';
+import { useSwarmStoreState } from '../../store/SwarmContext';
 import { useEffect, useRef, useState } from 'react';
 import { Ellipsis, GitFork, RotateCcw } from '@/lib/icons';
 import type {
@@ -62,6 +64,8 @@ function rollbackLiveSignature(
 }
 
 export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent; checkpoint: TurnCheckpointMarker }) {
+  const book = useDraftBook();
+  const state = useSwarmStoreState();
   const client = useSwarmSelector((s) => s.client);
   const ctl = useSwarmControllers();
   const liveSignature = useSwarmSelector((s) => rollbackLiveSignature(s.snapshot, s.boardEvents, event.taskId));
@@ -152,12 +156,34 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
         );
         return false;
       }
+      const snapshot = state().snapshot;
+      const seats =
+        snapshot?.task.id === event.taskId
+          ? snapshot.seats.filter((s) => s.lifecycle === 'active' && !latest.rollbackImpact?.dismissMembers.some((m) => m.id === s.id))
+          : [];
+      const originals: BoardEvent[] = [];
+      const triggers = event.kind === 'agent_message' && event.payload?.type === 'turn_message' ? event.payload.triggerSeqs : undefined;
+      for (const seq of new Set(triggers ?? [checkpoint.contextBeforeSeq])) {
+        const matches = (ev: BoardEvent) => ev.taskId === event.taskId && ev.seq === seq;
+        let original = state().boardEvents.find(matches);
+        if (!original && seq && triggers?.length) {
+          const page = await ctl.history.boardPage({ taskId: event.taskId, beforeSeq: (seq + 1) as BoardEvent['seq'], limit: 1 });
+          original = page.find(matches);
+        }
+        if (original?.kind === 'user_message') originals.push(original);
+      }
       try {
         await ctl.history.rollbackCheckpoint({ ...target, mode, confirmed: true, ...(expectedStateToken ? { expectedStateToken } : {}) });
       } catch (err) {
         if (!isRpcConflict(err)) throw err;
         showLatest(await ctl.history.getCheckpoint(target), DRIFT_NOTICE);
         return false;
+      }
+
+      for (const ev of originals) {
+        if (ev.kind !== 'user_message') continue;
+        const mentions = ev.payload?.mentions?.filter((m) => seats.some((s) => s.id === m.seatId && s.handle === m.handle));
+        book.append(event.taskId, { text: ev.body, mentions, attachments: ev.payload?.attachments });
       }
       pushNotice('info', '已将任务回退到此回合开始前', event.taskId);
       return true;

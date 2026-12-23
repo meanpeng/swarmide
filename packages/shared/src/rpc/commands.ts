@@ -127,6 +127,7 @@ export interface GitWorkspaceStatus {
   branch: string | null;
   headSha: string | null;
   files: GitStatusFile[];
+  totalFiles: number;
   rawDiffStat: string;
 }
 
@@ -163,6 +164,7 @@ export interface RpcCommands {
   'task/get': { params: { taskId: TaskId }; result: TaskSnapshot };
   'task/metrics': { params: { taskId: TaskId }; result: TaskMetrics };
   'task/rename': { params: { taskId: TaskId; title: string }; result: Task };
+  'task/unarchive': { params: { taskId: TaskId }; result: Task };
   'task/archive': { params: { taskId: TaskId }; result: Task };
   'board/page': { params: { taskId: TaskId; beforeSeq?: BoardSeq; limit: number }; result: BoardEvent[] };
   'turn/steps': { params: { taskId: TaskId; kernelTurnId: string }; result: { steps: PersistedTurnStep[] } };
@@ -256,6 +258,12 @@ export interface RpcCommands {
   'terminal/write': { params: { terminalId: TerminalId; data: string }; result: { ok: true } };
   'terminal/resize': { params: { terminalId: TerminalId; cols: number; rows: number }; result: { ok: true } };
   'terminal/close': { params: { terminalId: TerminalId }; result: { ok: true } };
+  'git/branches': { params: { projectDir: AbsPath }; result: string[] };
+  'git/switchBranch': { params: { projectDir: AbsPath; branch: string }; result: { ok: true } };
+  'git/createBranch': { params: { projectDir: AbsPath; branch: string }; result: { ok: true } };
+  'git/pull': { params: { projectDir: AbsPath }; result: { ok: true } };
+  'git/history': { params: { projectDir: AbsPath }; result: { sha: string; author: string; date: string; subject: string }[] };
+  'git/patch': { params: { projectDir: AbsPath; sha: string }; result: string };
   'git/push': { params: { projectDir: AbsPath; remote?: string }; result: GitPushResult };
   'git/prCreate': {
     params: { projectDir: AbsPath; title: string; body?: string; base?: string; draft?: boolean };

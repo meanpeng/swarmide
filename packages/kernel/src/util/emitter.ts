@@ -28,6 +28,9 @@ export class Emitter<T> {
 export class KeyedMutex {
   private readonly tails = new Map<string, Promise<void>>();
 
+  busy(key: string) {
+    return this.tails.has(key);
+  }
   async run<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.tails.get(key) ?? Promise.resolve();
     let release!: () => void;

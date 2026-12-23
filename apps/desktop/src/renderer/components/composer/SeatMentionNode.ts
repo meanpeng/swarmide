@@ -95,17 +95,3 @@ export function markInvalidMentionsInEditor(ed: Editor | null, invalidSeatIds: S
     ed.view.dispatch(tr);
   }
 }
-
-export function remapInheritedMentionsInEditor(ed: Editor | null, inheritedIds: Partial<Record<SeatId, SeatId>>): boolean {
-  if (!ed || ed.isDestroyed || Object.keys(inheritedIds).length === 0) return false;
-  const tr = ed.state.tr;
-  ed.state.doc.descendants((node, pos) => {
-    const id = node.type.name === 'mention' && inheritedIds[node.attrs.id as SeatId];
-    if (id) tr.setNodeMarkup(pos, undefined, { ...node.attrs, id });
-  });
-  if (tr.docChanged) {
-    ed.view.dispatch(tr.setMeta('swarm:markInvalid', true));
-    return true;
-  }
-  return false;
-}

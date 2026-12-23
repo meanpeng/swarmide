@@ -1,3 +1,4 @@
+import { useWorkspaceValue, useWorkspaceRefresh } from './diff/workspaceMemory';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FileText, Folder, FolderOpen, RefreshCw } from '@/lib/icons';
 import type { WorkspaceDirEntry, WorkspaceFileEntry, WorkspaceFilePreview } from '@swarmide/shared';
@@ -43,7 +44,7 @@ function CodePreview({ path, content, line }: { path: string; content: string; l
   useEffect(() => {
     const el = ref.current;
     if (el && target) el.scrollTop = Math.max(0, CODE_PAD_Y + (target - 1) * LINE_HEIGHT - el.clientHeight / 2);
-  }, [target, content]);
+  }, [target, path]);
   const style = { lineHeight: `${LINE_HEIGHT}px` };
   return (
     <div ref={ref} className="h-full overflow-auto font-mono text-xs" data-testid="file-preview-code">
@@ -106,8 +107,9 @@ function PreviewBody({
 export function FilesView() {
   const { pushNotice, clearFileOpenRequest } = useSwarmActions();
   const ctl = useSwarmControllers();
-  const { client, projectDir, fileOpenRequest } = useShallowSwarm((s) => ({
+  const { client, taskId, projectDir, fileOpenRequest } = useShallowSwarm((s) => ({
     client: s.client,
+    taskId: s.snapshot?.task.id,
     projectDir: s.snapshot?.task.projectDir ?? null,
     fileOpenRequest: s.fileOpenRequest,
   }));
@@ -119,14 +121,24 @@ export function FilesView() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [treeError, setTreeError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+
   const [query, setQuery] = useState('');
   const [allFiles, setAllFiles] = useState<WorkspaceFileEntry[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const scope = 'files:' + taskId + ':' + projectDir;
+  const [selected, setSelected] = useWorkspaceValue<string | null>(scope, null);
+  const [scroll] = useWorkspaceValue(scope + ':scroll', new Map<string, number>());
+  const [revision, setRevision] = useState(0);
   const [targetLine, setTargetLine] = useState<number | undefined>(undefined);
   const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showSource, setShowSource] = useState(false);
+  const [showSource, setShowSource] = useWorkspaceValue('source:' + scope + ':' + selected, false);
+  const previewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = previewRef.current;
+    if (!el || !preview || targetLine) return;
+    const node = el.querySelector<HTMLElement>('[data-testid="file-preview-code"]') ?? el;
+    node.scrollTop = scroll.get(preview.path) ?? 0;
+  }, [preview?.path, showSource, scroll, targetLine]);
   const [link, setLink] = useState<{ id: number; path: string; abs: string; line?: number } | null>(null);
   const fallbackDoneRef = useRef(0);
   const epochRef = useRef(0);
@@ -173,7 +185,7 @@ export function FilesView() {
     setExpanded(new Set());
     setTreeError(null);
     setLoadingDirs(new Set());
-    setSelected(null);
+
     setPreview(null);
     setError(null);
     setQuery('');
@@ -204,7 +216,7 @@ export function FilesView() {
       cancelled = true;
       epochRef.current++;
     };
-  }, [client, projectDir, reloadKey, loadDir]);
+  }, [client, projectDir, taskId, loadDir]);
 
   const persistExpanded = useCallback(
     (next: Set<string>) => {
@@ -288,6 +300,9 @@ export function FilesView() {
     [loadDir, persistExpanded],
   );
 
+  useEffect(() => {
+    if (link?.line && link.path === selected && isMarkdown(selected)) setShowSource(true);
+  }, [link, selected, setShowSource]);
   const reqNonce = fileOpenRequest?.nonce;
   useEffect(() => {
     const req = fileOpenRequest;
@@ -309,7 +324,7 @@ export function FilesView() {
     let cancelled = false;
     setError(null);
     const active = link && link.path === selected ? link : null;
-    setShowSource(Boolean(active?.line) && isMarkdown(selected));
+
     const fallback = async (why: string) => {
       if (!active || fallbackDoneRef.current === active.id) return;
       fallbackDoneRef.current = active.id;
@@ -334,7 +349,7 @@ export function FilesView() {
     return () => {
       cancelled = true;
     };
-  }, [client, ctl, projectDir, selected, link, pushNotice]);
+  }, [client, ctl, projectDir, taskId, selected, link, pushNotice, revision]);
 
   useEffect(() => {
     if (!query.trim() || allFiles || !client || !projectDir) return;
@@ -352,6 +367,16 @@ export function FilesView() {
     };
   }, [query, allFiles, client, ctl, projectDir]);
 
+  const refresh = () => {
+    epochRef.current++;
+    setLoadingDirs(new Set());
+    setRevision((i) => i + 1);
+    setTreeError(null);
+    setAllFiles(null);
+    setChildren((old) => new Map([...old].filter(([dir]) => !dir || expanded.has(dir))));
+    for (const dir of ['', ...expanded]) void loadDir(dir);
+  };
+  useWorkspaceRefresh(refresh);
   const rows = useMemo(() => flattenTree(children, expanded), [children, expanded]);
   const matches = useMemo(() => (query.trim() && allFiles ? filterFiles(allFiles, query) : []), [allFiles, query]);
   const absOf = (rel: string) => `${projectDir}/${rel}`;
@@ -400,14 +425,7 @@ export function FilesView() {
           <Button type="button" variant="ghost" size="icon-sm" aria-label="折叠全部" title="折叠全部" onClick={collapseAll}>
             <ChevronsDownUp className="size-3.5" />
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="刷新文件树"
-            title="刷新"
-            onClick={() => setReloadKey((k) => k + 1)}
-          >
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="刷新文件树" title="刷新" onClick={refresh}>
             <RefreshCw className={`size-3.5 ${loadingDirs.size > 0 ? 'animate-spin' : ''}`} />
           </Button>
         </div>
@@ -502,18 +520,24 @@ export function FilesView() {
               </span>
             </div>
             {preview && isMarkdown(preview.path) && preview.kind === 'text' && (
-              <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setShowSource((v) => !v)}>
+              <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setShowSource(!showSource)}>
                 {showSource ? '渲染预览' : '查看源码'}
               </Button>
             )}
           </div>
         )}
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div
+          ref={previewRef}
+          onScrollCapture={(e) => {
+            if (preview && e.target instanceof HTMLElement) scroll.set(preview.path, e.target.scrollTop);
+          }}
+          className="min-h-0 flex-1 overflow-auto"
+        >
           {error ? (
             <div role="alert" className="p-6 text-center text-ui text-destructive-subtle-foreground">
               {error}
             </div>
-          ) : preview ? (
+          ) : preview && preview.path === selected ? (
             <PreviewBody preview={preview} absPath={absOf(preview.path)} showSource={showSource} line={targetLine} />
           ) : (
             <div className="flex h-full items-center justify-center text-ui text-muted-foreground">

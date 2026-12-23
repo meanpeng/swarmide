@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, X } from '@/lib/icons';
 import type { KernelClient } from '@swarmide/shared';
 import { Badge, Button, Card, CardContent, CardFooter, CardHeader, CardTitle, Tabs, TabsContent, TooltipProvider } from '@/components/ui';
@@ -21,7 +21,7 @@ import { ToolInspector } from './components/timeline/ToolInspector';
 import { BoardView } from './components/BoardView';
 import { DiffView } from './components/DiffView';
 import { TerminalDrawer } from './components/TerminalDrawer';
-import { terminalDrawer } from './lib/terminalDrawer';
+import { ChatFind } from './components/timeline/ChatFind';
 import { Composer } from './components/Composer';
 import { DraftTeamBar } from './components/timeline/DraftTeamBar';
 import { DraftProjectBar, DraftResumeList } from './components/timeline/DraftProject';
@@ -68,16 +68,27 @@ function SwarmShell() {
   const notices = useSwarmSelector((s) => s.notices);
   const visibleNotices = filterVisibleNotices(notices, activeTaskId);
 
+  const running = useSwarmSelector((s) => s.tasks.filter((t) => t.anyRunning).length);
+  const todo = useSwarmSelector((s) => s.tasks.reduce((n, t) => n + t.todoCount, 0));
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`' && activeTaskId) {
-        e.preventDefault();
-        terminalDrawer.toggle();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activeTaskId]);
+    if (!loading && !connectionError)
+      void window.swarmDesktop?.reportActivity?.(running, todo).catch(() => {
+        /* renderer unloading */
+      });
+  }, [running, todo, loading, connectionError]);
+  useEffect(() => {
+    for (const n of notices) if (n.level === 'error') pauseNoticeDismiss(n.id);
+  }, [notices, pauseNoticeDismiss]);
+  const [find, setFind] = useState(0);
+  useEffect(() => {
+    const open = () => setFind((n) => n + 1);
+    window.addEventListener('chat-find', open);
+    return () => window.removeEventListener('chat-find', open);
+  }, []);
+  useEffect(() => {
+    if (primaryNav !== 'task' || centerTab !== 'chat') setFind(0);
+  }, [primaryNav, centerTab]);
+  useEffect(() => setFind(0), [activeTaskId]);
 
   if (loading) {
     return (
@@ -132,51 +143,9 @@ function SwarmShell() {
                   <main className="relative flex-1 min-w-0 flex flex-col bg-background overflow-hidden">
                     <TopBar />
 
-                    {visibleNotices.length > 0 && (
-                      <div
-                        data-testid="notice-toast-stack"
-                        className="pointer-events-none absolute top-[52px] right-4 z-30 flex flex-col items-end gap-1.5 max-w-[420px]"
-                      >
-                        {visibleNotices.map((n) => (
-                          <div
-                            key={n.id}
-                            data-testid={`notice-toast-${n.id}`}
-                            role={n.level === 'error' ? 'alert' : 'status'}
-                            onMouseEnter={() => pauseNoticeDismiss(n.id)}
-                            onMouseLeave={() => resumeNoticeDismiss(n.id)}
-                            className={cn(
-                              'pointer-events-auto rounded-xl border border-border bg-popover px-3 py-1.5 text-ui shadow-lg flex items-center gap-2',
-                              NOTICE_TONE[n.level],
-                            )}
-                          >
-                            <div className="min-w-0 leading-snug break-words">
-                              <MarkdownContent content={n.message} inline />
-                            </div>
-                            {n.count && n.count > 1 && (
-                              <Badge
-                                data-testid={`notice-count-${n.id}`}
-                                variant="secondary"
-                                className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
-                              >
-                                ×{n.count}
-                              </Badge>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label="关闭通知"
-                              onClick={() => dismissNotice(n.id)}
-                              className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
-                            >
-                              <X className="size-3.5" />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
                     <TabsContent value="chat" className={cn(TAB_PANEL_CLS, !activeTaskId && 'justify-center pb-[12vh]')}>
-                      <TimelineView />
+                      {find > 0 && activeTaskId && <ChatFind taskId={activeTaskId} request={find} close={() => setFind(0)} />}
+                      <TimelineView key={activeTaskId} />
                       <ConnectedQueueBar />
                       <AskUserPanel />
                       <div className={cn('shrink-0 bg-background px-6 pb-4', activeTaskId && 'pt-2')}>
@@ -203,6 +172,49 @@ function SwarmShell() {
               </div>
             )}
           </div>
+
+          {visibleNotices.length > 0 && (
+            <div
+              data-testid="notice-toast-stack"
+              className="pointer-events-none fixed top-[52px] right-4 z-[80] flex flex-col items-end gap-1.5 max-w-[420px]"
+            >
+              {visibleNotices.map((n) => (
+                <div
+                  key={n.id}
+                  data-testid={`notice-toast-${n.id}`}
+                  role={n.level === 'error' ? 'alert' : 'status'}
+                  onMouseEnter={() => pauseNoticeDismiss(n.id)}
+                  onMouseLeave={() => n.level !== 'error' && resumeNoticeDismiss(n.id)}
+                  className={cn(
+                    'pointer-events-auto rounded-xl border border-border bg-popover px-3 py-1.5 text-ui shadow-lg flex items-center gap-2',
+                    NOTICE_TONE[n.level],
+                  )}
+                >
+                  <div className="min-w-0 select-text max-h-[35vh] overflow-auto leading-snug break-words">
+                    <MarkdownContent content={n.message} inline />
+                  </div>
+                  {n.count && n.count > 1 && (
+                    <Badge
+                      data-testid={`notice-count-${n.id}`}
+                      variant="secondary"
+                      className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
+                    >
+                      ×{n.count}
+                    </Badge>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="关闭通知"
+                    onClick={() => dismissNotice(n.id)}
+                    className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <SeatDrawer />
           <ToolInspector />

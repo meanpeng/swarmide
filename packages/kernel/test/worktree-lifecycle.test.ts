@@ -232,3 +232,54 @@ test('mergeApply succeeds when main working tree has non-overlapping staged chan
   assert.equal(fs.readFileSync(path.join(repoDir, 'feature.ts'), 'utf8'), 'export const ok = true;\n');
   assert.equal(fs.readFileSync(path.join(repoDir, 'user-parallel.txt'), 'utf8'), 'parallel work\n');
 });
+
+test('task/unarchive rejects during cleanup and reopens lead and writer sessions on next messages', async (t) => {
+  const { repo, wtRoot, cleanup } = mkRepo('restore-chat-');
+  const adapters = makeFakeAdapters();
+  const k = await createKernel({ dbPath: ':memory:', worktreeRoot: wtRoot, startMcp: false, adapters });
+  t.after(async () => {
+    await k.close();
+    cleanup();
+  });
+  const { task } = await k.orchestrator.createTask({
+    projectDir: repo,
+    lead: { backend: 'claude-code', modelId: 'sonnet', effort: null },
+    permission: 'auto_edit',
+  });
+  const taskId = task.id;
+  const [dev] = await hireSeats(k.orchestrator, taskId, task.leadSeatId, [
+    { handle: '开发', access: 'write', backend: 'codex', modelId: 'gpt-5' },
+  ]);
+  const writer = () => k.store.tasks.getSeat(taskId, dev!.id)!;
+  const send = (id: string, member = false) =>
+    k.rpc.call('composer/send', { taskId, clientMessageId: id, text: id, mentions: [], focusSeatId: member ? dev!.id : null });
+  const round = async (n: number) => {
+    await send('lead' + n);
+    await send('member' + n, true);
+    await t.waitFor(
+      () =>
+        assert.ok(
+          adapters.codex.sent.some((s) => s.input.text.includes('member' + n)) &&
+            adapters['claude-code'].sent.some((s) => s.input.text.includes('lead' + n)),
+        ),
+      { timeout: 10000 },
+    );
+    await t.waitFor(() => assert.deepEqual([writer().runtime, k.store.tasks.getSeat(taskId, task.leadSeatId)?.runtime], ['idle', 'idle']), {
+      timeout: 10000,
+    });
+    assert.ok(fs.existsSync(writer().worktree!.path));
+    return [writer().currentSessionId, k.store.tasks.getSeat(taskId, task.leadSeatId)!.currentSessionId];
+  };
+  const first = await round(1);
+  const archive = k.orchestrator.archiveTask(taskId);
+  assert.throws(() => k.orchestrator.unarchiveTask(taskId), /归档中/);
+  await archive;
+  assert.ok(!writer().worktree);
+  await assert.rejects(send('blocked'), /已归档/);
+  assert.equal((await k.rpc.call('task/unarchive', { taskId })).status, 'active');
+  const second = await round(2);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(second[i]);
+    assert.notEqual(first[i], second[i]);
+  }
+});

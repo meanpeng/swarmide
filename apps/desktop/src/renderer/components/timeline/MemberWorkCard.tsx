@@ -113,7 +113,11 @@ export function MemberWorkCard({
 
       <div className={incoming ? 'w-fit min-w-0 max-w-[76%] rounded-2xl bg-muted px-4 py-2' : 'pl-[26px]'}>
         <div className={`min-w-0 text-ui text-foreground ${!expanded ? 'relative max-h-[120px] overflow-hidden' : ''}`}>
-          {content ?? <MarkdownContent content={ev.body} compact />}
+          {content ?? (
+            <div data-reply>
+              <MarkdownContent content={ev.body} compact />
+            </div>
+          )}
           {!expanded && (
             <div
               className={cn(

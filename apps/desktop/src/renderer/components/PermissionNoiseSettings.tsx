@@ -205,6 +205,7 @@ export function PermissionNoiseSettings() {
                 value={apiKeyDraft}
                 onChange={(e) => setApiKeyDraft(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                   if (e.key === 'Enter' && apiKeyDraft.trim()) void saveApiKey();
                 }}
                 disabled={busy}

@@ -154,6 +154,9 @@ export function SeatDrawer() {
         aria-label={`@${seat.handle} 成员配置与诊断`}
         aria-labelledby={undefined}
         data-testid="seat-drawer"
+        onEscapeKeyDown={(e) => {
+          if (renaming && (e.isComposing || e.keyCode === 229)) e.preventDefault();
+        }}
         onCloseAutoFocus={(e) => {
           const t = returnFocusElRef.current;
           returnFocusElRef.current = null;
@@ -176,6 +179,7 @@ export function SeatDrawer() {
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           void submitRename();

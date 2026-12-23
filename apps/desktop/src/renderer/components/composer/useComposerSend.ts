@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDraftBook } from './drafts';
+import { useCallback, useEffect, useMemo, useSyncExternalStore, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import type {
   ComposerRoute,
@@ -22,12 +23,7 @@ import { isSameModelRef } from '../../store/SwarmStore';
 import type { QueuedMessageItem } from '../../store/timelineTypes';
 import { computeLocalRoute, describeRoute, extractDraftFromDoc, type TipTapNodeLike } from '../../lib/composerUtils';
 import { errorMessage } from '../shared';
-import {
-  markInvalidMentionsInEditor,
-  remapInheritedMentionsInEditor,
-  resolveComposerFollowUp,
-  resolveTargetSeatForRoute,
-} from './SeatMentionNode';
+import { markInvalidMentionsInEditor, resolveComposerFollowUp, resolveTargetSeatForRoute } from './SeatMentionNode';
 
 export interface UseComposerSendParams {
   client: KernelClient | null;
@@ -45,8 +41,6 @@ export interface UseComposerSendParams {
   draftText: string;
   draftMentions: DraftMention[];
   attachments: DraftAttachment[];
-  draftVersionRef: React.MutableRefObject<number>;
-  syncFromEditor: (ed: Editor, bumpVersion?: boolean) => void;
   lookupHandle: (seatId: SeatId) => string | null;
   createTask: (opts: {
     title?: string;
@@ -55,8 +49,6 @@ export interface UseComposerSendParams {
     permission: PermissionProfile;
   }) => Promise<CreatedTaskSnapshot | null>;
   upsertQueuedMessage: (taskId: TaskId, item: QueuedMessageItem) => void;
-  onClearAllDraft: () => void;
-  closeAllTriggers: () => void;
 }
 
 export function useComposerSend({
@@ -75,25 +67,17 @@ export function useComposerSend({
   draftText,
   draftMentions,
   attachments,
-  draftVersionRef,
-  syncFromEditor,
   lookupHandle,
   createTask,
   upsertQueuedMessage,
-  onClearAllDraft,
-  closeAllTriggers,
 }: UseComposerSendParams) {
   const ctl = useSwarmControllers();
   const [previewRoute, setPreviewRoute] = useState<ComposerRoute | null>(null);
   const [rejections, setRejections] = useState<MentionRejection[]>([]);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
+  const book = useDraftBook();
+  const { sending, error: sendError } = useSyncExternalStore(book.subscribe, () => book.status(activeTaskId));
+  const setSendError = useCallback((error: string | null) => book.updateStatus(activeTaskId, { error }), [book, activeTaskId]);
   const [followUpOverride, setFollowUpOverride] = useState<{ seatId: SeatId; mode: FollowUpMode } | null>(null);
-
-  const materializedTaskRef = useRef<TaskId | null>(null);
-  const activeTaskIdRef = useRef<TaskId | null>(activeTaskId);
-  activeTaskIdRef.current = activeTaskId;
-  const pendingMessageIdsRef = useRef<Map<string, string>>(new Map());
 
   const localDraftRoute = useMemo(() => computeLocalRoute(draftText, draftMentions, focusSeatId), [draftText, draftMentions, focusSeatId]);
   const targetSeat = useMemo(
@@ -105,14 +89,6 @@ export function useComposerSend({
     return targetSeat && staged && !isSameModelRef(targetSeat.model, staged) ? staged : null;
   }, [targetSeat, pendingSeatModels]);
   const followUp = resolveComposerFollowUp(targetSeat, effectiveModel, capabilities, followUpOverride);
-
-  useEffect(() => {
-    if (!materializedTaskRef.current || activeTaskId !== materializedTaskRef.current) draftVersionRef.current++;
-    materializedTaskRef.current = null;
-    setSendError(null);
-    setFollowUpOverride(null);
-    closeAllTriggers();
-  }, [activeTaskId, closeAllTriggers, draftVersionRef]);
 
   useEffect(() => {
     if (!client || !task) {
@@ -144,15 +120,15 @@ export function useComposerSend({
   }, [client, ctl, task, draftText, draftMentions, focusSeatId, editor]);
 
   const handleSend = useCallback(async () => {
-    if (!client || !editor || sending) return;
+    if (!client || !editor || book.status(activeTaskId).sending || (activeTaskId && !task)) return;
     const { text, mentions: draft } = extractDraftFromDoc(editor.getJSON() as TipTapNodeLike);
     if (!text.trim() && !draft.length && !attachments.length) return;
 
-    const sentVersion = draftVersionRef.current;
     let sentTaskId = task?.id,
       mentions = draft,
       effectiveSnapshot: Pick<TaskSnapshot, 'task' | 'seats'> | null = snapshot;
-    setSending(true);
+    let sent = book.get(activeTaskId);
+    book.updateStatus(activeTaskId, { sending: true });
     setSendError(null);
     try {
       if (!sentTaskId) {
@@ -164,17 +140,19 @@ export function useComposerSend({
         if (!created) return;
         sentTaskId = created.task.id;
         effectiveSnapshot = created;
-        materializedTaskRef.current = sentTaskId;
+
         const inheritedIds = created.inheritedSeatIds ?? {};
+        const unchanged = book.get(null) === sent;
+        const transferred = book.transfer(sentTaskId, inheritedIds);
+        if (unchanged) sent = transferred;
         mentions = draft.map((m) => ({ ...m, seatId: inheritedIds[m.seatId] ?? m.seatId }));
-        if (remapInheritedMentionsInEditor(editor, inheritedIds)) syncFromEditor(editor);
       }
 
       const draftKey = JSON.stringify({ taskId: sentTaskId, text, mentions, focusSeatId, attPaths: attachments.map((a) => a.path) });
-      let clientMessageId = pendingMessageIdsRef.current.get(draftKey);
+      let clientMessageId = book.pendingIds.get(draftKey);
       if (!clientMessageId) {
         clientMessageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        pendingMessageIdsRef.current.set(draftKey, clientMessageId);
+        book.pendingIds.set(draftKey, clientMessageId);
       }
 
       const outgoingTargetSeat = resolveTargetSeatForRoute(effectiveSnapshot, computeLocalRoute(text, mentions, focusSeatId), activeSeat);
@@ -203,44 +181,37 @@ export function useComposerSend({
         clientMessageId,
       });
 
-      const isCurrent = activeTaskIdRef.current === sentTaskId || materializedTaskRef.current === sentTaskId;
-      pendingMessageIdsRef.current.delete(draftKey);
+      book.pendingIds.delete(draftKey);
       if (res.ok) {
         if (res.delivery === 'queued' && res.queued) upsertQueuedMessage(sentTaskId, res.queued);
-        if (!editor.isDestroyed && draftVersionRef.current === sentVersion && isCurrent) {
-          editor.commands.clearContent(true);
-          onClearAllDraft();
-          setRejections([]);
-          setFollowUpOverride(null);
-          closeAllTriggers();
-        }
-      } else if (isCurrent) {
+        book.clearIfUnchanged(sentTaskId, sent);
+        setRejections([]);
+        setFollowUpOverride(null);
+      } else {
         setRejections(res.rejections);
         setPreviewRoute(null);
         markInvalidMentionsInEditor(editor, new Set(res.rejections.map((r) => r.seatId)));
       }
     } catch (err) {
-      if (!sentTaskId || activeTaskIdRef.current === sentTaskId || materializedTaskRef.current === sentTaskId) {
-        const detail = errorMessage(err);
-        setSendError(
-          sentTaskId ? `发送未确认（${detail}），草稿已保留，可重发（自动幂等去重）。` : `创建会话失败（${detail}），草稿已保留。`,
-        );
-      }
+      const detail = errorMessage(err);
+      book.updateStatus(sentTaskId ?? null, {
+        error: sentTaskId ? `发送未确认（${detail}），草稿已保留，可重发（自动幂等去重）。` : `创建会话失败（${detail}），草稿已保留。`,
+      });
     } finally {
-      setSending(false);
+      book.updateStatus(sentTaskId ?? null, { sending: false });
     }
   }, [
     client,
     ctl,
     editor,
-    sending,
+    book,
+    activeTaskId,
+    setSendError,
     attachments,
-    draftVersionRef,
     task,
     snapshot,
     createTask,
     draftConfig,
-    syncFromEditor,
     focusSeatId,
     activeSeat,
     effectiveModel,
@@ -249,15 +220,12 @@ export function useComposerSend({
     capabilities,
     followUpOverride,
     upsertQueuedMessage,
-    onClearAllDraft,
-    closeAllTriggers,
   ]);
 
   const routeInfo = useMemo(() => describeRoute(previewRoute, lookupHandle), [previewRoute, lookupHandle]);
   return {
     rejections,
     sendError,
-    setSendError,
     sending,
     setFollowUpOverride,
     targetSeat,

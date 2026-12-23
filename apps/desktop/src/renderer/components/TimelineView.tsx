@@ -1,3 +1,4 @@
+import { useReadingPosition } from '../lib/useReadingPosition';
 import { requestActivity, resolvedArbitrations } from './timeline/requestActivity';
 import { RequestProgress } from './timeline/RequestProgress';
 import { attentionGates } from '../store/taskState';
@@ -105,7 +106,7 @@ export function TimelineView() {
     });
   }, []);
 
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({ resize: 'instant', initial: 'instant' });
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({ resize: 'instant', initial: 'instant' });
 
   const turnTriggers = useMemo(() => computeTurnTriggers(boardEvents), [boardEvents]);
   const jumpInChat = useCallback(
@@ -277,6 +278,7 @@ export function TimelineView() {
     isAtBottom,
   });
 
+  useReadingPosition(task?.id, scrollRef, rowKeys, effectiveHighlightedSeq, stopScroll, virtual.slice.virtualized, virtual.scrollToIndex);
   const markRowDirty = useCallback((target: EventTarget | null) => {
     const el = target instanceof Element ? target.closest('[data-virtual-key]') : null;
     const key = el?.getAttribute('data-virtual-key');

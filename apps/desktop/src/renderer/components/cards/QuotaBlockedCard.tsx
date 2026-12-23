@@ -58,7 +58,7 @@ export function QuotaBlockedCard({
   payload: QuotaBlockedPayload;
   inDock?: boolean;
 }) {
-  const { setSeatModel, waitForQuotaReset } = useSwarmActions();
+  const { setSeatModel, waitForQuotaReset, retrySeat } = useSwarmActions();
   const ctl = useSwarmControllers();
   const { client, quotas } = useShallowSwarm((s) => ({ client: s.client, quotas: s.quotas }));
   const [lists, setLists] = useState<BackendModelList[]>([]);
@@ -131,6 +131,15 @@ export function QuotaBlockedCard({
       )}
       <FeedbackLine text={error} />
       <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={submitting !== null}
+          onClick={() => void run('retry', () => retrySeat(taskId, payload.seatId))}
+        >
+          {submitting === 'retry' ? '重试中…' : '一键重试'}
+        </Button>
         {options.map((opt, i) => (
           <Button
             key={opt.key}

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Folder, ShieldAlert, Terminal } from '@/lib/icons';
 import type { ApprovalRequest } from '@swarmide/shared';
-import { Alert, AlertDescription, Badge, Button, FeedbackLine } from '@/components/ui';
+import { Alert, AlertDescription, Badge, Button, FeedbackLine, Input } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar } from '../../lib/avatars';
@@ -11,6 +11,7 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
   const { getSeatHandle, respondApproval } = useSwarmActions();
   const [expanded, setExpanded] = useState(false);
   const [commandExpanded, setCommandExpanded] = useState(false);
+  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +22,7 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
     setBusy(true);
     setError(null);
     try {
-      await respondApproval(approval.id, decision);
+      await respondApproval(approval.id, decision, decision === 'deny' ? reason : undefined);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -110,6 +111,21 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
         </div>
       )}
 
+      {isPending && (
+        <Input
+          aria-label="拒绝原因"
+          placeholder="拒绝原因（可选）"
+          disabled={busy}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!busy) void act('deny');
+          }}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <button
           type="button"

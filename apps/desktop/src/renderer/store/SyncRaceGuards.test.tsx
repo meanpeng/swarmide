@@ -6,9 +6,37 @@ import { describe, expect, it, vi } from 'vitest';
 import { ActiveTaskSlice } from './slices/activeTask';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { SelectTaskButtons, renderWithSwarm } from '../test/componentTestHelpers';
+import { Sidebar } from '../components/Sidebar';
 import { DiffView } from '../components/DiffView';
 import { App } from '../App';
 import { JUMP_MAX_PAGES, SwarmStore, TASK_LIST_COALESCE_MS } from './SwarmStore';
+
+it('confirms running archives, offers undo and restores from the archive list', async () => {
+  const h = createKernelTestHarness();
+  await seedStandardWorkspace(h, { withoutPendingItems: true });
+  const user = userEvent.setup();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  const { client, calls } = wrapKernelClient(h.client);
+  try {
+    renderWithSwarm(client, <Sidebar />);
+    const archive = await screen.findByLabelText('归档任务 打开预览，我要调UI');
+    await user.click(archive);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.method === 'task/archive')).toBe(false);
+    await user.click(archive);
+    await user.click(await screen.findByText('撤销'));
+    await user.click(await screen.findByLabelText('归档任务 打开预览，我要调UI'));
+    await screen.findByText('撤销');
+    await user.click(screen.getByText('已归档'));
+    await user.click(await screen.findByText('打开预览，我要调UI'));
+    await screen.findByText('已归档，恢复后可发送');
+    await user.click(screen.getByLabelText('恢复 打开预览，我要调UI'));
+    await screen.findByLabelText('归档任务 打开预览，我要调UI');
+    expect(calls.filter((c) => c.method === 'task/unarchive')).toHaveLength(2);
+  } finally {
+    confirm.mockRestore();
+  }
+});
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -628,6 +656,7 @@ describe('DiffView git/status request epoch', () => {
     isGitRepo: true,
     branch: 'main',
     headSha: 'abc',
+    totalFiles: paths.length,
     rawDiffStat: '',
     files: paths.map((path) => ({ path, status: 'modified', staged: false, additions: 1, deletions: 0, unifiedDiff: null })),
   });

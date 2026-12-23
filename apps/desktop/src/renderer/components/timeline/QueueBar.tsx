@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Paperclip, Pencil, Trash2, X } from '@/lib/icons';
 import type { CommandResult, DraftMention, QueuedMessageId, QueueSendNowResult } from '@swarmide/shared';
 import { resolveBackendFollowUpCapability } from '../ModelPicker';
-import { Badge, Button, Input } from '@/components/ui';
+import { Badge, Button, Textarea } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
 import { MarkdownContent } from '../MarkdownContent';
@@ -64,7 +64,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
     if (!trimmed) return;
     void withBusy(item.id, async () => {
       setEditError(null);
-      const res = await onEdit(item, trimmed, reconcileEditedMentions(trimmed, item.mentions ?? []));
+      const res = await onEdit(item, editDraft, reconcileEditedMentions(editDraft, item.mentions ?? []));
       if (res && res.ok === false) {
         setEditError(formatMentionRejections(res.rejections));
         return;
@@ -110,14 +110,16 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                   <div className="flex items-center justify-between gap-2.5">
                     {isEditing ? (
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <Input
+                        <Textarea
+                          rows={2}
                           autoFocus
                           data-testid={`queue-edit-input-${item.id}`}
                           value={editDraft}
                           disabled={isBusy}
                           onChange={(e) => setEditDraft(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
+                            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                            if (e.key === 'Enter' && !e.shiftKey) {
                               e.preventDefault();
                               commitEdit(item);
                             }
@@ -127,7 +129,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                               setEditError(null);
                             }
                           }}
-                          className="h-7 min-w-0 flex-1 text-ui"
+                          className="min-h-7 max-h-40 field-sizing-content min-w-0 flex-1 text-ui"
                         />
                         <Button
                           type="button"

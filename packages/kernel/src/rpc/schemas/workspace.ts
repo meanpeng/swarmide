@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import { absPathSchema, seatIdSchema, taskIdSchema, terminalIdSchema } from './shared';
 
+const branchChange = z.object({
+  projectDir: absPathSchema,
+  branch: z
+    .string()
+    .min(1)
+    .max(1024)
+    .regex(/^[^-\0][^\0]*$/),
+});
+
 export const WORKSPACE_RPC_SCHEMAS = {
   'workspace/files': z.object({
     projectDir: absPathSchema,
@@ -46,6 +55,12 @@ export const WORKSPACE_RPC_SCHEMAS = {
   'terminal/close': z.object({
     terminalId: terminalIdSchema,
   }),
+  'git/branches': z.object({ projectDir: absPathSchema }),
+  'git/switchBranch': branchChange,
+  'git/createBranch': branchChange,
+  'git/pull': z.object({ projectDir: absPathSchema }),
+  'git/history': z.object({ projectDir: absPathSchema }),
+  'git/patch': z.object({ projectDir: absPathSchema, sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }),
   'git/push': z.object({
     projectDir: absPathSchema,
     remote: z.string().optional(),

@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { QuoteReply } from './composer/QuoteReply';
+import { useModEnter } from './composer/SendKeySetting';
+import { draftDoc, useDraftBook } from './composer/drafts';
+import { useMessageHistory } from './composer/useMessageHistory';
+import { useLayoutEffect, useSyncExternalStore, useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { ArrowUp, AtSign, Hash, Image as ImageIcon, Paperclip, Plus, Slash, Square } from '@/lib/icons';
-import type { DraftMention, ModelRef, PermissionProfile } from '@swarmide/shared';
+import type { ModelRef, PermissionProfile } from '@swarmide/shared';
 import {
   Button,
   DropdownMenu,
@@ -14,7 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { getActiveSeat, getSeatSession, useSwarmActions } from '../store/SwarmContext';
+import { getActiveSeat, getSeatSession, useSwarmSelector, useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { extractDraftFromDoc, type TipTapNodeLike } from '../lib/composerUtils';
 import { formatContextUsage } from '../lib/metricsFormat';
@@ -34,7 +38,17 @@ export interface ComposerProps {
   initialDoc?: TipTapNodeLike;
 }
 
-export function Composer({ initialDoc }: ComposerProps = {}) {
+export function Composer(props: ComposerProps = {}) {
+  const id = useSwarmSelector((s) => s.activeTaskId);
+  return (
+    <>
+      {id && <QuoteReply key={'quote:' + id} taskId={id} />}
+      <TaskComposer key={id ?? 'new'} {...props} />
+    </>
+  );
+}
+
+function TaskComposer({ initialDoc }: ComposerProps) {
   const {
     setRightPanelOpen,
     updateDraftConfig,
@@ -86,34 +100,26 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
   const effectivePermission: PermissionProfile = activeSeat ? activeSeat.permission : draftConfig.permission;
   const effectiveProjectDir = task ? task.projectDir : draftConfig.projectDir;
 
-  const [draftText, setDraftText] = useState('');
-  const [draftMentions, setDraftMentions] = useState<DraftMention[]>([]);
+  const modEnter = useModEnter();
+  const modEnterRef = useRef(modEnter);
+  modEnterRef.current = modEnter;
+  const shortcut = modEnter ? '⌘Enter' : 'Enter';
+  const book = useDraftBook();
+  const draft = useSyncExternalStore(book.subscribe, () => book.get(activeTaskId));
+  const { text: draftText, mentions: draftMentions } = draft;
+  const history = useMessageHistory();
+  const [startDoc] = useState(() => initialDoc ?? draftDoc(draft));
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const isComposingRef = useRef(false);
-  const draftVersionRef = useRef(0);
-  const setSendErrorRef = useRef<(err: string | null) => void>(() => {});
-  const clearSendError = useCallback((err: string | null) => setSendErrorRef.current(err), []);
 
   const att = useComposerAttachments({
-    draftVersionRef,
-    setSendError: clearSendError,
     setAddMenuOpen,
     effectiveProjectDir,
     activeTaskId,
     pushNotice,
   });
-
-  const handleClearDraft = useCallback(() => {
-    setDraftText('');
-    setDraftMentions([]);
-  }, []);
-  const handleClearAllDraft = useCallback(() => {
-    setDraftText('');
-    setDraftMentions([]);
-    att.setAttachments([]);
-  }, [att.setAttachments]);
 
   const triggers = useComposerTriggers({
     client,
@@ -127,7 +133,6 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
     effectiveProjectDir,
     effectiveModel,
     appendAttachments: att.appendAttachments,
-    onClearDraft: handleClearDraft,
     startDraftTask,
     setCenterTab,
     compactSeat,
@@ -135,24 +140,18 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
     pushNotice,
   });
 
-  const lastSerializedKeyRef = useRef('');
-  const syncFromEditor = useCallback(
-    (ed: Editor, bumpVersion = false) => {
-      if (bumpVersion) {
-        draftVersionRef.current++;
-        setSendErrorRef.current(null);
+  const syncFromEditor = (ed: Editor, docChanged = false) => {
+    if (docChanged) {
+      history.reset();
+      const next = extractDraftFromDoc(ed.getJSON());
+      const current = book.get(activeTaskId);
+      if (current.text !== next.text || JSON.stringify(current.mentions) !== JSON.stringify(next.mentions)) {
+        book.updateStatus(activeTaskId, { error: null });
+        book.write(activeTaskId, { ...current, ...next });
       }
-      const { text, mentions } = extractDraftFromDoc(ed.getJSON() as TipTapNodeLike);
-      const key = `${text}\0${JSON.stringify(mentions)}`;
-      if (key !== lastSerializedKeyRef.current) {
-        lastSerializedKeyRef.current = key;
-        setDraftText(text);
-        setDraftMentions(mentions);
-      }
-      if (!isComposingRef.current) triggers.syncTriggersFromSelection(ed);
-    },
-    [triggers.syncTriggersFromSelection],
-  );
+    }
+    if (!isComposingRef.current) triggers.syncTriggersFromSelection(ed);
+  };
 
   const handleSendRef = useRef<() => Promise<void>>(async () => {});
   const editorRef = useRef<Editor | null>(null);
@@ -168,6 +167,11 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
+        bold: false,
+        italic: false,
+        strike: false,
+        code: false,
+        listItem: false,
         heading: false,
         blockquote: false,
         codeBlock: false,
@@ -178,7 +182,9 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
       Placeholder.configure({ placeholder: () => placeholderRef.current }),
       SeatMentionNode,
     ],
-    content: initialDoc ?? '',
+    enableInputRules: false,
+    enablePasteRules: false,
+    content: startDoc,
     editorProps: {
       attributes: { 'aria-label': '消息输入框', 'data-testid': 'composer-editor' },
       handleDOMEvents: {
@@ -198,7 +204,8 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
       handleKeyDown: (_view, event) => {
         if (event.isComposing || isComposingRef.current || event.keyCode === 229) return false;
         if (triggers.handlePopupKeyDown(event, editorRef.current)) return true;
-        if (event.key === 'Enter' && !event.shiftKey) {
+        if (history.navigate(event, editorRef.current)) return true;
+        if (event.key === 'Enter' && !event.shiftKey && (!modEnterRef.current || event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           void handleSendRef.current();
           return true;
@@ -229,20 +236,38 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
     draftText,
     draftMentions,
     attachments: att.attachments,
-    draftVersionRef,
-    syncFromEditor,
     lookupHandle: triggers.lookupHandle,
     createTask,
     upsertQueuedMessage,
-    onClearAllDraft: handleClearAllDraft,
-    closeAllTriggers: triggers.closeAllTriggers,
   });
-  setSendErrorRef.current = sendState.setSendError;
   handleSendRef.current = sendState.handleSend;
 
+  const seeded = useRef(false);
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (initialDoc && !seeded.current) {
+      seeded.current = true;
+      syncFromEditor(editor, true);
+      return;
+    }
+    const current = extractDraftFromDoc(editor.getJSON());
+    if (current.text !== draftText || JSON.stringify(current.mentions) !== JSON.stringify(draftMentions)) {
+      history.reset();
+      editor.commands.setContent(draftDoc(draft), false);
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      triggers.closeAllTriggers();
+    }
+  }, [editor, draft]);
   useEffect(() => {
-    if (editor && !editor.isDestroyed) syncFromEditor(editor, false);
-  }, [editor, syncFromEditor]);
+    if (!editor || editor.isDestroyed || switchingTask) return;
+    if (
+      document.querySelector('[role="dialog"],[role="alertdialog"],[data-testid="ask-user-panel"]') ||
+      document.activeElement?.closest('input,textarea,select,[contenteditable=true],.xterm,[role="menu"]')
+    )
+      return;
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.view.focus();
+  }, [editor, switchingTask]);
   useEffect(() => {
     if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta('swarm:placeholderRefresh', true));
   }, [editor, triggers.hasMentionCandidates, focusedHandle]);
@@ -284,15 +309,22 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
       {showRoutePill && <ComposerRouteBar sendState={sendState} hasPayload={hasPayload} />}
 
       <div
-        onPaste={(e) => void att.handlePaste(e)}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (!att.dragOver) att.setDragOver(true);
+        ref={att.rootRef}
+        onKeyDownCapture={(e) => {
+          att.plainPaste.current = (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v';
         }}
-        onDragLeave={(e) => {
-          if (e.currentTarget === e.target) att.setDragOver(false);
+        onKeyUpCapture={() => {
+          att.plainPaste.current = false;
         }}
-        onDrop={(e) => void att.handleDrop(e)}
+        onBlurCapture={() => {
+          att.plainPaste.current = false;
+        }}
+        onPasteCapture={(e) =>
+          att.handlePaste(e, (text) => {
+            const nodes = draftDoc({ text, mentions: [] }).content?.[0]?.content;
+            if (editor && nodes) editor.commands.insertContent(nodes);
+          })
+        }
         className={cn(
           'relative rounded-2xl border bg-card transition-colors',
           att.dragOver ? 'border-info ring-2 ring-info-line bg-info-subtle' : 'border-border focus-within:border-input',
@@ -411,7 +443,10 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
               <Button
                 type="button"
                 size="icon-sm"
-                onClick={() => void sendState.handleSend()}
+                onClick={() => {
+                  editor?.view.focus();
+                  void sendState.handleSend();
+                }}
                 disabled={sendState.sending || switchingTask || !hasPayload}
                 data-testid="composer-send-btn"
                 className={cn(
@@ -421,9 +456,9 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
                 title={
                   sendState.targetIsRunning
                     ? sendState.effectiveFollowUpMode === 'steer'
-                      ? '立即插话到当前回合 (Enter)'
-                      : '加入待发队列，回合结束后发送 (Enter)'
-                    : '发送 (Enter)'
+                      ? `立即插话到当前回合 (${shortcut})`
+                      : `加入待发队列，回合结束后发送 (${shortcut})`
+                    : `发送 (${shortcut})`
                 }
                 aria-label={isRunning ? '插话或排队发送' : '发送消息'}
               >

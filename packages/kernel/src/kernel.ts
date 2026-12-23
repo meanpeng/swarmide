@@ -60,7 +60,14 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
   if (opts.sweepOrphans ?? dbPath !== ':memory:') pids.sweep();
   const now = opts.now ?? Date.now;
   const store = new Store(dbPath);
-  const worktrees = new WorktreeManager(store, { ...opts.worktree, worktreeRoot: opts.worktreeRoot ?? opts.worktree?.worktreeRoot, now });
+  const worktrees = new WorktreeManager(store, {
+    ...opts.worktree,
+    worktreeRoot:
+      opts.worktreeRoot ??
+      opts.worktree?.worktreeRoot ??
+      (opts.dataDir && !process.env.SWARMIDE_WORKTREE_ROOT ? path.join(dataDir, 'worktrees') : undefined),
+    now,
+  });
   // Agents never read the kernel's database, backups or the private CLI homes, whatever their sandbox.
   const protectedPaths = kernelProtectedPaths(path.resolve(dataDir));
   const deps = (backend: BackendKind) => defaultDeps({ bin: resolveBin(backend).path, pids, now, protectedPaths });

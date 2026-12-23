@@ -148,6 +148,7 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
     const fakeWin = {
       isDestroyed: () => false,
       webContents: { mainFrame, getURL: () => rendererUrl, send: vi.fn(), setWindowOpenHandler: vi.fn(), on: vi.fn() },
+      on: vi.fn().mockReturnThis(),
       once: vi.fn(),
       loadFile: vi.fn(),
       loadURL: vi.fn(),
@@ -157,12 +158,16 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
     vi.resetModules();
     vi.doMock('electron', () => ({
       app: {
+        requestSingleInstanceLock: () => true,
         isPackaged: false,
         commandLine: { hasSwitch: () => false },
         getPath: () => tmpDir,
         whenReady: () => Promise.resolve(),
         on: vi.fn(),
       },
+      powerMonitor: { on: vi.fn() },
+      powerSaveBlocker: { start: vi.fn(), stop: vi.fn() },
+      screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1400, height: 900 } }), getAllDisplays: () => [] },
       BrowserWindow: Object.assign(
         vi.fn(() => fakeWin),
         { fromWebContents: () => fakeWin, getAllWindows: () => [fakeWin] },
@@ -181,6 +186,23 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
       const save = handlers.get('desktop:saveClipboardImage')!;
       const read = handlers.get('desktop:readImageDataUrl')!;
       const evt = { sender: {}, senderFrame: mainFrame };
+      const saveText = handlers.get('desktop:saveClipboardText')!;
+      const text = '中文\r\n\t**原文**\n'.repeat(4096);
+      const attachment = await saveText(evt, text);
+      expect(attachment).toMatchObject({
+        kind: 'file',
+        mimeType: 'text/plain',
+        sizeBytes: Buffer.byteLength(text),
+        name: expect.stringMatching(/\.txt$/),
+      });
+      const [file] = fs.readdirSync(path.join(tmpDir, 'SwarmIDE', 'attachments'));
+      const diskPath = path.join(tmpDir, 'SwarmIDE', 'attachments', file!);
+      expect(attachment).toMatchObject({ path: diskPath });
+      expect(fs.readFileSync(diskPath, 'utf8')).toBe(text);
+      expect(fs.statSync(diskPath).mode & 0o777).toBe(0o600);
+      await expect(saveText(evt, { path: tmpDir })).rejects.toThrow('粘贴文本无效');
+      await expect(saveText(evt, '中'.repeat(7 * 1024 * 1024))).rejects.toThrow('超过');
+      expect(() => saveText({ ...evt, senderFrame: { url: rendererUrl } }, text)).toThrow('Untrusted IPC sender');
       const b64 = Buffer.from([1]).toString('base64');
 
       const ctorAtt = (await save(evt, { base64: b64, mimeType: 'constructor' })) as { path: string };

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Archive, Check, ChevronDown, ChevronRight, Folder, MessageSquare, Pencil, Plus, Search, Settings, Users, X } from '@/lib/icons';
 import type { TaskId, TaskSummary } from '@swarmide/shared';
 import { Badge, Button, Input, EmptyState } from '@/components/ui';
@@ -84,7 +84,17 @@ export function groupTasksByWorkspace(
 }
 
 export function Sidebar() {
-  const { setPrimaryNav, setSearchOpen, startDraftTask, selectTask, renameTask, archiveTask } = useSwarmActions();
+  const {
+    setPrimaryNav,
+    setSearchOpen,
+    startDraftTask,
+    selectTask,
+    renameTask,
+    archiveTask,
+    unarchiveTask,
+    listArchivedTasks,
+    pushNotice,
+  } = useSwarmActions();
   const { primaryNav, tasks, activeTaskId } = useShallowSwarm((s) => ({
     primaryNav: s.primaryNav,
     tasks: s.tasks,
@@ -97,6 +107,55 @@ export function Sidebar() {
       .sort()
       .join(','),
   );
+  const archivedCurrent = useSwarmSelector((s) => (s.snapshot?.task.status === 'archived' ? s.snapshot.task : null));
+  const [openArchive, setOpenArchive] = useState(false);
+  const [archived, setArchived] = useState<TaskSummary[] | null>(null);
+  const [undo, setUndo] = useState<TaskSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(null), 10000);
+    return () => clearTimeout(timer);
+  }, [undo]);
+  useEffect(() => {
+    if (!openArchive) return;
+    let current = true;
+    setArchived(null);
+    void listArchivedTasks().then(
+      (rows) => {
+        if (current) setArchived(rows);
+      },
+      (err) => {
+        if (current) {
+          setOpenArchive(false);
+          pushNotice('error', '读取归档失败：' + String(err), null);
+        }
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [openArchive, listArchivedTasks, pushNotice]);
+  const changeArchive = async (id: TaskId, task?: TaskSummary) => {
+    if (busy) return;
+    if (task && (task.anyRunning || liveStreamPresence[id]) && !window.confirm('任务仍在运行，归档会中止运行。确认归档？')) return;
+    setBusy(true);
+    try {
+      if (task) {
+        await archiveTask(id);
+        setUndo(task);
+      } else {
+        await unarchiveTask(id);
+        setUndo(null);
+        await selectTask(id);
+      }
+      setOpenArchive(false);
+    } catch (err) {
+      pushNotice('error', (task ? '归档失败：' : '恢复失败：') + String(err), null);
+    } finally {
+      setBusy(false);
+    }
+  };
   const isDraftMode = primaryNav === 'task' && !activeTaskId;
   const [editingTaskId, setEditingTaskId] = useState<TaskId | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -267,7 +326,7 @@ export function Sidebar() {
                   size="icon-sm"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void archiveTask(task.id);
+                    void changeArchive(task.id, task);
                   }}
                   className="size-6 rounded-sm text-muted-foreground hover:text-foreground"
                   title="归档任务"
@@ -405,6 +464,53 @@ export function Sidebar() {
       </div>
 
       <div className="shrink-0 p-2.5 no-drag">
+        {archivedCurrent && (
+          <div className="flex items-center gap-1 text-xs px-2">
+            <span className="flex-1">已归档，恢复后可发送</span>
+            <Button variant="ghost" disabled={busy} onClick={() => void changeArchive(archivedCurrent.id)}>
+              恢复任务
+            </Button>
+          </div>
+        )}
+        {undo && (
+          <div role="status" className="flex items-center text-xs px-2 bg-sidebar-accent rounded-md">
+            <span className="flex-1 truncate">已归档 {undo.title}</span>
+            <Button variant="ghost" disabled={busy} onClick={() => void changeArchive(undo.id)}>
+              撤销
+            </Button>
+          </div>
+        )}
+        <Button
+          variant="ghost"
+          aria-expanded={openArchive}
+          className={cn('justify-start gap-2.5', navCls(openArchive))}
+          onClick={() => setOpenArchive(!openArchive)}
+        >
+          <Archive className="size-4 text-muted-foreground" />
+          已归档
+        </Button>
+        {openArchive && (
+          <div className="max-h-[30vh] overflow-auto px-2 text-ui">
+            {!archived
+              ? '读取中…'
+              : !archived.length
+                ? '暂无归档任务'
+                : archived.map((row) => (
+                    <div className="flex items-center gap-1" key={row.id}>
+                      <button
+                        className="truncate flex-1 text-left hover:underline"
+                        title={row.title}
+                        onClick={() => void selectTask(row.id)}
+                      >
+                        {row.title}
+                      </button>
+                      <Button variant="ghost" disabled={busy} aria-label={'恢复 ' + row.title} onClick={() => void changeArchive(row.id)}>
+                        恢复
+                      </Button>
+                    </div>
+                  ))}
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"

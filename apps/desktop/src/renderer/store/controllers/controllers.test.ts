@@ -55,8 +55,8 @@ describe('SwarmStore feature controllers', () => {
   it('exposes a wrapper for every command the feature views used to call directly', () => {
     const { controllers: ctl } = new SwarmStore({ batchMode: 'sync' });
     const count = Object.values(ctl).reduce((n, group) => n + Object.keys(group).length, 0);
-    // 12 settings + 7 workspace + 12 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history + 2 scorecards
-    expect(count).toBe(46);
+    // 12 settings + 7 workspace + 18 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history + 2 scorecards
+    expect(count).toBe(52);
   });
 
   it('resolves the client at call time, never a client captured at creation', async () => {

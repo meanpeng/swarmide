@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -192,12 +193,19 @@ export function runKernelTests({ distDir, args = [], env = process.env, cwd = PK
   const childEnv = { ...env };
   delete childEnv.NODE_TEST_CONTEXT;
   delete childEnv.NODE_TEST_WORKER_ID;
-  const res = spawnSync(process.execPath, nodeArgs, { cwd, stdio: 'inherit', env: childEnv });
-  if (res.error) {
-    console.error(res.error.message);
-    return 1;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-kernel-tests-'));
+  try {
+    childEnv.SWARMIDE_DATA_DIR = path.join(tmp, 'data');
+    childEnv.SWARMIDE_WORKTREE_ROOT = path.join(tmp, 'worktrees');
+    const res = spawnSync(process.execPath, nodeArgs, { cwd, stdio: 'inherit', env: childEnv });
+    if (res.error) {
+      console.error(res.error.message);
+      return 1;
+    }
+    return res.status ?? 1;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
-  return res.status ?? 1;
 }
 
 const isMain =

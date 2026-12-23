@@ -134,7 +134,17 @@ describe('Gate cards, ActionDock, recovery banners, global approvals & notices',
     );
   });
 
-  it('SeatRecoveryBanner renders only for failed/quota_blocked seats and wires retry + inline model switch', async () => {
+  it.each(['host_crash', 'host_shutdown'])('offers explicit continuation for %s', async (statusReason) => {
+    const seat = makeSeat({ runtime: 'idle', statusReason });
+    const retry = vi.fn();
+    render(<SeatRecoveryBanner seat={seat} onRetry={retry} />);
+    expect(screen.getByText(/上次运行被中断/)).toBeVisible();
+    expect(retry).not.toHaveBeenCalled();
+    await userEvent.setup().click(screen.getByRole('button', { name: '继续' }));
+    expect(retry).toHaveBeenCalledWith(seat);
+  });
+
+  it('SeatRecoveryBanner renders for failed/quota_blocked seats and wires retry + inline model switch', async () => {
     const user = userEvent.setup();
     const { container, rerender } = render(
       <SeatRecoveryBanner seat={makeSeat({ runtime: 'idle' })} onRetry={vi.fn()} onSwitchModel={vi.fn()} />,

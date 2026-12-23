@@ -195,6 +195,8 @@ test('merge/apply crash consistency: restart after git merge (pre-DB) and after 
         assert.equal(fs.readFileSync(path.join(repoDir, 'feature-a.txt'), 'utf8'), 'hello A\n');
         assert.equal(fs.readFileSync(path.join(repoDir, 'local-notes.txt'), 'utf8'), 'keep me intact\n');
         assert.equal(fs.existsSync(devWt.path), false, 'worktree should be cleaned up on restart');
+        await k2.rpc.call('task/archive', { taskId });
+        assert.equal((await k2.rpc.call('task/unarchive', { taskId })).status, 'completed');
       } finally {
         await k2.close();
       }

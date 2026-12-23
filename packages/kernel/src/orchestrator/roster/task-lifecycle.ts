@@ -152,7 +152,30 @@ export class TaskLifecycle {
     return updated;
   }
 
+  private readonly archiving = new Set<TaskId>();
+
+  unarchiveTask(taskId: TaskId): Task {
+    const { store } = this.ctx;
+    if (this.archiving.has(taskId)) throw new KernelError('conflict', '归档中，请稍后恢复');
+    const task = requireTask(store, taskId);
+    if (task.status !== 'archived') return task;
+    const completed = store.runtime.listMergeIntentsOfTask(taskId).some((intent) => intent.state === 'completed');
+    store.tasks.updateTask(taskId, { status: completed ? 'completed' : 'active' }, this.ctx.now());
+    emitTask(this.ctx, taskId);
+    return store.tasks.getTask(taskId)!;
+  }
+
   async archiveTask(taskId: TaskId): Promise<Task> {
+    if (this.archiving.has(taskId)) throw new KernelError('conflict', '正在归档');
+    this.archiving.add(taskId);
+    try {
+      return await this.finishArchive(taskId);
+    } finally {
+      this.archiving.delete(taskId);
+    }
+  }
+
+  private async finishArchive(taskId: TaskId): Promise<Task> {
     const { store } = this.ctx;
     requireTask(store, taskId);
     store.tasks.updateTask(taskId, { status: 'archived' }, this.ctx.now());
@@ -170,7 +193,7 @@ export class TaskLifecycle {
       store.tasks.updateSeat(taskId, turn.seatId, { runtime: 'idle' });
       emitSeat(this.ctx, taskId, turn.seatId);
     }
-    for (const s of store.tasks.listSeats(taskId)) if (s.currentSessionId) await this.deps.sessions.closeSession(s.currentSessionId);
+    for (const s of store.tasks.listSeats(taskId)) if (s.currentSessionId) await this.deps.sessions.dropSeatSession(s);
     await checksStopped;
     await this.deps.terminals.closeTask(taskId);
     await this.deps.wtFlow.settled(taskId);

@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => {
   };
 });
 vi.mock('../../store/SwarmContext', () => ({
+  useSwarmStoreState: () => () => mocks,
   useSwarmSelector: (select: (s: unknown) => unknown) =>
     select({ client: mocks.client, snapshot: mocks.snapshot, boardEvents: mocks.boardEvents }),
   useSwarmActions: () => mocks,
@@ -335,4 +336,36 @@ describe('TurnCheckpointActions', () => {
     expect(mocks.call.mock.calls.some(([m]) => m === 'checkpoint/rollback')).toBe(false);
     expect(screen.getByTestId('rollback-impact-refreshed')).toBeInTheDocument();
   });
+});
+
+it('appends only the original user trigger after rollback and preserves live mentions and files', async () => {
+  const key = 'swarmide.composer.task.task-a';
+  localStorage.setItem(key, JSON.stringify({ text: '已有', mentions: [], attachments: [] }));
+  mocks.boardEvents = [
+    {
+      kind: 'user_message',
+      taskId: event.taskId,
+      seq: 40,
+      body: '@实现 @旧',
+      payload: {
+        mentions: [
+          { handle: '实现', seatId: 'seat-eng', start: 0, end: 3 },
+          { handle: '旧', seatId: 'gone', start: 4, end: 6 },
+        ],
+        attachments: [{ id: '1', name: 'a', path: '/tmp/a', kind: 'file' }],
+      },
+    } as BoardEvent,
+  ];
+  mocks.call.mockImplementation((method: string) => Promise.resolve(method === 'checkpoint/get' ? makeInfo() : { receiptSeq: 99 }));
+  render(<TurnCheckpointActions event={event} checkpoint={checkpoint} />);
+  await chooseAction('回退');
+  await screen.findByTestId('rollback-impact');
+  await userEvent.click(screen.getByRole('button', { name: '回退并保留改动' }));
+  await waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      text: '已有\n\n@实现 @旧',
+      mentions: [{ start: 4, end: 7, seatId: 'seat-eng' }],
+      attachments: [{ path: '/tmp/a' }],
+    }),
+  );
 });

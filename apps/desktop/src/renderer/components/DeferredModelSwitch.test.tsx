@@ -25,10 +25,14 @@ describe('Deferred model switch on composer/drawer selection', () => {
     expect(screen.getByTestId('pending-model-badge')).toHaveTextContent('待切模型：GPT-6.2-Astra · 发送新消息时生效');
     expect(rpcLog.filter((r) => r.method === 'seat/setModel')).toHaveLength(0);
 
+    expect(screen.queryByTestId('model-picker-popover')).toBeNull();
+    await user.click(trigger);
     await user.click(screen.getByText('Opus 5.5'));
     expect(screen.queryByTestId('pending-model-badge')).not.toBeInTheDocument();
     expect(rpcLog.filter((r) => r.method === 'seat/setModel')).toHaveLength(0);
 
+    expect(screen.queryByTestId('model-picker-popover')).toBeNull();
+    await user.click(trigger);
     await user.click(screen.getByText('GPT-6.2-Astra'));
     expect(screen.getByTestId('pending-model-badge')).toBeInTheDocument();
 

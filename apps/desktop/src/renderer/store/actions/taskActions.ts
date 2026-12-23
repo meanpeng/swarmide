@@ -1,3 +1,4 @@
+import { DEFAULT_APPROVAL_DENIAL } from '@swarmide/shared';
 import type { KernelClient, TaskId } from '@swarmide/shared';
 import type { SwarmActions } from '../swarmTypes';
 import { EMPTY_ACTIVE_TASK_PATCH, SKIP, TASK_NOT_CONNECTED_ERR, isSameModelRef } from '../sync/context';
@@ -72,9 +73,19 @@ export function createTaskActions(p: StoreParts) {
       if (!ctx.state.client) return;
       await ctx.state.client.call('task/rename', { taskId, title });
     },
+    listArchivedTasks: async () => {
+      const c = ctx.state.client;
+      if (!c) throw new Error(TASK_NOT_CONNECTED_ERR);
+      return (await c.call('task/list', { includeArchived: true })).filter((t) => t.status === 'archived');
+    },
+    unarchiveTask: async (taskId) => {
+      const c = ctx.state.client;
+      if (!c) throw new Error(TASK_NOT_CONNECTED_ERR);
+      await c.call('task/unarchive', { taskId });
+    },
     archiveTask: async (taskId) => {
       const c = ctx.state.client;
-      if (!c) return;
+      if (!c) throw new Error(TASK_NOT_CONNECTED_ERR);
       await c.call('task/archive', { taskId });
       if (ctx.state.client !== c) return;
       const updated = ctx.state.tasks.filter((t) => t.id !== taskId);
@@ -100,12 +111,12 @@ export function createTaskActions(p: StoreParts) {
       if (!c || ctx.state.activeTaskId !== taskId) return;
       await c.call('staffing/decide', { taskId, proposalSeq, decision, rows });
     },
-    respondApproval: async (approvalId, decision) => {
+    respondApproval: async (approvalId, decision, reason) => {
       const c = ctx.state.client;
       if (!c) return;
       const payload =
         decision === 'deny'
-          ? { decision: 'deny' as const, message: '用户拒绝了此操作' }
+          ? { decision: 'deny' as const, message: reason?.trim() || DEFAULT_APPROVAL_DENIAL }
           : { decision: 'allow' as const, scope: decision === 'allow_session' ? ('session' as const) : ('once' as const) };
       const updated = await c.call('approval/respond', { approvalId, decision: payload });
       if (ctx.state.client === c) approvals.publishDecisions([updated]);

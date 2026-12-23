@@ -174,9 +174,11 @@ export interface SwarmActions {
     permission: PermissionProfile;
   }) => Promise<CreatedTaskSnapshot | null>;
   renameTask: (taskId: TaskId, title: string) => Promise<void>;
+  listArchivedTasks: () => Promise<TaskSummary[]>;
+  unarchiveTask: (taskId: TaskId) => Promise<void>;
   archiveTask: (taskId: TaskId) => Promise<void>;
   decideStaffing: (taskId: TaskId, proposalSeq: BoardSeq, decision: 'approve' | 'reject', rows?: StaffingRow[]) => Promise<void>;
-  respondApproval: (approvalId: ApprovalId, decision: 'allow_once' | 'allow_session' | 'deny') => Promise<void>;
+  respondApproval: (approvalId: ApprovalId, decision: 'allow_once' | 'allow_session' | 'deny', reason?: string) => Promise<void>;
   respondApprovalBatch: (approvalIds: ApprovalId[]) => Promise<ApprovalBatchItem[]>;
   /** 按多题协议逐题提交结构化回答。 */
   answerAskUser: (taskId: TaskId, gateSeq: BoardSeq, answers: AskUserQuestionAnswer[]) => Promise<void>;

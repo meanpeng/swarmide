@@ -1,5 +1,7 @@
 import { useCallback } from 'react';
-import { useSwarmActions, useSwarmControllers, useSwarmStoreState } from '../store/SwarmContext';
+import { terminalDrawer } from './terminalDrawer';
+import { groupTasksByWorkspace } from '../components/Sidebar';
+import { getActiveSeat, useSwarmActions, useSwarmControllers, useSwarmStoreState } from '../store/SwarmContext';
 import { fetchAllBoardEvents, taskExportFilename, taskToMarkdown } from './exportTask';
 import type { CommandId } from './keybindings';
 
@@ -54,6 +56,34 @@ export function useAppCommands(): { run: (id: CommandId) => void; exportActiveTa
         case 'search.open':
           actions.setSearchOpen(!st.searchOpen);
           break;
+        case 'chat.find':
+          needTask(() => {
+            actions.setCenterTab('chat');
+            window.dispatchEvent(new Event('chat-find'));
+          });
+          break;
+        case 'terminal.toggle':
+          needTask(() => terminalDrawer.toggle());
+          break;
+        case 'turn.stop': {
+          const seat = getActiveSeat(st.snapshot, st.focusSeatId);
+          if (!seat || seat.runtime !== 'running' || seat.taskId !== st.activeTaskId || st.switchingTask) return;
+          actions.pushNotice('info', '正在停止 @' + seat.handle + ' 的回合', seat.taskId);
+          void actions.interruptSeat(seat.id).catch(() => actions.pushNotice('error', '停止回合失败，请重试', seat.taskId));
+          break;
+        }
+        case 'task.next':
+        case 'task.prev': {
+          const tasks = groupTasksByWorkspace(st.tasks).flatMap((g) => [...g.activeTasks, ...g.endedTasks]);
+          const i = tasks.findIndex((t) => t.id === st.activeTaskId);
+          const next = id === 'task.next' ? i + 1 : (i < 0 ? tasks.length : i) - 1;
+          const task = tasks[(next + tasks.length) % tasks.length];
+          if (task) {
+            actions.setPrimaryNav('task');
+            if (task.id !== st.activeTaskId) void actions.selectTask(task.id);
+          }
+          break;
+        }
         case 'task.new':
           actions.setPaletteOpen(false);
           actions.startDraftTask();

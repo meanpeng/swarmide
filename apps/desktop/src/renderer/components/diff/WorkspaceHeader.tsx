@@ -1,3 +1,4 @@
+import { useWorkspaceValue } from './workspaceMemory';
 import { useState, type ReactNode } from 'react';
 import { FolderGit2 } from '@/lib/icons';
 import type { AbsPath, TaskId } from '@swarmide/shared';
@@ -17,6 +18,9 @@ export function WorkspaceHeader({
   isGitRepo,
   fileCount,
   gitFileCount,
+  visible,
+  paths,
+  selectAll,
   onChanged,
   actions,
 }: {
@@ -26,20 +30,25 @@ export function WorkspaceHeader({
   isGitRepo: boolean;
   fileCount: number;
   gitFileCount: number;
+  visible: number;
+  paths?: string[];
+  selectAll: (all: boolean) => void;
   onChanged: () => Promise<void> | void;
   actions?: ReactNode;
 }) {
   const { pushNotice } = useSwarmActions();
   const ctl = useSwarmControllers();
-  const [message, setMessage] = useState('');
+  const [message, setMessage, getMessage] = useWorkspaceValue('commit:' + taskId + ':' + projectDir, '');
   const [committing, setCommitting] = useState(false);
 
+  const count = paths?.length ?? gitFileCount;
   const commit = async () => {
-    if (!projectDir || !message.trim() || committing) return;
+    if (!count || !projectDir || !message.trim() || committing) return;
     setCommitting(true);
     try {
-      const res = await ctl.git.commit({ projectDir, message: message.trim() });
-      setMessage('');
+      const res = await ctl.git.commit({ projectDir, message: message.trim(), ...(paths ? { paths } : {}) });
+      if (getMessage() === message) setMessage('');
+      selectAll(true);
       pushNotice('info', `已提交到 ${res.branch ?? '当前分支'}：${res.summary}`, taskId);
       await onChanged();
     } catch (err) {
@@ -55,7 +64,13 @@ export function WorkspaceHeader({
         <div className="flex min-w-0 items-center gap-2">
           <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
           <span className="text-sm font-semibold text-foreground">未提交的改动</span>
-          <span className="text-xs text-muted-foreground">{fileCount ? `${fileCount} 个文件` : '干净'}</span>
+          <span className="text-xs text-muted-foreground">
+            {gitFileCount > visible
+              ? '共 ' + gitFileCount + ' 个，仅展示前 ' + visible + ' 个'
+              : fileCount
+                ? `${fileCount} 个文件`
+                : '干净'}
+          </span>
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
@@ -65,17 +80,27 @@ export function WorkspaceHeader({
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 void commit();
               }
             }}
-            placeholder={`提交说明，会包含这 ${gitFileCount} 个文件`}
+            placeholder={`提交说明，会包含这 ${count} 个文件`}
             title="⌘Enter 提交"
             className="min-w-[220px] flex-1"
           />
-          <Button type="button" data-testid="git-commit-btn" onClick={() => void commit()} disabled={committing || !message.trim()}>
-            {committing ? '提交中…' : '提交变更'}
+          <label className="flex items-center gap-1 text-xs">
+            <input type="checkbox" checked={!paths} onChange={(e) => selectAll(e.target.checked)} />
+            全选
+          </label>
+          <Button
+            type="button"
+            data-testid="git-commit-btn"
+            onClick={() => void commit()}
+            disabled={!count || committing || !message.trim()}
+          >
+            {committing ? '提交中…' : `提交 ${count} 个文件`}
           </Button>
         </div>
       )}
