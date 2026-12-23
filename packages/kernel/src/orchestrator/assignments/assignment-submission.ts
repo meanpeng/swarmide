@@ -257,7 +257,6 @@ async function finishSubmission(
     if (report) related.push(report);
     const inherited = store.board.eventsBySeqs(taskId, related).find((event) => event.kind === 'handoff')?.refs ?? [];
     const refs = [...new Set([...related, ...inherited])];
-    const contractText = nextRound === 1 && task.contract ? `\n[任务完成标准] ${task.contract.doneCriteria.join('；')}` : '';
     const checkText = preflight.length
       ? `\n[内核交付检查] ${preflight.map(({ command, status }) => `${command} (${status})`).join('；')}`
       : '';
@@ -266,7 +265,7 @@ async function finishSubmission(
       kind: 'review_request',
       from: { kind: 'seat', seatId: authorSeat.id },
       fromSnapshot: fromSnapshotOf(authorSeat),
-      body: `提交第 ${nextRound} 轮审查（${formatCommitRef(deliverySha)}）：${summary}${contractText}${checkText}`,
+      body: `提交第 ${nextRound} 轮审查（${formatCommitRef(deliverySha)}）：${summary}${checkText}`,
       refs,
       payload: {
         type: 'review_request',

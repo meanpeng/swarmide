@@ -101,6 +101,7 @@ export interface ReviewVerdictPayload extends AsgPlacement {
   round: number;
   reviewedSha: string;
   verdict: 'approve' | 'changes_requested';
+  autoDemotedCount?: number;
   blockers: ReviewBlocker[];
   suggestions: string[];
 }

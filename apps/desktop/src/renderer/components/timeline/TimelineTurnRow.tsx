@@ -71,6 +71,7 @@ export interface TimelineTurnRowProps {
   highlightedSeq: number | null;
   renderRow: (ev: BoardEvent, inFold?: boolean) => ReactNode;
   seatHandle?: string;
+  review?: boolean;
   trigger?: BoardEvent;
 }
 
@@ -80,6 +81,7 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
   highlightedSeq,
   renderRow,
   seatHandle,
+  review,
   trigger,
 }: TimelineTurnRowProps) {
   const stream = useSeatLiveStream(item.final ? null : item.seatId);
@@ -108,9 +110,14 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
   const header = seatHandle ? (
     <TurnHeader
       handle={seatHandle}
-      at={item.parts[0]?.ev.createdAt ?? null}
+      at={item.final ? null : (item.parts[0]?.ev.createdAt ?? null)}
       running={Boolean(live)}
-      trigger={trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
+      trigger={
+        <>
+          {review && <span className="text-xs text-muted-foreground">审查说明</span>}
+          {trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
+        </>
+      }
     />
   ) : undefined;
   return (

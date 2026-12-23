@@ -284,7 +284,7 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
           className={
             compact
               ? 'mx-0.5 rounded-sm bg-muted px-1 py-0.5 font-mono text-xs'
-              : 'mx-0.5 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground'
+              : 'mx-0.5 rounded-sm bg-surface px-1 py-0.5 font-mono text-xs text-foreground'
           }
         >
           {children}

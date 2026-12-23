@@ -117,7 +117,7 @@ export function boardRead(ctx: OrchestratorContext, taskId: TaskId, callerSeat: 
       callerSeat,
       limit,
       skipNoise: args.includeSystem !== true,
-      skipEmptySegments: !includeSteps,
+      skipEmptyMessages: !includeSteps,
       ...(args.since !== undefined ? { since: args.since } : {}),
       ...(filterSeatId ? { seatId: filterSeatId } : {}),
       fetchAfter: (after, n) => store.board.eventsAfter(taskId, after, n),

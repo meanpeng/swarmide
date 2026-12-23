@@ -242,6 +242,17 @@ export class BoardQueueRepo {
     return row ? this.toEvent(row) : null;
   }
 
+  lastConsumedUserMessage(taskId: TaskId, seatId: SeatId): BoardRecord | null {
+    const row = this.db.get(
+      `SELECT e.* FROM board_events e JOIN deliveries d ON d.task_id=e.task_id AND d.seq=e.seq
+      WHERE e.task_id=? AND e.kind='user_message' AND d.seat_id=? AND d.state='consumed'
+      AND trim(e.body)<>'' ORDER BY e.seq DESC LIMIT 1`,
+      taskId,
+      seatId,
+    );
+    return row ? this.toEvent(row) : null;
+  }
+
   checkpointConversation(taskId: TaskId, seatId: SeatId, afterSeq: number, beforeSeq: number, limit: number): BoardRecord[] {
     return this.db
       .all(

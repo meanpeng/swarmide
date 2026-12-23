@@ -62,7 +62,12 @@ export function CompactCollabEvent({
     const v = readReviewVerdict(ev);
     if (v.verdict === 'approve') tone = 'success';
     else if (v.verdict === 'changes_requested') tone = 'warning';
-    if (v.suggestionCount > 0) chips.push(`${v.suggestionCount} 条建议`);
+    if (ev.kind === 'review_verdict') {
+      label = '生效结论 · ' + label;
+      const demoted = ev.payload?.autoDemotedCount;
+      if (demoted) chips.push(`${demoted} 条阻断因缺项转为建议`);
+      if (v.suggestionCount > 0 && v.suggestionCount !== demoted) chips.push(`${v.suggestionCount} 条建议`);
+    }
   }
 
   const row = (
@@ -159,11 +164,26 @@ function AssignmentPair({ from, to }: { from: string[]; to: string[] }) {
 
 /** One assignment's activity between turns: title, then where the run left the assignment (V1 R-UI-2). */
 function AssignmentRunLabel({ view, events }: { view: AssignmentView; events: BoardEvent[] }) {
-  const status = assignmentRunStatus(view, new Set(events.map((e) => e.seq)));
+  const reported = events.some(
+    (e) => e.kind === 'agent_message' && e.payload?.type === 'report_done' && e.payload.assignmentId === view.id,
+  );
+  const checked = events.some(
+    (e) =>
+      e.kind === 'system' &&
+      e.payload?.type === 'integration_check_result' &&
+      e.payload.assignmentId === view.id &&
+      e.payload.results.length > 0 &&
+      e.payload.results.every((r) => r.status === 'passed'),
+  );
+  const status = checked
+    ? '集成检查通过'
+    : reported && view.state === 'accepted' && view.checkerSeatIds.length === 0
+      ? '已汇报 · 已验收'
+      : assignmentRunStatus(view, new Set(events.map((e) => e.seq)));
   return (
-    <span className="min-w-0 truncate">
-      <span className="text-foreground-secondary">{view.title}</span>
-      <span className="ml-1.5">{status}</span>
+    <span className="flex min-w-0">
+      <span className="truncate text-foreground-secondary">{view.title}</span>
+      <span className="ml-1.5 shrink-0">{status}</span>
     </span>
   );
 }
@@ -253,12 +273,12 @@ export function TurnTrigger({ ev, handleOf, onJump }: { ev: BoardEvent; handleOf
       type="button"
       data-testid="turn-trigger"
       onClick={() => onJump(ev.seq)}
-      title={`回应 ${desc}`}
+      title={`回应 #${ev.seq} · ${desc}`}
       aria-label={`回应 ${desc}，跳到 #${ev.seq}`}
       className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
     >
       <CornerDownRight aria-hidden="true" className="size-3 shrink-0" />
-      <span className="font-mono tabular-nums">#{ev.seq}</span>
+      <span>查看来源</span>
     </button>
   );
 }

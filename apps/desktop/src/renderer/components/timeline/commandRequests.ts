@@ -100,11 +100,11 @@ export function buildCommandRequestIndex(
 }
 
 /** Display order of the grouped timeline, skipping top-level rows the view hides. */
-function displayOrder(items: readonly TimelineItem[], isHidden: (ev: BoardEvent) => boolean): number[] {
+function displayOrder(items: readonly TimelineItem[]): number[] {
   const out: number[] = [];
   for (const item of items) {
     if (item.type === 'event') {
-      if (!isHidden(item.ev)) out.push(item.ev.seq);
+      out.push(item.ev.seq);
     } else if (item.type === 'collab') for (const e of item.events) out.push(e.seq);
     else for (const p of item.parts) out.push(p.ev.seq);
   }
@@ -130,13 +130,13 @@ export function groupWithCommandResults(
   }
   const group = () =>
     groupTimelineItems(
-      visibleEvents.filter((ev) => !index.secondarySeqs.has(ev.seq) || late.has(ev.seq)),
+      visibleEvents.filter((ev) => !isHidden(ev) && (!index.secondarySeqs.has(ev.seq) || late.has(ev.seq))),
       ownerSeatId,
       { pointerSeqs: new Set(late.keys()) },
     );
   let items = group();
   if (!late.size) return { items, late };
-  const order = displayOrder(items, isHidden);
+  const order = displayOrder(items);
   const position = new Map(order.map((seq, i) => [seq, i]));
   let dropped = false;
   for (const [seq, bundle] of late) {

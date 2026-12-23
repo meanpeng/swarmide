@@ -129,6 +129,39 @@ async function nextTurn(rig: Rig, orch: Orchestrator, backend: BackendKind, task
   return adapter.sent[adapter.sent.length - 1]!;
 }
 
+test('a live session receives each changed contract once and retries an unconsumed update', async (t) => {
+  const rig = makeRig();
+  t.after(() => rig.cleanup());
+  const orch = rig.boot();
+  const backend = 'codex';
+  const { taskId, leadId } = await firstTurn(rig, orch, backend);
+  const adapter = rig.adapters[backend];
+  const setContract = (criterion: string) =>
+    orch.handleMcpTool({ taskId, seatId: leadId, role: 'lead' }, 'set_task_contract', {
+      doneCriteria: [criterion],
+      constraints: ['硬限制'],
+      outOfScope: ['不覆盖'],
+    });
+  await setContract('验收一');
+  const changed = await nextTurn(rig, orch, backend, taskId, '继续');
+  assert.match(changed.input.text, /验收一.*硬限制.*不覆盖/s);
+  adapter.finish(changed.handle, 'error');
+  await waitFor(() => adapter.sent.length === 3, 'retry');
+  const retry = adapter.sent.at(-1)!;
+  assert.match(retry.input.text, /验收一/);
+  adapter.finish(retry.handle, 'end_turn');
+  await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)?.runtime === 'idle', 'consumed');
+  const same = await nextTurn(rig, orch, backend, taskId, '接着做');
+  assert.doesNotMatch(same.input.text, /验收一|硬限制/);
+  adapter.finish(same.handle, 'end_turn');
+  await waitFor(() => rig.store.tasks.getSeat(taskId, leadId)?.runtime === 'idle', 'same version');
+  await setContract('验收二');
+  const changedAgain = await nextTurn(rig, orch, backend, taskId, '新要求');
+  assert.match(changedAgain.input.text, /验收二/);
+  assert.doesNotMatch(changedAgain.input.text, /验收一/);
+  adapter.finish(changedAgain.handle, 'end_turn');
+});
+
 for (const backend of BACKENDS) {
   test(`[${backend}] a killed app (session row still "ready") resumes the same native session and keeps its context`, async () => {
     const rig = makeRig();
@@ -208,6 +241,8 @@ for (const backend of BACKENDS) {
       assert.equal(opens.at(-1)!.resumeNativeId, null, 'then opened a fresh session');
       assert.match(sent.input.text, /摘要接力/);
       assert.equal(rig.store.runtime.getSession(sent.handle.sessionId)?.inputCache, null);
+      assert.equal(sent.input.text.split('还记得吗').length, 2);
+      assert.doesNotMatch(sent.input.text, /^- \[#\d+\]\s*$/m);
       assert.match(sent.input.text, /第一句/, 'the relay carries recent board history');
       assert.ok(
         rig.notices.some((m) => m.includes('上下文无法恢复')),

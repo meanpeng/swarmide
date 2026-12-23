@@ -31,9 +31,25 @@ export function projectBoardFeed(store: Store, taskId: TaskId, events: readonly 
       staffingGateSeqs.push(event.seq);
     }
   }
+  const ids = new Set(
+    events.flatMap((e) => (e.kind === 'review_verdict' && e.payload.autoDemotedCount === undefined ? [e.payload.assignmentId] : [])),
+  );
+  const demotions = ids.size ? store.workflow.verdictDemotions(taskId, ids) : [];
   const commandStates = store.execution.latestCommandStates(taskId, [...commandIds]);
   const staffingReceipts = store.execution.staffingReceiptSeqs(taskId, staffingGateSeqs);
   return events.map((event) => {
+    if (event.kind === 'review_verdict' && event.payload.autoDemotedCount === undefined) {
+      const p = event.payload;
+      const match = demotions.find(
+        (d) =>
+          d.assignmentId === p.assignmentId &&
+          d.round === p.round &&
+          d.checkerSeatId === p.checkerSeatId &&
+          d.reviewedSha === p.reviewedSha &&
+          d.createdAt === event.createdAt,
+      );
+      if (match) return { ...event, payload: { ...p, autoDemotedCount: match.count } };
+    }
     if (event.kind === 'system') {
       const requestId = commandPayload(event)?.requestId;
       const commandState = requestId ? commandStates.get(requestId) : undefined;

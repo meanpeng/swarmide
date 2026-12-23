@@ -163,7 +163,12 @@ export async function reviewVerdict(
       fromSnapshot: fromSnapshotOf(checkerSeat),
       body: lines.join('\n'),
       refs: checkRefs,
-      payload: { ...verdictRecord, type: 'review_verdict', title: a.title },
+      payload: {
+        ...verdictRecord,
+        autoDemotedCount: sanitized.demotedCount,
+        type: 'review_verdict',
+        title: a.title,
+      },
       createdAt: now,
     });
     if (nextState === 'accepted') store.board.insertDelivery(taskId, verdictEv.seq, task.leadSeatId, 'lead');

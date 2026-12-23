@@ -8,6 +8,7 @@ import {
   type DeliveryPreflightResult,
   type Task,
   type TaskId,
+  type AssignmentId,
 } from '@swarmide/shared';
 import type { BackgroundChecks } from './background-checks';
 import { KernelError } from '../../errors';
@@ -22,6 +23,7 @@ interface Candidate {
   candidateSha: string;
 }
 interface VerificationRun extends Candidate {
+  assignmentId?: AssignmentId;
   scripts: string[];
 }
 interface VerificationReceipt extends VerificationRun {
@@ -130,7 +132,7 @@ export class IntegrationChecks {
     this.ctx.emit('board/appended', { event });
   }
 
-  async checkIntegrated(taskId: TaskId, candidateSha: string): Promise<DeliveryPreflightResult[]> {
+  async checkIntegrated(taskId: TaskId, candidateSha: string, assignmentId: AssignmentId): Promise<DeliveryPreflightResult[]> {
     const task = this.ctx.store.tasks.getTask(taskId);
     if (!task?.contract?.deliveryChecks?.length || isTaskClosed(task)) return [];
     return this.checks.run({ kind: 'integration-worktree', taskId }, async (signal) => {
@@ -151,7 +153,7 @@ export class IntegrationChecks {
         createdAt: this.ctx.now(),
         body: `集成结果 ${candidateSha.slice(0, 8)} 的交付检查${passed ? '全部通过' : '未全部通过'}。`,
         payload: verificationReceipt(
-          { candidateSha, targetHead: candidateSha, scripts: task.contract!.deliveryChecks! },
+          { assignmentId, candidateSha, targetHead: candidateSha, scripts: task.contract!.deliveryChecks! },
           results.map((result) => ({ ...result, output: result.output ?? '' })),
         ),
       });

@@ -50,7 +50,9 @@ function systemPayloadType(ev: BoardEventMeta): string | null {
   return typeof t === 'string' ? t : null;
 }
 
-export function isImportantNotice(event: Pick<BoardEvent, 'kind' | 'payload'>): boolean {
+export function isImportantNotice(event: BoardEventMeta): boolean {
+  if (event.kind === 'system' && event.payload?.type === 'integration_check_result')
+    return event.payload.results.some((result) => result.status !== 'passed');
   const severity = presentationOf(event.kind, event.payload)?.severity;
   return event.kind === 'system' && (severity === 'warn' || severity === 'error');
 }
@@ -60,8 +62,15 @@ export const isDirectedSeatMessage = (ev: BoardEventMeta): boolean =>
 
 export const isAutoApprovalSummary = (ev: BoardEventMeta): boolean => systemPayloadType(ev) === 'auto_approval_summary';
 
-export function eventInvolvesSeat(ev: BoardEventMeta, seatId: SeatId): boolean {
+export function eventInvolvesSeat(ev: BoardEventMeta, seatId: SeatId, assignments?: ReadonlyMap<AssignmentId, AssignmentView>): boolean {
   if ((ev.from.kind === 'seat' && ev.from.seatId === seatId) || ev.to.includes(seatId)) return true;
+  if (
+    ev.kind === 'review_verdict' ||
+    (ev.kind === 'system' && (ev.payload?.type === 'arbitration_decision' || ev.payload?.type === 'integration_check_result'))
+  ) {
+    const id = ev.payload && 'assignmentId' in ev.payload ? ev.payload.assignmentId : undefined;
+    if (id && assignments?.get(id)?.authorSeatId === seatId) return true;
+  }
   if (ev.payload && typeof ev.payload === 'object') {
     const p = ev.payload as Record<string, unknown>;
     return p.checkerSeatId === seatId || p.authorSeatId === seatId || p.seatId === seatId || p.actorSeatId === seatId;
@@ -72,7 +81,14 @@ export function eventInvolvesSeat(ev: BoardEventMeta, seatId: SeatId): boolean {
 export function isMainlineTimelineEvent(ev: BoardEventMeta, leadSeatId: SeatId): boolean {
   const decl = presentationOf(ev.kind, ev.payload);
   const anchor = presentationAnchorOf(ev);
-  if ('assignment' in anchor || decl?.form === 'hidden') return false;
+  if (decl?.form === 'hidden') return false;
+  if (
+    ev.kind !== 'gate' &&
+    (decl?.severity === 'warn' || decl?.severity === 'error') &&
+    !(ev.kind === 'system' && ev.payload.type === 'command_request')
+  )
+    return true;
+  if ('assignment' in anchor) return false;
   if (decl?.leadOwnedForm === 'process' && ev.kind === 'gate' && 'decisionOwner' in ev.payload && ev.payload.decisionOwner === 'lead')
     return false;
   switch (decl?.timeline) {
@@ -191,7 +207,13 @@ export function readCheckpointMarker(payload: unknown): TurnCheckpointMarker | n
 }
 
 export function isEmptyAgentMessage(ev: BoardEvent): boolean {
-  if (ev.kind !== 'agent_message' || ev.body?.trim() || readCheckpointMarker(ev.payload)) return false;
+  if (
+    ev.kind !== 'agent_message' ||
+    ev.body?.trim() ||
+    readCheckpointMarker(ev.payload) ||
+    (ev.payload?.type === 'turn_message' && ev.payload.turnEnd && ev.payload.turnEnd.stopReason !== 'end_turn')
+  )
+    return false;
   return (ev.payload as TurnMessagePayload | null)?.hasSteps !== true;
 }
 
@@ -232,6 +254,7 @@ function turnMessagePayload(ev: BoardEventMeta, seatId: SeatId | null): TurnMess
 }
 
 function inTurnPartKind(ev: BoardEventMeta, ownerSeatId: SeatId): TurnPart['kind'] {
+  if (ev.kind === 'agent_message' && ev.payload?.type === 'harness_issue') return 'visible';
   if (ev.kind === 'agent_message') return isDirectedSeatMessage(ev) ? 'collab' : 'post';
   if (!isMainlineTimelineEvent(ev, ownerSeatId)) return 'collab';
   return 'visible';

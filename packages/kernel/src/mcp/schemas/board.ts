@@ -61,25 +61,19 @@ const commandText = (field: string, max = 2_000) =>
 export const BOARD_TOOL_SPECS = [
   defineMcpTool({
     name: 'board_post',
-    description:
-      'Post to the board. Delivered only to seats named in `to` (or @handle mentions in text when `to` is omitted); otherwise it is just recorded. silent=true records without notifying anyone.',
+    description: 'Notify `to` seats (default: @handles in text). silent=true or no targets records only.',
     auth: 'any',
     schema: z.object({
       to: strArr().optional(),
       text: str(),
       refs: seqArr().optional(),
       silent: z.boolean().optional(),
-      harnessIssue: z
-        .boolean()
-        .describe(
-          'Mark as a problem with the task setup or environment (missing file, broken credential, tool failing without an error) so it is collected for harness review.',
-        )
-        .optional(),
+      harnessIssue: z.boolean().describe('Flag setup or tool failures for harness review.').optional(),
     }),
   }),
   defineMcpTool({
     name: 'board_read',
-    description: 'Read board events; prefer seqs. Skips noise unless includeSystem=true.',
+    description: 'Prefer seqs. since is exclusive; resume with nextSince. Skips noise unless includeSystem=true.',
     auth: 'any',
     schema: z.object({
       seqs: seqArr().optional(),

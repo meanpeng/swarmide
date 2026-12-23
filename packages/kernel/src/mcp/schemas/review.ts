@@ -35,7 +35,7 @@ export const REVIEW_TOOL_SPECS = [
   }),
   defineMcpTool({
     name: 'read_review_candidate',
-    description: 'Read the pinned candidate using assignmentId, round, and full reviewedSha from the review request.',
+    description: 'Pinned SHA: diffPath="*" or file for diff, readPath for source. Neither gives metadata only.',
     auth: 'any',
     schema: z.object({
       assignmentId: assignmentIdStr(),
@@ -128,8 +128,7 @@ export const REVIEW_TOOL_SPECS = [
   }),
   defineMcpTool({
     name: 'report_done',
-    description:
-      'Auto-commit pending worktree changes and report completion to lead (pass assignmentId if multiple read-only assignments).',
+    description: 'Auto-commit and report to lead. Pass assignmentId if assigned. End with a brief acknowledgement only.',
     auth: 'any',
     schema: z.object({
       summary: str(),

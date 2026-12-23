@@ -1,3 +1,4 @@
+import type { RequestActivity } from './requestActivity';
 import { parseGatePayload, type BoardEvent } from '@swarmide/shared';
 import { timelineGap, turnItemSeqs, type TimelineGap, type TimelineItem, type TurnTimelineItem } from './mainline';
 import { VIRTUALIZE_THRESHOLD } from './virtualWindow';
@@ -7,6 +8,7 @@ const GAP_CLASS: Record<TimelineGap, string> = { none: '', tight: 'mt-1', normal
 type CollabTimelineItem = Extract<TimelineItem, { type: 'collab' }>;
 
 export type FlatTimelineRow =
+  | { kind: 'activity'; key: string; item: RequestActivity; expanded: boolean; seqs: readonly number[]; gap: string }
   | { kind: 'event'; key: string; ev: BoardEvent; seqs: readonly number[]; gap: string }
   | { kind: 'turn'; key: string; item: TurnTimelineItem; seqs: readonly number[]; gap: string }
   | { kind: 'collab-inline'; key: string; item: CollabTimelineItem; expanded: boolean; seqs: readonly number[]; gap: string }
@@ -20,15 +22,18 @@ export type FlatTimelineRow =
  * - Above threshold: flattens expanded collab runs into head + child rows so every event is virtualized.
  */
 export function buildFlatTimelineRows(
-  shownTimelineItems: readonly TimelineItem[] | null,
+  groups: readonly (TimelineItem | RequestActivity)[] | null,
   visibleEvents: readonly BoardEvent[],
   expandedRuns: ReadonlySet<number>,
   threshold = VIRTUALIZE_THRESHOLD,
 ): FlatTimelineRow[] {
-  if (!shownTimelineItems) {
+  if (!groups) {
     return visibleEvents.map((ev) => ({ kind: 'event', key: `ev-${ev.seq}`, ev, seqs: [ev.seq], gap: '' }));
   }
 
+  const shownTimelineItems = groups.flatMap((item): (TimelineItem | RequestActivity)[] =>
+    item.type === 'activity' && expandedRuns.has(item.key) ? [item, ...item.items] : [item],
+  );
   let effectiveCount = 0;
   for (const item of shownTimelineItems) {
     effectiveCount += item.type === 'collab' && expandedRuns.has(item.key) ? 1 + item.events.length : 1;
@@ -38,7 +43,13 @@ export function buildFlatTimelineRows(
   const rows: FlatTimelineRow[] = [];
   for (let i = 0; i < shownTimelineItems.length; i++) {
     const item = shownTimelineItems[i]!;
-    const gap = GAP_CLASS[timelineGap(shownTimelineItems[i - 1] ?? null, item)];
+    const prev = shownTimelineItems[i - 1];
+    if (item.type === 'activity') {
+      const expanded = expandedRuns.has(item.key);
+      rows.push({ kind: 'activity', key: 'run-' + item.key, item, expanded, seqs: expanded ? [] : item.seqs, gap: prev ? 'mt-3' : '' });
+      continue;
+    }
+    const gap = prev?.type === 'activity' ? 'mt-3' : GAP_CLASS[timelineGap(prev ?? null, item)];
     if (item.type === 'event') {
       rows.push({ kind: 'event', key: `ev-${item.ev.seq}`, ev: item.ev, seqs: [item.ev.seq], gap });
     } else if (item.type === 'turn') {

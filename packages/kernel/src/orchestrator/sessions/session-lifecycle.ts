@@ -26,8 +26,8 @@ import {
 } from '../context';
 import type { EngineCatalog } from './engine-catalog';
 import { classifyFailure } from '../turns/failures';
-import { paginateVisibleBoardEvents } from '../mcp-compact';
-import { buildSystemPrompt } from '../prompts';
+import { summaryRelay } from './summary-relay';
+import { buildSystemPrompt, rememberInitialContract } from '../prompts';
 import type { TurnStream } from '../turns/turn-stream';
 
 interface SessionLifecycleDeps {
@@ -306,7 +306,7 @@ export class SessionLifecycle {
     }
     const pending = this.openingSessions.get(seat.id);
     if (pending) return { handle: (await pending).handle, relayContext: null };
-    const opening = this.openSeatSession(current);
+    const opening = this.openSeatSession(current, preparingTurn?.deliveredSeqs ?? []);
     this.openingSessions.set(seat.id, opening);
     try {
       return await opening;
@@ -371,7 +371,7 @@ export class SessionLifecycle {
     return w === null ? null : contextUsage(null, w, 'unknown', 'estimated', this.ctx.now());
   }
 
-  private async openSeatSession(seat: Seat): Promise<{ handle: SessionHandle; relayContext: string | null }> {
+  private async openSeatSession(seat: Seat, delivered: readonly number[]): Promise<{ handle: SessionHandle; relayContext: string | null }> {
     const { store } = this.ctx;
     const task = store.tasks.getTask(seat.taskId)!;
     const origin = forkOrigin(store, seat.taskId);
@@ -432,33 +432,15 @@ export class SessionLifecycle {
         const latest = store.runtime.sessionsOfSeat(seat.taskId, seat.id).at(-1) ?? prev;
         return {
           handle: await this.openSessionRow(seat, task, cwd, latest, null, 'summary_relay', this.estimatedContext(seat.model)),
-          relayContext: checkpointRelay(store, seat) ?? this.summaryRelayText(seat, 'restore_failed'),
+          relayContext: checkpointRelay(store, seat) ?? summaryRelay(store, seat, delivered, 'restore_failed'),
         };
       }
     }
     const handle = await this.openSessionRow(seat, task, cwd, prev, null, reason(false), this.estimatedContext(seat.model));
     const relayContext = isReset
       ? null
-      : (checkpointRelay(store, seat) ?? (prev ? this.summaryRelayText(seat, isRelay ? 'compacted' : 'fresh') : null));
+      : (checkpointRelay(store, seat) ?? (prev ? summaryRelay(store, seat, delivered, isRelay ? 'compacted' : 'fresh') : null));
     return { handle, relayContext };
-  }
-
-  private summaryRelayText(seat: Seat, why: 'compacted' | 'restore_failed' | 'fresh'): string | null {
-    const { events: recent } = paginateVisibleBoardEvents({
-      callerSeat: seat,
-      limit: 12,
-      skipNoise: true,
-      fetchAfter: (after, n) => this.ctx.store.board.eventsAfter(seat.taskId, after, n),
-      fetchPage: (before, n) => this.ctx.store.board.page(seat.taskId, before, n),
-    });
-    if (!recent.length) return null;
-    const head =
-      why === 'compacted'
-        ? '上一会话已压缩重开'
-        : why === 'restore_failed'
-          ? '上一会话的原生上下文无法恢复，已换新会话'
-          : '这是你在本任务中的新会话（此前的会话已结束）';
-    return `[摘要接力包：${head}，以下是近期看板关键进展]\n${recent.map((e) => `- [#${e.seq}] ${e.body.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n')}`;
   }
 
   private async openSessionRow(
@@ -551,6 +533,7 @@ export class SessionLifecycle {
       throw err;
     }
 
+    if (!resumeNativeId) rememberInitialContract(handle, task);
     this.handles.set(sessionId, handle);
     this.sessionPermissions.set(sessionId, fingerprint);
     this.sessionCharters.set(sessionId, this.charterFingerprint(seat));

@@ -166,6 +166,10 @@ export function formatZodValidationError(error: z.ZodError, context?: string): s
   return context && !parts.some((p) => /[^\x00-\x7f]/.test(p)) ? `${context}: ${detail}` : detail;
 }
 
+function unknownArgs(schema: Record<string, unknown>, args: Record<string, unknown>) {
+  return Object.keys(args).filter((k) => k !== 'taskId' && k !== 'callerSeatId' && !Object.hasOwn(schema.properties ?? {}, k));
+}
+
 /**
  * The fix for a rejected call: argument names the tool does not know (a renamed or misspelled field reads as
  * "received undefined" otherwise) and the tool's top-level signature, `?` marking optional fields.
@@ -175,7 +179,7 @@ export function describeToolArgs(inputSchema: Record<string, unknown>, rawArgs: 
   const required = new Set(Array.isArray(inputSchema.required) ? inputSchema.required.map(String) : []);
   const names = Object.keys(props);
   if (names.length === 0) return '';
-  const unknown = Object.keys(rawArgs).filter((k) => !(k in props) && k !== 'taskId' && k !== 'callerSeatId');
+  const unknown = unknownArgs(inputSchema, rawArgs);
   const typeOf = (p: { type?: unknown }) => (Array.isArray(p.type) ? p.type.join('|') : typeof p.type === 'string' ? p.type : 'object');
   const sig = names.map((n) => `${n}${required.has(n) ? '' : '?'}: ${typeOf(props[n] ?? {})}`).join(', ');
   return [unknown.length ? `未识别的参数：${unknown.join('、')}` : null, `参数签名：{ ${sig} }`].filter(Boolean).join('；');
@@ -193,6 +197,10 @@ export function parseMcpArgs<T>(
   if (!res.success) {
     const hint = inputSchema ? describeToolArgs(inputSchema, rawArgs) : '';
     throw new KernelError('bad_request', `${formatZodValidationError(res.error, toolName)}${hint ? `。${hint}` : ''}`);
+  }
+  // Zod strips unknown keys even when that changes the meaning of a valid call.
+  if (inputSchema && unknownArgs(inputSchema, rawArgs).length) {
+    throw new KernelError('bad_request', `${toolName}: ${describeToolArgs(inputSchema, rawArgs) || '此工具不接受参数'}`);
   }
   return res.data;
 }

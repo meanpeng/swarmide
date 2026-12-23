@@ -14,16 +14,13 @@ import { hireSeats, makeFakeAdapters } from './helpers/flow';
 import { dig } from './helpers/json';
 import { memoryKernel } from './helpers/kernel';
 
-// Shrink-only ratchet for resident prompt + tool schema size (buildSystemPrompt + JSON.stringify(tools)).
-// The numbers below are the last measured sizes (2026-12-10); the ceiling is measured + BUDGET_HEADROOM.
-// After a change that shrinks a role's footprint, lower its numbers to the new live values (set one
-// to 0 temporarily and the failure message prints the live size) to keep the ratchet tight.
-// Never raise them to make room for new prompt/tool text — trim something else instead.
+// Separate static budgets. CLIs can discover tools lazily, so catalog size does not measure model input.
+// Keep both baselines shrink-only. Each gets 3% headroom, preserving the previous combined ceiling.
 const BUDGET_HEADROOM = 0.03;
-const RESIDENT_BUDGET = {
-  lead: { chars: 15702, bytes: 16724 },
-  write: { chars: 5431, bytes: 5895 },
-  read: { chars: 6404, bytes: 6880 },
+const ROLE_BUDGET = {
+  lead: { prompt: { chars: 719, bytes: 1639 }, catalog: { chars: 14831, bytes: 14869 } },
+  write: { prompt: { chars: 412, bytes: 866 }, catalog: { chars: 4812, bytes: 4812 } },
+  read: { prompt: { chars: 437, bytes: 903 }, catalog: { chars: 5756, bytes: 5756 } },
 } as const;
 const DESCRIPTION_BUDGET = { ask_user: 170, review_verdict: 342 } as const;
 const ceilingOf = (measured: number) => Math.floor(measured * (1 + BUDGET_HEADROOM));
@@ -63,9 +60,9 @@ const sampleSeat: Seat = {
   dismissedAt: null,
 };
 
-test('resident budget ratchet: lead, write-member, and read-member prompt + tool schema totals stay within measured + headroom', () => {
+test('base prompt and discoverable MCP catalog each stay within their role budget', () => {
   const cases: Array<{
-    key: keyof typeof RESIDENT_BUDGET;
+    key: keyof typeof ROLE_BUDGET;
     seat: Seat;
     profile: SeatToolProfile;
   }> = [
@@ -85,13 +82,15 @@ test('resident budget ratchet: lead, write-member, and read-member prompt + tool
   for (const c of cases) {
     const prompt = buildSystemPrompt(sampleTask, c.seat, null);
     const toolsJson = JSON.stringify(toolsForSeat(c.profile));
-    const totalChars = prompt.length + toolsJson.length;
-    const totalBytes = Buffer.byteLength(prompt) + Buffer.byteLength(toolsJson);
-    const base = RESIDENT_BUDGET[c.key];
-    const maxChars = ceilingOf(base.chars);
-    const maxBytes = ceilingOf(base.bytes);
-    assert.ok(totalChars <= maxChars, `${c.key}: chars ${totalChars} exceeds ratchet ceiling ${maxChars} (measured ${base.chars})`);
-    assert.ok(totalBytes <= maxBytes, `${c.key}: bytes ${totalBytes} exceeds ratchet ceiling ${maxBytes} (measured ${base.bytes})`);
+    const sources = { prompt, catalog: toolsJson };
+    for (const part of ['prompt', 'catalog'] as const) {
+      const source = sources[part];
+      const measured = { chars: source.length, bytes: Buffer.byteLength(source) };
+      for (const unit of ['chars', 'bytes'] as const) {
+        const limit = ceilingOf(ROLE_BUDGET[c.key][part][unit]);
+        assert.ok(measured[unit] <= limit, `${c.key} ${part}: ${measured[unit]} ${unit} exceeds ${limit}`);
+      }
+    }
     // Dispute appeal rule must take 0 bytes in resident system prompts
     assert.doesNotMatch(prompt, /dispute|申诉/);
   }
@@ -135,7 +134,9 @@ test('lead prompt keeps core rules resident and discloses staffing/model details
   assert.match(desc('switch_model'), /assign takes no model.*Pass effort explicitly.*antigravity/);
   assert.match(desc('propose_staffing'), /staffingGuide.*omit effort.*ephemeral=true.*not a same-name hire/);
   assert.match(desc('seat_context'), /assign takes context/);
-  assert.match(desc('check_resources'), /staffingGuide/);
+  assert.match(desc('check_resources'), /staffingGuide.*backend\/modelId/);
+  assert.match(desc('board_read'), /since is exclusive.*nextSince/);
+  assert.match(desc('report_done'), /acknowledgement only/);
   assert.match(desc('set_task_contract'), /script names such as "test".*not "npm test"/);
   assert.match(lead, /独立审查人写进作者的 assign\.checkers，提审后内核自动通知/);
   assert.match(lead, /咨询\/侦察不传 checkers/);
@@ -609,7 +610,8 @@ test('P0.5 review context, arbitration summary, and full author dispute -> lead 
   const request = k.store.board.reviewRoundEvents(task.id, assignmentId, 1)[0]!;
   const reviewMail = formatMailboxBatch(k.store, task.id, [request.seq], false).text;
   assert.match(reviewMail, /已完成更新/);
-  assert.match(reviewMail, /验收标准必须保留/);
+  assert.doesNotMatch(reviewMail, /验收标准必须保留/);
+  assert.match(buildSystemPrompt(k.store.tasks.getTask(task.id)!, rev!), /验收标准必须保留/);
 
   // Reviewer rejects with 3 blockers [A, B, C] -> author mail includes stable ids
   await k.orchestrator.handleMcpTool(revCtx, 'review_verdict', {
@@ -913,14 +915,14 @@ test('board_read skips empty-body tool-only segments when includeSteps=false whi
     createdAt: Date.now(),
   }) as BoardRecord;
 
-  // A. Default since cursor (includeSteps=false): omits ALL 3 empty-body segment=true events, preserves textSeg, posts, and non-segment finalToolOnly; advances nextSince past trailingEmptySeg!
+  // Default reads skip both empty segments and tool-only finals, advancing past both.
   const cursorRes = (await k.orchestrator.handleMcpTool(leadCtx, 'board_read', { since: beforeSeq })) as {
     events: Array<{ seq: BoardSeq; body: string }>;
     nextSince?: BoardSeq;
   };
   assert.deepEqual(
     cursorRes.events.map((e) => e.seq),
-    [post1.seq, post2.seq, textSeg.seq, post3.seq, finalToolOnly.seq],
+    [post1.seq, post2.seq, textSeg.seq, post3.seq],
   );
   assert.equal(cursorRes.nextSince, trailingEmptySeg.seq);
 
@@ -973,12 +975,12 @@ test('board_read skips empty-body tool-only segments when includeSteps=false whi
   };
   assert.deepEqual(
     latestPage.events.map((e) => e.seq),
-    [textSeg.seq, post3.seq, finalToolOnly.seq],
+    [post2.seq, textSeg.seq, post3.seq],
   );
 
   // E. Exact seqs with includeSteps=false omits emptySeg1 while preserving textSeg
   const exactDefault = (await k.orchestrator.handleMcpTool(leadCtx, 'board_read', {
-    seqs: [emptySeg1.seq, textSeg.seq],
+    seqs: [emptySeg1.seq, textSeg.seq, finalToolOnly.seq],
   })) as { events: Array<{ seq: BoardSeq; body: string; payload?: unknown }> };
   assert.deepEqual(
     exactDefault.events.map((e) => e.seq),

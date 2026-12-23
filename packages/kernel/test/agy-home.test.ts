@@ -1,16 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -19,7 +8,6 @@ import { AgyAdapter } from '../src/adapters/agy';
 import {
   AGY_DENY_COMMIT,
   AGY_DENY_PUSH,
-  AGY_MCP_SCHEMA_DIR,
   AGY_READ_ONLY_DENY,
   AGY_SANDBOX_SETTINGS,
   AGY_SHARED_STORE,
@@ -221,22 +209,19 @@ test('agy homes share one conversation store, so a seat keeps its native session
   }
 });
 
-test('agy homes link only the swarm MCP schemas outside the read-denied homes, moving nothing out of a home', () => {
+test('agy member homes keep swarm MCP schemas as a real directory while scoping root deny to private entries', () => {
   const root = tempRoot();
   try {
     const data = path.join(root, 'data'),
       homes = path.join(data, 'agy-home'),
       userHome = path.join(root, 'me');
-    const schemas = path.join(data, AGY_MCP_SCHEMA_DIR);
-    // A home from before the link: agy's own swarm cache (plus a non-schema file) and another server's schemas.
     const mcp = path.join(homes, 'read-only', 'antigravity-cli', 'mcp');
-    mkdirSync(path.join(mcp, 'swarm'), { recursive: true });
+    const legacyTarget = path.join(root, 'legacy-schemas');
+    mkdirSync(mcp, { recursive: true });
     mkdirSync(path.join(mcp, 'userprobe'), { recursive: true });
-    writeFileSync(path.join(mcp, 'swarm', 'report_done.json'), 'OLD_SCHEMA');
-    writeFileSync(path.join(mcp, 'swarm', 'notes.txt'), 'PRIVATE_NOTE');
-    // The schema directory already holds a same-named file with other content: it must not be overwritten.
-    mkdirSync(path.join(schemas, 'read-only', 'swarm'), { recursive: true });
-    writeFileSync(path.join(schemas, 'read-only', 'swarm', 'report_done.json'), 'PUBLISHED');
+    mkdirSync(legacyTarget, { recursive: true });
+    symlinkSync(legacyTarget, path.join(mcp, 'swarm'));
+    mkdirSync(path.join(homes, 'sandbox-lead-abc', 'config'), { recursive: true });
     const profile = agyHomeProfile({
       permission: 'read_only',
       member: true,
@@ -248,82 +233,48 @@ test('agy homes link only the swarm MCP schemas outside the read-denied homes, m
       protectedPaths: kernelProtectedPaths(data),
     });
     const dir = prepareAgyHome(homes, profile, userHome);
-    const swarm = path.join(dir, 'antigravity-cli', 'mcp', 'swarm'),
-      target = path.join(schemas, 'read-only', 'swarm');
-    assert.ok(lstatSync(swarm).isSymbolicLink());
-    assert.equal(realpathSync(swarm), realpathSync(target));
-    assert.deepEqual(readdirSync(target), ['report_done.json'], 'nothing from the home is moved out');
-    assert.equal(readFileSync(path.join(target, 'report_done.json'), 'utf8'), 'PUBLISHED');
-    const aside = readdirSync(mcp).filter((n) => n.startsWith('.swarm-local-'));
-    assert.equal(aside.length, 1, 'the old cache is renamed aside inside the private home');
-    assert.equal(readFileSync(path.join(mcp, aside[0]!, 'report_done.json'), 'utf8'), 'OLD_SCHEMA');
-    assert.equal(readFileSync(path.join(mcp, aside[0]!, 'notes.txt'), 'utf8'), 'PRIVATE_NOTE');
-    assert.ok(lstatSync(path.join(mcp, 'userprobe')).isDirectory(), 'other MCP servers stay inside the home');
-    const denied = profile.deny.filter((d) => d.startsWith('read_file(')).map((d) => d.slice('read_file('.length, -1));
-    assert.ok(denied.includes(homes), 'the homes stay read-denied');
-    assert.ok(!denied.some((d) => target === d || target.startsWith(`${d}/`)), 'the schema target is outside every denied path');
-    prepareAgyHome(homes, profile, userHome);
-    assert.equal(realpathSync(swarm), realpathSync(target), 'refresh keeps the link');
-    assert.equal(readdirSync(mcp).filter((n) => n.startsWith('.swarm-local-')).length, 1, 'refresh moves nothing');
-
-    // A foreign link is replaced (it is only a link); its target is left alone.
-    const foreign = path.join(root, 'foreign');
-    mkdirSync(foreign);
-    writeFileSync(path.join(foreign, 'keep.txt'), 'keep');
-    rmSync(swarm);
-    symlinkSync(foreign, swarm);
-    prepareAgyHome(homes, profile, userHome);
-    assert.equal(realpathSync(swarm), realpathSync(target));
-    assert.equal(readFileSync(path.join(foreign, 'keep.txt'), 'utf8'), 'keep');
+    const swarm = path.join(dir, 'antigravity-cli', 'mcp', 'swarm');
+    assert.equal(existsSync(swarm), false, 'legacy symlink is removed so agy uses a real directory');
+    assert.equal(existsSync(legacyTarget), true, 'legacy target directory is left untouched');
+    const cfg = JSON.parse(readFileSync(path.join(dir, 'config', 'config.json'), 'utf8')) as {
+      userSettings: { globalPermissionGrants: { deny: string[] } };
+    };
+    const denied = cfg.userSettings.globalPermissionGrants.deny
+      .filter((d) => d.startsWith('read_file('))
+      .map((d) => d.slice('read_file('.length, -1));
+    assert.ok(!denied.includes(homes), 'whole homes root is expanded so mcp/swarm remains readable');
+    assert.ok(!denied.some((d) => swarm === d || swarm.startsWith(`${d}/`)), 'mcp/swarm has no denied ancestor');
+    assert.ok(denied.includes(path.join(homes, 'shared-store')), 'shared-store stays denied');
+    assert.ok(denied.includes(path.join(homes, 'sandbox-lead-abc')), 'existing sibling profiles stay denied');
+    assert.ok(denied.includes(path.join(homes, 'full-lead')), 'known lead profiles stay denied');
+    assert.ok(denied.includes(path.join(dir, 'config')), 'own config stays denied');
+    assert.ok(denied.includes(path.join(dir, 'antigravity-cli', 'settings.json')), 'own settings.json stays denied');
+    assert.ok(denied.includes(path.join(dir, 'antigravity-cli', 'mcp', 'userprobe')), 'other MCP server caches stay denied');
+    assert.ok(denied.includes(path.join(data, 'kernel.sqlite')), 'kernel database stays denied');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('agy homes skip the schema link on an ownership doubt, and in every profile that loads user MCP', () => {
+test('agy lead profiles keep whole-root homes deny and leave their mcp/swarm directory untouched', () => {
   const root = tempRoot();
   try {
     const data = path.join(root, 'data'),
       homes = path.join(data, 'agy-home'),
       userHome = path.join(root, 'me');
-    const schemas = path.join(data, AGY_MCP_SCHEMA_DIR);
-    // A symlink planted where the kernel's schema directory should be: no link to it.
-    mkdirSync(path.join(schemas, 'read-only'), { recursive: true });
-    const elsewhere = path.join(root, 'elsewhere');
-    mkdirSync(elsewhere);
-    symlinkSync(elsewhere, path.join(schemas, 'read-only', 'swarm'));
-    const ro = prepareAgyHome(homes, { key: 'read-only', allow: [], deny: [], settings: {}, userMcp: false }, userHome);
-    assert.equal(existsSync(path.join(ro, 'antigravity-cli', 'mcp', 'swarm')), false);
-
-    // Member profiles never load user MCP: all of them publish (the sandboxed one also denies the homes).
-    const input = { member: true, unattended: false, cwd: root, userHome, tmpDir: root };
-    for (const p of [
-      agyHomeProfile({ ...input, permission: 'auto_edit', sandbox: true }),
-      agyHomeProfile({ ...input, permission: 'full_access', sandbox: false }),
-      agyHomeProfile({ ...input, permission: 'ask', sandbox: false }),
-    ]) {
-      assert.equal(p.userMcp, false, p.key);
-      const dir = prepareAgyHome(homes, p, userHome);
-      assert.equal(
-        realpathSync(path.join(dir, 'antigravity-cli', 'mcp', 'swarm')),
-        realpathSync(path.join(schemas, p.key, 'swarm')),
-        p.key,
-      );
-    }
-
-    // Lead profiles load the user's MCP config: no link, and their swarm cache is left exactly as it is.
-    for (const permission of ['auto_edit', 'full_access', 'ask'] as const) {
-      const lead = agyHomeProfile({ ...input, member: false, permission, sandbox: permission === 'auto_edit' });
-      assert.equal(lead.userMcp, true, lead.key);
-      const cache = path.join(homes, lead.key, 'antigravity-cli', 'mcp', 'swarm');
-      mkdirSync(cache, { recursive: true });
-      writeFileSync(path.join(cache, 'tool.json'), 'USER_SWARM');
-      prepareAgyHome(homes, lead, userHome);
-      assert.ok(lstatSync(cache).isDirectory() && !lstatSync(cache).isSymbolicLink(), lead.key);
-      assert.equal(readFileSync(path.join(cache, 'tool.json'), 'utf8'), 'USER_SWARM');
-      assert.deepEqual(readdirSync(path.dirname(cache)), ['swarm'], 'nothing renamed aside');
-      assert.equal(existsSync(path.join(schemas, lead.key)), false, 'nothing published');
-    }
+    const input = { member: false, unattended: false, cwd: root, userHome, tmpDir: root, protectedPaths: kernelProtectedPaths(data) };
+    const lead = agyHomeProfile({ ...input, permission: 'auto_edit', sandbox: true });
+    assert.equal(lead.userMcp, true, lead.key);
+    const cache = path.join(homes, lead.key, 'antigravity-cli', 'mcp', 'swarm');
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(path.join(cache, 'tool.json'), 'USER_SWARM');
+    const dir = prepareAgyHome(homes, lead, userHome);
+    assert.ok(lstatSync(cache).isDirectory() && !lstatSync(cache).isSymbolicLink(), lead.key);
+    assert.equal(readFileSync(path.join(cache, 'tool.json'), 'utf8'), 'USER_SWARM');
+    const cfg = JSON.parse(readFileSync(path.join(dir, 'config', 'config.json'), 'utf8')) as {
+      userSettings: { globalPermissionGrants: { deny: string[] } };
+    };
+    assert.ok(cfg.userSettings.globalPermissionGrants.deny.includes(`read_file(${homes})`));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

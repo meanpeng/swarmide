@@ -5,6 +5,7 @@ import {
   DEFAULT_VIEWPORT_HEIGHT,
   VIRTUALIZE_THRESHOLD,
   buildHeightOffsets,
+  findOffsetIndex,
   computePrependScrollDelta,
   computeScrollTopForIndex,
   computeVirtualWindow,
@@ -33,7 +34,8 @@ export interface UseTimelineVirtualWindowParams {
 export interface TimelineVirtualWindowHandle {
   slice: VirtualWindowSlice;
   measureRowRef: (key: string) => (el: HTMLElement | null) => void;
-  scrollToIndex: (index: number) => void;
+  readingIndex: number;
+  scrollToIndex: (index: number, align?: 'start' | 'center') => void;
 }
 
 function readViewportHeight(el: HTMLElement | null): number {
@@ -233,10 +235,11 @@ export function useTimelineVirtualWindow({
   }, [keys, offsets, totalHeight, isVirtual, defaultHeight, scrollRef, anchorRequest]);
 
   const scrollToIndex = useCallback(
-    (index: number) => {
+    (index: number, align: 'start' | 'center' = 'center') => {
       const el = scrollRef.current;
       const vh = readViewportHeight(el);
-      const targetTop = computeScrollTopForIndex(offsets, index, vh);
+      const targetTop =
+        align === 'start' ? Math.min(offsets[index] ?? 0, Math.max(0, totalHeight - vh)) : computeScrollTopForIndex(offsets, index, vh);
       hasUserScrollRef.current = true;
       pinnedToBottomRef.current = targetTop >= Math.max(0, totalHeight - vh) - 80;
       if (el) el.scrollTop = targetTop;
@@ -334,5 +337,10 @@ export function useTimelineVirtualWindow({
     [keys.length, offsets, effectiveScrollTop, viewportHeight, overscan, threshold, highlightedIndex, pinnedIndices],
   );
 
-  return { slice, measureRowRef, scrollToIndex };
+  return {
+    slice,
+    measureRowRef,
+    scrollToIndex,
+    readingIndex: scrollTop + viewportHeight >= totalHeight - 1 ? keys.length - 1 : findOffsetIndex(offsets, scrollTop),
+  };
 }

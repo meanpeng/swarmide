@@ -489,13 +489,15 @@ export class SessionPool {
     const handleById = includeRoster ? new Map(activeSeats.map((s) => [s.id, s.handle])) : null;
     const expCounts = includeRoster && task?.projectDir ? await this.deps.experience.countActiveByScope(task.projectDir) : null;
 
-    const backends = ALL_BACKENDS.map((backend) =>
+    const backends = ALL_BACKENDS.filter((b) => !args.backend || b === args.backend).map((backend) =>
       compactCheckResourcesBackend({
         backend,
         quotas: quotas.filter((q) => q.backend === backend),
         tiers: tierSettings.tiers,
         recentlyQuotaBlocked: blockedBackends.has(backend),
-        models: filterHiringModels(hiringSettings, backend, modelLists.find((l) => l.backend === backend)?.models ?? []),
+        models: filterHiringModels(hiringSettings, backend, modelLists.find((l) => l.backend === backend)?.models ?? []).filter(
+          (m) => !args.modelId || m.modelId === args.modelId,
+        ),
       }),
     );
     const unjoinedWorkspaceMembers =
@@ -515,7 +517,7 @@ export class SessionPool {
         : [];
     return {
       checkedAt: new Date(this.ctx.now()).toISOString(),
-      backends,
+      backends: args.modelId && !args.backend ? backends.filter((b) => b.models.length) : backends,
       activeSeats: activeSeats.map((s) =>
         compactCheckResourcesSeat({
           seat: s,

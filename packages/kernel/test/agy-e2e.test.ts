@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { AGY_MCP_SCHEMA_DIR, agyHomeProfile, prepareAgyHome, type AgyHomeInput } from '../src/adapters/agy-home';
+import { agyHomeProfile, prepareAgyHome, type AgyHomeInput } from '../src/adapters/agy-home';
 import { augmentedPath, resolveBin } from '../src/util/bins';
 import { asArray, asRecord, type JsonRecord } from '../src/util/json';
 import { callTool, MockGemini, say } from './helpers/mock-gemini';
@@ -534,7 +534,7 @@ test(
         r.mock.enqueue(say('placeholder'));
         await prompt(r, sid, 'hello');
         const schema = path.join(r.home, 'antigravity-cli', 'mcp', 'swarm', 'report_done.json');
-        assert.equal(existsSync(schema), true, 'agy wrote the lazy schema through the link');
+        assert.equal(existsSync(schema), true, 'agy wrote the lazy schema into its home');
         r.mock.enqueue(
           callTool('read_file', { Path: schema }),
           callTool('read_file', { Path: path.join(store, 'note.txt') }),
@@ -556,8 +556,8 @@ test(
         assert.match(reads[2]!, /Permission denied/, 'the home config stays denied');
         assert.match(reads[3]!, /Permission denied/, 'the database stays denied');
         assert.doesNotMatch(reads[3]!, /DB_SECRET/);
-        const published = readdirSync(path.join(r.root, AGY_MCP_SCHEMA_DIR, 'read-only', 'swarm'));
-        assert.deepEqual(published, ['report_done.json'], 'only the swarm server schemas are published');
+        const published = readdirSync(path.join(r.home, 'antigravity-cli', 'mcp', 'swarm'));
+        assert.deepEqual(published, ['report_done.json'], 'only the swarm server schemas are written');
       },
       () => {},
     );

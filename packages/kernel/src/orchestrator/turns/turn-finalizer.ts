@@ -160,6 +160,7 @@ export function finalizeTurnEndAtomic(
             : 'consumed';
       store.board.setDeliveryState(taskId, seatId, turn.deliveredSeqs, st, ev.at);
       if (st === 'consumed') {
+        if (turn.contractUpdate) store.afterCommit(turn.contractUpdate.commit);
         store.tasks.updateSeat(taskId, seatId, { lastReadSeq: Math.max(...turn.deliveredSeqs, seat.lastReadSeq ?? 0) as BoardSeq });
         if (pendingRecall) {
           try {
