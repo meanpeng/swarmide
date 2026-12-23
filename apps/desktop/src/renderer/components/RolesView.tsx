@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { BACKEND_LABEL, type Seat } from '@swarmide/shared';
-import { Badge, PageHeader, PageSection } from '@/components/ui';
+import { Button, PageHeader, PageSection } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useExperienceSlice, useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
@@ -10,17 +10,14 @@ import { WorkspaceExperienceTab } from './experience/WorkspaceExperienceTab';
 import { ExecutionScorecards } from './ExecutionScorecards';
 import { EphemeralTag } from './EphemeralTag';
 
-/** One seat of the current task: avatar (eyes show its state), engine and model, permission; running seats are tinted. */
+/** One seat of the current task: avatar (eyes show its state), engine and model, permission. */
 function SeatRosterCard({ seat, onOpen }: { seat: Seat; onOpen: () => void }) {
   return (
     <button
       type="button"
       onClick={onOpen}
       data-testid={`roles-seat-${seat.id}`}
-      className={cn(
-        'flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors',
-        seat.runtime === 'running' ? 'border-success-line bg-success-subtle' : 'border-border bg-card hover:border-input',
-      )}
+      className="flex min-w-0 cursor-pointer items-center gap-3 rounded-xl bg-muted px-3.5 py-3 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/60"
     >
       <SeatAvatar handle={seat.handle} size={32} runtime={seat.runtime} />
       <div className="min-w-0 flex-1">
@@ -28,13 +25,13 @@ function SeatRosterCard({ seat, onOpen }: { seat: Seat; onOpen: () => void }) {
           {seat.role === 'lead' ? '主控' : seat.handle}
           {seat.ephemeral && <EphemeralTag />}
         </div>
-        <div className="truncate font-mono text-2xs text-muted-foreground">
-          {BACKEND_LABEL[seat.model.backend]} · {formatModelShortName(seat.model.modelId)}
+        <div className="truncate text-xs text-muted-foreground" title={BACKEND_LABEL[seat.model.backend]}>
+          {formatModelShortName(seat.model.modelId)}
         </div>
       </div>
-      <Badge variant="muted" className="shrink-0">
-        {formatPermissionLabel(seat.permission)}
-      </Badge>
+      <span className={cn('shrink-0 text-xs', seat.runtime === 'running' ? 'text-success-subtle-foreground' : 'text-muted-foreground')}>
+        {seat.runtime === 'running' ? '运行中' : formatPermissionLabel(seat.permission)}
+      </span>
     </button>
   );
 }
@@ -80,18 +77,24 @@ export function RolesView() {
     );
   }
 
-  const running = seats.filter((s) => s.runtime === 'running').length;
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      <PageHeader title="成员" />
+      <PageHeader
+        title="成员"
+        actions={
+          activeProjectDir && (
+            <Button type="button" variant="ghost" size="sm" data-testid="roles-open-experience" onClick={() => setView('experience')}>
+              工作区经验{activeExperience ? ` ${activeExperience} 条` : ''}
+              {pendingExperience > 0 && <span className="text-warning-subtle-foreground">{pendingExperience} 待确认</span>}
+              <ChevronRight className="size-3.5" />
+            </Button>
+          )
+        }
+      />
       <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto max-w-[960px] space-y-8">
           {snapshot && (
-            <PageSection
-              title="任务在岗总览"
-              desc={`${snapshot.task.title} · ${seats.length} 位在岗${running ? ` · ${running} 位运行中` : ''}`}
-              testId="roles-active-seats"
-            >
+            <PageSection title="在岗成员" desc={`${snapshot.task.title}，${seats.length} 位`} testId="roles-active-seats">
               {seats.length <= 1 && <p className="text-xs text-muted-foreground">当前任务为单聊状态，仅主控在岗，尚未雇佣协作成员。</p>}
               <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
                 {seats.map((seat) => (
@@ -108,23 +111,7 @@ export function RolesView() {
             </PageSection>
           )}
 
-          <ExecutionScorecards
-            taskId={snapshot?.task.id}
-            experienceLink={
-              activeProjectDir && (
-                <button
-                  type="button"
-                  data-testid="roles-open-experience"
-                  onClick={() => setView('experience')}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                >
-                  工作区经验{activeExperience ? ` ${activeExperience} 条` : ''}
-                  {pendingExperience > 0 && ` · ${pendingExperience} 待确认`}
-                  <ChevronRight className="size-3.5" />
-                </button>
-              )
-            }
-          />
+          <ExecutionScorecards taskId={snapshot?.task.id} />
         </div>
       </div>
     </div>

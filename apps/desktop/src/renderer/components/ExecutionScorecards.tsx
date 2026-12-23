@@ -6,10 +6,11 @@ import {
   type BackendKind,
   type ModelScorecard,
   type ReviewPanelStats,
+  type RoleCategory,
   type TaskId,
   type TaskMetrics,
 } from '@swarmide/shared';
-import { Button, Card, EmptyState, FeedbackLine, PageSection } from '@/components/ui';
+import { Button, EmptyState, FeedbackLine, PageSection } from '@/components/ui';
 import { useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { BackendIcon, formatEffortLabel, formatModelShortName } from '../lib/avatars';
 import { errorMessage } from './shared';
@@ -47,44 +48,76 @@ function Panels({ rows }: { rows: ReviewPanelStats[] }) {
   );
 }
 
-function ModelCard({ model }: { model: ModelScorecard }) {
+const ROLE_ORDER = Object.keys(ROLE_CATEGORY_LABEL) as RoleCategory[];
+const COLUMNS = ['模型', '执行段', '首审通过', '质量返工', '活跃工时', '实报输出'];
+
+/** Counts first, so a small sample reads as one; the bar only helps the eye compare rows. */
+function FirstReview({ passed, total }: { passed: number; total: number }) {
+  if (total === 0) return <span className="text-muted-foreground">暂无首审</span>;
   return (
-    <Card className="gap-3 p-4 shadow-none" data-testid={`scorecard-${model.profileKey}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <BackendIcon backend={model.backend} />
-        <h3 className="text-ui font-semibold">{formatModelShortName(model.modelId)}</h3>
-        <span className="text-xs text-muted-foreground">{BACKEND_LABEL[model.backend]}</span>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs tabular-nums">
-          <thead className="text-muted-foreground">
+    <div className="flex items-center gap-2.5">
+      <span className="w-14 shrink-0">{reviewCount({ passed, total })}</span>
+      <span aria-hidden="true" className="h-1 w-16 overflow-hidden rounded-full bg-border">
+        <span className="block h-full rounded-full bg-muted-foreground" style={{ width: `${(passed / total) * 100}%` }} />
+      </span>
+    </div>
+  );
+}
+
+/** Every model in one table, grouped by the job it did: only the same job makes the numbers comparable. */
+function ModelTable({ models }: { models: ModelScorecard[] }) {
+  const groups = ROLE_ORDER.map((role) => ({
+    role,
+    rows: models
+      .flatMap((model) => model.slices.filter((s) => s.roleCategory === role).map((slice) => ({ model, slice })))
+      .sort((a, b) => b.slice.segments - a.slice.segments),
+  })).filter((g) => g.rows.length > 0);
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[720px] text-left text-ui tabular-nums">
+        <thead className="text-xs text-muted-foreground">
+          <tr>
+            {COLUMNS.map((name) => (
+              <th key={name} scope="col" className="px-2 py-1.5 font-normal first:pl-0">
+                {name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        {groups.map(({ role, rows }) => (
+          <tbody key={role} data-testid={`scorecard-role-${role}`}>
             <tr>
-              {['岗位与档位', '执行段', '首审通过', '质量返工', '活跃工时', '实报输出'].map((name) => (
-                <th key={name} scope="col" className="px-2 py-1.5 font-medium">
-                  {name}
-                </th>
-              ))}
+              <th scope="rowgroup" colSpan={COLUMNS.length} className="pt-5 pb-1.5 font-medium">
+                {ROLE_CATEGORY_LABEL[role]}
+              </th>
             </tr>
-          </thead>
-          <tbody>
-            {model.slices.map((slice) => (
-              <tr key={`${slice.roleCategory}:${slice.effort}`} className="border-t border-border align-top">
-                <th scope="row" className="space-y-1 px-2 py-2 font-normal">
-                  <div>
-                    {ROLE_CATEGORY_LABEL[slice.roleCategory]} · {formatEffortLabel(slice.effort) || '默认'}
+            {rows.map(({ model, slice }) => (
+              <tr
+                key={`${model.profileKey}:${slice.effort}`}
+                data-testid={`scorecard-${model.profileKey}`}
+                className="border-t border-border align-top"
+              >
+                <th scope="row" className="py-2.5 pr-2 font-normal">
+                  <div className="flex items-center gap-2" title={BACKEND_LABEL[model.backend]}>
+                    <BackendIcon backend={model.backend} />
+                    <span>{formatModelShortName(model.modelId)}</span>
+                    <span className="text-muted-foreground">{formatEffortLabel(slice.effort) || '默认'}</span>
                   </div>
                   <Panels rows={slice.firstReviewByPanel} />
                 </th>
-                <td className="px-2 py-2">{slice.segments}</td>
-                <td className="px-2 py-2">{reviewCount(slice.firstReview)}</td>
-                <td className="px-2 py-2">{slice.firstReview.total ? `${slice.qualityReworkRounds} 轮` : '样本不足'}</td>
-                <td className="px-2 py-2">
+                <td className="px-2 py-2.5">{slice.segments}</td>
+                <td className="px-2 py-2.5">
+                  <FirstReview {...slice.firstReview} />
+                </td>
+                <td className="px-2 py-2.5">{slice.firstReview.total ? `${slice.qualityReworkRounds} 轮` : '样本不足'}</td>
+                <td className="px-2 py-2.5">
                   {slice.activeWorkMinutes === null ? '未报告' : `${number.format(slice.activeWorkMinutes)} 分钟`}
                 </td>
-                <td className="px-2 py-2">
+                <td className="px-2 py-2.5">
                   {usage(slice.output)}
-                  {slice.output && (
-                    <div className="text-muted-foreground">
+                  {/* Partial reporting changes what the total means; complete reporting needs no note. */}
+                  {slice.output && slice.output.reportedTurns < slice.output.finishedTurns && (
+                    <div className="text-xs text-muted-foreground">
                       {slice.output.reportedTurns} / {slice.output.finishedTurns} 回合已报告
                     </div>
                   )}
@@ -92,15 +125,15 @@ function ModelCard({ model }: { model: ModelScorecard }) {
               </tr>
             ))}
           </tbody>
-        </table>
-      </div>
-    </Card>
+        ))}
+      </table>
+    </div>
   );
 }
 
 function TaskCard({ metrics }: { metrics: TaskMetrics }) {
   return (
-    <Card className="gap-3 p-4 shadow-none">
+    <div className="space-y-3 rounded-xl bg-muted p-4">
       <dl className="grid grid-cols-2 gap-3 text-xs tabular-nums sm:grid-cols-4">
         {[
           ['首审通过', reviewCount(metrics.firstReview)],
@@ -124,11 +157,11 @@ function TaskCard({ metrics }: { metrics: TaskMetrics }) {
           </span>
         </div>
       ))}
-    </Card>
+    </div>
   );
 }
 
-export function ExecutionScorecards({ taskId, experienceLink }: { taskId?: TaskId; experienceLink?: React.ReactNode }) {
+export function ExecutionScorecards({ taskId }: { taskId?: TaskId }) {
   const { scorecards } = useSwarmControllers();
   const client = useSwarmSelector((s) => s.client);
   const [revision, setRevision] = useState(0);
@@ -174,31 +207,24 @@ export function ExecutionScorecards({ taskId, experienceLink }: { taskId?: TaskI
   return (
     <>
       {taskId && (
-        <PageSection title="本任务记分卡" testId="roles-task-scorecard">
+        <PageSection title="本任务" testId="roles-task-scorecard">
           <FeedbackLine text={taskError?.id === taskId ? taskError.text : null} />
           {task?.id === taskId && <TaskCard metrics={task.metrics} />}
         </PageSection>
       )}
       <PageSection
-        title="模型记分卡"
+        title="模型表现"
         testId="roles-model-scorecards"
         action={
-          <div className="flex items-center gap-2">
-            {experienceLink}
-            <Button type="button" variant="ghost" size="sm" onClick={() => setRevision((n) => n + 1)}>
-              <RefreshCw className="size-3.5" />
-              刷新
-            </Button>
-          </div>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setRevision((n) => n + 1)}>
+            <RefreshCw className="size-3.5" />
+            刷新
+          </Button>
         }
       >
         <FeedbackLine text={error} />
         {models?.length ? (
-          <div className="space-y-3">
-            {models.map((model) => (
-              <ModelCard key={model.profileKey} model={model} />
-            ))}
-          </div>
+          <ModelTable models={models} />
         ) : (
           !error && <EmptyState variant="framed">{models ? '暂无执行样本' : '正在加载执行统计…'}</EmptyState>
         )}

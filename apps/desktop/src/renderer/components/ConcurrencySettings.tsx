@@ -7,7 +7,7 @@ import {
   DEFAULT_MAX_PER_BACKEND_CONCURRENT,
   type ConcurrencySettings as ConcurrencyConfig,
 } from '@swarmide/shared';
-import { Button, Input, PageSection } from '@/components/ui';
+import { Button, Input, ListGroup, PageSection } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 
 const DEFAULT_CONFIG: ConcurrencyConfig = {
@@ -47,7 +47,7 @@ function LimitRow({ id, title, description, value, disabled, onChange }: LimitRo
   };
 
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-border px-4 py-3 last:border-b-0">
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
       <div className="min-w-0">
         <div className="text-sm font-medium text-foreground">{title}</div>
         <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
@@ -81,7 +81,7 @@ function LimitRow({ id, title, description, value, disabled, onChange }: LimitRo
               e.currentTarget.blur();
             }
           }}
-          className="h-8 w-16 text-center font-mono text-xs"
+          className="h-8 w-16 text-center text-xs tabular-nums"
         />
         <Button
           type="button"
@@ -158,7 +158,7 @@ export function ConcurrencySettings() {
   return (
     <PageSection
       title="成员并发"
-      desc={`调整同时运行的成员数量（范围 ${CONCURRENCY_LIMIT_MIN}–${CONCURRENCY_LIMIT_MAX}），修改后立即生效并保存在本机，排队中的成员会自动启动。`}
+      desc={`同时运行的成员数量，可设 ${CONCURRENCY_LIMIT_MIN} 到 ${CONCURRENCY_LIMIT_MAX}，改完立即生效。`}
       testId="settings-concurrency"
       action={
         <Button
@@ -175,11 +175,11 @@ export function ConcurrencySettings() {
         </Button>
       }
     >
-      <div className="rounded-xl border border-border bg-card">
+      <ListGroup>
         <LimitRow
           id="concurrency-per-backend"
           title="单引擎并发上限"
-          description={`同一引擎（Antigravity / Codex / Claude Code）最多同时运行的成员数；跨任务主控池按同值独立计数（默认 ${DEFAULT_MAX_PER_BACKEND_CONCURRENT}）。调高超过全局上限时会自动同步提高全局上限。`}
+          description={`同一引擎最多同时运行的成员数，各任务的主控按同样的数单独计算（默认 ${DEFAULT_MAX_PER_BACKEND_CONCURRENT}）。`}
           value={settings?.maxPerBackendConcurrent ?? null}
           disabled={busy}
           onChange={onChangePerBackend}
@@ -192,7 +192,7 @@ export function ConcurrencySettings() {
           disabled={busy}
           onChange={onChangeGlobal}
         />
-      </div>
+      </ListGroup>
 
       {settings && settings.maxPerBackendConcurrent > settings.maxGlobalConcurrent && (
         <p className="text-xs text-muted-foreground" data-testid="concurrency-cap-hint">

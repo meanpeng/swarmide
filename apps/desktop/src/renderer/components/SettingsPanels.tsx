@@ -10,7 +10,7 @@ import {
   type SubscriptionTier,
   type SubscriptionTierSettings as TierSettings,
 } from '@swarmide/shared';
-import { Badge, Button, Switch, PageSection, SegmentedControl } from '@/components/ui';
+import { Badge, Button, ListGroup, Switch, PageSection, SegmentedControl } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { BackendIcon } from '../lib/avatars';
 import { COMMAND_DEFS, comboFromEvent, conflictsFor, findConflicts, formatCombo, type CommandId } from '../lib/keybindings';
@@ -71,14 +71,10 @@ export function SubscriptionTierSettings() {
   );
 
   return (
-    <PageSection
-      title="订阅档位"
-      desc="仅作参考信息，会随 check_resources 提供给主控，不做倍数换算，也不影响调度。保存在本机。"
-      testId="settings-subscription-tiers"
-    >
-      <div className="rounded-xl border border-border bg-card">
+    <PageSection title="订阅档位" desc="告诉主控你的订阅大小，只作参考，不影响调度。" testId="settings-subscription-tiers">
+      <ListGroup>
         {rows.map((r) => (
-          <div key={r.key} className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 last:border-b-0">
+          <div key={r.key} className="flex items-center justify-between gap-3 px-4 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <BackendIcon backend={r.backend} size={16} />
               <span className="truncate text-sm text-foreground">{r.label}</span>
@@ -107,7 +103,7 @@ export function SubscriptionTierSettings() {
             </span>
           </div>
         ))}
-      </div>
+      </ListGroup>
     </PageSection>
   );
 }
@@ -160,11 +156,7 @@ export function HiringModelsSettings() {
   );
 
   return (
-    <PageSection
-      title="招聘可用模型"
-      desc="主控招聘和换模型时只能使用勾选的模型。你手动新建对话或编辑成员时仍可选择任意模型；新出现的模型默认勾选。"
-      testId="settings-hiring-models"
-    >
+    <PageSection title="招聘可用模型" desc="主控只能用这里打开的模型招人和换模型，你自己选模型不受限制。" testId="settings-hiring-models">
       {HIRING_BACKENDS.map((backend) => {
         const models = lists?.find((l) => l.backend === backend)?.models ?? [];
         const disabled = new Set(settings?.disabled[backend] ?? []);
@@ -173,13 +165,13 @@ export function HiringModelsSettings() {
         const stale = [...disabled].filter((id) => !allIds.includes(id));
         const enabledCount = models.filter((m) => !disabled.has(m.modelId)).length;
         return (
-          <div key={backend} className="rounded-xl border border-border bg-card" data-testid={`hiring-group-${backend}`}>
-            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5">
+          <ListGroup key={backend} data-testid={`hiring-group-${backend}`}>
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
               <div className="flex items-center gap-2">
                 <BackendIcon backend={backend} size={16} />
                 <span className="text-sm font-semibold text-foreground">{BACKEND_LABEL[backend]}</span>
                 <span className="text-xs text-muted-foreground">
-                  {enabledCount}/{models.length} 已勾选
+                  {enabledCount} / {models.length} 可用
                 </span>
               </div>
               <div className="flex gap-1.5">
@@ -209,11 +201,10 @@ export function HiringModelsSettings() {
               <div className="px-4 py-3 text-xs text-muted-foreground">{lists ? '暂无可用模型' : '加载中…'}</div>
             ) : (
               models.map((m) => (
-                <div key={m.modelId} className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 last:border-b-0">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm text-foreground">{m.label}</div>
-                    <div className="truncate font-mono text-2xs text-muted-foreground">{m.modelId}</div>
-                  </div>
+                <div key={m.modelId} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                  <span className="min-w-0 truncate text-ui text-foreground" title={m.modelId}>
+                    {m.label}
+                  </span>
                   <Switch
                     checked={!disabled.has(m.modelId)}
                     disabled={busy || !settings}
@@ -226,7 +217,7 @@ export function HiringModelsSettings() {
                 </div>
               ))
             )}
-          </div>
+          </ListGroup>
         );
       })}
     </PageSection>
@@ -273,7 +264,7 @@ export function KeybindingsSettings() {
   return (
     <PageSection
       title="快捷键"
-      desc="点击快捷键后按下新组合；Esc 取消，退格/Delete 清空。设置保存在本机。"
+      desc="点击后按下新组合，Esc 取消，退格清空。"
       testId="settings-keybindings"
       action={
         <Button
@@ -299,7 +290,7 @@ export function KeybindingsSettings() {
           {warning}
         </div>
       )}
-      <div className="divide-y divide-border rounded-xl border border-border">
+      <ListGroup>
         {COMMAND_DEFS.map((d) => {
           const combo = bindings[d.id];
           return (
@@ -317,7 +308,7 @@ export function KeybindingsSettings() {
                     setWarning(null);
                     setRecording(recording === d.id ? null : d.id);
                   }}
-                  className="h-7 min-w-[96px] font-mono text-xs"
+                  className="h-7 min-w-[96px] text-xs"
                 >
                   {recording === d.id ? '按下新组合…' : formatCombo(combo, isMac)}
                 </Button>
@@ -338,7 +329,7 @@ export function KeybindingsSettings() {
             </div>
           );
         })}
-      </div>
+      </ListGroup>
     </PageSection>
   );
 }
@@ -346,7 +337,7 @@ export function KeybindingsSettings() {
 export function AppearanceSettings() {
   const theme = useThemePreference();
   return (
-    <PageSection title="外观" desc="选择浅色或深色界面；跟随系统时随 macOS 外观自动切换。" testId="settings-appearance">
+    <PageSection title="外观" testId="settings-appearance">
       <SegmentedControl label="界面主题" size="md" value={theme} options={THEME_OPTIONS} onChange={setThemePreference} />
     </PageSection>
   );

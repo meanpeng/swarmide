@@ -4,7 +4,7 @@
  * Tones: bg-{tone}-subtle · border-{tone}-line · text-{tone}-subtle-foreground (tone = success|warning|destructive|info).
  * Panels: bg-surface (quiet) · bg-muted · bg-accent (hover) · bg-sidebar-selected (selected).
  * Font sizes: text-2xs · text-xs · text-ui · text-sm · text-base (larger only for page titles).
- * Page patterns (components/ui/patterns.tsx): PageHeader · PageToolbar · PageSection · EmptyState — pages use these
+ * Page patterns (components/ui/patterns.tsx): PageHeader · PageSection · ListGroup · EmptyState — pages use these
  * instead of re-typing a heading or an empty-state block.
  */
 import fs from 'node:fs';

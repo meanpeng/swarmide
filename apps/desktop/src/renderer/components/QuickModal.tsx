@@ -53,7 +53,7 @@ export function QuickModal({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <div className="flex items-center gap-2.5 border-b border-border px-4 py-3 pr-11">
+        <div className="flex h-14 items-center gap-2.5 border-b border-border px-4 pr-11">
           {icon}
           <Input
             autoFocus

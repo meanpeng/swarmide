@@ -1,22 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import {
-  BarChart3,
-  Bell,
-  CheckCircle2,
-  Cpu,
-  Gauge,
-  Keyboard,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldQuestion,
-  Wrench,
-  Palette,
-  type LucideIcon,
-} from 'lucide-react';
-import { BACKEND_LABEL } from '@swarmide/shared';
-import { Badge, Button, Card, Input, PageHeader, PageSection } from '@/components/ui';
+import { useMemo, useState } from 'react';
+import { BarChart3, Bell, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldQuestion, Wrench, Palette, type LucideIcon } from 'lucide-react';
+import { BACKEND_LABEL, type EngineCapabilities } from '@swarmide/shared';
+import { Button, Input, PageHeader, PageSection } from '@/components/ui';
+import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { BackendIcon } from '../lib/avatars';
@@ -60,22 +46,70 @@ const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: s
   { id: 'diagnostics', label: '开发者诊断', icon: Wrench, keywords: ['开发者诊断', '能力检测', '运行环境', '只读保护', '命令沙箱'] },
 ];
 
-const CapTile = ({
-  label,
-  testId,
-  valueClass = 'text-foreground',
-  children,
-}: {
-  label: string;
-  testId?: string;
-  valueClass?: string;
-  children: ReactNode;
-}) => (
-  <div className="rounded-md border border-border bg-surface px-2.5 py-1.5" data-testid={testId}>
-    <div className="text-2xs text-muted-foreground">{label}</div>
-    <div className={`mt-0.5 font-medium ${valueClass}`}>{children}</div>
-  </div>
-);
+type Fact = { text: string; tone?: string };
+
+const READ_ONLY: Record<EngineCapabilities['readOnlyEnforcement'], Fact> = {
+  cli: { text: '工具原生限制' },
+  host_only: { text: '由应用审批拦截', tone: 'text-warning-subtle-foreground' },
+  none: { text: '无只读保障', tone: 'text-destructive-subtle-foreground' },
+};
+const STEER: Record<EngineCapabilities['steer'], string> = { native: '并入当前回合', queued_next_turn: '排到下一回合', none: '不支持' };
+
+/** What differs between the local tools, one row per ability so they can be compared across. */
+const CAPABILITY_ROWS: { label: string; testId?: string; of: (cap: EngineCapabilities) => Fact }[] = [
+  { label: '只读保护', of: (c) => READ_ONLY[c.readOnlyEnforcement] },
+  {
+    label: '命令沙箱',
+    testId: 'sandbox-cap',
+    of: (c) => ({ text: c.sandbox === 'cli' ? '系统沙箱隔离' : c.sandbox === 'none' ? '无沙箱，按策略审批' : '未知' }),
+  },
+  { label: '回合中插话', of: (c) => ({ text: STEER[c.steer] }) },
+  { label: '中断时结束子进程', of: (c) => ({ text: c.interruptKillsTools ? '工具自带' : '由应用清理' }) },
+  { label: '上下文压缩', of: (c) => ({ text: c.compact === 'native' ? '工具自带' : '摘要接力' }) },
+  { label: '工具扩展', of: (c) => ({ text: c.mcpInjection ? '支持' : '不支持' }) },
+];
+
+function CapabilityTable({ capabilities }: { capabilities: EngineCapabilities[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full table-fixed text-left text-ui">
+        <thead>
+          <tr>
+            <td />
+            {capabilities.map((cap) => (
+              <th key={cap.backend} scope="col" className="px-2 pb-2.5 font-medium">
+                <span className="flex items-center gap-2">
+                  <BackendIcon backend={cap.backend} size={15} />
+                  {BACKEND_LABEL[cap.backend]}
+                  <span className="text-xs font-normal text-muted-foreground" title={cap.protocolVersion ?? undefined}>
+                    {cap.cliVersion}
+                  </span>
+                </span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {CAPABILITY_ROWS.map(({ label, testId, of }) => (
+            <tr key={label} className="border-t border-border">
+              <th scope="row" className="py-2.5 pr-2 font-normal text-muted-foreground">
+                {label}
+              </th>
+              {capabilities.map((cap) => {
+                const fact = of(cap);
+                return (
+                  <td key={cap.backend} data-testid={testId && `${testId}-${cap.backend}`} className={cn('px-2 py-2.5', fact.tone)}>
+                    {fact.text}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export function SettingsView() {
   const { refreshQuotas } = useSwarmActions();
@@ -85,6 +119,14 @@ export function SettingsView() {
     runtimeInfo: s.runtimeInfo,
   }));
   const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshQuotas();
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const [active, setActive] = useState<CategoryId>('quota');
   const [query, setQuery] = useState('');
 
@@ -96,34 +138,13 @@ export function SettingsView() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      <PageHeader
-        title="设置"
-        actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={refreshing}
-            onClick={async () => {
-              setRefreshing(true);
-              try {
-                await refreshQuotas();
-              } finally {
-                setRefreshing(false);
-              }
-            }}
-          >
-            <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            刷新额度
-          </Button>
-        }
-      />
+      <PageHeader title="设置" />
 
       <div className="flex min-h-0 flex-1">
         <nav
           aria-label="设置分类"
           data-testid="settings-nav"
-          className="flex w-[220px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-3"
+          className="flex w-[220px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-2.5"
         >
           <div className="relative mb-2">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -145,7 +166,7 @@ export function SettingsView() {
                 data-testid={`settings-nav-${id}`}
                 aria-current={on ? 'page' : undefined}
                 onClick={() => setActive(id)}
-                className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui transition-colors ${on ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}
+                className={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-ui transition-colors ${on ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}
               >
                 <Icon className="size-4 shrink-0" />
                 {label}
@@ -164,9 +185,14 @@ export function SettingsView() {
             {current?.id === 'quota' && (
               <>
                 <PageSection
-                  title="订阅额度快照"
-                  desc="各后端账户的实时用量与重置时间，直接复用本机登录态，不读取或转存凭证。"
+                  title="剩余额度"
                   testId="settings-quota-section"
+                  action={
+                    <Button type="button" variant="ghost" size="sm" disabled={refreshing} onClick={() => void refresh()}>
+                      <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                      刷新额度
+                    </Button>
+                  }
                 >
                   <QuotaCards quotas={quotas} />
                 </PageSection>
@@ -180,75 +206,15 @@ export function SettingsView() {
             {current?.id === 'appearance' && <AppearanceSettings />}
             {current?.id === 'keybindings' && <KeybindingsSettings />}
             {current?.id === 'diagnostics' && (
-              <PageSection
-                title="开发者诊断"
-                desc={`本机编程工具能力检测（${capabilities.length} 个后端）与运行环境信息`}
-                testId="settings-diagnostics"
-                className="space-y-4"
-              >
+              <PageSection title="开发者诊断" desc="本机编程工具各自支持什么。" testId="settings-diagnostics" className="space-y-4">
                 <div data-testid="settings-diagnostics-content" className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3">
-                    {capabilities.map((cap) => (
-                      <Card key={cap.backend} className="gap-3 rounded-xl bg-card p-4 shadow-none">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <BackendIcon backend={cap.backend} size={16} />
-                            <span className="text-sm font-semibold text-foreground">{BACKEND_LABEL[cap.backend]}</span>
-                            <Badge variant="outline" className="rounded-md font-mono">
-                              v{cap.cliVersion}
-                            </Badge>
-                            {cap.protocolVersion && <span className="font-mono text-xs text-muted-foreground">{cap.protocolVersion}</span>}
-                          </div>
-                          <Badge variant="success">
-                            <CheckCircle2 className="size-3" />
-                            已就绪
-                          </Badge>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                          <CapTile label="只读保护" valueClass="flex items-center gap-1 text-foreground">
-                            {cap.readOnlyEnforcement === 'cli' ? (
-                              <>
-                                <ShieldCheck className="size-3.5 text-success-subtle-foreground" />
-                                <span>工具原生限制</span>
-                              </>
-                            ) : cap.readOnlyEnforcement === 'host_only' ? (
-                              <>
-                                <ShieldAlert className="size-3.5 text-warning-subtle-foreground" />
-                                <span className="text-warning-subtle-foreground">由应用审批拦截</span>
-                              </>
-                            ) : (
-                              <>
-                                <ShieldAlert className="size-3.5 text-destructive-subtle-foreground" />
-                                <span className="text-destructive-subtle-foreground">无只读保障</span>
-                              </>
-                            )}
-                          </CapTile>
-                          <CapTile label="回合中插话">
-                            {cap.steer === 'native' ? '直接并入当前回合' : cap.steer === 'queued_next_turn' ? '排队至下一回合' : '不支持'}
-                          </CapTile>
-                          <CapTile label="中断终止任务">{cap.interruptKillsTools ? '原生终止子进程' : '自动兜底清理'}</CapTile>
-                          <CapTile label="上下文压缩 / 扩展">
-                            {cap.compact === 'native' ? '原生压缩' : '摘要接力'} · {cap.mcpInjection ? '支持工具扩展' : '不支持工具扩展'}
-                          </CapTile>
-                          {cap.sandbox && (
-                            <CapTile
-                              label="命令沙箱"
-                              testId={`sandbox-cap-${cap.backend}`}
-                              valueClass={cap.sandbox === 'cli' ? 'text-success-subtle-foreground' : 'text-foreground'}
-                            >
-                              {cap.sandbox === 'cli' ? '系统沙箱隔离' : '无沙箱，按策略审批'}
-                            </CapTile>
-                          )}
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
+                  <CapabilityTable capabilities={capabilities} />
                   {runtimeInfo && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
                       <span>
                         Tutti v{runtimeInfo.appVersion} · {runtimeInfo.platform}
                       </span>
-                      <span className="font-mono text-2xs">{runtimeInfo.kernelEntryPath ?? '内置运行环境'}</span>
+                      <span className="break-all">{runtimeInfo.kernelEntryPath ?? '内置运行环境'}</span>
                     </div>
                   )}
                 </div>

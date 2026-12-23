@@ -1,16 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
-import { Hash, Search } from 'lucide-react';
-import type { SearchHit } from '@swarmide/shared';
-import { Badge, EmptyState } from '@/components/ui';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Search } from 'lucide-react';
+import type { SearchHit, TaskSummary } from '@swarmide/shared';
+import { EmptyState, SectionLabel } from '@/components/ui';
+import { cn } from '@/lib/utils';
+import { formatRelativeTime } from '../lib/metricsFormat';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { MarkdownContent } from './MarkdownContent';
 import { QuickModal } from './QuickModal';
 
+const MAX_RECENT = 6;
+type Item = { kind: 'hit'; hit: SearchHit } | { kind: 'task'; task: TaskSummary };
+
+/** Hits of one task belong together, in the order the search ranked them. */
+function groupByTask(hits: readonly SearchHit[]) {
+  const map = new Map<string, { taskId: string; title: string; hits: SearchHit[] }>();
+  for (const hit of hits) {
+    const group = map.get(hit.taskId) ?? { taskId: hit.taskId, title: hit.title, hits: [] };
+    group.hits.push(hit);
+    map.set(hit.taskId, group);
+  }
+  return [...map.values()];
+}
+
 export function SearchModal() {
-  const { setSearchOpen, jumpToSeq } = useSwarmActions();
+  const { setSearchOpen, jumpToSeq, selectTask, setPrimaryNav } = useSwarmActions();
   const ctl = useSwarmControllers();
-  const { client, searchOpen } = useShallowSwarm((s) => ({ client: s.client, searchOpen: s.searchOpen }));
+  const { client, searchOpen, tasks } = useShallowSwarm((s) => ({ client: s.client, searchOpen: s.searchOpen, tasks: s.tasks }));
+  const recent = useMemo(() => [...tasks].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_RECENT), [tasks]);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -57,14 +74,40 @@ export function SearchModal() {
   }, [client, ctl, query, searchOpen]);
 
   useEffect(() => {
-    if (hits.length > 0) optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeIndex, hits.length]);
+    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex]);
 
-  const selectHit = (hit: SearchHit) => {
+  const searchedFor = query.trim();
+  const groups = useMemo(() => groupByTask(hits), [hits]);
+  // One flat list drives the keyboard: hits in the order they are drawn, or recent tasks before anything is typed.
+  const items: Item[] = searchedFor
+    ? searching
+      ? []
+      : groups.flatMap((g) => g.hits.map((hit) => ({ kind: 'hit' as const, hit })))
+    : recent.map((task) => ({ kind: 'task' as const, task }));
+
+  const choose = (item: Item | undefined) => {
+    if (!item) return;
     setSearchOpen(false);
-    void jumpToSeq(hit.taskId, hit.seq, 'chat');
+    if (item.kind === 'hit') void jumpToSeq(item.hit.taskId, item.hit.seq, 'chat');
+    else {
+      setPrimaryNav('task');
+      void selectTask(item.task.id);
+    }
   };
-  const visibleHits = !searching && query.trim().length > 0 ? hits : [];
+  const optionProps = (idx: number) => ({
+    ref: (el: HTMLButtonElement | null) => {
+      optionRefs.current[idx] = el;
+    },
+    id: `search-hit-${idx}`,
+    type: 'button' as const,
+    role: 'option',
+    'aria-selected': idx === activeIndex,
+    onMouseMove: () => setActiveIndex(idx),
+    onClick: () => choose(items[idx]),
+    className: cn('w-full cursor-pointer rounded-lg px-3 py-2 text-left text-ui transition-colors', idx === activeIndex && 'bg-accent'),
+  });
+  let next = 0;
 
   return (
     <QuickModal
@@ -75,52 +118,49 @@ export function SearchModal() {
       icon={<Search className="size-4 shrink-0 text-muted-foreground" />}
       query={query}
       onQueryChange={setQuery}
-      placeholder="搜索任务标题、对话消息或看板记录（支持中文全文检索）…"
+      placeholder="搜索任务标题和消息"
       listId="search-results-listbox"
-      expanded={visibleHits.length > 0}
-      activeDescendant={visibleHits.length > 0 ? `search-hit-${activeIndex}` : undefined}
-      itemCount={visibleHits.length}
-      onStep={(d) => setActiveIndex((p) => (p + d + visibleHits.length) % visibleHits.length)}
-      onConfirm={() => {
-        if (visibleHits[activeIndex]) selectHit(visibleHits[activeIndex]!);
-      }}
+      expanded={items.length > 0}
+      activeDescendant={items.length > 0 ? `search-hit-${activeIndex}` : undefined}
+      itemCount={items.length}
+      onStep={(d) => setActiveIndex((p) => (p + d + items.length) % items.length)}
+      onConfirm={() => choose(items[activeIndex])}
     >
-      <div className="max-h-[380px] overflow-y-auto p-2">
-        {!query.trim() ? (
-          <EmptyState>输入关键词以检索任务与共享看板消息</EmptyState>
-        ) : searching ? (
+      <div className="max-h-[420px] overflow-y-auto p-2">
+        {searchedFor && searching ? (
           <EmptyState>检索中…</EmptyState>
-        ) : hits.length === 0 ? (
+        ) : searchedFor && hits.length === 0 ? (
           <EmptyState>未找到包含「{query}」的记录</EmptyState>
-        ) : (
-          <div id="search-results-listbox" className="space-y-1" role="listbox" aria-label="搜索结果">
-            {hits.map((hit, idx) => (
-              <button
-                key={`${hit.taskId}-${hit.seq ?? 'title'}-${idx}`}
-                ref={(el) => {
-                  optionRefs.current[idx] = el;
-                }}
-                id={`search-hit-${idx}`}
-                type="button"
-                role="option"
-                aria-selected={idx === activeIndex}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => selectHit(hit)}
-                className={`w-full cursor-pointer space-y-0.5 rounded-xl px-3 py-2.5 text-left transition-colors ${idx === activeIndex ? 'bg-accent' : 'hover:bg-accent'}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-ui font-medium text-foreground">{hit.title}</span>
-                  {hit.seq !== null && (
-                    <Badge variant="info" className="shrink-0 rounded-sm font-mono">
-                      <Hash className="size-2.5" />
-                      {hit.seq}
-                    </Badge>
-                  )}
-                </div>
-                <div className="line-clamp-2 text-xs text-muted-foreground">
-                  <MarkdownContent content={hit.snippet} inline interactiveLinks={false} />
-                </div>
+        ) : items.length === 0 ? (
+          <EmptyState>还没有任务</EmptyState>
+        ) : !searchedFor ? (
+          <div id="search-results-listbox" role="listbox" aria-label="最近的任务">
+            <SectionLabel className="px-3 py-1.5">最近的任务</SectionLabel>
+            {recent.map((task, idx) => (
+              <button key={task.id} {...optionProps(idx)}>
+                <span className="flex items-center gap-3">
+                  <span className="min-w-0 flex-1 truncate">{task.title}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{formatRelativeTime(task.updatedAt)}</span>
+                </span>
               </button>
+            ))}
+          </div>
+        ) : (
+          <div id="search-results-listbox" className="space-y-2" role="listbox" aria-label="搜索结果">
+            {groups.map((g) => (
+              <div key={g.taskId} role="group" aria-label={g.title}>
+                <SectionLabel className="truncate px-3 py-1.5">{g.title}</SectionLabel>
+                {g.hits.map((hit) => {
+                  const idx = next++;
+                  return (
+                    <button key={`${hit.seq ?? 'title'}-${idx}`} {...optionProps(idx)}>
+                      <span className="line-clamp-2">
+                        {hit.seq === null ? '打开任务' : <MarkdownContent content={hit.snippet} inline interactiveLinks={false} />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             ))}
           </div>
         )}

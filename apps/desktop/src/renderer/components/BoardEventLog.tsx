@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Hash } from 'lucide-react';
 import { BACKEND_LABEL, type BoardEventKind } from '@swarmide/shared';
 import { Badge, Button, Card, EmptyState } from '@/components/ui';
+import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { MarkdownContent } from './MarkdownContent';
@@ -38,16 +39,19 @@ export function BoardEventLog() {
             <Button
               key={k}
               type="button"
-              variant={kindFilter === k ? 'default' : 'outline'}
+              variant="ghost"
+              aria-pressed={kindFilter === k}
               size="sm"
               onClick={() => setKindFilter(k)}
-              className="h-6 rounded-full px-2.5 text-xs"
+              className={cn(
+                'h-7 px-2.5 text-xs font-normal text-muted-foreground',
+                kindFilter === k && 'bg-accent font-medium text-foreground',
+              )}
             >
               {k === 'all' ? `全部 (${boardEvents.length})` : KIND_LABELS[k]}
             </Button>
           ))}
         </div>
-        <span className="font-mono text-2xs text-muted-foreground">head #{snapshot.headSeq ?? 0}</span>
       </div>
 
       <div className="flex-1 overflow-y-auto px-6 pt-2 pb-4">
@@ -66,7 +70,7 @@ export function BoardEventLog() {
               <Card
                 key={ev.seq}
                 id={`board-seq-${ev.seq}`}
-                className={`gap-2 p-3.5 shadow-none transition-colors ${highlightedSeq === ev.seq ? 'seq-highlight border-warning-line' : 'hover:border-input'}`}
+                className={`gap-2 border-transparent bg-transparent p-3 shadow-none transition-colors ${highlightedSeq === ev.seq ? 'seq-highlight border-warning-line' : 'hover:bg-accent'}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -78,7 +82,7 @@ export function BoardEventLog() {
                       <Hash className="size-2.5" />
                       {ev.seq}
                     </button>
-                    <Badge variant="outline" className="rounded-sm bg-surface text-muted-foreground">
+                    <Badge variant="outline" className="rounded-sm border-transparent bg-muted text-muted-foreground">
                       {KIND_LABELS[ev.kind]}
                     </Badge>
                     {ev.from.kind === 'seat' && <SeatAvatar handle={senderHandle} size={18} />}

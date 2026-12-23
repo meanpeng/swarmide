@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BellRing } from 'lucide-react';
-import { Button, PageSection, SegmentedControl, Switch } from '@/components/ui';
+import { Button, ListGroup, PageSection, SegmentedControl, Switch } from '@/components/ui';
 import {
   NOTIFICATION_DELIVERY_OPTIONS,
   sendTestNotification,
@@ -44,7 +44,7 @@ export function NotificationSettings() {
   return (
     <PageSection
       title="系统通知"
-      desc="在需要你介入或任务完成一轮时发送操作系统通知，点击通知可直接切回对应任务。设置保存在本机。"
+      desc="需要你处理或一轮任务完成时提醒，点击通知回到对应任务。"
       testId="settings-notifications"
       action={
         <Button type="button" variant="outline" size="sm" data-testid="notification-test-btn" onClick={onTest}>
@@ -63,7 +63,7 @@ export function NotificationSettings() {
         </div>
       )}
 
-      <div className="divide-y divide-border rounded-xl border border-border bg-card">
+      <ListGroup>
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div>
             <div className="text-sm font-medium text-foreground">启用系统通知</div>
@@ -104,9 +104,9 @@ export function NotificationSettings() {
             onCheckedChange={(silent) => updateNotificationSettings({ silent })}
           />
         </div>
-      </div>
+      </ListGroup>
 
-      <div className="divide-y divide-border rounded-xl border border-border bg-card">
+      <ListGroup>
         {EVENT_ROWS.map((row) => (
           <div key={row.key} className="flex items-center justify-between gap-3 px-4 py-2.5">
             <div>
@@ -122,7 +122,7 @@ export function NotificationSettings() {
             />
           </div>
         ))}
-      </div>
+      </ListGroup>
     </PageSection>
   );
 }
