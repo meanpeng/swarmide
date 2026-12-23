@@ -245,7 +245,7 @@ describe('RightPanel: wrap-up receipt and idle history seats', () => {
     render(<App injectedClient={h.client} />);
     await user.click(await screen.findByText('已打开任务'));
     await openRightPanel(user);
-    await screen.findByText('环境');
+    await screen.findByTestId('context-headline');
     expect(screen.queryByTestId('idle-seats-toggle')).not.toBeInTheDocument();
 
     await act(async () => {

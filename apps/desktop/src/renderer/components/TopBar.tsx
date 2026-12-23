@@ -1,6 +1,19 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal, type LucideIcon } from 'lucide-react';
-import { Badge, Button, Input, Separator, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui';
+import { Ellipsis, FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal, type LucideIcon } from 'lucide-react';
+import {
+  Badge,
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Input,
+  TabsList,
+  TabsTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, type CenterTab } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
@@ -98,8 +111,8 @@ export function TopBar() {
   };
 
   return (
-    <header className="h-11 shrink-0 border-b border-border bg-background/95 backdrop-blur-sm px-4 flex items-center justify-between gap-3 drag-region select-none">
-      <div className="flex items-center gap-3 min-w-0 no-drag">
+    <header className="h-11 shrink-0 border-b border-border bg-background pl-4 pr-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 drag-region select-none">
+      <div className="flex min-w-0 no-drag">
         {editingTitle && activeTaskId ? (
           <Input
             autoFocus
@@ -135,22 +148,27 @@ export function TopBar() {
             {displayTitle}
           </h1>
         )}
+      </div>
 
+      <div className="no-drag">
         {activeTaskId && (
-          <TabsList aria-label="任务视图切换" className="h-7 shrink-0 p-0.5">
+          <TabsList aria-label="任务视图切换" className="h-7 shrink-0 bg-transparent p-0">
             {VIEW_TABS.map((tab) => (
-              <TabsTrigger key={tab.id} value={tab.id} className="h-6 px-2.5 text-xs">
+              <TabsTrigger
+                key={tab.id}
+                value={tab.id}
+                className="h-7 px-2.5 text-ui shadow-none data-[state=active]:bg-accent data-[state=active]:shadow-none"
+              >
                 {tab.label}
               </TabsTrigger>
             ))}
           </TabsList>
         )}
+      </div>
 
+      <div className="flex min-w-0 items-center justify-end gap-1.5 no-drag">
         {activeMembers.length > 0 && !rightPanelOpen && (
-          <div
-            data-testid="topbar-member-capsules"
-            className="hidden lg:flex items-center gap-1 pl-2.5 border-l border-border min-w-0 shrink-[4] overflow-hidden"
-          >
+          <div data-testid="topbar-member-capsules" className="hidden lg:flex items-center min-w-0 shrink-[4] overflow-hidden">
             {activeMembers.slice(0, MAX_VISIBLE_CAPSULES).map((seat) => {
               const isFocused = focusSeatId === seat.id;
               return (
@@ -160,27 +178,22 @@ export function TopBar() {
                   variant="ghost"
                   size="sm"
                   onClick={() => setFocusSeatId(isFocused ? null : seat.id)}
-                  className={cn(
-                    'h-6 rounded-full p-0.5 xl:pl-1 xl:pr-2 text-xs border shrink-0',
-                    isFocused
-                      ? 'bg-info-subtle border-info-line text-info-subtle-foreground hover:bg-info-subtle'
-                      : 'bg-muted border-border text-foreground hover:bg-accent',
-                  )}
+                  className={cn('h-7 rounded-md px-1 text-xs shrink-0', isFocused && 'bg-accent')}
+                  aria-label={`@${seat.handle}`}
                   title={isFocused ? `@${seat.handle}：点击返回全局对话` : `@${seat.handle}：点击切入聚焦视角`}
                 >
                   <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} />
-                  <span className="hidden xl:inline max-w-[72px] truncate">{seat.handle}</span>
                 </Button>
               );
             })}
             {activeMembers.length > MAX_VISIBLE_CAPSULES && (
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 data-testid="topbar-member-overflow"
                 onClick={() => setRightPanelOpen(true)}
-                className="h-6 rounded-full px-2 text-xs text-muted-foreground shrink-0"
+                className="h-7 rounded-md px-1.5 text-xs text-muted-foreground shrink-0"
                 title={`其余成员：${activeMembers
                   .slice(MAX_VISIBLE_CAPSULES)
                   .map((m) => m.handle)
@@ -191,9 +204,6 @@ export function TopBar() {
             )}
           </div>
         )}
-      </div>
-
-      <div className="flex items-center gap-1.5 shrink-0 no-drag">
         {backgroundPendingCount > 0 && (
           <Button
             type="button"
@@ -216,20 +226,6 @@ export function TopBar() {
         )}
 
         <div className="inline-flex items-center gap-0.5">
-          <TopBarIconBtn
-            icon={FolderOpen}
-            disabled={!effectiveProjectDir}
-            onClick={() => effectiveProjectDir && void window.swarmDesktop?.openInFinder(effectiveProjectDir)}
-            label={effectiveProjectDir ? `在 Finder 中打开 ${effectiveProjectDir}` : '纯对话任务无项目目录'}
-            tip={effectiveProjectDir ? '在 Finder 中打开目录' : '纯对话任务无项目目录'}
-          />
-          <TopBarIconBtn
-            icon={Terminal}
-            disabled={!effectiveProjectDir}
-            onClick={() => effectiveProjectDir && void window.swarmDesktop?.openInTerminal(effectiveProjectDir)}
-            label={effectiveProjectDir ? '在终端中打开项目目录' : '纯对话任务无项目目录'}
-            tip={effectiveProjectDir ? '在终端中打开' : '纯对话任务无项目目录'}
-          />
           {activeTaskId && (
             <TopBarIconBtn
               icon={SquareTerminal}
@@ -242,7 +238,32 @@ export function TopBar() {
               tip="内置终端（⌃`）"
             />
           )}
-          <Separator orientation="vertical" className="mx-0.5 h-3.5" />
+          {effectiveProjectDir && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="项目目录"
+                  title="项目目录"
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <Ellipsis className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInFinder(effectiveProjectDir)}>
+                  <FolderOpen className="text-muted-foreground" />
+                  <span>在 Finder 中打开</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInTerminal(effectiveProjectDir)}>
+                  <Terminal className="text-muted-foreground" />
+                  <span>在系统终端中打开</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <TopBarIconBtn
             icon={PanelRight}
             active={rightPanelOpen}

@@ -15,7 +15,7 @@ import {
 } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import { expandActionDock } from './actionDockTestUtils';
+import { expandActionDock, pageDockTo } from './actionDockTestUtils';
 import { bootStandardApp, createDeferred, makeSeat, makeStaffingRow, renderWithSwarm } from '../test/componentTestHelpers';
 import { AskUserWizard } from './cards/AskUserPanel';
 import { SeatRecoveryBanner } from './cards/SeatRecoveryBanner';
@@ -301,8 +301,7 @@ describe('Gate cards, ActionDock, recovery banners, global approvals & notices',
     await waitFor(() => expect(screen.getByTestId('composer-action-dock')).toHaveTextContent('待你处理4'));
     expect(screen.queryByTestId('global-approval-badge')).not.toBeInTheDocument();
 
-    await expandActionDock();
-    const card1 = await screen.findByTestId(`approval-card-${seed.regularApprovalId}`);
+    const card1 = await pageDockTo((dock) => within(dock).queryByTestId(`approval-card-${seed.regularApprovalId}`));
     await user.click(Array.from(card1.querySelectorAll('button')).find((b) => b.textContent === '拒绝')!);
     await waitFor(() => expect(screen.queryByTestId(`approval-card-${seed.regularApprovalId}`)).not.toBeInTheDocument());
 

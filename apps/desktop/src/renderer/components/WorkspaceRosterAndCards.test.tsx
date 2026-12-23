@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { CommandParams, TaskId } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, createTempDir, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
 import { ApprovalCard } from './cards/ApprovalCard';
-import { expandActionDock } from './actionDockTestUtils';
+import { pageDockTo } from './actionDockTestUtils';
 import { createDeferred, makeApprovalRequest, makeStaffingRow, renderWithSwarm } from '../test/componentTestHelpers';
 
 const leadSpec = { backend: 'claude-code' as const, modelId: 'claude-opus-5-5', effort: 'medium' as const };
@@ -21,7 +21,7 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     renderWithSwarm(
       h.client,
       <ApprovalCard
-        compact
+        inDock
         approval={makeApprovalRequest('apr-long', {
           taskId: 'task-ui-polish' as TaskId,
           sessionId: 'sess-1' as never,
@@ -50,8 +50,8 @@ describe('ApprovalCard, ReviewEscalationCard & Workspace Roster UI contracts', (
     const seed = await seedStandardWorkspace(h);
     const { client, calls } = wrapKernelClient(h.client);
     render(<App injectedClient={client} />);
-    expect(await expandActionDock()).toHaveTextContent('需要你决定');
-    const reopen = await screen.findByRole('button', { name: '退回继续修复' });
+    const reopen = await pageDockTo((dock) => within(dock).queryByRole('button', { name: '退回继续修复' }));
+    expect(screen.getByTestId('composer-action-dock')).toHaveTextContent('需要你决定');
     fireEvent.click(reopen);
     fireEvent.click(reopen);
     await waitFor(() => {

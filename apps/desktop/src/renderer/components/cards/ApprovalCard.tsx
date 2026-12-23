@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight, Folder, ShieldAlert, Terminal } from 'lucide-react';
 import type { ApprovalRequest } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button, FeedbackLine } from '@/components/ui';
+import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { SeatAvatar } from '../../lib/avatars';
 import { errorMessage } from '../shared';
 
-export function ApprovalCard({ approval, compact = false }: { approval: ApprovalRequest; compact?: boolean }) {
+export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalRequest; inDock?: boolean }) {
   const { getSeatHandle, respondApproval } = useSwarmActions();
   const [expanded, setExpanded] = useState(false);
   const [commandExpanded, setCommandExpanded] = useState(false);
@@ -31,7 +32,14 @@ export function ApprovalCard({ approval, compact = false }: { approval: Approval
   return (
     <div
       data-testid={`approval-card-${approval.id}`}
-      className={`space-y-2 rounded-xl border ${compact ? 'px-3 py-2.5' : 'p-3.5'} ${approval.hardGate || approval.sandboxEscape ? 'border-destructive-line bg-destructive-subtle' : 'border-warning-line bg-warning-subtle'}`}
+      className={cn(
+        'space-y-2',
+        inDock ? 'px-1' : 'rounded-xl border p-3.5',
+        !inDock &&
+          (approval.hardGate || approval.sandboxEscape
+            ? 'border-destructive-line bg-destructive-subtle'
+            : 'border-warning-line bg-warning-subtle'),
+      )}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">

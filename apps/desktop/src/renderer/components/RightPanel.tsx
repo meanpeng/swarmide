@@ -32,6 +32,7 @@ import { IdleSeatsGroup } from './IdleSeatsGroup';
 import { partitionMemberSeats } from './taskWrapUp';
 import { useIntervalNow } from './shared';
 import { EphemeralTag } from './EphemeralTag';
+import { StageTrack } from './StageTrack';
 import { currentAssignmentOf } from './timeline/mainline';
 
 const CONTEXT_UNKNOWN_HINT = '该后端没有上报上下文窗口大小，所以算不出占用比例；已用量（如有）仍会照实显示。不影响正常使用。';
@@ -125,7 +126,7 @@ export function RightPanel() {
   if (!snapshot) {
     const draftProject = draftConfig.projectDir ? shortenPath(draftConfig.projectDir) : null;
     return (
-      <aside className="w-[260px] shrink-0 h-full border-l border-border bg-surface flex flex-col overflow-y-auto select-none">
+      <aside className="w-[280px] shrink-0 h-full border-l border-border bg-background flex flex-col overflow-y-auto select-none">
         <section className="px-4 py-4 space-y-2.5 border-b border-border">
           <SectionLabel>环境</SectionLabel>
           <div className="flex items-center justify-between gap-1.5">
@@ -193,101 +194,8 @@ export function RightPanel() {
   const idleSeats = seatGroups?.idle ?? [];
 
   return (
-    <aside className="w-[260px] shrink-0 h-full border-l border-border bg-surface flex flex-col overflow-y-auto select-none">
-      <section className="px-4 py-3.5 space-y-2.5 border-b border-border">
-        <SectionLabel>环境</SectionLabel>
-        {activeSeat && (
-          <div className="space-y-2 text-ui text-foreground">
-            <button
-              type="button"
-              onClick={() => task.projectDir && void window.swarmDesktop?.openInFinder(task.projectDir)}
-              disabled={!projectInfo}
-              className="w-full flex items-center gap-2 text-left group disabled:cursor-default cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-              title={task.projectDir ?? '纯对话任务（未绑定目录）'}
-            >
-              <Folder className="size-3.5 text-muted-foreground shrink-0" />
-              {projectInfo ? (
-                <span className="truncate text-ui text-foreground group-hover:text-info-subtle-foreground transition-colors">
-                  <span className="font-medium">{projectInfo.folderName}</span>
-                  <span className="text-muted-foreground ml-1 text-xs">{projectInfo.displayPath}</span>
-                </span>
-              ) : (
-                <span className="text-xs text-muted-foreground">纯对话（无本地目录）</span>
-              )}
-            </button>
-            {(seatWorktree || task.integrationBranch || task.projectDir) && (
-              <div className="flex items-center gap-2 min-w-0 text-muted-foreground">
-                <GitBranch className="size-3.5 shrink-0" />
-                <span className="truncate font-mono text-xs text-foreground-secondary">
-                  {seatWorktree?.branch ?? task.integrationBranch ?? 'main'}
-                </span>
-                {seatWorktree?.dirty && (
-                  <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-2xs">
-                    未提交
-                  </Badge>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
+    <aside className="w-[280px] shrink-0 h-full border-l border-border bg-background flex flex-col overflow-y-auto select-none">
       <WrapUpReceiptCard taskId={task.id} boardEvents={boardEvents} />
-
-      <section className="px-4 py-3.5 space-y-2 border-b border-border">
-        <div className="flex items-center justify-between">
-          <SectionLabel as="span">上下文</SectionLabel>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={async () => {
-              if (!activeSeat || compacting) return;
-              setCompacting(true);
-              try {
-                await compactSeat(activeSeat.id);
-              } finally {
-                setCompacting(false);
-              }
-            }}
-            disabled={!activeSeat || compacting || !activeSession?.context}
-            title={!activeSession?.context ? COMPACT_DISABLED_HINT : '把较早的对话压缩成摘要，腾出上下文空间'}
-            className="h-6 px-2 text-2xs"
-          >
-            {compacting ? '压缩中…' : '压缩'}
-          </Button>
-        </div>
-        <div className="flex items-baseline justify-between gap-2">
-          <span
-            className={cn('text-xs font-medium', ctx.isUnknown ? 'text-muted-foreground' : 'text-foreground')}
-            data-testid="context-headline"
-            title={ctx.headline === '窗口未知' ? CONTEXT_UNKNOWN_HINT : undefined}
-          >
-            {ctx.headline}
-          </span>
-          <span
-            className="text-2xs text-muted-foreground tabular-nums"
-            data-testid="context-detail"
-            title={ctx.isEstimated ? '包含内核估算口径（标注 ≈）' : undefined}
-          >
-            {ctx.detail}
-          </span>
-        </div>
-        <div className="relative">
-          {ctx.percent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-secondary overflow-hidden">
-              <div
-                data-testid="context-progress-fill"
-                className="h-full rounded-full bg-primary transition-all duration-300"
-                style={{ width: `${ctx.percent}%` }}
-              />
-            </div>
-          ) : (
-            <Progress value={0} className="h-1.5" />
-          )}
-        </div>
-        {activeSeat && <SessionMetrics session={activeSession} running={activeSeat.runtime === 'running'} />}
-      </section>
 
       <section className="px-4 py-3.5 space-y-2.5 flex-1">
         <SectionLabel>本任务成员 ({memberSeats.length})</SectionLabel>
@@ -367,6 +275,14 @@ export function RightPanel() {
                     </div>
                   </div>
                   <MemberDoingLine seat={seat} assignment={assignment} />
+                  {assignment && (
+                    <div className="mt-1.5 mb-0.5 pl-[30px]">
+                      <StageTrack
+                        state={assignment.state}
+                        waitingOnUser={assignment.state === 'needs_user' || seat.runtime === 'awaiting_approval'}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -377,6 +293,98 @@ export function RightPanel() {
           </EmptyState>
         )}
         <IdleSeatsGroup seats={idleSeats} />
+      </section>
+
+      <section className="border-t border-border px-4 pt-3 pb-1 space-y-2">
+        <div className="flex items-center justify-between">
+          <SectionLabel as="span">上下文</SectionLabel>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              if (!activeSeat || compacting) return;
+              setCompacting(true);
+              try {
+                await compactSeat(activeSeat.id);
+              } finally {
+                setCompacting(false);
+              }
+            }}
+            disabled={!activeSeat || compacting || !activeSession?.context}
+            title={!activeSession?.context ? COMPACT_DISABLED_HINT : '把较早的对话压缩成摘要，腾出上下文空间'}
+            className="h-6 px-2 text-2xs"
+          >
+            {compacting ? '压缩中…' : '压缩'}
+          </Button>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <span
+            className={cn('text-xs font-medium', ctx.isUnknown ? 'text-muted-foreground' : 'text-foreground')}
+            data-testid="context-headline"
+            title={ctx.headline === '窗口未知' ? CONTEXT_UNKNOWN_HINT : undefined}
+          >
+            {ctx.headline}
+          </span>
+          <span
+            className="text-2xs text-muted-foreground tabular-nums"
+            data-testid="context-detail"
+            title={ctx.isEstimated ? '包含内核估算口径（标注 ≈）' : undefined}
+          >
+            {ctx.detail}
+          </span>
+        </div>
+        <div className="relative">
+          {ctx.percent !== null ? (
+            <div className="h-1.5 w-full rounded-full bg-secondary overflow-hidden">
+              <div
+                data-testid="context-progress-fill"
+                className="h-full rounded-full bg-primary transition-all duration-300"
+                style={{ width: `${ctx.percent}%` }}
+              />
+            </div>
+          ) : (
+            <Progress value={0} className="h-1.5" />
+          )}
+        </div>
+        {activeSeat && <SessionMetrics session={activeSession} running={activeSeat.runtime === 'running'} />}
+      </section>
+
+      <section className="px-4 pt-2 pb-3.5">
+        {activeSeat && (
+          <div className="space-y-2 text-ui text-foreground">
+            <button
+              type="button"
+              onClick={() => task.projectDir && void window.swarmDesktop?.openInFinder(task.projectDir)}
+              disabled={!projectInfo}
+              className="w-full flex items-center gap-2 text-left group disabled:cursor-default cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              title={task.projectDir ?? '纯对话任务（未绑定目录）'}
+            >
+              <Folder className="size-3.5 text-muted-foreground shrink-0" />
+              {projectInfo ? (
+                <span className="truncate text-ui text-foreground group-hover:text-info-subtle-foreground transition-colors">
+                  <span className="font-medium">{projectInfo.folderName}</span>
+                  <span className="text-muted-foreground ml-1 text-xs">{projectInfo.displayPath}</span>
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground">纯对话（无本地目录）</span>
+              )}
+            </button>
+            {(seatWorktree || task.integrationBranch || task.projectDir) && (
+              <div className="flex items-center gap-2 min-w-0 text-muted-foreground">
+                <GitBranch className="size-3.5 shrink-0" />
+                <span className="truncate font-mono text-xs text-foreground-secondary">
+                  {seatWorktree?.branch ?? task.integrationBranch ?? 'main'}
+                </span>
+                {seatWorktree?.dirty && (
+                  <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-2xs">
+                    未提交
+                  </Badge>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       <Dialog

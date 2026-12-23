@@ -9,3 +9,23 @@ export async function expandActionDock(): Promise<HTMLElement> {
   await waitFor(() => expect(within(dock).getByTestId('action-dock-body')).toBeInTheDocument());
   return dock;
 }
+
+/** The dock shows one item at a time: page forward from the first until `find` returns an element on screen. */
+export async function pageDockTo<T extends HTMLElement>(find: (dock: HTMLElement) => T | null): Promise<T> {
+  const dock = await expandActionDock();
+  const press = (name: string) => {
+    const btn = within(dock).queryByRole('button', { name });
+    if (!btn || (btn as HTMLButtonElement).disabled) return false;
+    fireEvent.click(btn);
+    return true;
+  };
+  while (press('上一项'));
+  const onScreen = () => {
+    const el = find(dock);
+    return el && !el.closest('[hidden]') ? el : null;
+  };
+  let hit = onScreen();
+  while (!hit && press('下一项')) hit = onScreen();
+  if (!hit) throw new Error('No dock page matches');
+  return hit;
+}

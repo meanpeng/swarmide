@@ -8,23 +8,26 @@ import { ApprovalCard } from './ApprovalCard';
 
 const needsIndividualConfirmation = (a: ApprovalRequest): boolean => a.hardGate || a.sandboxEscape === true || a.networkEgress === true;
 
-export function ApprovalGroups({ approvals, compact = false }: { approvals: ApprovalRequest[]; compact?: boolean }) {
+/** Approvals that must each be confirmed alone, and the rest grouped by member (those may be allowed together). */
+export function partitionApprovals(approvals: readonly ApprovalRequest[]) {
+  const strict: ApprovalRequest[] = [];
+  const map = new Map<string, ApprovalRequest[]>();
+  for (const a of approvals) {
+    if (needsIndividualConfirmation(a)) strict.push(a);
+    else {
+      const key = `${a.taskId}:${a.seatId}`;
+      map.set(key, [...(map.get(key) ?? []), a]);
+    }
+  }
+  return { strict, groups: [...map.entries()] };
+}
+
+export function ApprovalGroups({ approvals, inDock = false }: { approvals: ApprovalRequest[]; inDock?: boolean }) {
   const { getSeatHandle, respondApprovalBatch } = useSwarmActions();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
 
-  const { strict, groups } = useMemo(() => {
-    const strictList: ApprovalRequest[] = [];
-    const map = new Map<string, ApprovalRequest[]>();
-    for (const a of approvals) {
-      if (needsIndividualConfirmation(a)) strictList.push(a);
-      else {
-        const key = `${a.taskId}:${a.seatId}`;
-        map.set(key, [...(map.get(key) ?? []), a]);
-      }
-    }
-    return { strict: strictList, groups: [...map.entries()] };
-  }, [approvals]);
+  const { strict, groups } = useMemo(() => partitionApprovals(approvals), [approvals]);
 
   const allowAll = async (key: string, list: ApprovalRequest[]) => {
     setBusyKey(key);
@@ -43,14 +46,16 @@ export function ApprovalGroups({ approvals, compact = false }: { approvals: Appr
       {strict.length > 0 && (
         <section
           data-testid="approval-group-strict"
-          className="space-y-2 rounded-xl border border-destructive-line bg-destructive-subtle p-2"
+          className={inDock ? undefined : 'space-y-2 rounded-xl border border-destructive-line bg-destructive-subtle p-2'}
         >
-          <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-destructive-subtle-foreground">
-            <ShieldAlert className="size-3.5 shrink-0" />
-            <span>必须逐条确认（{strict.length}）：硬门禁 / 沙箱外执行 / 网络外发，不参与批量</span>
-          </div>
+          {!inDock && (
+            <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-destructive-subtle-foreground">
+              <ShieldAlert className="size-3.5 shrink-0" />
+              <span>必须逐条确认（{strict.length}）：硬门禁 / 沙箱外执行 / 网络外发，不参与批量</span>
+            </div>
+          )}
           {strict.map((ap) => (
-            <ApprovalCard key={ap.id} approval={ap} compact={compact} />
+            <ApprovalCard key={ap.id} approval={ap} inDock={inDock} />
           ))}
         </section>
       )}
@@ -81,7 +86,7 @@ export function ApprovalGroups({ approvals, compact = false }: { approvals: Appr
               </p>
             )}
             {list.map((ap) => (
-              <ApprovalCard key={ap.id} approval={ap} compact={compact} />
+              <ApprovalCard key={ap.id} approval={ap} inDock={inDock} />
             ))}
           </section>
         );
