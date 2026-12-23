@@ -118,6 +118,16 @@ test('shutdown records an interrupted active turn with both checkpoints availabl
 
 test('capture index reuse is bounded and notices changes to rules and restored paths', async (t) => {
   const { kernel, taskId, wt, seat, repo } = await fixture(t);
+  // A clean filter from the machine's own config (Git LFS on CI runners) would rightly disable the reuse under test.
+  const machineConfig = { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  const previousConfig = Object.keys(machineConfig).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, machineConfig);
+  t.after(() => {
+    for (const [key, value] of previousConfig) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
   const root = path.join(repo, '.git', 'swarmide-checkpoint-indexes');
   const capture = async (phase: string) => {
     const ref = checkpointRef(taskId, seat.id, 'kt_cacheTest', phase);

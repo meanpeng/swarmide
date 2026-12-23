@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { BACKEND_LABEL, type PermissionSettings, type PermissionSettingsPatch } from '@swarmide/shared';
-import { Badge, Button, Card, Input, Switch, PageSection } from '@/components/ui';
+import { Badge, Button, Input, ListGroup, PageSection, Switch } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { errorMessage } from './shared';
 
@@ -10,6 +10,21 @@ const THRESHOLD_OPTIONS = [
   { value: 0.9, label: '0.90（严格）' },
   { value: 0.95, label: '0.95（极严）' },
 ] as const;
+
+/** One plain sentence; the exact rules, which matter for a security setting, stay one click away. */
+function Explained({ summary, children }: { summary: string; children: ReactNode }) {
+  return (
+    <div className="text-xs leading-relaxed text-muted-foreground">
+      {summary}
+      <details className="mt-0.5">
+        <summary className="w-fit cursor-pointer list-none underline underline-offset-4 hover:text-foreground [&::-webkit-details-marker]:hidden">
+          详细规则
+        </summary>
+        <p className="mt-1">{children}</p>
+      </details>
+    </div>
+  );
+}
 
 export function PermissionNoiseSettings() {
   const { pushNotice } = useSwarmActions();
@@ -106,7 +121,7 @@ export function PermissionNoiseSettings() {
       desc="少弹窗而不放宽底线：推送、递归删除、读写凭证、网络外发等硬门禁永远需要你确认。"
       testId="permission-noise-settings"
     >
-      <Card className="gap-0 divide-y divide-border overflow-hidden rounded-xl bg-card shadow-none">
+      <ListGroup>
         {(['claude-code'] as const).map((backend) => (
           <div key={backend} className="flex items-start justify-between gap-4 px-4 py-3.5">
             <div className="space-y-0.5">
@@ -119,10 +134,10 @@ export function PermissionNoiseSettings() {
                   </Badge>
                 )}
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <Explained summary="命令只能写工作树和临时目录，默认不能读凭证、不能联网，越界时仍会问你。">
                 主控的命令在系统沙箱里运行：只能写工作树与临时目录，不能读 ~/.ssh 等凭证，默认不能联网，脚本、heredoc、npm run
                 不再逐条弹窗。沙箱拦下后要求「沙箱外执行」或联网时仍会弹窗确认。成员始终在沙箱内运行，不受此开关影响：被拦下的命令由成员申请、主控决定。修改后下一回合生效。
-              </p>
+              </Explained>
             </div>
             <Switch
               className="mt-0.5"
@@ -138,12 +153,12 @@ export function PermissionNoiseSettings() {
         <div className="flex items-start justify-between gap-4 px-4 py-3.5">
           <div className="space-y-0.5">
             <div className="text-ui font-medium text-foreground">无沙箱时：自动放行未被改动的项目验证脚本</div>
-            <p className="text-xs leading-relaxed text-muted-foreground">
+            <Explained summary="沙箱不可用时，测试、类型检查等项目脚本不再逐条询问。">
               适用于主控沙箱关闭或本机沙箱不可用时的自动编辑主控：<code className="font-mono">npm test</code>、
               <code className="font-mono">npm run typecheck/lint/build</code>、<code className="font-mono">npx tsc --noEmit</code>、
               <code className="font-mono">node --test</code> 等，且 package.json
               里的脚本体不含联网、推送、删除、提权，并且自任务开始后没有被改动过。
-            </p>
+            </Explained>
           </div>
           <Switch
             className="mt-0.5"
@@ -167,11 +182,11 @@ export function PermissionNoiseSettings() {
                     : '未配置 API Key'}
                 </Badge>
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <Explained summary="规则判断不了的命令交给 AI 评分，全部达标才放行一次，其余仍会问你。">
                 当规则无法静态放行灰区命令（如 <code className="font-mono">node -e</code>、<code className="font-mono">python3 -c</code>
                 、变量展开、heredoc）时，调用 TypeSafe System One（<code className="font-mono">jev-latest</code>
                 ）做多维度安全评分；所有维度同时达到阈值才单次放行，硬门禁与沙箱外执行永不走 AI，超时或异常自动回退弹窗确认。
-              </p>
+              </Explained>
             </div>
             <Switch
               className="mt-0.5"
@@ -267,7 +282,7 @@ export function PermissionNoiseSettings() {
             </div>
           </div>
         </div>
-      </Card>
+      </ListGroup>
       <p className="text-xs text-muted-foreground" data-testid="agy-full-access-note">
         Antigravity 成员单独开启「完全放行」时，部分操作仍可能要求确认。主控开启时会使用免审批会话。
       </p>

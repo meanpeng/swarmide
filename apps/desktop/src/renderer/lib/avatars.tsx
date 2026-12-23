@@ -81,30 +81,26 @@ const PERMISSION_LABELS: Record<PermissionProfile, string> = {
 };
 export const formatPermissionLabel = (profile: PermissionProfile): string => PERMISSION_LABELS[profile];
 
-const RUNTIME_STYLES: Record<SeatRuntime, { text: string; dotClass: string; badgeClass: string }> = {
+const RUNTIME_STYLES: Record<SeatRuntime, { text: string; dotClass: string }> = {
   running: {
     text: '运行中',
     dotClass: 'bg-success animate-pulse',
-    badgeClass: 'bg-success-subtle text-success-subtle-foreground border-success-line',
   },
-  queued: { text: '排队中', dotClass: 'bg-info', badgeClass: 'bg-info-subtle text-info-subtle-foreground border-info-line' },
+  queued: { text: '排队中', dotClass: 'bg-info' },
   awaiting_approval: {
     text: '待审批',
     dotClass: 'bg-warning',
-    badgeClass: 'bg-warning-subtle text-warning-subtle-foreground border-warning-line',
   },
   quota_blocked: {
     text: '额度耗尽',
     dotClass: 'bg-destructive',
-    badgeClass: 'bg-destructive-subtle text-destructive-subtle-foreground border-destructive-line',
   },
-  interrupted: { text: '已中断', dotClass: 'bg-muted-foreground', badgeClass: 'bg-muted text-muted-foreground border-border' },
+  interrupted: { text: '已中断', dotClass: 'bg-muted-foreground' },
   failed: {
     text: '异常',
     dotClass: 'bg-destructive',
-    badgeClass: 'bg-destructive-subtle text-destructive-subtle-foreground border-destructive-line',
   },
-  idle: { text: '空闲', dotClass: 'bg-faint-foreground', badgeClass: 'bg-secondary text-muted-foreground border-border' },
+  idle: { text: '空闲', dotClass: 'bg-faint-foreground' },
 };
 export const formatRuntimeLabel = (runtime: SeatRuntime) => RUNTIME_STYLES[runtime] ?? RUNTIME_STYLES.idle;
 

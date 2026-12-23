@@ -273,9 +273,11 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
     const user = userEvent.setup();
 
     const { unmount } = renderWithSwarm(h.client, <RolesView />);
-    const model = await screen.findByTestId('scorecard-codex::gpt-6.2-astra');
-    expect(within(model).getByRole('columnheader', { name: '执行段' })).toBeInTheDocument();
-    expect(model).toHaveTextContent('暂无首审');
+    const rows = await screen.findAllByTestId('scorecard-codex::gpt-6.2-astra');
+    // One table for every model, so they can be compared: a single header row, models grouped by the job they did.
+    expect(within(screen.getByTestId('roles-model-scorecards')).getAllByRole('columnheader', { name: '执行段' })).toHaveLength(1);
+    expect(rows.some((row) => row.textContent!.includes('暂无首审'))).toBe(true);
+    expect(rows[0]!.closest('tbody')).toHaveTextContent('实现');
     expect(screen.queryByText('实测记录')).not.toBeInTheDocument();
     expect(screen.queryByTestId('quota-card-codex')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /刷新额度/ })).not.toBeInTheDocument();
@@ -316,10 +318,15 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
     );
     await user.click(screen.getByTestId('open-search-helper'));
     const input = await screen.findByPlaceholderText(/搜索任务标题/);
+    // Nothing typed yet: the latest tasks are one key away.
+    expect(await screen.findByRole('listbox', { name: '最近的任务' })).toBeInTheDocument();
+    expect(input).toHaveAttribute('aria-activedescendant', 'search-hit-0');
     await user.type(input, '命中');
 
+    await screen.findByRole('listbox', { name: '搜索结果' });
     const options = await screen.findAllByRole('option');
     expect(options).toHaveLength(2);
+    expect(screen.getByRole('group', { name: '第一条命中' })).toContainElement(options[0]!);
     expect(options[0]).toHaveAttribute('aria-selected', 'true');
 
     fireEvent.compositionStart(input);
@@ -336,7 +343,7 @@ describe('Work views & navigation: ModelPicker, Sidebar, SeatDrawer, SearchModal
 
     await user.clear(input);
     await user.type(input, '命中');
-    await screen.findAllByRole('option');
+    await screen.findByRole('listbox', { name: '搜索结果' });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(input).toHaveAttribute('aria-activedescendant', 'search-hit-1');
     fireEvent.keyDown(input, { key: 'Enter' });

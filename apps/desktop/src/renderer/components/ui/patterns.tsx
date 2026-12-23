@@ -82,30 +82,9 @@ export function PageHeader({
   );
 }
 
-/** Summary strip at the top of a task tab (看板, Diff): what is shown, a one-line count, and the tab's controls. */
-export function PageToolbar({
-  title,
-  summary,
-  actions,
-  className,
-}: {
-  title: React.ReactNode;
-  summary?: React.ReactNode;
-  actions?: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <div
-      data-slot="page-toolbar"
-      className={cn('flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-6 py-2.5', className)}
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-xs">
-        <span className="text-ui font-semibold text-foreground">{title}</span>
-        {summary && <span className="text-muted-foreground">{summary}</span>}
-      </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-    </div>
-  );
+/** Rows of settings or facts on one quiet surface: no outline, hairlines only between rows. */
+export function ListGroup({ className, ...props }: React.ComponentProps<'div'>) {
+  return <div data-slot="list-group" className={cn('divide-y divide-border overflow-hidden rounded-xl bg-muted', className)} {...props} />;
 }
 
 /** A titled section of a page: title, one line of description, an optional action on the right, then its content. */

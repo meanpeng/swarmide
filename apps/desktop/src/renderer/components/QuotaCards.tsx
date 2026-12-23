@@ -42,7 +42,7 @@ function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
                 <span className="text-muted-foreground">{formatQuotaWindowLabel(w)}</span>
                 <span className={`font-medium tabular-nums ${st.text}`}>{formatQuotaRemaining(w, q.provenance)}</span>
               </div>
-              <Progress value={usedPct !== null ? 100 - usedPct : 0} className="h-1" indicatorClassName={st.bar} />
+              <Progress value={usedPct !== null ? 100 - usedPct : 0} className="h-1 bg-border" indicatorClassName={st.bar} />
               <div className="text-2xs text-muted-foreground">{formatResetTime(w.resetsAt)}</div>
             </div>
           );
@@ -56,7 +56,7 @@ export function QuotaCards({ quotas }: { quotas: QuotaSnapshot[] }) {
   return (
     <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
       {groupQuotasByBackend(quotas).map(({ backend, pools }) => (
-        <Card key={backend} data-testid={`quota-card-${backend}`} className="gap-3 rounded-xl shadow-none">
+        <Card key={backend} data-testid={`quota-card-${backend}`} className="gap-3 rounded-xl border-0 bg-muted shadow-none">
           <CardHeader className="flex-row items-center justify-between gap-2 pb-0">
             <div className="flex min-w-0 items-center gap-2">
               <BackendIcon backend={backend} size={15} />

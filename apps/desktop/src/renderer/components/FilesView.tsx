@@ -374,7 +374,7 @@ export function FilesView() {
   return (
     <div className="flex min-h-0 flex-1" data-testid="files-view">
       <div className="flex shrink-0 flex-col border-r border-border" style={{ width }} data-testid="files-tree-pane">
-        <div className="flex items-center gap-1 border-b border-border p-2">
+        <div className="flex items-center gap-0.5 p-2">
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -399,7 +399,7 @@ export function FilesView() {
             <RefreshCw className={`size-3.5 ${loadingDirs.size > 0 ? 'animate-spin' : ''}`} />
           </Button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-1" role={searching ? 'list' : 'tree'}>
+        <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-2" role={searching ? 'list' : 'tree'}>
           {searching ? (
             <>
               {matches.map((f) => (
@@ -412,7 +412,7 @@ export function FilesView() {
                     void revealPath(f.path);
                   }}
                   onContextMenu={(e) => showFileContextMenu(e, { path: absOf(f.path) })}
-                  className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent'}`}
+                  className={`block w-full truncate rounded-lg px-2 py-1 text-left text-ui ${selected === f.path ? 'bg-sidebar-selected' : 'text-foreground hover:bg-accent'}`}
                 >
                   {f.path}
                 </button>
@@ -439,7 +439,7 @@ export function FilesView() {
                     style={{ paddingLeft: 6 + r.depth * 14 }}
                     onClick={() => (isDir ? void toggleDir(r.path) : selectFile(r.path))}
                     onContextMenu={(e) => showFileContextMenu(e, { path: absOf(r.path), isDir })}
-                    className={`flex cursor-pointer items-center gap-1 rounded py-1 pr-2 text-xs ${selected === r.path ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent'}`}
+                    className={`flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-2 text-ui ${selected === r.path ? 'bg-sidebar-selected' : 'text-foreground hover:bg-accent'}`}
                   >
                     {isDir ? (
                       r.expanded ? (
@@ -459,7 +459,7 @@ export function FilesView() {
                     ) : (
                       <FileText className="size-3.5 shrink-0 text-muted-foreground" />
                     )}
-                    <span className="min-w-0 truncate font-mono">{r.name}</span>
+                    <span className="min-w-0 truncate">{r.name}</span>
                     {loadingDirs.has(r.path) && <RefreshCw className="ml-auto size-3 shrink-0 animate-spin text-muted-foreground" />}
                   </div>
                 );
@@ -480,11 +480,12 @@ export function FilesView() {
       />
       <div className="flex min-w-0 flex-1 flex-col">
         {selected && (
-          <div className="flex items-center justify-between gap-2 border-b border-border bg-surface px-3.5 py-2">
+          <div className="flex items-center h-11 shrink-0 justify-between gap-2 px-3.5">
             <div className="flex min-w-0 items-center gap-2" onContextMenu={(e) => showFileContextMenu(e, { path: absOf(selected) })}>
               <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate font-mono text-xs font-medium">
-                {selected}
+              <span className="truncate text-ui" title={selected}>
+                <span className="text-muted-foreground">{selected.slice(0, selected.lastIndexOf('/') + 1)}</span>
+                {selected.slice(selected.lastIndexOf('/') + 1)}
                 {targetLine ? `:${targetLine}` : ''}
               </span>
             </div>

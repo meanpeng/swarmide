@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { EmptyState } from '@/components/ui';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { EmptyState, SectionLabel } from '@/components/ui';
 import { Command as CommandIcon } from 'lucide-react';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
@@ -155,21 +155,23 @@ export function CommandPalette() {
           <EmptyState>没有匹配「{query}」的命令、任务或成员</EmptyState>
         ) : (
           visible.map((it, i) => (
-            <button
-              key={it.key}
-              id={`palette-item-${i}`}
-              data-index={i}
-              role="option"
-              aria-selected={i === active}
-              type="button"
-              onMouseMove={() => setActive(i)}
-              onClick={it.run}
-              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui ${i === active ? 'bg-accent text-accent-foreground' : 'text-foreground'}`}
-            >
-              <span className="w-8 shrink-0 text-2xs text-muted-foreground">{it.group}</span>
-              <span className="min-w-0 flex-1 truncate">{it.title}</span>
-              {it.hint && <span className="shrink-0 font-mono text-2xs text-muted-foreground">{it.hint}</span>}
-            </button>
+            <Fragment key={it.key}>
+              {!query.trim() && it.group !== visible[i - 1]?.group && <SectionLabel className="px-3 pt-2 pb-1.5">{it.group}</SectionLabel>}
+              <button
+                id={`palette-item-${i}`}
+                data-index={i}
+                role="option"
+                aria-selected={i === active}
+                type="button"
+                onMouseMove={() => setActive(i)}
+                onClick={it.run}
+                className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-ui ${i === active ? 'bg-accent text-accent-foreground' : 'text-foreground'}`}
+              >
+                {query.trim() && <span className="w-8 shrink-0 text-xs text-muted-foreground">{it.group}</span>}
+                <span className="min-w-0 flex-1 truncate">{it.title}</span>
+                {it.hint && <span className="shrink-0 text-xs text-muted-foreground">{it.hint}</span>}
+              </button>
+            </Fragment>
           ))
         )}
       </div>

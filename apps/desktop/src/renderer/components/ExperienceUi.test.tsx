@@ -42,6 +42,40 @@ function createExp(
 }
 
 describe('ExperienceUi: SeatDrawer project experience section', () => {
+  it('asks before resetting a member, and counts pending entries apart from expired ones', async () => {
+    const { h, repoDir, created, leadSeat } = await setupExpTask('重置确认');
+    const own = { scope: 'seat' as const, category: 'pitfall' as const, seatHandle: leadSeat.handle, sourceTaskId: created.task.id };
+    await createExp(h.client, repoDir!, '生效的经验', '内容一', own);
+    const waiting = await createExp(h.client, repoDir!, '等确认的经验', '内容二', own);
+    const { client, calls } = wrapKernelClient(h.client, async (m, _p, fb) => {
+      const res = await fb();
+      if (m !== 'experience/list') return res;
+      const list = res as unknown as { entries: ExperienceEntry[] };
+      return { ...list, entries: list.entries.map((e) => (e.id === waiting.id ? { ...e, status: 'pending' } : e)) } as never;
+    });
+    const user = userEvent.setup();
+    renderWithSwarm(
+      client,
+      <>
+        <OpenDrawerHelper handle={leadSeat.handle} />
+        <SeatDrawer />
+      </>,
+    );
+    const drawer = await openSeatDrawer(user);
+    const section = await within(drawer).findByTestId('seat-drawer-experience');
+    await waitFor(() => expect(section).toHaveTextContent('1 条生效，1 条待确认'));
+
+    const resets = () => calls.filter((c) => c.method === 'session/reset');
+    await user.click(within(drawer).getByTestId('seat-drawer-reset-btn'));
+    expect(within(drawer).getByRole('group', { name: '确认重置上下文' })).toHaveTextContent('不能撤销');
+    await user.click(within(drawer).getByRole('button', { name: '取消' }));
+    expect(resets()).toHaveLength(0);
+
+    await user.click(within(drawer).getByTestId('seat-drawer-reset-btn'));
+    await user.click(within(drawer).getByTestId('seat-drawer-reset-confirm'));
+    await waitFor(() => expect(resets()).toHaveLength(1));
+  });
+
   it('supports create (with limit validation), edit, pin, expire/restore, and delete', async () => {
     const { h, repoDir, created, leadSeat } = await setupExpTask('前端重构任务');
     const seeded = await createExp(h.client, repoDir!, '先跑类型检查再提审', '修改共享组件后务必执行 npm run typecheck 避免漏改引用。', {
@@ -230,10 +264,12 @@ describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
       expect(within(promoted).queryByTestId(`exp-promote-${seatEntry.id}`)).not.toBeInTheDocument();
     });
 
-    await user.click(tab.get('workspace-exp-open-mirror-btn'));
+    await user.click(tab.get('workspace-exp-more-btn'));
+    await user.click(await screen.findByTestId('workspace-exp-open-mirror-btn'));
     await waitFor(() => expect(openInFinder).toHaveBeenCalledTimes(1));
     window.swarmDesktop = undefined;
-    await user.click(tab.get('workspace-exp-open-mirror-btn'));
+    await user.click(tab.get('workspace-exp-more-btn'));
+    await user.click(await screen.findByTestId('workspace-exp-open-mirror-btn'));
     expect(await tab.find('workspace-exp-mirror-notice')).toHaveTextContent('当前运行环境不支持直接打开本地目录');
   });
 
@@ -275,7 +311,8 @@ describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
     renderWithSwarm(client, <RolesView />);
     const tab = scopeIds(await openWorkspaceExpTab(user));
 
-    await user.click(tab.get('workspace-exp-cleanup-btn'));
+    await user.click(tab.get('workspace-exp-more-btn'));
+    await user.click(await screen.findByTestId('workspace-exp-cleanup-btn'));
     const cdlgEl = await screen.findByTestId('experience-cleanup-dialog');
     const cdlg = scopeIds(cdlgEl);
     const stats = await cdlg.find('exp-cleanup-stats');
@@ -289,7 +326,8 @@ describe('ExperienceUi: RolesView Workspace Experience tab (P1 + P2)', () => {
     expect(await cdlg.find('exp-cleanup-done')).toHaveTextContent('整理已完成');
     await user.click(within(cdlgEl).getByRole('button', { name: '关闭' }));
 
-    await user.click(tab.get('workspace-exp-export-btn'));
+    await user.click(tab.get('workspace-exp-more-btn'));
+    await user.click(await screen.findByTestId('workspace-exp-export-btn'));
     const edlg = scopeIds(await screen.findByTestId('experience-export-dialog'));
     const input = edlg.get('exp-export-subdir-input') as HTMLInputElement;
     expect(input.value).toBe('.swarmide/experience');
@@ -725,7 +763,8 @@ describe('ExperienceUi: Round-1 review regressions', () => {
     const user = userEvent.setup();
     renderWithSwarm(client, <RolesView />);
     const tab = scopeIds(await openWorkspaceExpTab(user));
-    await user.click(tab.get('workspace-exp-cleanup-btn'));
+    await user.click(tab.get('workspace-exp-more-btn'));
+    await user.click(await screen.findByTestId('workspace-exp-cleanup-btn'));
 
     const dialog = scopeIds(await screen.findByTestId('experience-cleanup-dialog'));
     await dialog.find('exp-cleanup-actions');
