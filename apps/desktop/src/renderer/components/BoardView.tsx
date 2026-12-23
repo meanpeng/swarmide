@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, ListTree } from 'lucide-react';
+import { ArrowRight, ListTree } from '@/lib/icons';
 import { Button, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Minus, Plus, RotateCcw } from 'lucide-react';
+import { Minus, Plus, RotateCcw } from '@/lib/icons';
 import {
   CONCURRENCY_LIMIT_MAX,
   CONCURRENCY_LIMIT_MIN,

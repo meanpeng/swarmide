@@ -75,7 +75,7 @@ export function TaskAllowlistSection({ seatId }: { seatId: SeatId }) {
         </ListGroup>
       )}
       {error && (
-        <p role="alert" className="text-2xs text-destructive-subtle-foreground">
+        <p role="alert" className="text-xs text-destructive-subtle-foreground">
           {error}
         </p>
       )}

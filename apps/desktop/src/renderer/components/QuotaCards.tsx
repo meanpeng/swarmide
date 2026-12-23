@@ -25,7 +25,7 @@ function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
   return (
     <div className="space-y-2">
       {showGroup && q.group && (
-        <div className="truncate text-2xs font-medium text-muted-foreground" title={q.group}>
+        <div className="truncate text-xs font-medium text-muted-foreground" title={q.group}>
           {q.group}
         </div>
       )}
@@ -43,7 +43,7 @@ function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
                 <span className={`font-medium tabular-nums ${st.text}`}>{formatQuotaRemaining(w, q.provenance)}</span>
               </div>
               <Progress value={usedPct !== null ? 100 - usedPct : 0} className="h-1 bg-border" indicatorClassName={st.bar} />
-              <div className="text-2xs text-muted-foreground">{formatResetTime(w.resetsAt)}</div>
+              <div className="text-xs text-muted-foreground">{formatResetTime(w.resetsAt)}</div>
             </div>
           );
         })
@@ -62,7 +62,7 @@ export function QuotaCards({ quotas }: { quotas: QuotaSnapshot[] }) {
               <BackendIcon backend={backend} size={15} />
               <span className="text-ui font-semibold text-foreground">{BACKEND_LABEL[backend]}</span>
             </div>
-            <span className="truncate text-2xs text-muted-foreground">
+            <span className="truncate text-xs text-muted-foreground">
               {pools.length > 1 && backend !== 'antigravity'
                 ? `${pools.length} 个订阅账号`
                 : (pools.find((p) => p.plan)?.plan ?? '订阅账户')}

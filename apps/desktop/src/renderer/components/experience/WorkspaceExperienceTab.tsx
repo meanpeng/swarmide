@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { AlertTriangle, Download, Ellipsis, FolderOpen, Layers, Loader2, Plus, Search, X } from 'lucide-react';
+import { AlertTriangle, Download, Ellipsis, FolderOpen, Layers, Loader2, Plus, Search, X } from '@/lib/icons';
 import { EXPERIENCE_CATEGORY_LABEL, type ExperienceCategory, type ExperienceEntry, type ExperienceStatus } from '@swarmide/shared';
 import {
   Alert,
@@ -130,10 +130,7 @@ export function WorkspaceExperienceTab() {
 
   if (!activeProjectDir) {
     return (
-      <div
-        data-testid="workspace-exp-no-workspace"
-        className="space-y-1.5 rounded-xl border border-dashed border-border bg-surface px-6 py-12 text-center"
-      >
+      <div data-testid="workspace-exp-no-workspace" className="space-y-1.5 rounded-xl bg-muted px-6 py-12 text-center">
         <div className="text-sm font-medium text-foreground">当前未绑定项目工作区</div>
         <p className="mx-auto max-w-[440px] text-xs leading-relaxed text-muted-foreground">
           纯对话模式下不启用工作区项目经验库。请在左侧选择或新建绑定项目目录的任务后，再统一查看和管理工作区公共经验与各成员经验。

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight } from '@/lib/icons';
 import { formatCommitRef, type ReviewBlocker } from '@swarmide/shared';
 import { Badge, Button } from '@/components/ui';
 import { SeatAvatar } from '../../lib/avatars';

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { AlertTriangle, Loader2, Plus, Sparkles } from 'lucide-react';
+import { AlertTriangle, Loader2, Plus, Sparkles } from '@/lib/icons';
 import type { ExperienceEntry, Seat } from '@swarmide/shared';
 import { Alert, AlertDescription, Button, EmptyState, SectionLabel } from '@/components/ui';
 import { useExperienceSlice, useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
@@ -103,7 +103,7 @@ export function SeatExperienceSection({ seat }: { seat: Seat }) {
                   size="sm"
                   data-testid="seat-exp-cleanup-btn"
                   onClick={() => setCleanupOpen(true)}
-                  className="h-6 shrink-0 px-2 text-2xs"
+                  className="h-6 shrink-0 px-2 text-xs"
                 >
                   <Sparkles className="size-3" />
                   一键整理

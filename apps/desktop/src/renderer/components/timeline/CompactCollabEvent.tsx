@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { CornerDownRight, GitPullRequestArrow, MessageSquare, SearchCheck, Send, ShieldCheck, Users } from 'lucide-react';
+import { CornerDownRight, GitPullRequestArrow, MessageSquare, SearchCheck, Send, ShieldCheck, Users } from '@/lib/icons';
 import type { AssignmentView, BoardEvent } from '@swarmide/shared';
 import { SeatAvatar } from '../../lib/avatars';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui';
@@ -77,11 +77,7 @@ export function CompactCollabEvent({
       id={`board-seq-${ev.seq}`}
       data-testid={`compact-${ev.kind}`}
       data-incoming={incoming || undefined}
-      className={cn(
-        'min-w-0',
-        incoming && 'w-fit max-w-[76%] rounded-xl border border-border bg-card p-0.5 shadow-xs',
-        isHighlighted && 'seq-highlight rounded-xl',
-      )}
+      className={cn('min-w-0', incoming && 'w-fit max-w-[76%] rounded-xl bg-muted p-0.5', isHighlighted && 'seq-highlight rounded-xl')}
     >
       <CollapsibleTrigger asChild>
         <ActivityButton
@@ -91,7 +87,7 @@ export function CompactCollabEvent({
           expandable
           open={open}
           meta={chips.map((c) => (
-            <span key={c} className="font-mono text-2xs tabular-nums text-muted-foreground">
+            <span key={c} className="font-mono text-xs tabular-nums text-muted-foreground">
               {c}
             </span>
           ))}
@@ -102,7 +98,7 @@ export function CompactCollabEvent({
           <MarkdownContent content={ev.body} compact preserveLineBreaks />
           {checks.length > 0 && (
             <div data-testid="review-request-checks" className="mt-2 space-y-1">
-              <div className="text-2xs font-medium text-muted-foreground">提审检查</div>
+              <div className="text-xs font-medium text-muted-foreground">提审检查</div>
               <PreflightCheckList items={checks} />
             </div>
           )}
@@ -248,7 +244,7 @@ export function CollabRunBar({
           }
           wideIcon={Boolean(assignment)}
           label={label}
-          meta={assignment ? <span className="text-2xs tabular-nums text-muted-foreground">{events.length} 条</span> : undefined}
+          meta={assignment ? <span className="text-xs tabular-nums text-muted-foreground">{events.length} 条</span> : undefined}
           expandable
           open={expanded}
         />

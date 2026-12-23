@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BarChart3, Bell, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldQuestion, Wrench, Palette, type LucideIcon } from 'lucide-react';
+import { BarChart3, Bell, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldQuestion, Wrench, Palette, type IconType } from '@/lib/icons';
 import { BACKEND_LABEL, type EngineCapabilities } from '@swarmide/shared';
 import { Button, Input, PageHeader, PageSection } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -15,7 +15,7 @@ import { NotificationSettings } from './NotificationSettings';
 type CategoryId = 'appearance' | 'notifications' | 'quota' | 'models' | 'concurrency' | 'permissions' | 'keybindings' | 'diagnostics';
 
 /** keywords：该分类下各设置项标题，搜索框按它们过滤左侧分类。 */
-const CATEGORIES: { id: CategoryId; label: string; icon: LucideIcon; keywords: string[] }[] = [
+const CATEGORIES: { id: CategoryId; label: string; icon: IconType; keywords: string[] }[] = [
   {
     id: 'quota',
     label: '订阅与额度',

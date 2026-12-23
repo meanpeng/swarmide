@@ -263,10 +263,7 @@ function CommentBox({
     }
   };
   return (
-    <div
-      data-testid={`diff-comment-box-${line}`}
-      className="my-1 mx-2 whitespace-normal rounded-md border border-info-line bg-info-subtle p-2 font-sans text-xs"
-    >
+    <div data-testid={`diff-comment-box-${line}`} className="my-1 mx-2 whitespace-normal rounded-md bg-info-subtle p-2 font-sans text-xs">
       <div className="mb-1 text-muted-foreground">评论第 {line} 行，将发送给负责该交付的成员</div>
       <textarea
         autoFocus
@@ -317,7 +314,7 @@ function CommentTrigger({ line, onOpen }: { line: number; onOpen: (line: number)
       aria-label={`评论第 ${line} 行`}
       data-testid={`diff-comment-btn-${line}`}
       onClick={() => onOpen(line)}
-      className="absolute left-0 top-0 hidden size-4 items-center justify-center rounded bg-primary text-2xs leading-none text-primary-foreground group-hover/row:flex"
+      className="absolute left-0 top-0 hidden size-4 items-center justify-center rounded bg-primary text-xs leading-none text-primary-foreground group-hover/row:flex"
     >
       +
     </button>
@@ -348,7 +345,7 @@ function SplitCell({
       data-diff-kind={row?.kind}
       className={`flex min-w-0 whitespace-pre-wrap break-all px-2 ${row ? ROW_CLASS[row.kind] : 'bg-surface'} ${ring}`}
     >
-      <span className="w-9 shrink-0 select-none pr-2 text-right text-2xs text-muted-foreground">{lineNo ?? ''}</span>
+      <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{lineNo ?? ''}</span>
       <span className="w-3 shrink-0 select-none opacity-70">{row?.prefix ?? ''}</span>
       <span className="min-w-0 flex-1">{row && <CodeText text={row.text} lang={lang} />}</span>
     </div>
@@ -487,8 +484,8 @@ export const CodeDiffViewer = React.memo(function CodeDiffViewer({
                 {onLineComment && row.newLine != null && row.kind !== 'del' && (
                   <CommentTrigger line={row.newLine} onOpen={setCommentLine} />
                 )}
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-2xs text-muted-foreground">{row.oldLine ?? ''}</span>
-                <span className="w-9 shrink-0 select-none pr-2 text-right text-2xs text-muted-foreground">{row.newLine ?? ''}</span>
+                <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{row.oldLine ?? ''}</span>
+                <span className="w-9 shrink-0 select-none pr-2 text-right text-xs text-muted-foreground">{row.newLine ?? ''}</span>
                 <span className="w-3 shrink-0 select-none opacity-70">{row.prefix}</span>
                 <span className="min-w-0 flex-1">
                   {row.kind === 'meta' || row.kind === 'hunk' ? row.text : <CodeText text={row.text} lang={lang} />}

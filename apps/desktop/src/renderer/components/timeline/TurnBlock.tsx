@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CornerDownRight, Lightbulb, Loader2 } from 'lucide-react';
+import { CornerDownRight, Lightbulb, Loader2 } from '@/lib/icons';
 import {
   countTurnWork,
   isTurnWorkStep,
@@ -313,12 +313,12 @@ function ProcessRow({
   const files = summary?.files;
   const meta =
     running && live?.steered ? (
-      <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
+      <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-xs">
         <CornerDownRight className="size-2.5" />
         <span>已接收插话，调整中</span>
       </Badge>
     ) : (
-      <span className="flex items-center gap-2 text-2xs text-muted-foreground">
+      <span className="flex items-center gap-2 text-xs text-muted-foreground">
         {counts.failed > 0 && !running && <span data-testid="turn-process-failed">{counts.failed} 条未成功</span>}
         {files && !running && <TurnFilesStat files={files} />}
       </span>

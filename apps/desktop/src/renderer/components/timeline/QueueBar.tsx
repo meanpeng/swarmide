@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronUp, Clock, Paperclip, Pencil, SendHorizontal, Trash2, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronUp, Paperclip, Pencil, Trash2, X } from '@/lib/icons';
 import type { CommandResult, DraftMention, QueuedMessageId, QueueSendNowResult } from '@swarmide/shared';
 import { resolveBackendFollowUpCapability } from '../ModelPicker';
 import { Badge, Button, Input } from '@/components/ui';
@@ -75,22 +75,21 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
 
   return (
     <div data-testid="composer-queue-bar" className="shrink-0 bg-background px-6 pt-2 pb-0.5">
-      <div className="mx-auto max-w-[780px] overflow-hidden rounded-2xl border border-border bg-surface">
-        <div className="flex items-center justify-between gap-2 border-b border-border bg-muted px-3.5 py-1.5">
+      <div className="mx-auto max-w-[780px] overflow-hidden rounded-[20px] bg-muted p-1">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1">
           <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <Clock className="size-3.5 text-info-subtle-foreground" />
             <span>待发队列</span>
-            <Badge variant="info" data-testid="queue-count-badge" className="h-4 min-w-4 px-1.5 tabular-nums">
+            <Badge variant="default" data-testid="queue-count-badge" className="h-4 min-w-4 px-1.5 tabular-nums">
               {items.length}
             </Badge>
-            <span className="text-2xs font-normal text-muted-foreground">当前回合结束后自动按序投递</span>
+            <span className="text-xs font-normal text-muted-foreground">这一轮结束后依次发送</span>
           </div>
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => setCollapsed((v) => !v)}
-            className="h-6 gap-0.5 px-1.5 text-2xs text-muted-foreground"
+            className="h-6 gap-0.5 px-1.5 text-xs text-muted-foreground"
           >
             <span>{collapsed ? '展开' : '收起'}</span>
             {collapsed ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
@@ -98,7 +97,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
         </div>
 
         {!collapsed && (
-          <ul className="m-0 max-h-[200px] list-none divide-y divide-border overflow-y-auto p-0">
+          <ul className="m-0 max-h-[200px] list-none divide-y divide-border overflow-y-auto rounded-2xl bg-background p-0">
             {items.map((item, idx) => {
               const isEditing = editingId === item.id;
               const isBusy = Boolean(busyIds[item.id]);
@@ -107,11 +106,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
               const canSteer = canSteerItem?.(item) ?? false;
               const hasRejections = Boolean(item.rejections?.length);
               return (
-                <li
-                  key={item.id}
-                  data-testid={`queue-item-${item.id}`}
-                  className="group space-y-1 bg-card px-3.5 py-2 text-ui transition-colors hover:bg-surface"
-                >
+                <li key={item.id} data-testid={`queue-item-${item.id}`} className="group space-y-1 px-3 py-1.5 text-ui">
                   <div className="flex items-center justify-between gap-2.5">
                     {isEditing ? (
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -161,7 +156,7 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                     ) : (
                       <>
                         <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-medium tabular-nums text-muted-foreground">
+                          <span className="flex w-4 shrink-0 justify-center text-xs font-medium tabular-nums text-muted-foreground">
                             {idx + 1}
                           </span>
                           {targetHandle && (
@@ -193,15 +188,14 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                         <div className="flex shrink-0 items-center gap-1">
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="ghost"
                             size="sm"
                             data-testid={`queue-send-now-btn-${item.id}`}
                             disabled={isBusy}
                             onClick={() => void withBusy(item.id, () => onSendNow(item.id))}
-                            className="h-6 border-info-line bg-info-subtle px-2 text-2xs text-info-subtle-foreground hover:bg-info-subtle hover:text-info-subtle-foreground"
+                            className="h-7 px-2 text-xs"
                             title={canSteer ? '立即插话到当前回合' : '优先发送这条消息'}
                           >
-                            <SendHorizontal className="size-3" />
                             <span>{isBusy ? '处理中…' : canSteer ? '立即插话' : '立即发送'}</span>
                           </Button>
                           <Button
@@ -238,9 +232,9 @@ export function QueueBar({ items, resolveTargetHandle, canSteerItem, onEdit, onD
                       </>
                     )}
                   </div>
-                  {isEditing && editError && <div className="pl-1 text-2xs text-destructive-subtle-foreground">更新被拒：{editError}</div>}
+                  {isEditing && editError && <div className="pl-1 text-xs text-destructive-subtle-foreground">更新被拒：{editError}</div>}
                   {!isEditing && hasRejections && (
-                    <div className="pl-6 text-2xs text-destructive-subtle-foreground">
+                    <div className="pl-6 text-xs text-destructive-subtle-foreground">
                       无法投递：{formatMentionRejections(item.rejections)}，请编辑或删除。
                     </div>
                   )}

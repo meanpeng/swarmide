@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Folder, GitBranch, UserMinus, X } from 'lucide-react';
+import { Folder, GitBranch, UserMinus, X } from '@/lib/icons';
 import type { AssignmentView, EngineSession, QuotaSnapshot, Seat } from '@swarmide/shared';
 import {
   Badge,
@@ -46,7 +46,7 @@ function SessionMetrics({ session, running }: { session: EngineSession | null; r
   const speedTitle = speed?.basisLabel ? `${speed.basisLabel}（含思考与正文生成）` : '生成速度';
 
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-2xs text-muted-foreground tabular-nums">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
       <span data-testid="session-cache-rate" title="当前会话已上报的缓存读取 Token ÷ 对应的输入 Token">
         缓存命中 {hitRate}
       </span>
@@ -64,7 +64,11 @@ function SeatStatusText({ seat, quotaResetsAt }: { seat: Seat; quotaResetsAt: nu
   const now = useIntervalNow(seat.runtime === 'running' && runningSince !== null);
   const line = deriveSeatStatusLine({ runtime: seat.runtime, statusReason: seat.statusReason, runningSince, now, quotaResetsAt });
   return (
-    <span data-testid={`seat-status-${seat.id}`} className={cn('text-xs font-medium tabular-nums truncate', line.toneClass)}>
+    <span
+      data-testid={`seat-status-${seat.id}`}
+      title={seat.statusReason ?? undefined}
+      className={cn('text-xs font-medium tabular-nums truncate', line.toneClass)}
+    >
       {line.text}
     </span>
   );
@@ -169,11 +173,11 @@ export function RightPanel() {
             <SectionLabel as="h2">工作区成员 ({draftMentionCandidates.length})</SectionLabel>
             <ul className="space-y-2">
               {draftMentionCandidates.map((c) => (
-                <li key={c.seatId} className="flex items-center gap-2 rounded-xl border border-border bg-card p-2">
+                <li key={c.seatId} className="flex items-center gap-2 rounded-xl bg-muted p-2">
                   <SeatAvatar handle={c.handle} size={22} />
                   <div className="min-w-0">
                     <div className="truncate text-xs font-medium text-foreground">{c.handle}</div>
-                    <div className="truncate text-2xs text-muted-foreground">{formatModelShortName(c.modelId)}</div>
+                    <div className="truncate text-xs text-muted-foreground">{formatModelShortName(c.modelId)}</div>
                   </div>
                 </li>
               ))}
@@ -205,14 +209,13 @@ export function RightPanel() {
               const isFocused = focusSeatId === seat.id;
 
               const assignment = currentAssignmentOf(snapshot.assignments, seat.id);
-              const isAlertState = seat.runtime === 'quota_blocked' || seat.runtime === 'failed';
               return (
                 <div
                   key={seat.id}
                   onClick={() => setFocusSeatId(isFocused ? null : seat.id)}
                   className={cn(
                     'group relative rounded-lg px-1.5 py-1.5 transition-colors cursor-pointer',
-                    isFocused ? 'bg-info-subtle ring-1 ring-inset ring-info-line' : 'hover:bg-accent',
+                    isFocused ? 'bg-sidebar-selected' : 'hover:bg-accent',
                   )}
                 >
                   <div className="flex items-center gap-2">
@@ -230,15 +233,6 @@ export function RightPanel() {
                       {seat.ephemeral && <EphemeralTag />}
                     </button>
                     <div className="flex max-w-[55%] items-center gap-1.5 shrink-0 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
-                      {isAlertState && (
-                        <Badge
-                          variant={seat.runtime === 'failed' ? 'destructive' : 'warning'}
-                          className="shrink-0 px-1.5 py-0 text-2xs"
-                          title={seat.statusReason ?? undefined}
-                        >
-                          {seat.runtime === 'quota_blocked' ? '额度耗尽' : '执行异常'}
-                        </Badge>
-                      )}
                       <SeatStatusText
                         seat={seat}
 
@@ -254,7 +248,7 @@ export function RightPanel() {
                           e.stopPropagation();
                           setDrawerSeatId(seat.id);
                         }}
-                        className="h-6 px-1.5 text-2xs text-muted-foreground hover:bg-background"
+                        className="h-6 px-1.5 text-xs text-muted-foreground hover:bg-background"
                       >
                         详情
                       </Button>
@@ -313,7 +307,7 @@ export function RightPanel() {
             }}
             disabled={!activeSeat || compacting || !activeSession?.context}
             title={!activeSession?.context ? COMPACT_DISABLED_HINT : '把较早的对话压缩成摘要，腾出上下文空间'}
-            className="h-6 px-2 text-2xs"
+            className="h-6 px-2 text-xs"
           >
             {compacting ? '压缩中…' : '压缩'}
           </Button>
@@ -327,7 +321,7 @@ export function RightPanel() {
             {ctx.headline}
           </span>
           <span
-            className="text-2xs text-muted-foreground tabular-nums"
+            className="text-xs text-muted-foreground tabular-nums"
             data-testid="context-detail"
             title={ctx.isEstimated ? '包含内核估算口径（标注 ≈）' : undefined}
           >
@@ -377,7 +371,7 @@ export function RightPanel() {
                   {seatWorktree?.branch ?? task.integrationBranch ?? 'main'}
                 </span>
                 {seatWorktree?.dirty && (
-                  <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-2xs">
+                  <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-xs">
                     未提交
                   </Badge>
                 )}

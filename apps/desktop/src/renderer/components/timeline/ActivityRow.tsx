@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight } from '@/lib/icons';
 import { cn } from '@/lib/utils';
 
 export type ActivityTone = 'default' | 'running' | 'success' | 'warning' | 'danger';

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Ellipsis, GitFork, RotateCcw } from 'lucide-react';
+import { Ellipsis, GitFork, RotateCcw } from '@/lib/icons';
 import type {
   BoardEvent,
   CheckpointPhase,
@@ -249,13 +249,13 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
                 </p>
               )}
               {!loadingInfo && !rollbackAlert && isTaskInfo && info?.before && impact && (
-                <div data-testid="rollback-impact" className="space-y-2 rounded-lg border border-border bg-surface p-3 text-foreground">
+                <div data-testid="rollback-impact" className="space-y-2 rounded-lg bg-muted p-3 text-foreground">
                   <div className="font-medium">影响范围预览</div>
                   {impactChangedNotice && (
                     <p
                       role="status"
                       data-testid="rollback-impact-refreshed"
-                      className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-1.5 text-warning-subtle-foreground"
+                      className="rounded-md bg-warning-subtle px-2.5 py-1.5 text-warning-subtle-foreground"
                     >
                       {impactChangedNotice}
                     </p>
@@ -283,15 +283,12 @@ export function TurnCheckpointActions({ event, checkpoint }: { event: BoardEvent
                     )}
                   </ul>
                   {impact.leadUsesProjectDir && (
-                    <p className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-muted-foreground">
+                    <p className="rounded-md bg-muted px-2.5 py-1.5 text-muted-foreground">
                       主控直接工作在项目主目录，主工作区里的直接文件改动不会被自动覆盖。
                     </p>
                   )}
                   {impact.restoreBlockedReason && (
-                    <div
-                      role="status"
-                      className="rounded-md border border-warning-line bg-warning-subtle px-2.5 py-2 text-warning-subtle-foreground"
-                    >
+                    <div role="status" className="rounded-md bg-warning-subtle px-2.5 py-2 text-warning-subtle-foreground">
                       <p className="font-medium">当前无法还原文件：{impact.restoreBlockedReason}</p>
                       <p className="mt-0.5 text-muted-foreground">可改选「回退并保留改动」，或关闭弹窗后使用「分叉」创建新任务。</p>
                     </div>

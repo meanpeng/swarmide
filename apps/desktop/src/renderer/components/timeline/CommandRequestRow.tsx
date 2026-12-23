@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock, CornerUpLeft, Terminal } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, CornerUpLeft, Terminal } from '@/lib/icons';
 import { formatCommitRef, type AssignmentId, type BoardEvent, type DeliveryPreflightResult, type SeatId } from '@swarmide/shared';
 import { Badge, Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -42,7 +42,7 @@ function RawOutputBlock({
       <pre
         data-testid={testId}
         data-truncated={isLong && !expanded ? 'true' : undefined}
-        className="max-h-[260px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-surface px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground"
+        className="max-h-[260px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground"
       >
         {shown}
         {isLong && !expanded ? '\n…（已截断）' : ''}
@@ -53,7 +53,7 @@ function RawOutputBlock({
           data-testid={`${testId}-toggle`}
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="cursor-pointer rounded-sm text-2xs font-medium text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="cursor-pointer rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           {expanded ? '收起原始输出' : `展开全部原始输出（共 ${lines.length} 行）`}
         </button>
@@ -156,16 +156,16 @@ export function CommandRequestRow({
             <>
               <Badge
                 variant={status.tone === 'success' ? 'success' : status.tone === 'warning' ? 'warning' : 'secondary'}
-                className="px-1.5 py-0 text-2xs"
+                className="px-1.5 py-0 text-xs"
               >
                 {status.text}
               </Badge>
               {network && (
-                <Badge variant="outline" className="px-1.5 py-0 text-2xs">
+                <Badge variant="outline" className="px-1.5 py-0 text-xs">
                   允许联网
                 </Badge>
               )}
-              <span className="font-mono text-2xs tabular-nums text-muted-foreground">{bundle.requestId}</span>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">{bundle.requestId}</span>
             </>
           }
         />
@@ -174,24 +174,24 @@ export function CommandRequestRow({
         <ActivityDetails className="space-y-2 py-1.5 text-xs text-foreground">
           {bundle.request ? (
             <div className="space-y-1">
-              <div className="text-2xs font-medium text-muted-foreground">申请命令</div>
-              <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-2xs text-foreground">
+              <div className="text-xs font-medium text-muted-foreground">申请命令</div>
+              <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2.5 py-1.5 font-mono text-xs text-foreground">
                 {bundle.request.payload.command || '（命令内容缺失）'}
               </pre>
               {bundle.request.payload.cwd && (
-                <div className="text-2xs text-muted-foreground">
+                <div className="text-xs text-muted-foreground">
                   目录：<code className="font-mono">{bundle.request.payload.cwd}</code>
                 </div>
               )}
-              {bundle.request.payload.reason && <div className="text-2xs text-muted-foreground">理由：{bundle.request.payload.reason}</div>}
+              {bundle.request.payload.reason && <div className="text-xs text-muted-foreground">理由：{bundle.request.payload.reason}</div>}
               {bundle.request.payload.review.note && (
-                <div className="text-2xs text-muted-foreground">AI 参考：{bundle.request.payload.review.note}</div>
+                <div className="text-xs text-muted-foreground">AI 参考：{bundle.request.payload.review.note}</div>
               )}
             </div>
           ) : (
             <div
               data-testid="command-request-missing-request"
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-dashed border-border bg-surface px-2.5 py-1.5 text-2xs text-muted-foreground"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-muted px-2.5 py-1.5 text-xs text-muted-foreground"
             >
               <span>原始命令申请详情缺失（可能位于更早的分页记录{requestSeq !== null ? `，申请记录 #${requestSeq}` : ''}）</span>
               {requestSeq !== null && onLoadRequest && (
@@ -209,7 +209,7 @@ export function CommandRequestRow({
 
           {bundle.response ? (
             <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                 {approverHandle && <span>审批：@{approverHandle}</span>}
                 <span>
                   决定：
@@ -219,23 +219,23 @@ export function CommandRequestRow({
                 {bundle.response.payload.network && <span>网络：允许联网</span>}
               </div>
               {reasons.map((r) => (
-                <div key={r.label} data-testid="command-request-reason" className="text-2xs text-muted-foreground">
+                <div key={r.label} data-testid="command-request-reason" className="text-xs text-muted-foreground">
                   {r.label}：{r.text}
                 </div>
               ))}
               {bundle.response.payload.output ? (
                 <div className="space-y-1">
-                  <div className="text-2xs font-medium text-muted-foreground">原始输出</div>
+                  <div className="text-xs font-medium text-muted-foreground">原始输出</div>
                   <RawOutputBlock output={bundle.response.payload.output} testId="command-request-output" persistKey={openKey} />
                 </div>
               ) : (
-                <div data-testid="command-request-output-empty" className="text-2xs text-muted-foreground">
+                <div data-testid="command-request-output-empty" className="text-xs text-muted-foreground">
                   无输出。
                 </div>
               )}
             </div>
           ) : bundle.claim ? (
-            <div data-testid="command-request-missing-response" className="space-y-0.5 text-2xs text-muted-foreground">
+            <div data-testid="command-request-missing-response" className="space-y-0.5 text-xs text-muted-foreground">
               <div>
                 {approverHandle ? `@${approverHandle} 已批准，` : ''}内核正在代执行{bundle.claim.payload.network ? '（允许联网）' : ''}
                 ，尚无执行结果与输出。
@@ -247,7 +247,7 @@ export function CommandRequestRow({
               ))}
             </div>
           ) : (
-            <div data-testid="command-request-missing-response" className="text-2xs text-muted-foreground">
+            <div data-testid="command-request-missing-response" className="text-xs text-muted-foreground">
               尚无主控审批与执行结果记录。
             </div>
           )}
@@ -276,7 +276,7 @@ export function CommandLateResponseRow({
         label={`@${seatHandle} 的命令申请已返回结果：${status.text}`}
         aria-label={`@${seatHandle} 的命令申请 ${bundle.requestId} 已返回结果：${status.text}，跳回原命令卡`}
         onClick={() => onJumpToCard(bundle.primarySeq)}
-        meta={<span className="text-2xs text-muted-foreground">跳回原卡</span>}
+        meta={<span className="text-xs text-muted-foreground">跳回原卡</span>}
       />
     </div>
   );
@@ -292,7 +292,7 @@ export function CommandResultJump({ bundle, onJumpToCard }: { bundle: CommandReq
       aria-label={`命令申请 ${bundle.requestId} 结果：${status.text}，跳到命令卡`}
       onClick={() => onJumpToCard(bundle.primarySeq)}
       className={cn(
-        'inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs transition-colors hover:bg-accent outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
+        'inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs transition-colors hover:bg-accent outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
         status.tone === 'success'
           ? 'text-success-subtle-foreground'
           : status.tone === 'warning'
@@ -351,9 +351,9 @@ export function PreflightCheckList({ items }: { items: readonly DeliveryPrefligh
     <div className="space-y-2">
       {items.map((item, idx) => (
         <div key={`${item.command}:${idx}`} data-testid={`preflight-check-item-${idx}`} className="space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5 text-2xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <code className="font-mono text-foreground">{item.command}</code>
-            <Badge variant={item.status === 'passed' ? 'success' : 'warning'} className="px-1.5 py-0 text-2xs">
+            <Badge variant={item.status === 'passed' ? 'success' : 'warning'} className="px-1.5 py-0 text-xs">
               {PREFLIGHT_STATUS_LABEL[item.status]}
             </Badge>
             {item.exitCode !== null && <span className="font-mono tabular-nums text-muted-foreground">退出码 {item.exitCode}</span>}
@@ -407,11 +407,7 @@ export function PreflightFailedRow({
       data-testid="preflight-failed-row"
       data-assignment-id={parsed.assignmentId ?? undefined}
       data-incoming={incoming || undefined}
-      className={cn(
-        'min-w-0',
-        incoming && 'w-fit max-w-[76%] rounded-xl border border-border bg-card p-0.5 shadow-xs',
-        isHighlighted && 'seq-highlight rounded-xl',
-      )}
+      className={cn('min-w-0', incoming && 'w-fit max-w-[76%] rounded-xl bg-muted p-0.5', isHighlighted && 'seq-highlight rounded-xl')}
     >
       <CollapsibleTrigger asChild>
         <ActivityButton
@@ -420,18 +416,18 @@ export function PreflightFailedRow({
           tone="warning"
           expandable
           open={open}
-          meta={commitChip ? <span className="font-mono text-2xs tabular-nums text-muted-foreground">{commitChip}</span> : undefined}
+          meta={commitChip ? <span className="font-mono text-xs tabular-nums text-muted-foreground">{commitChip}</span> : undefined}
         />
       </CollapsibleTrigger>
       <CollapsibleContent asChild>
         <ActivityDetails className={cn('space-y-2 py-1.5 text-xs text-foreground', incoming && 'mr-3')}>
           {parsed.reason === 'stale' && (
-            <div className="text-2xs text-muted-foreground">候选提交、派工单、审查人或检查约定在检查期间发生变化，本次检查作废。</div>
+            <div className="text-xs text-muted-foreground">候选提交、派工单、审查人或检查约定在检查期间发生变化，本次检查作废。</div>
           )}
           {parsed.preflight.length > 0 ? (
             <PreflightCheckList items={parsed.preflight} />
           ) : (
-            <div data-testid="preflight-missing-details" className="text-2xs text-muted-foreground">
+            <div data-testid="preflight-missing-details" className="text-xs text-muted-foreground">
               无结构化检查失败详情。
             </div>
           )}

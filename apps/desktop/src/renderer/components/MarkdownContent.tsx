@@ -8,7 +8,7 @@ import {
   type StreamdownProps,
   useIsCodeFenceIncomplete,
 } from 'streamdown';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy } from '@/lib/icons';
 import { Button } from '@/components/ui';
 import { formatLocalFileTitle, parseLocalFileLink } from '../lib/localFileLink';
 import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
@@ -93,12 +93,9 @@ const CodeBlock = memo(function CodeBlock({
   );
 
   return (
-    <div
-      data-testid="markdown-code-block"
-      className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-hidden border border-border bg-surface`}
-    >
+    <div data-testid="markdown-code-block" className={`${compact ? 'my-1.5 rounded-md' : 'my-3 rounded-xl'} overflow-hidden bg-muted`}>
       <div
-        className={`flex items-center justify-between border-b border-border bg-muted ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'} text-2xs text-muted-foreground`}
+        className={`flex items-center justify-between border-b border-border bg-muted ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'} text-xs text-muted-foreground`}
       >
         <span className="font-mono uppercase tracking-wide">{language || 'code'}</span>
         <Button
@@ -109,7 +106,7 @@ const CodeBlock = memo(function CodeBlock({
             e.stopPropagation();
             copy(code);
           }}
-          className="h-5 gap-1 rounded-sm px-1.5 text-2xs text-muted-foreground hover:text-foreground"
+          className="h-5 gap-1 rounded-sm px-1.5 text-xs text-muted-foreground hover:text-foreground"
         >
           {copied ? (
             <>
@@ -310,7 +307,7 @@ function buildInlineComponents(interactiveLinks: boolean): Components {
     del: ({ children }) => <del className="line-through opacity-75">{decorate(children)}</del>,
     a: createLinkComponent(interactiveLinks),
     code: ({ children }) => (
-      <code className="mx-0.5 rounded-sm bg-muted px-1 py-0.5 font-mono text-2xs">
+      <code className="mx-0.5 rounded-sm bg-muted px-1 py-0.5 font-mono text-xs">
         {String(children ?? '')
           .replace(/\n$/, '')
           .replace(/\r?\n+/g, ' ')}

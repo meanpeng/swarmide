@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, ArrowLeftRight, Loader2, RotateCcw } from 'lucide-react';
-import { BACKEND_LABEL, type BackendModelList, type ModelRef, type Seat } from '@swarmide/shared';
+import { AlertCircle, ArrowLeftRight, Loader2, RotateCcw } from '@/lib/icons';
+import { type BackendModelList, type ModelRef, type Seat } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button } from '@/components/ui';
+import { cn } from '@/lib/utils';
 import { BackendIcon, SeatAvatar, formatModelShortName } from '../../lib/avatars';
 import { ModelPicker } from '../ModelPicker';
 import { MarkdownContent } from '../MarkdownContent';
@@ -58,7 +59,7 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
     <div
       data-testid={`seat-recovery-banner-${seat.id}`}
       role="status"
-      className={`space-y-2 rounded-xl border ${compact ? 'px-3 py-2.5' : 'px-3.5 py-3'} ${isQuotaBlocked ? 'border-warning-line bg-warning-subtle' : 'border-destructive-line bg-destructive-subtle'}`}
+      className={cn('space-y-2 rounded-xl bg-muted', compact ? 'px-3 py-2.5' : 'px-3.5 py-3')}
     >
       <div className="flex min-w-0 items-start gap-2">
         <div className="mt-0.5 shrink-0">
@@ -67,9 +68,8 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
-              className={`inline-flex items-center gap-1 text-ui font-semibold ${isQuotaBlocked ? 'text-warning-subtle-foreground' : 'text-destructive-subtle-foreground'}`}
+              className={`text-ui font-medium ${isQuotaBlocked ? 'text-warning-subtle-foreground' : 'text-destructive-subtle-foreground'}`}
             >
-              <AlertTriangle className="size-3.5 shrink-0" />
               <span>
                 @{seat.handle} {isQuotaBlocked ? '额度已耗尽' : '执行异常'}
               </span>
@@ -81,15 +81,10 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
             )}
             <Badge variant="outline" className="bg-background text-muted-foreground">
               <BackendIcon backend={seat.model.backend} size={11} />
-              <span>
-                {formatModelShortName(seat.model.modelId)} · {BACKEND_LABEL[seat.model.backend]}
-              </span>
+              <span>{formatModelShortName(seat.model.modelId)}</span>
             </Badge>
           </div>
-          <div
-            data-testid={`seat-recovery-reason-${seat.id}`}
-            className={`break-words text-xs ${isQuotaBlocked ? 'text-warning-subtle-foreground' : 'text-destructive-subtle-foreground'}`}
-          >
+          <div data-testid={`seat-recovery-reason-${seat.id}`} className="break-words text-xs text-muted-foreground">
             <MarkdownContent content={reasonText} compact preserveLineBreaks />
           </div>
         </div>

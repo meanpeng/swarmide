@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ChevronDown, Eye, Hand, PencilLine, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { Check, ChevronDown, Eye, Hand, PencilLine, ShieldAlert, ShieldCheck, type IconType } from '@/lib/icons';
 import type { BackendKind, PermissionProfile, Seat } from '@swarmide/shared';
 import {
   Button,
@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils';
 import { formatPermissionLabel } from '../../lib/avatars';
 import { useSwarmActions } from '../../store/SwarmContext';
 
-const PERMISSION_OPTIONS: { value: PermissionProfile; label: string; desc: string; agyNote?: string; icon: LucideIcon }[] = [
+const PERMISSION_OPTIONS: { value: PermissionProfile; label: string; desc: string; agyNote?: string; icon: IconType }[] = [
   { value: 'read_only', label: '只读模式', desc: '只读取和检索，不改文件', icon: Eye },
   { value: 'ask', label: '每次确认', desc: '改文件、跑命令前都先问你', icon: Hand },
   { value: 'auto_edit', label: '自动编辑', desc: '工作区内的改动和沙箱命令自动放行，其余先问你', icon: PencilLine },
@@ -121,7 +121,7 @@ export function ComposerPermissionMenu({
                   </span>
                   {selected && <Check className="size-3.5 text-foreground" />}
                 </div>
-                <div className="pl-[22px] text-2xs leading-snug text-muted-foreground">
+                <div className="pl-[22px] text-xs leading-snug text-muted-foreground">
                   {!editingLeadPermission && opt.value === 'auto_edit' ? '在沙箱内自动编辑，受限命令由主控裁决' : opt.desc}
                   {backend === 'antigravity' && opt.agyNote ? ` · ${opt.agyNote}` : ''}
                 </div>

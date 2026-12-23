@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
-import { ArrowUp, AtSign, Hash, Image as ImageIcon, Paperclip, Plus, Slash, Square } from 'lucide-react';
+import { ArrowUp, AtSign, Hash, Image as ImageIcon, Paperclip, Plus, Slash, Square } from '@/lib/icons';
 import type { DraftMention, ModelRef, PermissionProfile } from '@swarmide/shared';
 import {
   Button,
@@ -329,7 +329,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
                   title="添加内容"
                   aria-label="添加内容"
                 >
-                  <Plus className="size-4 stroke-[1.9]" />
+                  <Plus className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent data-testid="composer-add-menu" side="top" align="start" sideOffset={8} className="w-52">
@@ -427,7 +427,7 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
                 }
                 aria-label={isRunning ? '插话或排队发送' : '发送消息'}
               >
-                <ArrowUp className="size-4 stroke-[2.2]" />
+                <ArrowUp className="size-4" />
               </Button>
             )}
           </div>

@@ -1,4 +1,4 @@
-import { Info, TriangleAlert } from 'lucide-react';
+import { Info, TriangleAlert } from '@/lib/icons';
 import type { BoardEvent } from '@swarmide/shared';
 import { cn } from '@/lib/utils';
 import { MarkdownContent } from '../MarkdownContent';
@@ -33,7 +33,7 @@ export function SystemNotice({ ev, isHighlighted = false, anchor = true }: { ev:
       className={cn(isHighlighted && 'seq-highlight')}
       icon={<Info className="text-muted-foreground" />}
       label={<MarkdownContent content={ev.body} inline />}
-      meta={<span className="text-2xs text-muted-foreground">系统</span>}
+      meta={<span className="text-xs text-muted-foreground">系统</span>}
     />
   );
 }

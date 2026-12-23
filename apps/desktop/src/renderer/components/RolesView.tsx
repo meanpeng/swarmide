@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from '@/lib/icons';
 import { BACKEND_LABEL, type Seat } from '@swarmide/shared';
 import { Button, PageHeader, PageSection } from '@/components/ui';
 import { cn } from '@/lib/utils';

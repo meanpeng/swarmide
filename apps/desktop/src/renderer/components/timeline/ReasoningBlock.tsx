@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Brain } from 'lucide-react';
+import { Brain } from '@/lib/icons';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui';
 import { MarkdownContent } from '../MarkdownContent';
 import { ActivityButton, ActivityDetails } from './ActivityRow';
@@ -17,7 +17,7 @@ export function ReasoningBlock({ text, streaming = false }: { text: string; stre
           expandable
           open={open}
           hoverMeta={
-            !streaming && charCount > 0 ? <span className="text-2xs tabular-nums text-muted-foreground">{charCount} 字</span> : undefined
+            !streaming && charCount > 0 ? <span className="text-xs tabular-nums text-muted-foreground">{charCount} 字</span> : undefined
           }
         />
       </CollapsibleTrigger>

@@ -2,7 +2,7 @@ import type { FlatTimelineRow } from './virtualRows';
 import type { BoardEvent, SeatId } from '@swarmide/shared';
 import { isDirectedSeatMessage } from './mainline';
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp } from '@/lib/icons';
 import { cn } from '@/lib/utils';
 
 export interface TurnMinimapItem {

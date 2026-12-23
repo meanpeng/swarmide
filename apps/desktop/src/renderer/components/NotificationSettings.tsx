@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BellRing } from 'lucide-react';
+import { BellRing } from '@/lib/icons';
 import { Button, ListGroup, PageSection, SegmentedControl, Switch } from '@/components/ui';
 import {
   NOTIFICATION_DELIVERY_OPTIONS,
@@ -57,7 +57,7 @@ export function NotificationSettings() {
         <div
           role="status"
           data-testid="notification-test-feedback"
-          className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground"
+          className="rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground"
         >
           {testFeedback}
         </div>

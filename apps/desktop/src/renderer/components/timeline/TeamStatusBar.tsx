@@ -91,7 +91,7 @@ export function TeamStatusBarView({
 }) {
   if (seats.length === 0) return null;
   return (
-    <div data-testid="team-status-bar" className="shrink-0 border-t border-border px-6 py-1.5">
+    <div data-testid="team-status-bar" className="shrink-0 px-6 py-1">
       <div className="mx-auto flex w-full max-w-[780px] items-center gap-1 overflow-x-auto">
         {seats.map((seat) => (
           <button

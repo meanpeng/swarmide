@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookMarked, ChevronRight, Clock3, ExternalLink, Loader2, Sparkles, Undo2 } from 'lucide-react';
+import { BookMarked, ChevronRight, Clock3, ExternalLink, Loader2, Sparkles, Undo2 } from '@/lib/icons';
 import {
   EXPERIENCE_CATEGORY_LABEL,
   type BoardEvent,
@@ -28,7 +28,7 @@ function PathChips({ paths }: { paths: readonly string[] }) {
   return (
     <div className="flex flex-wrap gap-1">
       {paths.map((p) => (
-        <span key={p} className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+        <span key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
           {p}
         </span>
       ))}
@@ -106,7 +106,7 @@ function FoldableNoticeRow({
         <div
           role="alert"
           data-testid={errorTestId}
-          className="ml-[30px] mt-1 rounded-lg border border-destructive-line bg-destructive-subtle px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground"
+          className="ml-[30px] mt-1 rounded-lg bg-destructive-subtle px-2.5 py-1.5 text-xs text-destructive-subtle-foreground"
         >
           {error}
         </div>
@@ -161,7 +161,7 @@ function UndoButton({
       disabled={disabled}
       data-testid={testId}
       onClick={onClick}
-      className="h-6 px-2 text-2xs text-muted-foreground hover:text-foreground"
+      className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
     >
       {isDone ? (
         '已撤销'
@@ -266,7 +266,7 @@ export function ExperienceRecordedRow({
             size="sm"
             data-testid={`exp-notice-open-drawer-${ev.seq}`}
             onClick={() => onOpenDrawer(targetSeat.id)}
-            className="h-6 px-2 text-2xs"
+            className="h-6 px-2 text-xs"
           >
             <ExternalLink className="size-3" />
             查看 @{targetSeat.handle} 成员经验
@@ -418,7 +418,7 @@ export function ExperienceRecalledRow({
                     disabled={!entry || expired || busy}
                     data-testid={`exp-recall-expire-${item.id}`}
                     onClick={() => void handleExpire(item.id)}
-                    className="h-6 shrink-0 px-2 text-2xs text-muted-foreground hover:text-foreground"
+                    className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
                   >
                     {expired ? (
                       '已过期'
@@ -450,7 +450,7 @@ export function ExperienceRecalledRow({
                 <div
                   role="alert"
                   data-testid={`exp-recall-error-${item.id}`}
-                  className="rounded-lg border border-destructive-line bg-destructive-subtle px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground"
+                  className="rounded-lg bg-destructive-subtle px-2.5 py-1.5 text-xs text-destructive-subtle-foreground"
                 >
                   {expireErrors[item.id]}
                 </div>

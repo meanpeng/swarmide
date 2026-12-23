@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileCode2, FileText, Image as ImageIcon, X } from 'lucide-react';
+import { FileCode2, FileText, Image as ImageIcon, X } from '@/lib/icons';
 import type { DraftAttachment } from '@swarmide/shared';
 import { Button } from '@/components/ui';
 import { openImageViewer } from '../lib/imageViewer';
@@ -44,7 +44,7 @@ function ImageThumbChip({
   return (
     <div
       data-testid={`attachment-chip-${att.id}`}
-      className={`group relative inline-flex items-center gap-1.5 overflow-hidden rounded-xl border border-border bg-surface transition-colors hover:border-input ${compact ? 'pr-2' : 'pr-2.5'}`}
+      className={`group relative inline-flex items-center gap-1.5 overflow-hidden rounded-xl bg-muted transition-colors hover:border-input ${compact ? 'pr-2' : 'pr-2.5'}`}
     >
       <button
         type="button"
@@ -61,7 +61,7 @@ function ImageThumbChip({
         </div>
         <div className="min-w-0 max-w-[140px] py-1">
           <div className="truncate text-xs font-medium text-foreground">{att.name}</div>
-          <div className="text-2xs text-muted-foreground">
+          <div className="text-xs text-muted-foreground">
             {att.sizeBytes ? `${Math.max(1, Math.round(att.sizeBytes / 1024))} KB` : '图片'}
           </div>
         </div>
@@ -119,7 +119,7 @@ export function AttachmentStrip({
           <div
             key={att.id}
             data-testid={`attachment-chip-${att.id}`}
-            className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
+            className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs text-foreground"
             title={att.path}
           >
             {CODE_EXT_RE.test(att.name) ? (

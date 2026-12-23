@@ -22,7 +22,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('/react/') || id.includes('/react-dom/')) return 'vendor-react';
-          if (id.includes('/@radix-ui/') || id.includes('/lucide-react/')) return 'vendor-ui';
+          if (id.includes('/@radix-ui/') || id.includes('/@phosphor-icons/')) return 'vendor-ui';
           if (id.includes('/@tiptap/') || id.includes('/prosemirror')) return 'vendor-editor';
           if (id.includes('/highlight.js/')) return 'vendor-hljs';
           return undefined;

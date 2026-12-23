@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy } from '@/lib/icons';
 import type { TurnMessagePayload } from '@swarmide/shared';
 import { formatClockTime } from '../../lib/metricsFormat';
 import { useCopyFeedback } from '../shared';

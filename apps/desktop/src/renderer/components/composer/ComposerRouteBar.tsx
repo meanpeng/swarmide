@@ -1,4 +1,4 @@
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle } from '@/lib/icons';
 import { Badge, Button } from '@/components/ui';
 import { formatModelShortName } from '../../lib/avatars';
 import { formatMentionRejections } from '../shared';
@@ -56,7 +56,7 @@ export function ComposerRouteBar({ sendState, hasPayload }: { sendState: ReturnT
                   mode: sendState.effectiveFollowUpMode === 'steer' ? 'queue' : 'steer',
                 })
               }
-              className="h-6 rounded-full px-2 text-2xs"
+              className="h-6 rounded-full px-2 text-xs"
             >
               {sendState.effectiveFollowUpMode === 'steer' ? '改为排队' : '改为插话'}
             </Button>

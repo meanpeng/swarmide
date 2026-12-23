@@ -24,7 +24,7 @@ export function StageTrack({ state, waitingOnUser }: { state: AssignmentState; w
           key={stage}
           className={cn(
             'h-[3px] flex-1 rounded-full',
-            i < at ? 'bg-muted-foreground' : i > at ? 'bg-border' : waitingOnUser ? 'bg-warning' : 'bg-success',
+            i < at ? 'bg-muted-foreground' : i > at ? 'bg-foreground/10' : waitingOnUser ? 'bg-warning' : 'bg-success',
           )}
         />
       ))}

@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { CornerDownRight } from 'lucide-react';
+import { CornerDownRight } from '@/lib/icons';
 import type { Seat, SeatId, TaskId } from '@swarmide/shared';
 import { Badge } from '@/components/ui';
 import { useActiveLiveStreams } from '../../store/SwarmContext';
@@ -52,7 +52,7 @@ export const LiveStreamsRegion = memo(function LiveStreamsRegion({
             <div className="flex items-center gap-2">
               {seat && <TurnHeader handle={seat.handle} at={null} running />}
               {stream.steered && (
-                <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
+                <Badge data-testid="live-steered-badge" variant="info" className="gap-1 px-2 py-0.5 text-xs">
                   <CornerDownRight className="size-2.5" />
                   <span>已接收插话，调整中</span>
                 </Badge>

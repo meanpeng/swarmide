@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, Folder, ShieldAlert, Terminal } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, ShieldAlert, Terminal } from '@/lib/icons';
 import type { ApprovalRequest } from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button, FeedbackLine } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -30,17 +30,7 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
   };
 
   return (
-    <div
-      data-testid={`approval-card-${approval.id}`}
-      className={cn(
-        'space-y-2',
-        inDock ? 'px-1' : 'rounded-xl border p-3.5',
-        !inDock &&
-          (approval.hardGate || approval.sandboxEscape
-            ? 'border-destructive-line bg-destructive-subtle'
-            : 'border-warning-line bg-warning-subtle'),
-      )}
-    >
+    <div data-testid={`approval-card-${approval.id}`} className={cn('space-y-2', inDock ? 'px-1' : 'rounded-xl bg-muted p-3.5')}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <SeatAvatar handle={handle} size={20} />
@@ -89,7 +79,7 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
       )}
 
       {(approval.command || approval.paths.length > 0) && (
-        <div className="space-y-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
+        <div className="space-y-1 rounded-md bg-background px-2.5 py-1.5 text-xs">
           {approval.command && (
             <div className="space-y-1">
               <div className="flex items-start gap-1.5 font-mono text-foreground">
@@ -105,7 +95,7 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
                 <button
                   type="button"
                   onClick={() => setCommandExpanded((v) => !v)}
-                  className="ml-5 cursor-pointer text-2xs text-muted-foreground hover:text-foreground"
+                  className="ml-5 cursor-pointer text-xs text-muted-foreground hover:text-foreground"
                 >
                   {commandExpanded ? '收起命令' : '展开完整命令'}
                 </button>
@@ -113,24 +103,24 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
             </div>
           )}
           {approval.paths.length > 0 && (
-            <div className="truncate text-2xs text-muted-foreground" title={approval.paths.join(', ')}>
+            <div className="truncate text-xs text-muted-foreground" title={approval.paths.join(', ')}>
               路径：<span className="font-mono text-foreground">{approval.paths.join(', ')}</span>
             </div>
           )}
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 pt-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap text-2xs text-muted-foreground hover:text-foreground"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground"
         >
           {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
           <span>详情</span>
         </button>
         {isPending && (
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+          <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1.5">
             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void act('deny')}>
               拒绝
             </Button>
@@ -168,7 +158,7 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
       </div>
 
       {isPending && approval.sessionDisabledReason && (
-        <p data-testid="session-disabled-reason" className="text-2xs text-muted-foreground">
+        <p data-testid="session-disabled-reason" className="text-xs text-muted-foreground">
           {approval.hardGate ? '' : '不能「本任务内同类都允许」：'}
           {approval.sessionDisabledReason}
         </p>
@@ -176,14 +166,14 @@ export function ApprovalCard({ approval, inDock = false }: { approval: ApprovalR
       <FeedbackLine text={error} />
 
       {expanded && (
-        <div className="space-y-1.5 border-t border-border pt-1.5 text-2xs">
+        <div className="space-y-1.5 border-t border-border pt-1.5 text-xs">
           {approval.cwd && (
             <div className="flex items-center gap-1.5 text-muted-foreground">
               <Folder className="size-3 shrink-0" />
               <span className="truncate font-mono">{approval.cwd}</span>
             </div>
           )}
-          <pre className="max-h-[160px] overflow-x-auto rounded-md border border-border bg-background p-2 font-mono text-foreground">
+          <pre className="max-h-[160px] overflow-x-auto rounded-md bg-background p-2 font-mono text-foreground">
             {JSON.stringify(approval.rawInput, null, 2)}
           </pre>
         </div>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock, GitMerge, RefreshCw, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, GitMerge, RefreshCw, XCircle } from '@/lib/icons';
 import type { MergeGatePayload, MergePreviewResult, ReviewCheckResult, TaskId, WorktreeCleanupReport } from '@swarmide/shared';
-import { Alert, AlertDescription, Badge, Button, Card, FeedbackLine } from '@/components/ui';
+import { Alert, AlertDescription, Button, Card, FeedbackLine, SectionLabel } from '@/components/ui';
 import { useSwarmControllers } from '../../store/SwarmContext';
 import { errorMessage } from '../shared';
 import { useShallowSwarm } from '../useShallowSelector';
@@ -169,14 +169,14 @@ export function MergePreviewCard({
   if (hideWhenEmpty && status !== 'merged' && ((!boundPreview && (busy || softNote)) || isEmptyCandidate)) return null;
 
   return (
-    <Card className="rounded-xl bg-card p-3.5 shadow-xs">
+    <Card className="gap-4 p-4">
       <DecisionCardHeader
         icon={<GitMerge className="size-3.5" />}
         tone="success"
-        title="合入预览与确认"
-        description="仅合入本地目标分支，不会自动推送到远端"
+        title={`合入 ${boundPreview?.targetBranch ?? '本地目标分支'}`}
+        description="只合入本地分支，不会推送到远端。"
         aside={
-          <Button type="button" variant="outline" size="sm" disabled={busy || !currentTaskId} onClick={() => void loadPreview(false)}>
+          <Button type="button" variant="ghost" size="sm" disabled={busy || !currentTaskId} onClick={() => void loadPreview(false)}>
             <RefreshCw className={`size-3 ${busy ? 'animate-spin' : ''}`} />
             刷新预览
           </Button>
@@ -235,53 +235,47 @@ export function MergePreviewCard({
       <FeedbackLine text={error} size="xs" />
 
       {boundPreview ? (
-        <div className="space-y-2.5 rounded-lg border border-border bg-surface p-3 text-xs">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            <div>
-              <div className="text-2xs text-muted-foreground">目标分支</div>
-              <div className="mt-0.5 font-mono font-medium text-foreground">
-                {boundPreview.targetBranch} <span className="text-muted-foreground">({boundPreview.targetHead})</span>
-              </div>
-            </div>
-            <div>
-              <div className="text-2xs text-muted-foreground">候选提交 SHA</div>
-              <div data-testid="merge-candidate-sha" className="mt-0.5 font-mono font-medium text-foreground">
-                {boundPreview.candidateSha}
-              </div>
-            </div>
-            <div className="col-span-2 min-w-0 sm:col-span-1">
-              <div className="text-2xs text-muted-foreground">变更统计</div>
-              <div className="mt-0.5 whitespace-pre-wrap break-words font-mono text-foreground">{boundPreview.diffStat}</div>
-            </div>
-          </div>
+        <div className="space-y-4 text-ui">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-1.5">
+            <dt className="text-muted-foreground">提交</dt>
+            <dd className="font-mono text-xs">
+              <span data-testid="merge-candidate-sha">{boundPreview.candidateSha}</span>
+              <span className="text-muted-foreground">
+                {' → '}
+                {boundPreview.targetBranch} {boundPreview.targetHead}
+              </span>
+            </dd>
+            <dt className="text-muted-foreground">改动</dt>
+            <dd className="whitespace-pre-wrap break-words">{boundPreview.diffStat}</dd>
+          </dl>
           {boundPreview.checks.length > 0 && (
-            <div className="space-y-1.5 border-t border-border pt-2">
-              <div className="font-medium text-foreground">交付审查</div>
-              <div className="flex flex-wrap gap-2">
+            <div>
+              <SectionLabel className="pb-1">交付审查</SectionLabel>
+              <ul className="space-y-1">
                 {boundPreview.checks.map((chk) => (
-                  <Badge key={chk.name} variant={chk.ok === true ? 'success' : chk.ok === false ? 'destructive' : 'muted'}>
+                  <li key={chk.name} className="flex items-center gap-2">
                     {chk.ok === true ? (
-                      <CheckCircle2 className="size-3" />
+                      <CheckCircle2 role="img" aria-label="通过" className="size-4 shrink-0 text-success-subtle-foreground" />
                     ) : chk.ok === false ? (
-                      <XCircle className="size-3" />
+                      <XCircle role="img" aria-label="未通过" className="size-4 shrink-0 text-destructive-subtle-foreground" />
                     ) : (
-                      <Clock className="size-3" />
+                      <Clock role="img" aria-label="等待中" className="size-4 shrink-0 text-muted-foreground" />
                     )}
-                    {chk.name}
-                  </Badge>
+                    <span className="min-w-0 truncate">{chk.name}</span>
+                  </li>
                 ))}
-              </div>
+              </ul>
             </div>
           )}
           {verification && (
-            <div className="space-y-1.5 border-t border-border pt-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-foreground">集成检查</span>
+            <div>
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <SectionLabel>集成检查</SectionLabel>
                 {status !== 'merged' && (
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
+                    variant="ghost"
                     disabled={busy || isEmptyCandidate || verification.status === 'running'}
                     onClick={() => void runChecks()}
                   >
@@ -293,11 +287,21 @@ export function MergePreviewCard({
                 <div className="text-muted-foreground">{verification.scripts.map((s) => `npm run ${s}`).join('、')}</div>
               ) : (
                 verification.results.map((r) => (
-                  <details key={r.command} className="rounded border border-border px-2 py-1">
-                    <summary className="cursor-pointer">
-                      <code>{r.command}</code> · {CHECK_STATUS[r.status]}
+                  <details key={r.command} className="group/check">
+                    <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-0.5 [&::-webkit-details-marker]:hidden">
+                      {r.status === 'passed' ? (
+                        <CheckCircle2 className="size-4 shrink-0 text-success-subtle-foreground" />
+                      ) : (
+                        <XCircle className="size-4 shrink-0 text-destructive-subtle-foreground" />
+                      )}
+                      <code className="min-w-0 truncate font-mono text-xs">{r.command}</code>
+                      <span className="text-xs text-muted-foreground">{CHECK_STATUS[r.status]}</span>
                     </summary>
-                    {r.output && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words">{r.output}</pre>}
+                    {r.output && (
+                      <pre className="my-1 ml-6 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-background p-2.5 font-mono text-xs">
+                        {r.output}
+                      </pre>
+                    )}
                   </details>
                 ))
               )}

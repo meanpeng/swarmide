@@ -25,8 +25,8 @@ import {
   Workflow,
   Wrench,
   XCircle,
-  type LucideIcon,
-} from 'lucide-react';
+  type IconType,
+} from '@/lib/icons';
 import { CodeDiffViewer } from '../CodeDiffViewer';
 import { ActivityButton, ActivityDetails, ActivityLine } from './ActivityRow';
 import {
@@ -47,7 +47,7 @@ import {
 } from './toolMeta';
 import type { ToolStep, ToolTiming } from '../../store/timelineTypes';
 
-const SWARM_TOOL_ICONS: Record<string, LucideIcon> = {
+const SWARM_TOOL_ICONS: Record<string, IconType> = {
   propose_staffing: Users,
   assign: Send,
   board_read: ClipboardList,
@@ -87,10 +87,10 @@ function StatusMeta({ status }: { status: string }) {
   if (!label) return null;
   const cls =
     status === 'unconfirmed'
-      ? 'text-2xs text-muted-foreground'
+      ? 'text-xs text-muted-foreground'
       : isRunningStatus(status)
-        ? 'text-2xs font-medium text-info-subtle-foreground'
-        : 'text-2xs font-medium text-destructive-subtle-foreground';
+        ? 'text-xs font-medium text-info-subtle-foreground'
+        : 'text-xs font-medium text-destructive-subtle-foreground';
   return <span className={cls}>{label}</span>;
 }
 
@@ -107,7 +107,7 @@ function HoverMeta({
   return (
     <>
       {duration && !isRunningStatus(status) && (
-        <span data-testid="tool-duration" className="font-mono text-2xs tabular-nums text-muted-foreground">
+        <span data-testid="tool-duration" className="font-mono text-xs tabular-nums text-muted-foreground">
           {duration}
         </span>
       )}
@@ -116,7 +116,7 @@ function HoverMeta({
           type="button"
           data-testid="tool-inspect-btn"
           onClick={onInspect}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
           title="查看完整入参与输出"
         >
           <Eye className="size-3" />
@@ -200,7 +200,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
         }
       : undefined;
   const errorText = tool.error ? (
-    <span className="ml-1.5 truncate text-2xs text-destructive-subtle-foreground" title={tool.error}>
+    <span className="ml-1.5 truncate text-xs text-destructive-subtle-foreground" title={tool.error}>
       · {summarizeToolError(tool.error)}
     </span>
   ) : null;
@@ -218,9 +218,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
             </code>
           }
           meta={
-            !open && shell.totalLines > 0 ? (
-              <span className="text-2xs tabular-nums text-muted-foreground">{shell.totalLines} 行</span>
-            ) : null
+            !open && shell.totalLines > 0 ? <span className="text-xs tabular-nums text-muted-foreground">{shell.totalLines} 行</span> : null
           }
           status={tool.status}
           duration={duration}
@@ -230,7 +228,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
         >
           <div className="space-y-1.5 py-1 text-xs">
             {shell.truncated && (
-              <div data-testid="shell-tail-notice" className="flex items-center justify-between text-2xs text-muted-foreground">
+              <div data-testid="shell-tail-notice" className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>
                   尾部预览 · 显示最后 {shell.shownLines} / 共 {shell.totalLines} 行
                 </span>
@@ -248,15 +246,15 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
             {shell.tailPreview ? (
               <pre
                 data-testid="shell-tail-preview"
-                className="m-0 max-h-[200px] overflow-y-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground"
+                className="m-0 max-h-[200px] overflow-y-auto whitespace-pre-wrap rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground"
               >
                 {shell.tailPreview}
               </pre>
             ) : (
-              <div className="text-2xs text-muted-foreground">无标准输出</div>
+              <div className="text-xs text-muted-foreground">无标准输出</div>
             )}
             {tool.error && (
-              <div className="whitespace-pre-wrap rounded-md bg-destructive-subtle px-2.5 py-2 font-mono text-2xs text-destructive-subtle-foreground">
+              <div className="whitespace-pre-wrap rounded-md bg-destructive-subtle px-2.5 py-2 font-mono text-xs text-destructive-subtle-foreground">
                 {tool.error}
               </div>
             )}
@@ -282,7 +280,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
             </>
           }
           meta={
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
               {diff.additions > 0 && <span className="text-success-subtle-foreground">+{diff.additions}</span>}
               {diff.deletions > 0 && <span className="text-destructive-subtle-foreground">-{diff.deletions}</span>}
               {diff.editCount > 1 && <span className="font-sans text-muted-foreground">({diff.editCount} 处)</span>}
@@ -294,10 +292,10 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
           open={open}
           onToggle={() => setOpen((v) => !v)}
         >
-          <div className="max-h-[280px] overflow-y-auto rounded-md border border-border bg-background">
+          <div className="max-h-[280px] overflow-y-auto rounded-xl bg-muted">
             <EditDiffPreview diff={diff} />
             {tool.error && (
-              <div className="m-2 whitespace-pre-wrap rounded-md bg-destructive-subtle p-2 font-mono text-2xs text-destructive-subtle-foreground">
+              <div className="m-2 whitespace-pre-wrap rounded-md bg-destructive-subtle p-2 font-mono text-xs text-destructive-subtle-foreground">
                 {tool.error}
               </div>
             )}
@@ -327,7 +325,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
             >
               {s.target}
             </span>
-            {s.detail && <span className="ml-1.5 text-2xs text-muted-foreground">{s.detail}</span>}
+            {s.detail && <span className="ml-1.5 text-xs text-muted-foreground">{s.detail}</span>}
             {errorText}
           </>
         }
@@ -368,7 +366,7 @@ export function ToolRow({ tool, timing, onInspect }: ToolRowProps) {
       label={
         <>
           <span className="text-foreground-secondary">{cleanLabel}</span>
-          {preview && preview !== cleanLabel && <span className="ml-1.5 font-mono text-2xs text-muted-foreground">{preview}</span>}
+          {preview && preview !== cleanLabel && <span className="ml-1.5 font-mono text-xs text-muted-foreground">{preview}</span>}
           {errorText}
         </>
       }

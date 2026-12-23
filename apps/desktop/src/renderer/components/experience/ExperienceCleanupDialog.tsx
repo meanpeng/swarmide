@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, GitMerge, Loader2, RefreshCw, Shield, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, GitMerge, Loader2, RefreshCw, Shield, Sparkles, Trash2 } from '@/lib/icons';
 import type { ExperienceCleanupResult, ExperienceScope } from '@swarmide/shared';
 import {
   Alert,
@@ -131,7 +131,7 @@ export function ExperienceCleanupDialog({
           {loadingPreview && (
             <div
               data-testid="exp-cleanup-loading"
-              className="flex items-center justify-center gap-2 rounded-xl border border-border bg-surface py-8 text-xs text-muted-foreground"
+              className="flex items-center justify-center gap-2 rounded-xl bg-muted py-8 text-xs text-muted-foreground"
             >
               <Loader2 className="size-4 animate-spin" />
               <span>正在分析重复与过期条目…</span>
@@ -170,8 +170,8 @@ export function ExperienceCleanupDialog({
                     ['受保护置顶', result.protectedPinnedCount, true],
                   ] as const
                 ).map(([label, val, shield]) => (
-                  <div key={label} className="rounded-xl border border-border bg-card px-3 py-2.5">
-                    <div className="flex items-center gap-1 text-2xs text-muted-foreground">
+                  <div key={label} className="rounded-xl bg-muted px-3 py-2.5">
+                    <div className="flex items-center gap-1 text-xs text-muted-foreground">
                       {shield && <Shield className="size-3" />}
                       <span>{label}</span>
                     </div>
@@ -188,14 +188,11 @@ export function ExperienceCleanupDialog({
                   <SectionLabel>
                     {applied ? '已执行动作明细' : '预计执行动作明细'} ({result.actions.length})
                   </SectionLabel>
-                  <div
-                    data-testid="exp-cleanup-actions"
-                    className="max-h-[240px] space-y-2 overflow-y-auto rounded-xl border border-border bg-surface p-2.5"
-                  >
+                  <div data-testid="exp-cleanup-actions" className="max-h-[240px] space-y-2 overflow-y-auto rounded-xl bg-muted p-2.5">
                     {result.actions.map((act, idx) => (
                       <div
                         key={`${act.kind}-${act.keepId ?? idx}-${act.removeIds.join(',')}`}
-                        className="space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+                        className="space-y-1 rounded-lg bg-muted px-3 py-2 text-xs"
                       >
                         <div className="flex items-center gap-1.5">
                           <Badge variant={act.kind === 'merge_duplicate' ? 'info' : 'warning'} className="gap-1">
@@ -211,7 +208,7 @@ export function ExperienceCleanupDialog({
                               </>
                             )}
                           </Badge>
-                          <span className="text-2xs text-muted-foreground">{act.reason}</span>
+                          <span className="text-xs text-muted-foreground">{act.reason}</span>
                         </div>
                         {act.keepTitle && (
                           <div className="text-foreground">

@@ -1,5 +1,5 @@
 import { openLocalFile, showFileContextMenu } from '../../lib/localFileOpener';
-import { FileCode2, FilePlus2 } from 'lucide-react';
+import { FileCode2, FilePlus2 } from '@/lib/icons';
 import type { TurnFiles } from '@swarmide/shared';
 
 const resolvePath = (p: string, projectDir: string | null) =>

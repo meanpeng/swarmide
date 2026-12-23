@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, SquareTerminal, X } from 'lucide-react';
+import { Plus, SquareTerminal, X } from '@/lib/icons';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -295,7 +295,7 @@ export function TerminalDrawer() {
       hidden={!open}
       className={cn('h-[300px] shrink-0 flex-col border-t border-border bg-background', open && 'flex')}
     >
-      <div className="flex items-center gap-1 border-b border-border px-2 py-1 text-xs">
+      <div className="flex h-10 items-center gap-1 px-2.5 text-ui">
         <SquareTerminal className="size-3.5 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {order.map((id, i) => {
@@ -339,7 +339,7 @@ export function TerminalDrawer() {
             data-testid="terminal-cwd-select"
             value={seatChoice}
             onChange={(e) => setSeatChoice(e.target.value)}
-            className="h-6 rounded-md border border-border bg-background px-1 text-xs"
+            className="h-7 cursor-pointer rounded-md border-0 bg-transparent px-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             <option value="">主工作区</option>
             {seatOptions.map((s) => (
@@ -357,7 +357,7 @@ export function TerminalDrawer() {
           disabled={!hasProject}
           title={hasProject ? '新建终端' : '纯对话任务没有项目目录'}
           onClick={() => void create()}
-          className="h-6 px-2 text-xs"
+          className="h-7 px-2 text-xs"
         >
           <Plus className="size-3" />
           新建
@@ -373,7 +373,7 @@ export function TerminalDrawer() {
           <X className="size-3.5" />
         </Button>
       </div>
-      <div ref={areaRef} className="relative min-h-0 flex-1 bg-[#0b0b0c] p-1.5">
+      <div ref={areaRef} className="relative mx-2 mb-2 min-h-0 flex-1 overflow-hidden rounded-xl bg-[#0b0b0c] p-2">
         {order.map((id) => (
           <div
             key={id}
@@ -387,7 +387,7 @@ export function TerminalDrawer() {
         ))}
         {order.length === 0 && (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-            {hasProject ? '点击右上角“新建”打开终端；终端由内核管理，收起抽屉不会中断进程。' : '这是纯对话任务，没有项目目录可开终端。'}
+            {hasProject ? '还没有终端，点右上角「新建」。收起后命令会继续运行。' : '这是纯对话任务，没有项目目录可开终端。'}
           </div>
         )}
       </div>

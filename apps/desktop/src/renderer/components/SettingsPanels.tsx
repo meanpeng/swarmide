@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, RotateCcw } from 'lucide-react';
+import { ChevronDown, RotateCcw } from '@/lib/icons';
 import {
   BACKEND_LABEL,
   SUBSCRIPTION_TIERS,
@@ -285,7 +285,7 @@ export function KeybindingsSettings() {
         <div
           role="alert"
           data-testid="keybinding-warning"
-          className="rounded-md border border-warning-line bg-warning-subtle px-3 py-1.5 text-xs text-warning-subtle-foreground"
+          className="rounded-md bg-warning-subtle px-3 py-1.5 text-xs text-warning-subtle-foreground"
         >
           {warning}
         </div>

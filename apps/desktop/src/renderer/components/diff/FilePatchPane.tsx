@@ -1,4 +1,4 @@
-import { Check, Copy, FileCode2, RotateCcw } from 'lucide-react';
+import { Check, Copy, FileCode2, RotateCcw } from '@/lib/icons';
 import { Button, EmptyState } from '@/components/ui';
 import { CodeDiffViewer, type DiffLineNote } from '../CodeDiffViewer';
 import { useCopyFeedback } from '../shared';
@@ -43,7 +43,7 @@ export function FilePatchPane({
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {onLineComment && activeFile.unifiedDiff !== null && (
-                <span className="text-2xs text-muted-foreground">在行号上点击可评论</span>
+                <span className="text-xs text-muted-foreground">在行号上点击可评论</span>
               )}
               {activeFile.unifiedDiff && (
                 <Button
@@ -51,7 +51,7 @@ export function FilePatchPane({
                   variant="outline"
                   size="sm"
                   onClick={() => copy(activeFile.unifiedDiff!)}
-                  className="h-6 px-2 text-2xs"
+                  className="h-6 px-2 text-xs"
                 >
                   {copied ? (
                     <>
@@ -74,7 +74,7 @@ export function FilePatchPane({
                   data-testid="git-revert-file-btn"
                   onClick={() => revert.onRevert(activeFile)}
                   disabled={revert.revertingPath === activeFile.path}
-                  className="h-6 px-2 text-2xs"
+                  className="h-6 px-2 text-xs"
                 >
                   <RotateCcw className="size-3" />
                   {revert.revertingPath === activeFile.path

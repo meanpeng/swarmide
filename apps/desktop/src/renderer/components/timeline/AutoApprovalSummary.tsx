@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck } from '@/lib/icons';
 import type { AutoApprovalSummaryPayload, BoardEvent } from '@swarmide/shared';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui';
 import { ActivityButton, ActivityDetails } from './ActivityRow';
@@ -22,15 +22,15 @@ function CommandList({ title, items, total }: { title: string; items: Array<{ te
   if (!items.length) return null;
   return (
     <div>
-      <div className="mb-1 text-2xs font-medium text-muted-foreground">{title}</div>
+      <div className="mb-1 text-xs font-medium text-muted-foreground">{title}</div>
       <ul className="space-y-1">
         {items.map((item, i) => (
           <li key={i}>
             <code className="block whitespace-pre-wrap break-all font-mono text-xs text-foreground">{item.text}</code>
-            {item.reason && <span className="text-2xs text-muted-foreground">{item.reason}</span>}
+            {item.reason && <span className="text-xs text-muted-foreground">{item.reason}</span>}
           </li>
         ))}
-        {total > items.length && <li className="text-2xs text-muted-foreground">… 另有 {total - items.length} 条</li>}
+        {total > items.length && <li className="text-xs text-muted-foreground">… 另有 {total - items.length} 条</li>}
       </ul>
     </div>
   );

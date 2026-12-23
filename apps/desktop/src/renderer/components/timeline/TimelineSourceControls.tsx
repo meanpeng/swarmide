@@ -18,7 +18,7 @@ export function TimelineSourceControls({
   onMode: (mode: Mode) => void;
 }) {
   return (
-    <div data-testid="timeline-activity-mode-switcher" className="flex items-center justify-end gap-2 text-2xs text-muted-foreground">
+    <div data-testid="timeline-activity-mode-switcher" className="flex items-center justify-end gap-2 text-xs text-muted-foreground">
       {mode === 'all' && sources.length > 2 && (
         <div
           data-testid="timeline-source-filter"
@@ -34,7 +34,7 @@ export function TimelineSourceControls({
               aria-pressed={source === opt.value}
               onClick={() => onSource(opt.value)}
               className={cn(
-                'h-5 cursor-pointer rounded-sm px-1.5 text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
+                'h-6 cursor-pointer rounded-md px-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
                 source === opt.value ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground',
               )}
             >
@@ -43,7 +43,7 @@ export function TimelineSourceControls({
           ))}
         </div>
       )}
-      <div className="inline-flex items-center gap-0.5 rounded-md border border-border bg-surface p-0.5">
+      <div className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
         {(['main', 'all'] as const).map((value) => (
           <Button
             key={value}
@@ -54,7 +54,7 @@ export function TimelineSourceControls({
             aria-pressed={mode === value}
             onClick={() => onMode(value)}
             className={cn(
-              'h-5 rounded-sm px-2 text-2xs',
+              'h-6 rounded-md px-2 text-xs',
               mode === value
                 ? 'bg-background text-foreground shadow-xs hover:bg-background'
                 : 'text-muted-foreground hover:text-foreground hover:bg-transparent',
