@@ -11,7 +11,8 @@ const NEXT: Readonly<Record<AssignmentState, readonly AssignmentState[]>> = {
   // `arbitrating`: the author disputes the round's blockers.
   changes_requested: ['verifying', 'arbitrating', 'cancelled'],
   verifying: ['working', 'in_review', 'arbitrating', 'cancelled'],
-  in_review: ['changes_requested', 'accepted', 'arbitrating', 'cancelled'],
+  // `verifying`: the author replaces the candidate before any reviewer has reported.
+  in_review: ['verifying', 'changes_requested', 'accepted', 'arbitrating', 'cancelled'],
   // The lead's arbitration: accept / demote (→ accepted) · reopen (→ changes_requested) · escalate (→ needs_user) · reassign (→ cancelled).
   arbitrating: ['accepted', 'changes_requested', 'needs_user', 'cancelled'],
   // The user's decision.

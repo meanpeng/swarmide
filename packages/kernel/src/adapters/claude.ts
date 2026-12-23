@@ -160,17 +160,15 @@ export class ClaudeCodeAdapter extends ClaudeEventMapper implements KernelAdapte
     return { type: 'user', message: { role: 'user', content } };
   }
 
-  private startTurn(s: ClaudeSession, compact: boolean): TurnId {
-    const id = this.nextTurnId(s.nativeId, ++s.turnSeq);
-    s.turn = { id, startedAt: this.deps.now(), interrupted: false, compact };
-    this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
-    return id;
-  }
-
   async send(handle: SessionHandle, input: UserTurnInput): Promise<TurnId> {
     const s = this.get(handle);
+    // Claude resumed by itself while the kernel was preparing this message: it joins that turn.
+    if (s.turn?.selfStarted) {
+      s.proc.write(this.userFrame(input));
+      return s.turn.id;
+    }
     if (s.turn) throw new AdapterError('busy', 'a turn is already running; use steer()');
-    const id = this.startTurn(s, false);
+    const id = this.startTurn(s, 'user');
     s.proc.write(this.userFrame(input));
     return id;
   }
@@ -221,7 +219,7 @@ export class ClaudeCodeAdapter extends ClaudeEventMapper implements KernelAdapte
   async compact(handle: SessionHandle): Promise<void> {
     const s = this.get(handle);
     if (s.turn) throw new AdapterError('busy', 'cannot compact while a turn is running');
-    this.startTurn(s, true);
+    this.startTurn(s, 'compact');
     s.proc.write(this.userFrame({ text: '/compact' }));
   }
 

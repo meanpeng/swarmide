@@ -82,6 +82,7 @@ export const BOARD_TOOL_SPECS = [
       seatHandle: str().optional(),
       includeSteps: z.boolean().optional(),
       includeSystem: z.boolean().optional(),
+      offset: z.number().int().min(0).optional(),
     }),
   }),
   defineMcpTool({
@@ -133,7 +134,8 @@ export const BOARD_TOOL_SPECS = [
   }),
   defineMcpTool({
     name: 'request_command',
-    description: 'Ask lead to run a denied command once.',
+    description:
+      'Ask lead to run a denied or sandbox-blocked command once (headless browser, shared memory OK). Write only in your worktree.',
     auth: 'any',
     schema: z.object({
       assignmentId: str(),

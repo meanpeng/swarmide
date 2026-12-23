@@ -21,6 +21,7 @@ interface ClaudeTurn {
   startedAt: number;
   interrupted: boolean;
   compact: boolean;
+  selfStarted: boolean;
 }
 
 export interface ClaudeSession {
@@ -55,8 +56,23 @@ export abstract class ClaudeEventMapper extends AdapterBase {
   protected sandboxAvailable = false;
   protected readonly seenModels = new Set<string>();
 
+  protected startTurn(s: ClaudeSession, kind: 'user' | 'compact' | 'self'): TurnId {
+    const id = this.nextTurnId(s.nativeId, ++s.turnSeq);
+    s.turn = { id, startedAt: this.deps.now(), interrupted: false, compact: kind === 'compact', selfStarted: kind === 'self' };
+    if (kind === 'self') this.control.emit({ type: 'self_turn', sessionId: s.handle.sessionId, turnId: id });
+    this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
+    return id;
+  }
+
+  /** Claude Code resumes by itself when a background task finishes: main-thread output without a turn starts one. */
+  private startsSelfTurn(s: ClaudeSession, m: JsonRecord): boolean {
+    if (s.turn || s.closing || m.parent_tool_use_id) return false;
+    return m.type === 'assistant' || (m.type === 'stream_event' && asRecord(m.event).type === 'message_start');
+  }
+
   protected onFrame(s: ClaudeSession, raw: unknown): void {
     const m = asRecord(raw);
+    if (this.startsSelfTurn(s, m)) this.startTurn(s, 'self');
     const sid = s.handle.sessionId,
       turnId = s.turn?.id ?? null;
     switch (m.type) {

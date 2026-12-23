@@ -49,6 +49,7 @@
 | `verifying` | `check_failed` | 内核 | 自上次送审以来第一次确认失败 | `working` |
 | `verifying` | `check_failed` | 内核 | 自上次送审以来累计失败达到两次 | `arbitrating` |
 | `verifying` | `candidate_changed` | 内核 | 检查期间候选或约定变化 | `working` |
+| `in_review` | 作者再次 `submit_for_review` | 作者 | 本轮还没有审查结论，且候选有新改动；占用一轮 | `verifying` |
 | `in_review` | `approve` | 审查人 | 达到审批法定数 | `accepted` |
 | `in_review` | `request_changes` | 审查人 | `reviewRound < maxReviewRounds` | `changes_requested` |
 | `in_review` | `request_changes` | 审查人 | `reviewRound >= maxReviewRounds` | `arbitrating` |

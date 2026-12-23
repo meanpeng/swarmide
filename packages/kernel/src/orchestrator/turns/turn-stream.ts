@@ -248,6 +248,11 @@ export class TurnStream {
     return state;
   }
 
+  /** Opens the kernel turn for one the engine started by itself; no board message triggered it. */
+  adopt(seat: Seat, sessionId: EngineSessionId, turnId: TurnId): ActiveTurnState {
+    return Object.assign(this.begin(seat, []), { sessionId, turnId, launchState: 'sent' as const });
+  }
+
   take(seatId: SeatId, opts: { closeSpan?: boolean } = {}): ActiveTurnState | undefined {
     const t = this.activeTurns.get(seatId);
     if (t) {

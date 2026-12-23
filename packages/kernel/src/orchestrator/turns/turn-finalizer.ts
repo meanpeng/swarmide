@@ -21,7 +21,7 @@ import type { RecallTurnResult } from '../../experience/service';
 import { inputCacheUsage } from '../../metrics/context';
 import { AutoApprovalLedger } from '../auto-approval-ledger';
 import { emitSeat, emitSession, type ActiveTurnState, type OrchestratorContext, type SeatWorktreeSummary } from '../context';
-import { classifyFailure, contentPolicyReason, transientReason } from './failures';
+import { classifyFailure, permanentFailureReason, transientReason } from './failures';
 import type { DecisionGates } from '../gates';
 import type { TurnStream } from './turn-stream';
 import { buildTurnSummary } from './turn-summaries';
@@ -140,12 +140,12 @@ export function finalizeTurnEndAtomic(
       if (cache) emitSessionUpdate = true;
     }
 
-    const contentBlocked = classifyFailure(turn?.lastError) === 'content_policy';
-    const unknownDelivery = ev.sessionExited && !contentBlocked;
+    const permanentReason = permanentFailureReason(seat.model.backend, turn?.lastError);
+    const unknownDelivery = ev.sessionExited && !permanentReason;
     const willRetry =
       ev.stopReason === 'error' &&
       !unknownDelivery &&
-      !contentBlocked &&
+      !permanentReason &&
       store.tasks.seatExt(taskId, seatId).crashCount + 1 < deps.maxCrashRestarts;
 
     if (turn) {
@@ -195,8 +195,8 @@ export function finalizeTurnEndAtomic(
       if (!willRetry) {
         const reason = unknownDelivery
           ? '会话意外退出，消息处理结果未知，请重试。'
-          : contentBlocked
-            ? contentPolicyReason(turn!.lastError!)
+          : permanentReason
+            ? permanentReason
             : tr
               ? `${tr}（已自动重试 ${crashes} 次）`
               : `连续失败 ${crashes} 次，已停止自动重试${turn?.lastError ? `：${turn.lastError.slice(0, 200)}` : ''}`;
@@ -204,7 +204,7 @@ export function finalizeTurnEndAtomic(
         const reminder =
           turn && seat.role === 'member' ? memberStoppedReminder(ctx, seat, turn.startedAt, 'error', clipPayloadText(reason, 1024)) : null;
         if (reminder) appendedEvents.push(reminder);
-        else notices.push({ level: tr || contentBlocked ? 'warn' : 'error', message: `@${seat.handle} ${reason}`, taskId });
+        else notices.push({ level: tr || permanentReason ? 'warn' : 'error', message: `@${seat.handle} ${reason}`, taskId });
       } else {
         store.tasks.updateSeat(taskId, seatId, {
           runtime: 'idle',
@@ -221,7 +221,8 @@ export function finalizeTurnEndAtomic(
         const reminder = memberStoppedReminder(ctx, seat, turn.startedAt, ev.stopReason, null);
         if (reminder) appendedEvents.push(reminder);
       }
-      if (turn && seat.role === 'lead') appendedEvents.push(...countArbitrationOverdue(ctx, taskId, turn.startedAt));
+      // A self-started turn was not woken by the arbitration, so it is not an ignored reminder.
+      if (turn?.triggerSeqs.length && seat.role === 'lead') appendedEvents.push(...countArbitrationOverdue(ctx, taskId, turn.startedAt));
     }
 
     if (turn) {

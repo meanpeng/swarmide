@@ -2,6 +2,7 @@ import type { BoardRecord, BoardSeq, Seat, SeatId, TaskId } from '@swarmide/shar
 import { KernelError } from '../errors';
 import type { McpArgs } from '../mcp/schemas';
 import { fromSnapshotOf, type OrchestratorContext } from './context';
+import { ANTIGRAVITY_RESULT_BYTES, fitBoardRead } from './board-read-page';
 import { compactBoardEvent, filterBoardEventForSeat, paginateVisibleBoardEvents } from './mcp-compact';
 import { redactExperienceHintOutput } from './turns/step-payload';
 
@@ -126,10 +127,12 @@ export function boardRead(ctx: OrchestratorContext, taskId: TaskId, callerSeat: 
     events = paged.events;
     nextSince = paged.nextSince;
   }
-  return {
+  const page = {
     events: events.map((e) => compactBoardEvent(includeSteps ? redactCrossSeatExperienceSteps(e, callerSeat) : e, includeSteps)),
     ...(nextSince !== undefined ? { nextSince } : {}),
   };
+  const limitBytes = callerSeat.model.backend === 'antigravity' ? ANTIGRAVITY_RESULT_BYTES : Infinity;
+  return fitBoardRead(page, { limit: limitBytes, offset: args.offset ?? 0, bySeqs: Boolean(args.seqs) });
 }
 
 export function handoff(deps: BoardToolsDeps, taskId: TaskId, fromSeat: Seat, args: McpArgs<'handoff'>): { seq: BoardSeq; to: string } {

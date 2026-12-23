@@ -32,7 +32,7 @@ import { RolesView } from './components/RolesView';
 import { SettingsView } from './components/SettingsView';
 import { SearchModal } from './components/SearchModal';
 import { ApprovalTrayModal } from './components/ApprovalTrayModal';
-import { MarkdownContent } from './components/MarkdownContent';
+import { LinkBaseDirContext, MarkdownContent } from './components/MarkdownContent';
 import { ImageViewer } from './components/ImageViewer';
 import { CommandPalette } from './components/CommandPalette';
 import { GlobalKeybindings } from './components/GlobalKeybindings';
@@ -58,6 +58,7 @@ function SwarmShell() {
   // Avatar slots of the task in view; the sidebar re-scopes them per project group.
   const avatarSlots = useSwarmSelector((st) => st.tasks.find((t) => t.id === st.activeTaskId)?.avatarSlots ?? null);
   const { retryConnection, setCenterTab, dismissNotice, pauseNoticeDismiss, resumeNoticeDismiss } = useSwarmActions();
+  const projectDir = useSwarmSelector((s) => s.snapshot?.task.projectDir ?? null);
   const loading = useSwarmSelector((s) => s.loading);
   const connectionError = useSwarmSelector((s) => s.connectionError);
   const primaryNav = useSwarmSelector((s) => s.primaryNav);
@@ -112,106 +113,108 @@ function SwarmShell() {
 
   return (
     <AvatarSlotsProvider value={avatarSlots}>
-      <div className="h-screen w-screen flex overflow-hidden bg-sidebar text-foreground">
-        <Sidebar />
+      <LinkBaseDirContext.Provider value={projectDir}>
+        <div className="h-screen w-screen flex overflow-hidden bg-sidebar text-foreground">
+          <Sidebar />
 
-        <div className="my-2 mr-2 flex min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-background">
-          {primaryNav === 'roles' ? (
-            <RolesView />
-          ) : primaryNav === 'settings' ? (
-            <SettingsView />
-          ) : (
-            <div className="flex-1 min-w-0 flex overflow-hidden">
-              <Tabs
-                value={centerTab}
-                onValueChange={(next) => setCenterTab(next as CenterTab)}
-                className="flex-1 min-w-0 gap-0 overflow-hidden"
-              >
-                <main className="relative flex-1 min-w-0 flex flex-col bg-background overflow-hidden">
-                  <TopBar />
+          <div className="my-2 mr-2 flex min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-background">
+            {primaryNav === 'roles' ? (
+              <RolesView />
+            ) : primaryNav === 'settings' ? (
+              <SettingsView />
+            ) : (
+              <div className="flex-1 min-w-0 flex overflow-hidden">
+                <Tabs
+                  value={centerTab}
+                  onValueChange={(next) => setCenterTab(next as CenterTab)}
+                  className="flex-1 min-w-0 gap-0 overflow-hidden"
+                >
+                  <main className="relative flex-1 min-w-0 flex flex-col bg-background overflow-hidden">
+                    <TopBar />
 
-                  {visibleNotices.length > 0 && (
-                    <div
-                      data-testid="notice-toast-stack"
-                      className="pointer-events-none absolute top-[52px] right-4 z-30 flex flex-col items-end gap-1.5 max-w-[420px]"
-                    >
-                      {visibleNotices.map((n) => (
-                        <div
-                          key={n.id}
-                          data-testid={`notice-toast-${n.id}`}
-                          role={n.level === 'error' ? 'alert' : 'status'}
-                          onMouseEnter={() => pauseNoticeDismiss(n.id)}
-                          onMouseLeave={() => resumeNoticeDismiss(n.id)}
-                          className={cn(
-                            'pointer-events-auto rounded-xl border border-border bg-popover px-3 py-1.5 text-ui shadow-lg flex items-center gap-2',
-                            NOTICE_TONE[n.level],
-                          )}
-                        >
-                          <div className="min-w-0 leading-snug break-words">
-                            <MarkdownContent content={n.message} inline />
-                          </div>
-                          {n.count && n.count > 1 && (
-                            <Badge
-                              data-testid={`notice-count-${n.id}`}
-                              variant="secondary"
-                              className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
-                            >
-                              ×{n.count}
-                            </Badge>
-                          )}
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="关闭通知"
-                            onClick={() => dismissNotice(n.id)}
-                            className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
+                    {visibleNotices.length > 0 && (
+                      <div
+                        data-testid="notice-toast-stack"
+                        className="pointer-events-none absolute top-[52px] right-4 z-30 flex flex-col items-end gap-1.5 max-w-[420px]"
+                      >
+                        {visibleNotices.map((n) => (
+                          <div
+                            key={n.id}
+                            data-testid={`notice-toast-${n.id}`}
+                            role={n.level === 'error' ? 'alert' : 'status'}
+                            onMouseEnter={() => pauseNoticeDismiss(n.id)}
+                            onMouseLeave={() => resumeNoticeDismiss(n.id)}
+                            className={cn(
+                              'pointer-events-auto rounded-xl border border-border bg-popover px-3 py-1.5 text-ui shadow-lg flex items-center gap-2',
+                              NOTICE_TONE[n.level],
+                            )}
                           >
-                            <X className="size-3.5" />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <TabsContent value="chat" className={cn(TAB_PANEL_CLS, !activeTaskId && 'justify-center pb-[12vh]')}>
-                    <TimelineView />
-                    <ConnectedQueueBar />
-                    <AskUserPanel />
-                    <div className={cn('shrink-0 bg-background px-6 pb-4', activeTaskId && 'pt-2')}>
-                      {!activeTaskId && <DraftTeamBar />}
-                      {/* With something to decide, dock and composer share one surface (outer radius = composer radius + 4px gap). */}
-                      <div className="mx-auto max-w-[780px] rounded-[20px] has-data-dock:bg-muted has-data-dock:p-1">
-                        <ActionDock />
-                        <Composer />
-                        {!activeTaskId && <DraftProjectBar />}
+                            <div className="min-w-0 leading-snug break-words">
+                              <MarkdownContent content={n.message} inline />
+                            </div>
+                            {n.count && n.count > 1 && (
+                              <Badge
+                                data-testid={`notice-count-${n.id}`}
+                                variant="secondary"
+                                className="px-1.5 py-0 text-2xs font-semibold tabular-nums"
+                              >
+                                ×{n.count}
+                              </Badge>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label="关闭通知"
+                              onClick={() => dismissNotice(n.id)}
+                              className="size-6 shrink-0 rounded-sm text-current hover:bg-foreground/10"
+                            >
+                              <X className="size-3.5" />
+                            </Button>
+                          </div>
+                        ))}
                       </div>
-                      {!activeTaskId && <DraftResumeList />}
-                    </div>
-                  </TabsContent>
-                  {EXTRA_TABS.map(([tab, View]) => (
-                    <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
-                      <View />
+                    )}
+
+                    <TabsContent value="chat" className={cn(TAB_PANEL_CLS, !activeTaskId && 'justify-center pb-[12vh]')}>
+                      <TimelineView />
+                      <ConnectedQueueBar />
+                      <AskUserPanel />
+                      <div className={cn('shrink-0 bg-background px-6 pb-4', activeTaskId && 'pt-2')}>
+                        {!activeTaskId && <DraftTeamBar />}
+                        {/* With something to decide, dock and composer share one surface (outer radius = composer radius + 4px gap). */}
+                        <div className="mx-auto max-w-[780px] rounded-[20px] has-data-dock:bg-muted has-data-dock:p-1">
+                          <ActionDock />
+                          <Composer />
+                          {!activeTaskId && <DraftProjectBar />}
+                        </div>
+                        {!activeTaskId && <DraftResumeList />}
+                      </div>
                     </TabsContent>
-                  ))}
-                  <TerminalDrawer />
-                </main>
-              </Tabs>
+                    {EXTRA_TABS.map(([tab, View]) => (
+                      <TabsContent key={tab} value={tab} className={TAB_PANEL_CLS}>
+                        <View />
+                      </TabsContent>
+                    ))}
+                    <TerminalDrawer />
+                  </main>
+                </Tabs>
 
-              {rightPanelOpen && <RightPanel />}
-            </div>
-          )}
+                {rightPanelOpen && <RightPanel />}
+              </div>
+            )}
+          </div>
+
+          <SeatDrawer />
+          <ToolInspector />
+          <SearchModal />
+          <CommandPalette />
+          <GlobalKeybindings />
+          <InAppFileOpener />
+          <FileContextMenu />
+          <ApprovalTrayModal />
+          <ImageViewer />
         </div>
-
-        <SeatDrawer />
-        <ToolInspector />
-        <SearchModal />
-        <CommandPalette />
-        <GlobalKeybindings />
-        <InAppFileOpener />
-        <FileContextMenu />
-        <ApprovalTrayModal />
-        <ImageViewer />
-      </div>
+      </LinkBaseDirContext.Provider>
     </AvatarSlotsProvider>
   );
 }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { SwarmDesktopApi } from '../../shared/desktopApi';
-import { MarkdownContent } from './MarkdownContent';
+import { LinkBaseDirContext, MarkdownContent } from './MarkdownContent';
 import { BoardEventLog } from './BoardEventLog';
 import { parseLineAnchor, parseLocalFileLink } from '../lib/localFileLink';
 import { validateOpenFileArgs } from '../../main/openFileAt';
@@ -52,6 +52,30 @@ describe('local file links in markdown', () => {
     const web = screen.getByText('web').closest('a');
     expect(web?.getAttribute('href')).toBe('https://example.com/x');
     expect(web?.getAttribute('target')).toBe('_blank');
+  });
+
+  it('resolves relative links against the base directory and leaves other links alone', async () => {
+    const openFileAt = vi.fn().mockResolvedValue({ ok: true });
+    window.swarmDesktop = { openFileAt } as unknown as SwarmDesktopApi;
+    render(
+      <LinkBaseDirContext.Provider value="/Users/x/proj/docs">
+        <MarkdownContent content="[a](./dist/game%201.html#L3) [b](../README.md) [c](src/a.ts) [web](https://example.com/x) [top](#top)" />
+      </LinkBaseDirContext.Provider>,
+    );
+    const links = screen.getAllByTestId('markdown-file-link');
+    expect(links.map((l) => l.getAttribute('title'))).toEqual([
+      '/Users/x/proj/docs/dist/game 1.html:3',
+      '/Users/x/proj/README.md',
+      '/Users/x/proj/docs/src/a.ts',
+    ]);
+    await userEvent.click(links[0]!);
+    expect(openFileAt).toHaveBeenCalledWith('/Users/x/proj/docs/dist/game 1.html', 3);
+  });
+
+  it('shows a relative link as plain text when there is no base directory', () => {
+    const { container } = render(<MarkdownContent content="[a](./dist/game.html)" />);
+    expect(container.textContent).toBe('a');
+    expect(container.querySelector('a')).toBeNull();
   });
 
   it('still blocks javascript: links', () => {

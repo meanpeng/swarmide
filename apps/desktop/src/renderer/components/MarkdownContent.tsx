@@ -1,4 +1,4 @@
-import React, { cloneElement, isValidElement, memo, useMemo } from 'react';
+import React, { cloneElement, createContext, isValidElement, memo, useContext, useMemo } from 'react';
 import {
   Block,
   Streamdown,
@@ -10,7 +10,7 @@ import {
 } from 'streamdown';
 import { Check, Copy } from '@/lib/icons';
 import { Button } from '@/components/ui';
-import { formatLocalFileTitle, parseLocalFileLink } from '../lib/localFileLink';
+import { formatLocalFileTitle, isRelativeFileHref, parseLocalFileLink } from '../lib/localFileLink';
 import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
 import { MarkdownImage } from './MarkdownImage';
 import { SeatMention } from './SeatMention';
@@ -18,6 +18,9 @@ import { highlightCode, useHighlightLanguage } from './highlight';
 import { useCopyFeedback } from './shared';
 
 const LINK_CLS = 'cursor-pointer text-info-subtle-foreground underline decoration-info/40 underline-offset-2 hover:text-info';
+
+/** Directory that relative file links in rendered content resolve against (the project, or the previewed file's folder). */
+export const LinkBaseDirContext = createContext<string | null>(null);
 
 export function LocalFileAnchor({
   href,
@@ -32,7 +35,7 @@ export function LocalFileAnchor({
   allowUnknownScheme?: boolean;
   children: React.ReactNode;
 }) {
-  const local = parseLocalFileLink(localHref ?? href);
+  const local = parseLocalFileLink(localHref ?? href, useContext(LinkBaseDirContext));
   if (!interactive) {
     return (
       <span
@@ -61,6 +64,7 @@ export function LocalFileAnchor({
       </a>
     );
   }
+  if (localHref) return <>{children}</>; // a relative link with no directory to resolve against
   if (!allowUnknownScheme && (!href || !/^https?:\/\//i.test(href))) return <>{children}</>;
   return (
     <a
@@ -375,7 +379,8 @@ function createRehypeLocalRefs(imageLinks: boolean) {
           node.children = [];
           return;
         }
-        if (local && /^file:/i.test(href)) {
+        // `harden` blocks file: and bare relative links and rewrites `./a` to `/a`: carry the original past it.
+        if ((local && /^file:/i.test(href)) || isRelativeFileHref(href)) {
           node.properties.dataLocalHref = href;
           node.properties.href = '#local-file';
         }

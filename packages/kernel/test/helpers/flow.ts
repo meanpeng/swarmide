@@ -118,6 +118,13 @@ export class FlowAdapter implements KernelAdapter {
     if (this.autoFinish) queueMicrotask(() => this.finish(handle));
     return turnId;
   }
+  /** The engine starts a turn on its own, as Claude Code does when a background task finishes. */
+  selfStart(handle: SessionHandle): void {
+    const turnId = `t${this.nextTurn++}` as TurnId;
+    this.active.set(handle.sessionId, turnId);
+    this.controls.emit({ type: 'self_turn', sessionId: handle.sessionId, turnId });
+    this.events.emit({ ...this.base(handle), type: 'turn_started' });
+  }
   text(handle: SessionHandle, text: string): void {
     this.events.emit({ ...this.base(handle), type: 'text_delta', messageId: 'm', text });
   }

@@ -79,9 +79,15 @@ export async function submitDelivery(
   if (id && selected?.seatId !== authorSeat.id) throw new KernelError('not_found', '交付不存在或不属于当前成员');
   const replaces = selected?.state === 'accepted' && selected.reviewRound === 0 && selected.deliverySha === null ? selected : null;
   const existing = replaces ? null : (selected ?? null);
-  if (existing && existing.state !== 'working' && existing.state !== 'changes_requested') {
+  const supersedes = existing?.state === 'in_review' ? existing : null;
+  if (existing && !supersedes && existing.state !== 'working' && existing.state !== 'changes_requested') {
     throw new KernelError('conflict', `交付 ${existing.id} 当前为 ${existing.state}，不可提交审查`);
   }
+  const assertReplaceable = () => {
+    if (supersedes && store.workflow.verdicts(taskId, supersedes.id, supersedes.reviewRound).length)
+      throw new KernelError('conflict', '本轮已有审查人给出结论，不能替换候选；请等本轮结束后再提审');
+  };
+  assertReplaceable();
   if (existing && existing.reviewRound >= store.workflow.assignmentRoundLimit(taskId, existing.id, ctx.maxReviewRounds)) {
     throw new KernelError('conflict', '交付已达到审查轮次上限');
   }
@@ -127,12 +133,14 @@ export async function submitDelivery(
     ) {
       throw new KernelError('conflict', '交付状态已变化，请重新核对');
     }
+    assertReplaceable();
   };
   const commitRes =
     authorSeat.access === 'write' && authorSeat.worktree
       ? await commitSeatWorkAndEmit(ctx, taskId, authorSeat, summary, authorSeat.id, validateStart)
       : null;
   const deliverySha = commitRes?.sha ?? authorSeat.worktree?.headSha ?? 'no-git-commit';
+  if (supersedes?.deliverySha === deliverySha) throw new KernelError('conflict', '候选没有新改动，本轮审查仍在进行，不用重复提审');
   deps.turns.flushSegment(taskId, authorSeat.id);
   const now = ctx.now();
   const assignment: Assignment = {
@@ -152,6 +160,7 @@ export async function submitDelivery(
   const sub: Submission = { task, authorSeat, existing, assignment, deliverySha, checkerSeats, summary, replaces, commitRes };
   const start = store.tx(() => {
     validateStart();
+    if (supersedes) dropUnreadRequest(ctx, supersedes, now);
     if (existing) {
       store.workflow.updateAssignment(taskId, assignment.id, { state: 'verifying', deliverySha }, now);
       store.workflow.setAssignmentCheckers(taskId, assignment.id, assignment.checkerSeatIds);
@@ -197,6 +206,17 @@ export async function submitDelivery(
     status: 'checking',
     note: PREFLIGHT_RUNNING_NOTE,
   };
+}
+
+/** A reviewer who has not picked up the replaced round's request should only get the new one. */
+function dropUnreadRequest(ctx: OrchestratorContext, { taskId, id, reviewRound, checkerSeatIds }: Assignment, now: number): void {
+  const { board } = ctx.store;
+  const request = board.reviewRoundEvents(taskId, id, reviewRound).find((e) => e.kind === 'review_request');
+  if (!request) return;
+  for (const seatId of checkerSeatIds) {
+    if (board.deliveriesFor(taskId, seatId, ['pending']).some((d) => d.seq === request.seq))
+      board.setDeliveryState(taskId, seatId, [request.seq], 'failed', now);
+  }
 }
 
 async function runPreflight(
@@ -265,7 +285,7 @@ async function finishSubmission(
       kind: 'review_request',
       from: { kind: 'seat', seatId: authorSeat.id },
       fromSnapshot: fromSnapshotOf(authorSeat),
-      body: `提交第 ${nextRound} 轮审查（${formatCommitRef(deliverySha)}）：${summary}${checkText}`,
+      body: `提交第 ${nextRound} 轮审查（${formatCommitRef(deliverySha)}${existing?.state === 'in_review' ? `，取代第 ${existing.reviewRound} 轮` : ''}）：${summary}${checkText}`,
       refs,
       payload: {
         type: 'review_request',

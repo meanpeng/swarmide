@@ -42,7 +42,9 @@ export class AdapterError extends Error {
 
 export type AdapterControl =
   | { type: 'write_lock'; sessionId: EngineSessionId; frozen: boolean; reason: string }
-  | { type: 'background'; sessionId: EngineSessionId; running: number };
+  | { type: 'background'; sessionId: EngineSessionId; running: number }
+  /** The engine began a turn the kernel did not send (a finished background task woke it). Emitted before its events. */
+  | { type: 'self_turn'; sessionId: EngineSessionId; turnId: TurnId };
 
 type ExecFn = (
   cmd: string,

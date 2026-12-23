@@ -1,9 +1,10 @@
-import { isEngineEvent, type BoardSeq, type NormEvent, type TaskId } from '@swarmide/shared';
+import { isEngineEvent, type BoardSeq, type EngineSessionId, type NormEvent, type SeatId, type TaskId } from '@swarmide/shared';
 import type { AdapterControl } from '../../adapters/types';
 import { contextUsage, inputCacheUsage } from '../../metrics/context';
 import type { ApprovalDesk } from '../approvals';
 import type { AutoApprovalLedger } from '../auto-approval-ledger';
-import { deriveTitle, emitSession, emitTask, type OrchestratorContext } from '../context';
+import { deriveTitle, emitSeat, emitSession, emitTask, type OrchestratorContext } from '../context';
+import { canTransitionSeatRuntime } from '../../util/seat-runtime-transitions';
 import { classifyFailure } from '../turns/failures';
 import type { SeatPlans } from '../seat-plans';
 import type { SessionLifecycle } from './session-lifecycle';
@@ -18,7 +19,12 @@ interface NormIngestDeps {
   checkStall(taskId: TaskId): void;
 }
 
+type SelfTurn = Extract<AdapterControl, { type: 'self_turn' }>;
+
 export class NormIngest {
+  /** Events of a self-started turn that began while the seat's previous turn was still being saved. */
+  private readonly heldEvents = new Map<EngineSessionId, NormEvent[]>();
+
   constructor(
     private readonly ctx: OrchestratorContext,
     private readonly deps: NormIngestDeps,
@@ -41,10 +47,40 @@ export class NormIngest {
     } else if (ctrl.type === 'background') {
       this.sessions.setBackgroundTasks(ctrl.sessionId, ctrl.running);
       if (ctrl.running === 0) this.deps.checkStall(ref.taskId);
+    } else if (ctrl.type === 'self_turn') {
+      const finishing = this.runner.finishing(ref.seatId);
+      if (!finishing) return this.adoptSelfTurn(ref, ctrl);
+      this.heldEvents.set(ctrl.sessionId, []);
+      const resume = () => {
+        const held = this.heldEvents.get(ctrl.sessionId) ?? [];
+        this.heldEvents.delete(ctrl.sessionId);
+        this.adoptSelfTurn(ref, ctrl);
+        for (const ev of held) this.onNormEvent(ev);
+      };
+      void finishing.then(resume, resume);
     }
   }
 
+  private adoptSelfTurn(ref: { taskId: TaskId; seatId: SeatId }, ctrl: SelfTurn): void {
+    const { store } = this.ctx;
+    if (this.ctx.isClosed() || this.sessions.hasClosingSession(ctrl.sessionId) || !this.sessions.hasHandle(ctrl.sessionId)) return;
+    const seat = store.tasks.getSeat(ref.taskId, ref.seatId);
+    // A turn being prepared for this seat joins the running one when the adapter sends it.
+    if (!seat || seat.lifecycle !== 'active' || this.deps.turns.has(seat.id)) return;
+    this.deps.turns.adopt(seat, ctrl.sessionId, ctrl.turnId);
+    if (canTransitionSeatRuntime(seat.runtime, 'running'))
+      store.tasks.updateSeat(seat.taskId, seat.id, { runtime: 'running', statusReason: null });
+    emitSeat(this.ctx, seat.taskId, seat.id);
+    // The user paused the task: record what the engine did, but do not let it carry on.
+    if (store.tasks.getTask(seat.taskId)?.status === 'paused') void this.sessions.interruptHandle(ctrl.sessionId).catch(() => false);
+  }
+
   onNormEvent(ev: NormEvent): void {
+    const held = this.heldEvents.get(ev.sessionId);
+    if (held) {
+      held.push(ev);
+      return;
+    }
     if (this.ctx.isClosed() || this.sessions.hasClosingSession(ev.sessionId)) return;
     const ref = this.sessions.seatRef(ev.sessionId);
     if (!ref) return;

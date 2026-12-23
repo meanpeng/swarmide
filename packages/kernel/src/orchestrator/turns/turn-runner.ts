@@ -23,7 +23,7 @@ import {
   type OrchestratorContext,
   type SeatWorktreeSummary,
 } from '../context';
-import { classifyFailure, contentPolicyReason, transientReason } from './failures';
+import { classifyFailure, permanentFailureReason, transientReason } from './failures';
 import type { DecisionGates } from '../gates';
 import { contractUpdate, formatMailboxBatch } from '../prompts';
 import type { SessionLifecycle } from '../sessions/session-lifecycle';
@@ -231,11 +231,8 @@ export class TurnRunner {
         classifyFailure(turnState.lastError) === 'content_policy' ? turnState.lastError! : err instanceof Error ? err.message : String(err);
       const cls = classifyFailure(msg);
       const statusReason =
-        cls === 'content_policy'
-          ? contentPolicyReason(msg)
-          : cls === 'transient'
-            ? transientReason(seat.model.backend, seat.model.modelId, msg)
-            : msg;
+        permanentFailureReason(seat.model.backend, msg) ??
+        (cls === 'transient' ? transientReason(seat.model.backend, seat.model.modelId, msg) : msg);
       store.board.setDeliveryState(seat.taskId, seat.id, turnState.deliveredSeqs, 'failed', this.ctx.now());
       if (store.tasks.getSeat(seat.taskId, seat.id)?.lifecycle === 'failed_provisioning') {
         this.notifyLeadOfMemberFailure(seat, statusReason);

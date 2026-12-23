@@ -167,7 +167,7 @@ export function commandSandboxProfile(o: {
 
 /** Appended to a failed run's report so the member and the lead stop retrying what this environment cannot do. */
 export const COMMAND_ENV_NOTE =
-  '代执行环境说明：读权限与成员沙箱相同（HOME 是真实家目录，但凭证目录与密钥文件不可读），只能写你的工作树和一次性临时目录，未获批时断网，环境变量只保留 PATH、HOME 和 LANG，单次最长 120 秒。因此失败的命令，换个写法重新申请也不会成功，请改由能访问这些资源的一方处理，或向用户说明。';
+  '代执行环境说明：读权限与成员沙箱相同（HOME 是真实家目录，但凭证目录与密钥文件不可读），只能写你的工作树和一次性临时目录，未获批时断网，环境变量只保留 PATH、HOME 和 LANG，单次最长 120 秒。无头浏览器和共享内存在这里可用，访问本机端口需获批联网。写到草稿目录等工作树外的路径会失败：把脚本、浏览器配置目录和输出改到工作树内再申请；缺少依赖时用装有依赖的解释器绝对路径。因其余限制失败的命令，换个写法重新申请也不会成功，请改由能访问这些资源的一方处理，或向用户说明。';
 
 export const runSandboxedCommand: CommandRunner = async (req) => {
   if (process.platform !== 'darwin' || !fs.existsSync(SANDBOX_EXEC)) {

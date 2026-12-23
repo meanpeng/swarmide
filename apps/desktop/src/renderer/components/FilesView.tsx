@@ -4,7 +4,7 @@ import type { WorkspaceDirEntry, WorkspaceFileEntry, WorkspaceFilePreview } from
 import { Button, Input, EmptyState } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
-import { MarkdownContent } from './MarkdownContent';
+import { LinkBaseDirContext, MarkdownContent } from './MarkdownContent';
 import { BlockLocalImagesContext } from './MarkdownImage';
 import { highlightCode, useHighlightLanguage } from './highlight';
 import { errorMessage } from './shared';
@@ -67,7 +67,17 @@ function CodePreview({ path, content, line }: { path: string; content: string; l
   );
 }
 
-function PreviewBody({ preview, showSource, line }: { preview: WorkspaceFilePreview; showSource: boolean; line?: number }) {
+function PreviewBody({
+  preview,
+  absPath,
+  showSource,
+  line,
+}: {
+  preview: WorkspaceFilePreview;
+  absPath: string;
+  showSource: boolean;
+  line?: number;
+}) {
   if (preview.kind === 'image' && preview.dataUrl) {
     return (
       <div className="flex justify-center p-4">
@@ -83,7 +93,9 @@ function PreviewBody({ preview, showSource, line }: { preview: WorkspaceFilePrev
     return (
       <BlockLocalImagesContext.Provider value>
         <div className="overflow-auto p-4" data-testid="file-preview-markdown">
-          <MarkdownContent content={content} />
+          <LinkBaseDirContext.Provider value={absPath.slice(0, absPath.lastIndexOf('/'))}>
+            <MarkdownContent content={content} />
+          </LinkBaseDirContext.Provider>
         </div>
       </BlockLocalImagesContext.Provider>
     );
@@ -502,7 +514,7 @@ export function FilesView() {
               {error}
             </div>
           ) : preview ? (
-            <PreviewBody preview={preview} showSource={showSource} line={targetLine} />
+            <PreviewBody preview={preview} absPath={absOf(preview.path)} showSource={showSource} line={targetLine} />
           ) : (
             <div className="flex h-full items-center justify-center text-ui text-muted-foreground">
               {selected ? '读取中…' : '从左侧选择文件以预览（只读）'}

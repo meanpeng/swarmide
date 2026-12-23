@@ -515,3 +515,58 @@ test('pre-submission checker binding keeps the original assignment and serialize
   assert.deepEqual(delivery.checkers, [reviewer.handle]);
   assert.equal(env.store.workflow.getAssignment(taskId, job.assignmentId)?.state, 'in_review');
 });
+
+test('an author can replace a candidate under review until a reviewer reports', async (t) => {
+  const { env, taskId, lead, reviewer, assign, tree, submit } = await preflightTask(t, 'node check.cjs');
+  await env.orch.handleMcpTool(lead, 'set_task_contract', { doneCriteria: ['完成'], deliveryChecks: [] });
+  const assignmentId = await assign('审查中补一处');
+  const write = (text: string) => fs.writeFileSync(path.join(tree, 'feature.txt'), text);
+  const verdict = (d: CheckedDelivery, verdict: string) =>
+    env.orch.handleMcpTool({ taskId, seatId: reviewer.id, role: 'member' }, 'review_verdict', {
+      assignmentId,
+      round: d.reviewRound,
+      reviewedSha: d.deliverySha,
+      verdict,
+      ...(verdict === 'approve' ? {} : { blockers: [{ file: 'feature.txt', line: 1, why: '功能错误', repro: '打开文件' }] }),
+    });
+  write('one');
+  const first = await submit(assignmentId);
+  await assert.rejects(submit(assignmentId), /没有新改动/);
+  assert.equal(env.store.workflow.getAssignment(taskId, assignmentId)?.state, 'in_review');
+
+  write('two');
+  const second = await submit(assignmentId);
+  assert.equal(second.reviewRound, 2);
+  assert.notEqual(second.deliverySha, first.deliverySha);
+  const [request] = env.store.board.reviewRoundEvents(taskId, assignmentId, 2);
+  assert.match(request!.body, /取代第 1 轮/);
+  const firstRequest = env.store.board.reviewRoundEvents(taskId, assignmentId, 1)[0]!;
+  assert.ok(!env.store.board.deliveriesFor(taskId, reviewer.id, ['pending']).some((d) => d.seq === firstRequest.seq));
+  await assert.rejects(verdict(first, 'approve'), /轮次或提交已变化/);
+  await verdict(second, 'approve');
+  assert.equal(env.store.workflow.getAssignment(taskId, assignmentId)?.state, 'accepted');
+});
+
+test('a candidate cannot be replaced once one of its reviewers has reported', async (t) => {
+  const { env, taskId, lead, reviewer, tree, submit } = await preflightTask(t, 'node check.cjs');
+  await env.orch.handleMcpTool(lead, 'set_task_contract', { doneCriteria: ['完成'], deliveryChecks: [] });
+  const staffing = env.orch.proposeStaffing(taskId, lead.seatId, '再加一位', [staff('复审', 'read')]);
+  await env.orch.decideStaffing({ taskId, proposalSeq: staffing.proposalSeq, decision: 'approve' });
+  const { assignmentId } = (await env.orch.handleMcpTool(lead, 'assign', {
+    title: '双人审查',
+    seatHandle: '作者',
+    brief: '实现功能',
+    checkers: ['审查', '复审'],
+  })) as { assignmentId: Assignment['id'] };
+  fs.writeFileSync(path.join(tree, 'feature.txt'), 'one');
+  const first = await submit(assignmentId);
+  await env.orch.handleMcpTool({ taskId, seatId: reviewer.id, role: 'member' }, 'review_verdict', {
+    assignmentId,
+    round: 1,
+    reviewedSha: first.deliverySha,
+    verdict: 'approve',
+  });
+  fs.writeFileSync(path.join(tree, 'feature.txt'), 'two');
+  await assert.rejects(submit(assignmentId), /已有审查人给出结论/);
+  assert.equal(env.store.workflow.getAssignment(taskId, assignmentId)?.deliverySha, first.deliverySha);
+});

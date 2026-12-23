@@ -9,7 +9,21 @@ export function parseLineAnchor(hash: string): number | undefined {
   return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
-export function parseLocalFileLink(href: string | undefined | null): LocalFileLink | null {
+/** A link written relative to a directory (`./dist/a.html`, `docs/a.md`): no scheme, host, root or bare anchor. */
+export const isRelativeFileHref = (href: string): boolean => /^[^/\\#?]/.test(href) && !/^[a-z][a-z0-9+.-]*:/i.test(href);
+
+/** Joins `rel` onto `baseDir`, resolving `.` and `..` segments. */
+function resolveFrom(baseDir: string, rel: string): string {
+  const out: string[] = [];
+  for (const part of `${baseDir}/${rel}`.split('/')) {
+    if (part === '..') out.pop();
+    else if (part && part !== '.') out.push(part);
+  }
+  return `/${out.join('/')}`;
+}
+
+/** Relative links resolve against `baseDir`; without one they are not local files. */
+export function parseLocalFileLink(href: string | undefined | null, baseDir: string | null = null): LocalFileLink | null {
   if (!href) return null;
   const hashIdx = href.indexOf('#');
   const base = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
@@ -24,6 +38,7 @@ export function parseLocalFileLink(href: string | undefined | null): LocalFileLi
       return null;
     } else {
       filePath = decodeURIComponent(base);
+      if (baseDir && isRelativeFileHref(base)) filePath = resolveFrom(baseDir, filePath);
     }
   } catch {
     return null;
