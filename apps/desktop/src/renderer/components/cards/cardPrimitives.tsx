@@ -1,8 +1,7 @@
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
-const cardShellClass = (inDock = false, dockClass = 'space-y-2.5') =>
-  inDock ? dockClass : 'space-y-2.5 rounded-xl border border-border bg-card p-3.5 shadow-xs';
+const cardShellClass = (inDock = false, dockClass = 'space-y-2.5') => (inDock ? dockClass : 'space-y-2.5 rounded-xl bg-muted p-3.5');
 
 function CardIconBadge({
   tone,
@@ -13,15 +12,13 @@ function CardIconBadge({
   children: ReactNode;
   className?: string;
 }) {
-  const cls =
-    tone === 'info'
-      ? 'bg-info-subtle text-info-subtle-foreground'
-      : tone === 'success'
-        ? 'bg-success-subtle text-success-subtle-foreground'
-        : tone === 'warning'
-          ? 'bg-warning-subtle text-warning-subtle-foreground'
-          : 'bg-destructive-subtle text-destructive-subtle-foreground';
-  return <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-md', cls, className)}>{children}</span>;
+  const cls = {
+    info: 'text-muted-foreground',
+    success: 'text-success-subtle-foreground',
+    warning: 'text-warning-subtle-foreground',
+    destructive: 'text-destructive-subtle-foreground',
+  }[tone];
+  return <span className={cn('flex size-5 shrink-0 items-center justify-center [&_svg]:size-4', cls, className)}>{children}</span>;
 }
 
 export function ReceiptDot() {
@@ -67,16 +64,14 @@ export function DecisionCardHeader({
     (pending ? (
       <span
         data-testid="decision-card-pending"
-        className="rounded-full bg-warning-subtle px-2 py-0.5 text-2xs font-medium text-warning-subtle-foreground"
+        className="rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning-subtle-foreground"
       >
         需要你决定
       </span>
     ) : null);
   return (
     <div data-testid="decision-card-header" className="flex min-w-0 items-start gap-2.5">
-      <CardIconBadge tone={tone} className="mt-0.5">
-        {icon}
-      </CardIconBadge>
+      <CardIconBadge tone={tone}>{icon}</CardIconBadge>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-ui font-semibold text-foreground">{title}</span>

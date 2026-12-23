@@ -3,7 +3,7 @@ import { RequestProgress } from './timeline/RequestProgress';
 import { attentionGates } from '../store/taskState';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStickToBottom } from 'use-stick-to-bottom';
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown } from '@/lib/icons';
 import type { BoardEvent, BoardSeq, SeatId } from '@swarmide/shared';
 import { timelineGateRows } from './timeline/gateRows';
 import { TimelineSourceControls } from './timeline/TimelineSourceControls';
@@ -439,10 +439,7 @@ export function TimelineView() {
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
       {focusedSeat && (
-        <div
-          data-testid="focus-seat-header"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-info-subtle px-6 py-2"
-        >
+        <div data-testid="focus-seat-header" className="flex shrink-0 items-center justify-between gap-3 bg-muted px-6 py-2">
           <div className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2 text-ui">
               <SeatAvatar handle={focusedSeat.handle} size={20} runtime={focusedSeat.runtime} />

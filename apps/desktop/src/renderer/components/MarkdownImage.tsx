@@ -1,5 +1,5 @@
 import { createContext, useContext, type MouseEvent } from 'react';
-import { ImageOff } from 'lucide-react';
+import { ImageOff } from '@/lib/icons';
 import { cn } from '@/lib/utils';
 import { openImageViewer, useResolvedImage, type ViewerImage } from '../lib/imageViewer';
 
@@ -34,7 +34,7 @@ export function MarkdownImage({ src, alt, localPath }: { src: string | null; alt
       <span
         data-testid="markdown-image-failed"
         title={localPath ?? src ?? undefined}
-        className="mr-2 mb-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1 align-top text-xs text-muted-foreground"
+        className="mr-2 mb-2 inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 align-top text-xs text-muted-foreground"
       >
         <ImageOff className="size-3.5 shrink-0" />
         <span className="truncate">图片无法载入 · {name}</span>

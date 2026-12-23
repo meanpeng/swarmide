@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import { isRunningToolStatus } from '@swarmide/shared';
-import { Check, CheckCircle2, Copy, FileDiff, FileText, Loader2, Search, Sparkles, Terminal, Wrench, X, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Copy, FileDiff, FileText, Loader2, Search, Sparkles, Terminal, Wrench, X, XCircle } from '@/lib/icons';
 import {
   Badge,
   Button,
@@ -35,7 +35,7 @@ function CopySnippetButton({ text, label }: { text: string; label: string }) {
       variant="ghost"
       size="sm"
       onClick={() => copy(text)}
-      className="h-6 gap-1 px-1.5 text-2xs text-muted-foreground hover:text-foreground"
+      className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
     >
       {copied ? (
         <>
@@ -76,7 +76,7 @@ function PayloadSection({
       {text ? (
         <pre
           data-testid={testId}
-          className={`m-0 ${maxHeight} overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-surface p-3 font-mono text-xs leading-relaxed text-foreground`}
+          className={`m-0 ${maxHeight} overflow-auto whitespace-pre-wrap break-words rounded-xl bg-muted p-3 font-mono text-xs leading-relaxed text-foreground`}
         >
           {text}
         </pre>
@@ -180,7 +180,7 @@ function ToolInspectorPanel({ target, onClose }: { target: InspectedToolTarget; 
           {tool.error && (
             <section className="space-y-1.5">
               <div className="text-xs font-medium text-destructive-subtle-foreground">错误信息</div>
-              <pre className="m-0 whitespace-pre-wrap break-words rounded-xl border border-destructive-line bg-destructive-subtle p-3 font-mono text-xs leading-relaxed text-destructive-subtle-foreground">
+              <pre className="m-0 whitespace-pre-wrap break-words rounded-xl bg-destructive-subtle p-3 font-mono text-xs leading-relaxed text-destructive-subtle-foreground">
                 {tool.error}
               </pre>
             </section>
@@ -189,11 +189,11 @@ function ToolInspectorPanel({ target, onClose }: { target: InspectedToolTarget; 
             <section className="space-y-1.5">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span className="font-medium text-foreground">变更预览</span>
-                <span className="max-w-[320px] truncate font-mono text-2xs" title={editDiff.filePath}>
+                <span className="max-w-[320px] truncate font-mono text-xs" title={editDiff.filePath}>
                   {editDiff.filePath}
                 </span>
               </div>
-              <div className="max-h-[300px] overflow-y-auto overflow-x-hidden rounded-xl border border-border bg-card">
+              <div className="max-h-[300px] overflow-y-auto overflow-x-hidden rounded-xl bg-muted">
                 <EditDiffPreview diff={editDiff} />
               </div>
             </section>
@@ -220,7 +220,7 @@ function ToolInspectorPanel({ target, onClose }: { target: InspectedToolTarget; 
             maxHeight="max-h-[420px]"
           />
           <Separator />
-          <section className="font-mono text-2xs text-muted-foreground">toolCallId: {tool.toolCallId}</section>
+          <section className="font-mono text-xs text-muted-foreground">toolCallId: {tool.toolCallId}</section>
         </div>
       </SheetContent>
     </Sheet>

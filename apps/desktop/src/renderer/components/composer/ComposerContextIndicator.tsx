@@ -40,7 +40,7 @@ export function ComposerContextIndicator({
           data-testid="composer-context-indicator"
           aria-label={`上下文 ${contextUsage.headline}`}
           onClick={onOpenPanel}
-          className="h-7 gap-1.5 rounded-md px-1.5 text-2xs font-medium text-muted-foreground tabular-nums hover:text-foreground"
+          className="h-7 gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground tabular-nums hover:text-foreground"
         >
           {contextUsage.percent !== null ? <ContextRing percent={contextUsage.percent} /> : contextUsage.headline}
         </Button>

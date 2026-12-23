@@ -1,5 +1,5 @@
 import React, { useState, type ReactNode } from 'react';
-import { ChevronRight, CornerDownRight, Scale } from 'lucide-react';
+import { ChevronRight, CornerDownRight, Scale } from '@/lib/icons';
 import {
   parseGatePayload,
   type AttentionItem,
@@ -217,7 +217,7 @@ function renderUserMessageEvent({ ev, isHighlighted }: TimelineEventRenderArgs):
   return (
     <div id={`board-seq-${ev.seq}`} className={cn('group/msg flex flex-col items-end gap-1', isHighlighted && 'seq-highlight rounded-2xl')}>
       {steered && (
-        <Badge data-testid="steer-message-tag" variant="info" className="gap-1 px-2 py-0.5 text-2xs">
+        <Badge data-testid="steer-message-tag" variant="info" className="gap-1 px-2 py-0.5 text-xs">
           <CornerDownRight className="size-2.5" />
           <span>中途插话</span>
         </Badge>
@@ -227,7 +227,7 @@ function renderUserMessageEvent({ ev, isHighlighted }: TimelineEventRenderArgs):
         data-testid="user-message-bubble"
         className={cn(
           'max-w-[76%] rounded-2xl px-4 py-2 text-sm leading-relaxed text-foreground break-words',
-          steered ? 'bg-info-subtle border border-info-line' : 'bg-secondary',
+          steered ? 'bg-info-subtle' : 'bg-secondary',
         )}
       >
         <CollapsibleUserBody body={ev.body} steered={steered} />

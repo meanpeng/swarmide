@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2 } from '@/lib/icons';
 import {
   EXPERIENCE_CATEGORY_LABEL,
   EXPERIENCE_LIMITS,
@@ -79,7 +79,7 @@ function FieldHeader({
         {label}
       </label>
       <span
-        className={cn('tabular-nums text-2xs', count > max ? 'font-medium text-destructive-subtle-foreground' : 'text-muted-foreground')}
+        className={cn('tabular-nums text-xs', count > max ? 'font-medium text-destructive-subtle-foreground' : 'text-muted-foreground')}
       >
         {count}/{max}
         {suffix}
@@ -210,10 +210,10 @@ export function ExperienceFormDialog({
                           type="button"
                           onClick={() => patch({ seatHandle: h })}
                           className={cn(
-                            'cursor-pointer rounded-full border px-2 py-0.5 text-2xs transition-colors',
+                            'cursor-pointer rounded-md border px-2 py-0.5 text-xs transition-colors',
                             draft.seatHandle === h
-                              ? 'border-primary bg-sidebar-selected font-medium text-foreground'
-                              : 'border-border bg-surface text-muted-foreground hover:text-foreground',
+                              ? 'border-transparent bg-sidebar-selected font-medium text-foreground'
+                              : 'border-transparent bg-muted text-muted-foreground hover:text-foreground',
                           )}
                         >
                           @{h}
@@ -225,7 +225,7 @@ export function ExperienceFormDialog({
               )}
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5 text-xs text-muted-foreground">
               <span>归属范围：</span>
               <span className="font-medium text-foreground">
                 {draft.scope === 'shared' ? '工作区公共' : `成员专属 · @${draft.seatHandle}`}
@@ -293,10 +293,10 @@ export function ExperienceFormDialog({
             />
           </div>
 
-          <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2">
+          <div className="flex items-center justify-between rounded-lg bg-muted px-3 py-2">
             <div>
               <div className="text-xs font-medium text-foreground">置顶此条经验</div>
-              <div className="text-2xs text-muted-foreground">置顶条目优先展示，且在一键整理时受保护不会被自动清理</div>
+              <div className="text-xs text-muted-foreground">置顶条目优先展示，且在一键整理时受保护不会被自动清理</div>
             </div>
             <Switch
               aria-label="置顶此条经验"

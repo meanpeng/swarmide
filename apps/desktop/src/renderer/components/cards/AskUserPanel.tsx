@@ -21,7 +21,7 @@ import {
   PauseCircle,
   Timer,
   X,
-} from 'lucide-react';
+} from '@/lib/icons';
 import { Alert, AlertDescription, Badge, Button, Input } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
@@ -260,18 +260,18 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
       ref={rootRef}
       data-testid="ask-user-panel"
       data-collapsed={collapsed}
-      className="mx-auto flex max-h-full w-full max-w-[780px] min-h-0 flex-col overflow-hidden rounded-2xl border border-info-line bg-card shadow-md"
+      className="mx-auto flex max-h-full w-full max-w-[780px] min-h-0 flex-col overflow-hidden rounded-[20px] bg-muted"
     >
       {collapsed ? (
         <div className="flex items-center gap-2 px-3.5 py-1.5">
-          <HelpCircle className="size-3.5 shrink-0 text-info-subtle-foreground" />
+          <HelpCircle className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="shrink-0 text-xs font-medium text-foreground">@{displayHandle} 待你回答</span>
           <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             <MarkdownContent content={q.question} inline interactiveLinks={false} />
           </div>
           <CountdownBadge autoResolveAt={payload.autoResolveAt} paused={paused} />
           {count > 1 && (
-            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
               {index + 1}/{count}
             </span>
           )}
@@ -291,8 +291,8 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
       ) : (
         <>
           <div className="flex shrink-0 items-center gap-2 px-3.5 pt-2 pb-1">
-            <HelpCircle className="size-4 shrink-0 text-info-subtle-foreground" />
-            <div className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
+            <HelpCircle className="size-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               @{displayHandle} 向你提问{q.multiSelect ? ' · 可多选' : ''}
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -300,7 +300,7 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
               {count > 1 && (
                 <div
                   data-testid="ask-user-switcher"
-                  className="flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground tabular-nums"
+                  className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground tabular-nums"
                 >
                   <Button
                     type="button"
@@ -361,16 +361,16 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
                     data-testid={`ask-user-option-${i}`}
                     onClick={() => pickOption(option)}
                     className={cn(
-                      'flex w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left text-ui transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                      'flex w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-ui transition-colors disabled:cursor-not-allowed disabled:opacity-60',
                       selected
-                        ? 'border-info bg-info-subtle text-foreground'
-                        : 'border-transparent bg-surface text-foreground hover:border-info-line hover:bg-info-subtle',
+                        ? 'border-primary bg-background text-foreground'
+                        : 'border-transparent bg-background text-foreground hover:border-input',
                     )}
                   >
                     <span
                       className={cn(
-                        'flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-semibold tabular-nums',
-                        selected ? 'bg-info text-info-foreground' : 'bg-background text-muted-foreground ring-1 ring-border',
+                        'flex size-5 shrink-0 items-center justify-center rounded-md text-xs font-semibold tabular-nums',
+                        selected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
                       )}
                     >
                       {i + 1}
@@ -379,8 +379,8 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
                       <MarkdownContent content={displayLabel(option)} inline interactiveLinks={false} />
                     </span>
                     {i === recIdx && (
-                      <Badge data-testid="ask-user-recommended" variant="info" className="shrink-0 px-1.5 py-0 text-2xs">
-                        Recommended
+                      <Badge data-testid="ask-user-recommended" variant="muted" className="shrink-0 px-1.5 py-0 text-xs">
+                        推荐
                       </Badge>
                     )}
                   </button>
@@ -391,10 +391,10 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
                 onClick={() => otherInputRef.current?.focus()}
                 className={cn(
                   'flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-1 text-ui transition-colors',
-                  draft.custom.trim() ? 'border-info bg-info-subtle' : 'border-transparent bg-surface focus-within:border-info-line',
+                  draft.custom.trim() ? 'border-primary bg-background' : 'border-transparent bg-background focus-within:border-input',
                 )}
               >
-                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-background text-2xs font-semibold text-muted-foreground ring-1 ring-border tabular-nums">
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground tabular-nums">
                   {q.options.length + 1}
                 </span>
                 <Input
@@ -428,8 +428,8 @@ export function AskUserWizard({ payload, askerHandle, onPauseTimeout, onSubmit, 
             </div>
           )}
 
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-surface px-3.5 py-1.5">
-            <span data-testid="ask-user-hint" className="min-w-0 truncate text-2xs text-muted-foreground">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-1 pb-2.5">
+            <span data-testid="ask-user-hint" className="min-w-0 truncate text-xs text-muted-foreground">
               {isLast && unanswered > 0 ? `还有 ${unanswered} 题未作答或跳过` : draft.skipped ? '本题已跳过' : '按数字键选择，Enter 继续'}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">

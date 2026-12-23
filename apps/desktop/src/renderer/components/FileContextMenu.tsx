@@ -83,7 +83,7 @@ export function FileContextMenu() {
       aria-label="文件操作"
       data-testid="file-context-menu"
       style={{ left, top }}
-      className="fixed z-[100] min-w-[160px] rounded-lg border border-border bg-popover p-1 text-ui text-popover-foreground shadow-lg"
+      className="fixed z-[100] min-w-[160px] rounded-xl border border-border bg-popover p-1 text-ui text-popover-foreground shadow-lg"
       onContextMenu={(e) => e.preventDefault()}
     >
       {items.map((it) => (

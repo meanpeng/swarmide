@@ -1,6 +1,6 @@
 import { attentionApprovals, attentionGates } from '../store/taskState';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from '@/lib/icons';
 import {
   type ApprovalRequest,
   type AssignmentView,
@@ -187,7 +187,7 @@ export function ActionDock() {
       <div className="flex h-7 items-center gap-2">
         <div className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
           <span>{counted > 0 ? '待你处理' : '待确认'}</span>
-          <Badge variant="default" className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums">
+          <Badge variant="default" className="h-4 min-w-4 px-1 py-0 text-xs font-semibold tabular-nums">
             {counted > 0 ? counted : pendingApprovals.length + pendingGates.length}
           </Badge>
         </div>

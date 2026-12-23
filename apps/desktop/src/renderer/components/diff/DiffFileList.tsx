@@ -1,4 +1,4 @@
-import { CircleAlert } from 'lucide-react';
+import { CircleAlert } from '@/lib/icons';
 import { Badge } from '@/components/ui';
 import { DiffCountStat, PaneItem, STATUS_BADGE, type RenderableDiffFile } from './diffModel';
 
@@ -22,7 +22,7 @@ export function DiffFileList({
           <PaneItem key={f.path} selected={activePath === f.path} onClick={() => onSelect(f.path)}>
             <div className="flex items-center gap-1.5" title={f.path}>
               {badge && (
-                <Badge variant={badge.variant} className="size-4 shrink-0 rounded-sm px-0 py-0 text-2xs font-semibold">
+                <Badge variant={badge.variant} className="size-4 shrink-0 rounded-sm px-0 py-0 text-xs font-semibold">
                   {badge.label}
                 </Badge>
               )}

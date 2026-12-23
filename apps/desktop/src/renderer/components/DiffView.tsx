@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from '@/lib/icons';
 import type { DeliveryDiffResult, GitStatusFile, GitWorkspaceStatus, ReviewBlocker } from '@swarmide/shared';
 import { Alert, AlertDescription, EmptyState, SegmentedControl } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
@@ -428,7 +428,7 @@ export function DiffView() {
         {activeUnlisted && (
           <div
             data-testid="delivery-diff-not-listed"
-            className="m-4 flex items-start gap-2 rounded-xl border border-dashed border-border bg-surface px-4 py-5 text-ui text-muted-foreground"
+            className="m-4 flex items-start gap-2 rounded-xl bg-muted px-4 py-5 text-ui text-muted-foreground"
           >
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <div>
@@ -451,7 +451,7 @@ export function DiffView() {
         {activeDelivery && currentDiff?.result && !currentDiff.result.ok && (
           <div
             data-testid="delivery-diff-unavailable"
-            className="m-4 flex items-start gap-2 rounded-xl border border-dashed border-border bg-surface px-4 py-5 text-ui text-muted-foreground"
+            className="m-4 flex items-start gap-2 rounded-xl bg-muted px-4 py-5 text-ui text-muted-foreground"
           >
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <div>

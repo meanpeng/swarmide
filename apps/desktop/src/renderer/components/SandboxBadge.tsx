@@ -1,4 +1,4 @@
-import { ShieldCheck, ShieldQuestion } from 'lucide-react';
+import { ShieldCheck, ShieldQuestion } from '@/lib/icons';
 import type { BackendKind, PermissionProfile } from '@swarmide/shared';
 import { Badge } from '@/components/ui';
 import { useSwarmSelector } from '../store/SwarmContext';

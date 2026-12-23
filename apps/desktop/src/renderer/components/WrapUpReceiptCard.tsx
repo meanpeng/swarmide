@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { FieldLabel } from '@/components/ui';
-import { ChevronRight, ClipboardCheck } from 'lucide-react';
+import { ChevronRight, ClipboardCheck } from '@/lib/icons';
 import type { BoardEvent, BoardSeq, TaskId } from '@swarmide/shared';
 import { cn } from '@/lib/utils';
 import { useSwarmActions } from '../store/SwarmContext';
@@ -56,11 +56,11 @@ function WrapUpGroup({
         {label}（{items.length}）
       </FieldLabel>
       {items.length === 0 ? (
-        <div className="pl-2 text-2xs text-muted-foreground">无</div>
+        <div className="pl-2 text-xs text-muted-foreground">无</div>
       ) : (
         <ul className="mt-0.5 space-y-0.5">
           {items.map((item) => (
-            <li key={item.key} className="flex min-w-0 items-baseline gap-1.5 pl-2 text-2xs">
+            <li key={item.key} className="flex min-w-0 items-baseline gap-1.5 pl-2 text-xs">
               <span className="min-w-0 flex-1 truncate text-foreground-secondary" title={item.text}>
                 {item.text}
               </span>

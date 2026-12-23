@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
-import { FileCode2 } from 'lucide-react';
+import { FileCode2 } from '@/lib/icons';
 import { BACKEND_LABEL, type MentionCandidate, type SlashCommandItem, type Task, type WorkspaceFileEntry } from '@swarmide/shared';
 import { Button, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -114,7 +114,7 @@ export function ComposerTriggerPopups({
                       {formatModelShortName(cand.modelId)} · {BACKEND_LABEL[cand.backend]}
                     </span>
                   </div>
-                  <span className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
+                  <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                     <span className={cn('h-1.5 w-1.5 rounded-full', rt.dotClass)} />
                     <span>{rt.text}</span>
                   </span>
@@ -124,7 +124,7 @@ export function ComposerTriggerPopups({
           ) : (
             <div data-testid="mention-empty-hint" className="space-y-1.5 px-3.5 py-4 text-center">
               <div className="text-ui font-medium text-foreground">{task ? '本任务尚未雇佣成员' : '当前工作区暂无已雇佣成员'}</div>
-              <div className="text-2xs text-muted-foreground">如需引用项目文件，请输入 #。</div>
+              <div className="text-xs text-muted-foreground">如需引用项目文件，请输入 #。</div>
               {!scopedCandidates.length && (
                 <Button
                   type="button"
@@ -135,7 +135,7 @@ export function ComposerTriggerPopups({
                     onCloseMention();
                     onNavigateRoles('roles');
                   }}
-                  className="h-7 px-2.5 text-2xs"
+                  className="h-7 px-2.5 text-xs"
                 >
                   查看人才库与成员总览
                 </Button>
@@ -147,10 +147,10 @@ export function ComposerTriggerPopups({
 
       {fileTrigger.open && !switchingTask && (
         <div role="listbox" aria-label="项目文件引用列表" data-testid="file-picker-popup" className={POPUP_CLS}>
-          <div className="flex items-center justify-between px-2.5 py-1 text-2xs text-muted-foreground">
+          <div className="flex items-center justify-between px-2.5 py-1 text-xs text-muted-foreground">
             <span>引用项目文件（输入文件名模糊匹配）</span>
             {effectiveProjectDir && (
-              <span className="max-w-[260px] truncate font-mono text-2xs">{effectiveProjectDir.split('/').pop()}</span>
+              <span className="max-w-[260px] truncate font-mono text-xs">{effectiveProjectDir.split('/').pop()}</span>
             )}
           </div>
           {!effectiveProjectDir ? (
@@ -174,7 +174,7 @@ export function ComposerTriggerPopups({
                   <div className="flex min-w-0 items-center gap-2">
                     <FileCode2 className="size-3.5 shrink-0 text-info-subtle-foreground" />
                     <span className="shrink-0 font-mono text-xs font-medium text-foreground">{name}</span>
-                    {dir && <span className="truncate font-mono text-2xs text-muted-foreground">{dir}</span>}
+                    {dir && <span className="truncate font-mono text-xs text-muted-foreground">{dir}</span>}
                   </div>
                 </PopupOption>
               );
@@ -185,7 +185,7 @@ export function ComposerTriggerPopups({
 
       {slashTrigger.open && !switchingTask && (
         <div role="listbox" aria-label="斜杠命令列表" data-testid="slash-command-popup" className={POPUP_CLS}>
-          <div className="px-2.5 py-1 text-2xs text-muted-foreground">命令 · ↵ 执行</div>
+          <div className="px-2.5 py-1 text-xs text-muted-foreground">命令 · ↵ 执行</div>
           {!filteredSlash.length ? (
             <EmptyState variant="popup">未找到匹配「/{slashTrigger.query}」的命令</EmptyState>
           ) : (
@@ -204,7 +204,7 @@ export function ComposerTriggerPopups({
                   </span>
                 </div>
                 {cmd.source !== 'builtin' && (
-                  <span className="shrink-0 text-2xs text-muted-foreground">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {cmd.source === 'claude' ? 'Claude' : cmd.source === 'agy' ? 'Antigravity' : 'Codex'}
                   </span>
                 )}

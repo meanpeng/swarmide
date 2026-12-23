@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw } from '@/lib/icons';
 import {
   BACKEND_LABEL,
   ROLE_CATEGORY_LABEL,

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, SectionLabel } from '@/components/ui';
-import { Command as CommandIcon } from 'lucide-react';
+import { Command as CommandIcon } from '@/lib/icons';
 import { useSwarmActions } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { COMMAND_DEFS, formatCombo } from '../lib/keybindings';

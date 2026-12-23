@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp } from '@/lib/icons';
 import { cn } from '@/lib/utils';
 import type { MemberChecklistModel } from '../../lib/planModel';
 import { StatusNode, useTogglePairFocus } from './PlanDrawer';
@@ -17,7 +17,7 @@ export function MemberPlanChecklist({ model, handle }: { model: MemberChecklistM
   const toggleClass =
     'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60';
   return (
-    <div data-testid="member-plan-checklist" data-expanded={expanded || undefined} className="shrink-0 border-t border-border px-6">
+    <div data-testid="member-plan-checklist" data-expanded={expanded || undefined} className="shrink-0 px-6">
       <div className="mx-auto w-full max-w-[780px] text-xs">
         {expanded ? (
           <div data-testid="member-plan-panel" className="py-1.5">
@@ -60,7 +60,7 @@ export function MemberPlanChecklist({ model, handle }: { model: MemberChecklistM
                     {step.title}
                   </span>
                   {step.status === 'in_progress' && (
-                    <span className="shrink-0 rounded-sm bg-info-subtle px-1 text-2xs leading-4 text-info">进行中</span>
+                    <span className="shrink-0 rounded-sm bg-info-subtle px-1 text-xs leading-4 text-info">进行中</span>
                   )}
                 </li>
               ))}

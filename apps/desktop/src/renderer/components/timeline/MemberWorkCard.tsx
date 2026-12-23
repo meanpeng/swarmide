@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink } from '@/lib/icons';
 import type { BoardEvent, SeatId } from '@swarmide/shared';
 import { BackendIcon, SeatAvatar, formatModelShortName, formatRuntimeLabel } from '../../lib/avatars';
 import { cn } from '@/lib/utils';
@@ -78,20 +78,20 @@ export function MemberWorkCard({
       >
         <SeatAvatar handle={handle} size={18} runtime={liveLine ? runtime : undefined} />
         <span className={cn('text-ui font-medium text-foreground', incoming ? 'min-w-0 truncate' : 'shrink-0')}>{handle}</span>
-        <span className="inline-flex min-w-0 items-center gap-1 truncate text-2xs text-muted-foreground">
+        <span className="inline-flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground">
           <BackendIcon backend={backend} size={11} />
           {formatModelShortName(modelId)}
         </span>
         {recipientHandle && (
           <span
             title={incoming ? `@${recipientHandle}` : undefined}
-            className={cn('text-2xs text-muted-foreground', incoming ? 'min-w-0 truncate' : 'shrink-0')}
+            className={cn('text-xs text-muted-foreground', incoming ? 'min-w-0 truncate' : 'shrink-0')}
           >
             → @{recipientHandle}
           </span>
         )}
         {runtime !== 'idle' && (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-muted-foreground">
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground">
             <span className={`size-1.5 rounded-full ${rt.dotClass}`} />
             {rt.text}
           </span>
@@ -102,7 +102,7 @@ export function MemberWorkCard({
             <span
               data-testid="member-work-card-diffstat"
               title={diffStat}
-              className="max-w-[180px] truncate font-mono text-2xs tabular-nums text-muted-foreground"
+              className="max-w-[180px] truncate font-mono text-xs tabular-nums text-muted-foreground"
             >
               {diffStatBadge}
             </span>
@@ -111,7 +111,7 @@ export function MemberWorkCard({
         </span>
       </button>
 
-      <div className={incoming ? 'w-fit min-w-0 max-w-[76%] rounded-2xl border border-border bg-card px-4 py-2 shadow-xs' : 'pl-[26px]'}>
+      <div className={incoming ? 'w-fit min-w-0 max-w-[76%] rounded-2xl bg-muted px-4 py-2' : 'pl-[26px]'}>
         <div className={`min-w-0 text-ui text-foreground ${!expanded ? 'relative max-h-[120px] overflow-hidden' : ''}`}>
           {content ?? <MarkdownContent content={ev.body} compact />}
           {!expanded && (
@@ -133,7 +133,7 @@ export function MemberWorkCard({
           </button>
         )}
         {runtime === 'running' && liveLine && (
-          <div className="mt-1.5 truncate font-mono text-2xs text-muted-foreground activity-shimmer">{liveLine}</div>
+          <div className="mt-1.5 truncate font-mono text-xs text-muted-foreground activity-shimmer">{liveLine}</div>
         )}
       </div>
     </div>

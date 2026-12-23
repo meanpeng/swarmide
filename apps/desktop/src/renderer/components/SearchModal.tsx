@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search } from '@/lib/icons';
 import type { SearchHit, TaskSummary } from '@swarmide/shared';
 import { EmptyState, SectionLabel } from '@/components/ui';
 import { cn } from '@/lib/utils';

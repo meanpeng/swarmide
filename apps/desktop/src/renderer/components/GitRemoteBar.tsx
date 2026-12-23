@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitPullRequest, RefreshCw, Upload } from 'lucide-react';
+import { CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitPullRequest, RefreshCw, Upload } from '@/lib/icons';
 import type { AbsPath, GitChecksResult, GitCheckBucket, TaskId } from '@swarmide/shared';
 import { Button, Input, Textarea } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
@@ -75,50 +75,48 @@ export function GitRemoteBar({
   };
 
   return (
-    <div data-testid="git-remote-bar" className="m-3 space-y-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
+    <div data-testid="git-remote-bar" className="space-y-2 px-5 pb-3 text-ui">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-foreground">远端</span>
-        <span className="text-muted-foreground">需要你手动触发；使用本机已有的 git / gh 登录状态。</span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="-ml-2.5 flex items-center gap-0.5" title="使用本机已有的 git / gh 登录状态">
           <Button
             type="button"
             size="sm"
-            variant={confirmPush ? 'default' : 'outline'}
+            variant={confirmPush ? 'default' : 'ghost'}
             data-testid="git-push-btn"
             disabled={busy !== null || !branch}
             onClick={push}
             onBlur={() => setConfirmPush(false)}
           >
-            <Upload className="size-3" />
+            <Upload className="size-3.5" />
             {busy === 'push' ? '推送中…' : confirmPush ? `确认推送 ${branch ?? ''}` : '推送'}
           </Button>
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="git-pr-toggle-btn"
             disabled={busy !== null}
             onClick={() => setPrOpen((v) => !v)}
           >
-            <GitPullRequest className="size-3" />
+            <GitPullRequest className="size-3.5" />
             创建 PR
           </Button>
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="git-checks-btn"
             disabled={busy !== null}
             onClick={() => void runAction('checks', '查看 CI 状态', async () => setChecks(await ctl.git.checks({ projectDir })))}
           >
-            <RefreshCw className={`size-3 ${busy === 'checks' ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`size-3.5 ${busy === 'checks' ? 'animate-spin' : ''}`} />
             CI 状态
           </Button>
         </div>
       </div>
 
       {prOpen && (
-        <div data-testid="git-pr-form" className="space-y-2 border-t border-border pt-2">
+        <div data-testid="git-pr-form" className="space-y-2 rounded-xl bg-muted p-3.5">
           <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="PR 标题" aria-label="PR 标题" />
           <Textarea
             value={body}
@@ -133,7 +131,7 @@ export function GitRemoteBar({
               <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
               草稿 PR
             </label>
-            <span className="text-muted-foreground">分支需已推送；将用 gh 在默认目标分支上创建。</span>
+            <span className="text-muted-foreground">需要先推送分支。</span>
             <Button
               type="button"
               size="sm"
@@ -149,8 +147,8 @@ export function GitRemoteBar({
       )}
 
       {prUrl && (
-        <div data-testid="git-pr-url" className="flex items-center gap-1.5 border-t border-border pt-2">
-          <GitPullRequest className="size-3 text-muted-foreground" />
+        <div data-testid="git-pr-url" className="flex items-center gap-1.5">
+          <GitPullRequest className="size-3.5 text-muted-foreground" />
           <button
             type="button"
             className="cursor-pointer truncate text-info-subtle-foreground underline-offset-2 hover:underline"
@@ -162,7 +160,7 @@ export function GitRemoteBar({
       )}
 
       {checks && (
-        <div data-testid="git-checks-panel" className="space-y-1 border-t border-border pt-2">
+        <div data-testid="git-checks-panel" className="space-y-1.5 rounded-xl bg-muted p-3.5">
           {!checks.ok ? (
             <div data-testid="git-checks-error" className="text-muted-foreground">
               {checks.message}
@@ -194,7 +192,7 @@ export function GitRemoteBar({
                         className="ml-auto cursor-pointer text-muted-foreground hover:text-foreground"
                         onClick={() => window.open(c.link!, '_blank')}
                       >
-                        <ExternalLink className="size-3" />
+                        <ExternalLink className="size-3.5" />
                       </button>
                     )}
                   </div>

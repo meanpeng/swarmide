@@ -22,8 +22,8 @@ const EMPTY_CLS = {
   page: 'flex flex-1 items-center justify-center px-4 text-center text-ui text-muted-foreground',
   /** A list or region inside a page or dialog. */
   block: 'px-4 py-10 text-center text-xs text-muted-foreground',
-  /** A dashed placeholder box standing in for a list or card group inside a page. */
-  framed: 'rounded-xl border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground',
+  /** A quiet placeholder box standing in for a list or card group inside a page. */
+  framed: 'rounded-xl bg-muted px-4 py-8 text-center text-xs text-muted-foreground',
   /** A narrow list (sidebar, file tree, board column, picker). */
   list: 'px-3 py-8 text-center text-xs text-muted-foreground',
   /** A popup list (mentions, files, commands). */

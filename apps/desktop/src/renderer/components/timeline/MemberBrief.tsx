@@ -1,4 +1,4 @@
-import { BookOpen, ChevronRight } from 'lucide-react';
+import { BookOpen, ChevronRight } from '@/lib/icons';
 import type { AssignmentView } from '@swarmide/shared';
 import { SeatAvatar } from '../../lib/avatars';
 import { ASSIGNMENT_STATE_LABEL } from './mainline';
@@ -10,7 +10,7 @@ import { ASSIGNMENT_STATE_LABEL } from './mainline';
 export function MemberBrief({ assignment, leadHandle, onOpen }: { assignment: AssignmentView; leadHandle: string; onOpen?: () => void }) {
   const round = assignment.reviewRound > 0 ? `第 ${assignment.reviewRound} 轮 · ` : '';
   return (
-    <div data-testid="member-brief" className="flex shrink-0 justify-center border-b border-border px-6">
+    <div data-testid="member-brief" className="flex shrink-0 justify-center bg-muted px-6">
       <div className="flex w-full max-w-[780px] items-center gap-2 py-2 text-xs">
         <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="shrink-0 text-muted-foreground">任务书</span>

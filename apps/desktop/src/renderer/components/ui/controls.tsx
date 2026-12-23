@@ -22,7 +22,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground hover:bg-primary/90',
+        default: 'btn-key bg-primary text-primary-foreground hover:bg-primary/90',
         destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
         outline: 'border border-border bg-background text-foreground hover:bg-accent hover:text-accent-foreground',
         secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
@@ -31,10 +31,10 @@ const buttonVariants = cva(
       },
       size: {
         default: 'h-8 px-3 py-1.5',
-        sm: 'h-7 rounded-sm px-2.5 text-xs',
+        sm: 'h-7 px-2.5 text-xs',
         lg: 'h-9 px-4 text-sm',
         icon: 'size-8',
-        'icon-sm': 'size-7 rounded-sm',
+        'icon-sm': 'size-7',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },
@@ -62,12 +62,12 @@ const badgeVariants = cva(
       variant: {
         default: 'border-transparent bg-primary text-primary-foreground',
         secondary: 'border-transparent bg-secondary text-secondary-foreground',
-        outline: 'border-border bg-background text-foreground',
+        outline: 'border-transparent bg-muted text-foreground',
         muted: 'border-transparent bg-muted text-muted-foreground',
-        destructive: 'border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground',
-        warning: 'border-warning-line bg-warning-subtle text-warning-subtle-foreground',
-        success: 'border-success-line bg-success-subtle text-success-subtle-foreground',
-        info: 'border-info-line bg-info-subtle text-info-subtle-foreground',
+        destructive: 'border-transparent bg-destructive-subtle text-destructive-subtle-foreground',
+        warning: 'border-transparent bg-warning-subtle text-warning-subtle-foreground',
+        success: 'border-transparent bg-success-subtle text-success-subtle-foreground',
+        info: 'border-transparent bg-info-subtle text-info-subtle-foreground',
       },
     },
     defaultVariants: { variant: 'secondary' },
@@ -85,12 +85,12 @@ const alertVariants = cva(
   {
     variants: {
       variant: {
-        default: 'border-border bg-card text-foreground [&>svg]:text-muted-foreground',
-        info: 'border-info-line bg-info-subtle text-foreground [&>svg]:text-info-subtle-foreground',
-        warning: 'border-warning-line bg-warning-subtle text-foreground [&>svg]:text-warning-subtle-foreground',
+        default: 'border-transparent bg-muted text-foreground [&>svg]:text-muted-foreground',
+        info: 'border-transparent bg-info-subtle text-foreground [&>svg]:text-info-subtle-foreground',
+        warning: 'border-transparent bg-warning-subtle text-foreground [&>svg]:text-warning-subtle-foreground',
         destructive:
-          'border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground [&>svg]:text-destructive-subtle-foreground',
-        success: 'border-success-line bg-success-subtle text-foreground [&>svg]:text-success-subtle-foreground',
+          'border-transparent bg-destructive-subtle text-destructive-subtle-foreground [&>svg]:text-destructive-subtle-foreground',
+        success: 'border-transparent bg-success-subtle text-foreground [&>svg]:text-success-subtle-foreground',
       },
     },
     defaultVariants: { variant: 'default' },
@@ -104,7 +104,7 @@ export function Alert({ className, variant, ...props }: AlertProps) {
 export const AlertTitle = divSlot('alert-title', 'text-ui font-medium leading-snug tracking-tight');
 export const AlertDescription = divSlot('alert-description', 'text-xs leading-relaxed text-muted-foreground');
 
-export const Card = divSlot('card', 'flex flex-col gap-3 rounded-xl border border-border bg-card text-card-foreground');
+export const Card = divSlot('card', 'flex flex-col gap-3 rounded-xl border border-transparent bg-muted text-card-foreground');
 export const CardHeader = divSlot('card-header', 'flex flex-col gap-1 px-4 pt-4');
 export const CardTitle = divSlot('card-title', 'text-sm font-semibold leading-snug tracking-tight text-foreground');
 export const CardContent = divSlot('card-content', 'px-4 pb-4');

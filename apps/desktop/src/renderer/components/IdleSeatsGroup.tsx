@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, Loader2 } from 'lucide-react';
+import { ChevronRight, Loader2 } from '@/lib/icons';
 import type { ClearIdleRosterResult, Seat } from '@swarmide/shared';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -55,7 +55,7 @@ export function IdleSeatsGroup({ seats }: { seats: Seat[] }) {
             data-testid="idle-seats-clear"
             disabled={busy}
             onClick={() => setConfirming(true)}
-            className="h-6 shrink-0 px-2 text-2xs text-muted-foreground hover:text-foreground"
+            className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
           >
             {busy ? (
               <>
@@ -82,7 +82,7 @@ export function IdleSeatsGroup({ seats }: { seats: Seat[] }) {
                 <SeatAvatar handle={seat.handle} size={18} runtime={seat.runtime} />
                 <span className="min-w-0 flex-1 truncate text-xs text-foreground">{seat.handle}</span>
                 {seat.ephemeral && <EphemeralTag />}
-                <span className="shrink-0 text-2xs text-muted-foreground">{formatModelShortName(seat.model.modelId)}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{formatModelShortName(seat.model.modelId)}</span>
               </button>
             </li>
           ))}
@@ -92,7 +92,7 @@ export function IdleSeatsGroup({ seats }: { seats: Seat[] }) {
         <div
           role="alert"
           data-testid="idle-seats-error"
-          className="mt-1 rounded-lg border border-destructive-line bg-destructive-subtle px-2.5 py-1.5 text-2xs text-destructive-subtle-foreground"
+          className="mt-1 rounded-lg bg-destructive-subtle px-2.5 py-1.5 text-xs text-destructive-subtle-foreground"
         >
           清理失败：{error}
         </div>
@@ -101,7 +101,7 @@ export function IdleSeatsGroup({ seats }: { seats: Seat[] }) {
         <div
           role="status"
           data-testid="idle-seats-skipped"
-          className="mt-1 space-y-0.5 rounded-lg border border-warning-line bg-warning-subtle px-2.5 py-1.5 text-2xs text-warning-subtle-foreground"
+          className="mt-1 space-y-0.5 rounded-lg bg-warning-subtle px-2.5 py-1.5 text-xs text-warning-subtle-foreground"
         >
           <div>
             已移除 {result!.removed.length} 个，{skipped.length} 个未移除：

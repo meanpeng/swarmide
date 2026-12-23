@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, CheckCircle2, Clock, PauseCircle } from 'lucide-react';
+import { Check, CheckCircle2, Clock, PauseCircle } from '@/lib/icons';
 import { formatAskUserAnswer, type AskUserAnswerPayload, type AskUserGatePayload, type BoardEvent } from '@swarmide/shared';
 import { Badge } from '@/components/ui';
 import { useSwarmSelector } from '../../store/SwarmContext';
@@ -61,18 +61,18 @@ export function AskUserCard({ payload, askerHandle }: AskUserCardProps) {
         </>
       }
     >
-      {cancelled && <div className="text-2xs text-muted-foreground">@{displayHandle} 的提问已被你关闭，任务已暂停；未提交任何回答。</div>}
+      {cancelled && <div className="text-xs text-muted-foreground">@{displayHandle} 的提问已被你关闭，任务已暂停；未提交任何回答。</div>}
       {questions.map((q, i) => {
         const a = byIndex.get(i);
         return (
           <div key={i} data-testid={`ask-user-receipt-q-${i}`} className="space-y-1">
-            <div className="text-2xs text-muted-foreground">{questions.length > 1 ? `问题 ${i + 1}/${questions.length}` : '原问题'}</div>
+            <div className="text-xs text-muted-foreground">{questions.length > 1 ? `问题 ${i + 1}/${questions.length}` : '原问题'}</div>
             <div className="text-foreground">
               <MarkdownContent content={q.question} compact preserveLineBreaks />
             </div>
             {!cancelled &&
               (!a || a.skipped ? (
-                <div className="text-2xs text-muted-foreground">（已跳过）</div>
+                <div className="text-xs text-muted-foreground">（已跳过）</div>
               ) : (
                 <div className="space-y-1">
                   {a.selectedOptions.length > 0 && (

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Clock, Gauge } from 'lucide-react';
+import { CheckCircle2, Gauge } from '@/lib/icons';
 import {
   BACKEND_LABEL,
   formatLocalClock,
@@ -131,10 +131,11 @@ export function QuotaBlockedCard({
       )}
       <FeedbackLine text={error} />
       <div className="flex flex-wrap items-center gap-2">
-        {options.map((opt) => (
+        {options.map((opt, i) => (
           <Button
             key={opt.key}
             type="button"
+            variant={i === 0 ? 'default' : 'outline'}
             size="sm"
             disabled={submitting !== null}
             onClick={() => void run(opt.key, () => setSeatModel(payload.seatId, opt.model))}
@@ -147,12 +148,11 @@ export function QuotaBlockedCard({
         )}
         <Button
           type="button"
-          variant="outline"
+          variant="ghost"
           size="sm"
           disabled={submitting !== null}
           onClick={() => void run('wait', () => waitForQuotaReset(taskId, gateSeq))}
         >
-          <Clock className="size-3" />
           {submitting === 'wait'
             ? '处理中…'
             : payload.resetsAt !== null

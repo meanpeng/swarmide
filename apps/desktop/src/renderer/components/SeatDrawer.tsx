@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Loader2, Pencil, Square, X } from 'lucide-react';
+import { Check, Loader2, Pencil, Square, X } from '@/lib/icons';
 import { BACKEND_LABEL } from '@swarmide/shared';
 import {
   Button,
@@ -219,7 +219,7 @@ export function SeatDrawer() {
                     </Button>
                   </div>
                   {renameError && (
-                    <div className="text-2xs text-destructive" role="alert">
+                    <div className="text-xs text-destructive" role="alert">
                       {renameError}
                     </div>
                   )}

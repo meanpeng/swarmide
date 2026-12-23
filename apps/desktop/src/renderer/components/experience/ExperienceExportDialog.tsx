@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Download, FolderOpen, Loader2 } from 'lucide-react';
+import { CheckCircle2, Download, FolderOpen, Loader2 } from '@/lib/icons';
 import type { ExperienceExportResult } from '@swarmide/shared';
 import {
   Alert,
@@ -101,7 +101,7 @@ export function ExperienceExportDialog({ open, onOpenChange }: { open: boolean; 
               placeholder={DEFAULT_EXPORT_SUBDIR}
               className="font-mono text-xs"
             />
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               为避免覆盖手工文档，若目标目录存在非本工具生成的同名文件，导出会被安全拦截并提示。
             </p>
           </div>
@@ -118,9 +118,9 @@ export function ExperienceExportDialog({ open, onOpenChange }: { open: boolean; 
                   导出成功 · 共 {result.files.length} 个文件（{result.exportedEntries} 条经验）
                 </AlertTitle>
                 <AlertDescription className="space-y-1">
-                  <div className="break-all font-mono text-2xs text-foreground">{result.relativeDir}</div>
+                  <div className="break-all font-mono text-xs text-foreground">{result.relativeDir}</div>
                   {result.files.length > 0 && (
-                    <ul className="max-h-[120px] space-y-0.5 overflow-y-auto font-mono text-2xs">
+                    <ul className="max-h-[120px] space-y-0.5 overflow-y-auto font-mono text-xs">
                       {result.files.map((f) => (
                         <li key={f} className="truncate" title={f}>
                           {f}
@@ -142,7 +142,7 @@ export function ExperienceExportDialog({ open, onOpenChange }: { open: boolean; 
                   </Button>
                 </div>
                 {openDirError && (
-                  <p role="alert" className="text-2xs text-destructive-subtle-foreground">
+                  <p role="alert" className="text-xs text-destructive-subtle-foreground">
                     {openDirError}
                   </p>
                 )}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp } from '@/lib/icons';
 import type { PlanStatus, Seat, SeatId } from '@swarmide/shared';
 import { cn } from '@/lib/utils';
 import { SeatAvatar } from '../../lib/avatars';
@@ -28,7 +28,7 @@ export function PlanDrawer({
   };
   const offPlan = model.offPlanActive.map((seat) => offPlanMember(seat, activityBySeatId?.[seat.id]));
   return (
-    <div data-testid="plan-drawer" data-expanded={expanded || undefined} className="shrink-0 border-t border-border px-6">
+    <div data-testid="plan-drawer" data-expanded={expanded || undefined} className="shrink-0 px-6">
       <div className="mx-auto w-full max-w-[780px]">
         {expanded ? (
           <div data-testid="plan-drawer-panel" className="py-1.5">
@@ -48,7 +48,7 @@ export function PlanDrawer({
               </ol>
               {offPlan.length > 0 && (
                 <div data-testid="plan-off-plan" className="flex flex-wrap items-center gap-1 border-t border-border pt-1.5 pl-6">
-                  <span className="text-2xs text-muted-foreground">计划外</span>
+                  <span className="text-xs text-muted-foreground">计划外</span>
                   {offPlan.map((m) => (
                     <MemberPill key={m.seatId} member={m} onOpenSeat={onOpenSeat} />
                   ))}
@@ -252,7 +252,7 @@ function MemberPill({ member, onOpenSeat, testId }: { member: LeadBarMember; onO
       )}
       <span className={cn('shrink-0', visual === 'running' && 'font-medium')}>@{member.label}</span>
       {member.ephemeral && <EphemeralTag />}
-      {visual === 'dismissed' && <span className="shrink-0 text-2xs">已离开</span>}
+      {visual === 'dismissed' && <span className="shrink-0 text-xs">已离开</span>}
       {visual === 'running' && member.activity && (
         <span className="min-w-0 truncate text-muted-foreground activity-shimmer">{member.activity}</span>
       )}

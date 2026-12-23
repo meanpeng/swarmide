@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Archive, ArrowUpRight, Loader2, Pencil, Pin, PinOff, RotateCcw, Trash2 } from 'lucide-react';
+import { Archive, ArrowUpRight, Loader2, Pencil, Pin, PinOff, RotateCcw, Trash2 } from '@/lib/icons';
 import { EXPERIENCE_CATEGORY_LABEL, type ExperienceEntry } from '@swarmide/shared';
 import { Button } from '@/components/ui';
 import { cn } from '@/lib/utils';

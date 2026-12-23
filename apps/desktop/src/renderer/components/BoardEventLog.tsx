@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Hash } from 'lucide-react';
+import { Hash } from '@/lib/icons';
 import { BACKEND_LABEL, type BoardEventKind } from '@swarmide/shared';
 import { Badge, Button, Card, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -77,7 +77,7 @@ export function BoardEventLog() {
                     <button
                       type="button"
                       onClick={() => void jumpToSeq(snapshot.task.id, ev.seq, 'board')}
-                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs font-semibold text-foreground transition-colors hover:bg-accent"
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold text-foreground transition-colors hover:bg-accent"
                     >
                       <Hash className="size-2.5" />
                       {ev.seq}
@@ -88,14 +88,14 @@ export function BoardEventLog() {
                     {ev.from.kind === 'seat' && <SeatAvatar handle={senderHandle} size={18} />}
                     <span className="truncate text-ui font-semibold text-foreground">{senderHandle}</span>
                     {ev.fromSnapshot && (
-                      <span className="hidden items-center gap-1 text-2xs text-muted-foreground sm:inline-flex">
+                      <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
                         <BackendIcon backend={ev.fromSnapshot.backend} size={11} />
                         {formatModelShortName(ev.fromSnapshot.modelId)} · {BACKEND_LABEL[ev.fromSnapshot.backend]}
                       </span>
                     )}
                     {recipients && <span className="truncate text-xs text-info-subtle-foreground">→ {recipients}</span>}
                   </div>
-                  <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                     {new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
                   </span>
                 </div>
@@ -104,13 +104,13 @@ export function BoardEventLog() {
                 </div>
                 {ev.refs.length > 0 && (
                   <div className="flex items-center gap-1.5 pt-0.5">
-                    <span className="text-2xs text-muted-foreground">引用：</span>
+                    <span className="text-xs text-muted-foreground">引用：</span>
                     {ev.refs.map((refSeq) => (
                       <button
                         key={refSeq}
                         type="button"
                         onClick={() => void jumpToSeq(snapshot.task.id, refSeq, 'board')}
-                        className="cursor-pointer rounded-sm bg-info-subtle px-1.5 py-0.5 font-mono text-2xs text-info-subtle-foreground transition-colors hover:bg-info-subtle"
+                        className="cursor-pointer rounded-sm bg-info-subtle px-1.5 py-0.5 font-mono text-xs text-info-subtle-foreground transition-colors hover:bg-info-subtle"
                       >
                         #{refSeq}
                       </button>

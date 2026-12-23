@@ -1,5 +1,5 @@
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, SlidersHorizontal, UserPlus, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, SlidersHorizontal, UserPlus, XCircle } from '@/lib/icons';
 import {
   BACKEND_LABEL,
   MEMBER_ROLE_CATEGORIES,
@@ -42,7 +42,7 @@ function SelectField({
 }) {
   return (
     <label className={`${className} space-y-1`}>
-      <span className="block text-2xs text-muted-foreground">{label}</span>
+      <span className="block text-xs text-muted-foreground">{label}</span>
       <span className="relative block">
         <select
           {...props}
@@ -116,7 +116,7 @@ export function StaffingCard({
                     <MarkdownContent content={r.charter.responsibility} inline />
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
+                <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <BackendIcon backend={r.model.backend} size={11} />
                   <span>{formatModelShortName(r.model.modelId)}</span>
                   <Badge variant={perm.variant}>{perm.label}</Badge>
@@ -183,7 +183,7 @@ export function StaffingCard({
         </Alert>
       )}
 
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
+      <div className="divide-y divide-border overflow-hidden rounded-xl bg-background">
         {rows.map((row, idx) => {
           const isEditing = editingIdx === idx;
           const backendModels = modelLists.find((m) => m.backend === row.model.backend)?.models ?? [];
@@ -194,7 +194,7 @@ export function StaffingCard({
 
           return (
             <div key={idx} data-testid={`staffing-row-${idx}`}>
-              <div className="flex items-center justify-between gap-3 px-3 py-2 transition-colors hover:bg-surface">
+              <div className="flex items-center justify-between gap-3 px-3 py-2 transition-colors ">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <SeatAvatar handle={row.handle} size={20} />
                   <span className="shrink-0 text-ui font-semibold text-foreground">{row.handle}</span>
@@ -203,8 +203,8 @@ export function StaffingCard({
                     <MarkdownContent content={row.charter.responsibility} inline />
                   </div>
                   {row.checks.length > 0 && (
-                    <span className="hidden shrink-0 text-2xs text-info-subtle-foreground sm:inline-block">
-                      审 {row.checks.map((c) => `@${c}`).join('、')}
+                    <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline-block">
+                      审查 {row.checks.map((c) => `@${c}`).join('、')}
                     </span>
                   )}
                 </div>
@@ -212,7 +212,7 @@ export function StaffingCard({
                   <button
                     type="button"
                     onClick={() => setEditingIdx(isEditing ? null : idx)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-accent"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-xs text-foreground transition-colors hover:bg-accent"
                     title={`${BACKEND_LABEL[row.model.backend]} · ${row.model.modelId}（点击调整）`}
                   >
                     <BackendIcon backend={row.model.backend} size={11} />
@@ -242,7 +242,7 @@ export function StaffingCard({
                   {row.access === 'write' && row.charter.autoApproveCommands.length > 0 && (
                     <div
                       data-testid={`staffing-auto-approve-${idx}`}
-                      className="flex w-full flex-wrap items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-2xs text-muted-foreground"
+                      className="flex w-full flex-wrap items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground"
                     >
                       <span className="shrink-0">预设自动放行（命中即跳过确认）：</span>
                       {row.charter.autoApproveCommands.map((cmd) => (
@@ -256,10 +256,10 @@ export function StaffingCard({
               )}
 
               {isEditing && (
-                <div data-testid={`staffing-editor-${idx}`} className="space-y-2 border-t border-border bg-surface px-3 py-2.5">
+                <div data-testid={`staffing-editor-${idx}`} className="space-y-2 border-t border-border px-3 py-3">
                   <div className="grid grid-cols-12 gap-2">
                     <label className="col-span-3 space-y-1">
-                      <span className="block text-2xs text-muted-foreground">成员名</span>
+                      <span className="block text-xs text-muted-foreground">成员名</span>
                       <Input
                         value={row.handle}
                         onChange={(e) => updateRow(idx, { handle: e.target.value })}
@@ -361,15 +361,12 @@ export function StaffingCard({
         })}
       </div>
 
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <span className="text-2xs text-muted-foreground">点击右侧配置图标可调整模型或读写岗位</span>
+      <div className="flex items-center justify-end pt-0.5">
         <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => void commitDecision('reject')}>
-            <X className="size-3.5" />
+          <Button type="button" variant="ghost" size="sm" disabled={submitting} onClick={() => void commitDecision('reject')}>
             拒绝
           </Button>
           <Button type="button" size="sm" disabled={submitting} onClick={() => void commitDecision('approve')}>
-            <Check className="size-3.5" />
             {submitting ? '启动中…' : '批准开工'}
           </Button>
         </div>

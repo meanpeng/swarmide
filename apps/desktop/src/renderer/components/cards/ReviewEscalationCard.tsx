@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { AlertOctagon, CheckCircle2, FileCode2 } from 'lucide-react';
+import { AlertOctagon, CheckCircle2, FileCode2 } from '@/lib/icons';
 import type { BoardSeq, ReviewEscalationDecision, ReviewEscalationPayload, TaskId } from '@swarmide/shared';
 import { Button, FeedbackLine, FieldLabel } from '@/components/ui';
 import { ActivityDisclosure } from '../timeline/ActivityRow';
@@ -11,7 +11,7 @@ import { DecisionCardHeader, CardShell, ReceiptDot } from './cardPrimitives';
 function EscalationItems({ payload, compact }: { payload: ReviewEscalationPayload; compact?: boolean }) {
   return (
     <>
-      <div className={compact ? 'space-y-2' : 'divide-y divide-border rounded-lg border border-border bg-surface text-xs'}>
+      <div className={compact ? 'space-y-2' : 'divide-y divide-border rounded-xl bg-background text-xs'}>
         {payload.blockers.map((b, idx) => (
           <div key={idx} className={compact ? 'space-y-0.5 text-foreground' : 'space-y-0.5 px-3 py-2'}>
             <div
@@ -31,7 +31,7 @@ function EscalationItems({ payload, compact }: { payload: ReviewEscalationPayloa
               <MarkdownContent content={b.why} compact preserveLineBreaks />
             </div>
             {b.repro && (
-              <div className="break-words text-2xs text-muted-foreground">
+              <div className="break-words text-xs text-muted-foreground">
                 <span className="font-medium">复现：</span>
                 <MarkdownContent content={b.repro} inline />
               </div>
@@ -40,13 +40,7 @@ function EscalationItems({ payload, compact }: { payload: ReviewEscalationPayloa
         ))}
       </div>
       {payload.suggestions.length > 0 && (
-        <div
-          className={
-            compact
-              ? 'space-y-1 border-t border-border pt-1.5'
-              : 'space-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground'
-          }
-        >
+        <div className={compact ? 'space-y-1 border-t border-border pt-1.5' : 'space-y-1 px-3 text-xs text-foreground'}>
           <FieldLabel>{compact ? '改进建议' : '审查建议'}</FieldLabel>
           <ul className="list-disc space-y-0.5 pl-4 text-foreground">
             {payload.suggestions.map((s, i) => (
@@ -107,7 +101,7 @@ export function ReviewEscalationCard({
           </>
         }
         meta={
-          <span className="text-2xs tabular-nums text-muted-foreground">
+          <span className="text-xs tabular-nums text-muted-foreground">
             第 {payload.round} 轮 · {payload.blockers.length} 条阻断
           </span>
         }

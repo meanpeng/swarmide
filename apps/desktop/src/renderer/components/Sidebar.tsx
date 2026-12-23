@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Archive, Check, ChevronDown, ChevronRight, Folder, MessageSquare, Pencil, Plus, Search, Settings, Users, X } from 'lucide-react';
+import { Archive, Check, ChevronDown, ChevronRight, Folder, MessageSquare, Pencil, Plus, Search, Settings, Users, X } from '@/lib/icons';
 import type { TaskId, TaskSummary } from '@swarmide/shared';
 import { Badge, Button, Input, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -233,7 +233,7 @@ export function Sidebar() {
                 <Badge
                   data-testid={`sidebar-task-pending-${task.id}`}
                   variant="warning"
-                  className="h-4 min-w-4 shrink-0 px-1 py-0 text-2xs font-semibold tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0"
+                  className="h-4 min-w-4 shrink-0 px-1 py-0 text-xs font-semibold tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0"
                   title={`待你处理 ${todoCount} 项`}
                   aria-label={`待你处理 ${todoCount} 项`}
                 >
@@ -301,10 +301,10 @@ export function Sidebar() {
             className={cn(hint ? 'justify-between' : 'justify-start gap-2.5', navCls(active))}
           >
             <span className="flex items-center gap-2.5">
-              <Icon className="size-4 text-muted-foreground stroke-[1.8]" />
+              <Icon className="size-4 text-muted-foreground" />
               <span>{label}</span>
             </span>
-            {hint && <span className="text-2xs text-muted-foreground font-mono">{hint}</span>}
+            {hint && <span className="text-xs text-muted-foreground font-mono">{hint}</span>}
           </Button>
         ))}
       </nav>
@@ -340,7 +340,7 @@ export function Sidebar() {
                       <Folder className="size-4 text-muted-foreground shrink-0" />
                     )}
                     <span className="text-ui font-semibold text-foreground truncate">{group.label}</span>
-                    {group.sublabel && <span className="text-2xs text-muted-foreground truncate">{group.sublabel}</span>}
+                    {group.sublabel && <span className="text-xs text-muted-foreground truncate">{group.sublabel}</span>}
                     {group.anyRunning && (
                       <span
                         data-testid="workspace-running-dot"
@@ -354,14 +354,14 @@ export function Sidebar() {
                       <Badge
                         data-testid="workspace-pending-badge"
                         variant="warning"
-                        className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums"
+                        className="h-4 min-w-4 px-1 py-0 text-xs font-semibold tabular-nums"
                         title={`待你处理 ${group.pendingApprovals} 项`}
                         aria-label={`待你处理 ${group.pendingApprovals} 项`}
                       >
                         {group.pendingApprovals}
                       </Badge>
                     )}
-                    {isCollapsed && <span className="text-2xs text-muted-foreground tabular-nums pr-0.5">{totalCount}</span>}
+                    {isCollapsed && <span className="text-xs text-muted-foreground tabular-nums pr-0.5">{totalCount}</span>}
                     <Button
                       type="button"
                       variant="ghost"
@@ -387,7 +387,7 @@ export function Sidebar() {
                   )}
                   {group.endedTasks.length > 0 && (
                     <div className={group.activeTasks.length > 0 ? 'pt-1 space-y-0.5' : 'space-y-0.5'}>
-                      <div className="px-2.5 pt-0.5 pb-0.5 text-2xs font-medium text-muted-foreground tracking-wide">已结束</div>
+                      <div className="px-2.5 pt-0.5 pb-0.5 text-xs font-medium text-muted-foreground tracking-wide">已结束</div>
                       {group.endedTasks.map((t) => renderTaskRow(t, true))}
                     </div>
                   )}
@@ -411,7 +411,7 @@ export function Sidebar() {
           onClick={() => setPrimaryNav('settings')}
           className={cn('justify-start gap-2.5', navCls(primaryNav === 'settings'))}
         >
-          <Settings className="size-4 text-muted-foreground stroke-[1.8]" />
+          <Settings className="size-4 text-muted-foreground" />
           <span>设置</span>
         </Button>
       </div>

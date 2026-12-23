@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy } from '@/lib/icons';
 import { cn } from '@/lib/utils';
 import { formatClockTime } from '../../lib/metricsFormat';
 import { useCopyFeedback } from '../shared';
@@ -15,7 +15,7 @@ export function MessageHoverMeta({ at, copyText, className }: { at: number; copy
     <span
       data-testid="message-hover-meta"
       className={cn(
-        'flex items-center gap-1 text-2xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100',
+        'flex items-center gap-1 text-xs tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100',
         className,
       )}
     >

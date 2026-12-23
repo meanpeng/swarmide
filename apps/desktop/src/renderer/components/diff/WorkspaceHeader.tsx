@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { FolderGit2, GitCommitHorizontal } from 'lucide-react';
+import { FolderGit2 } from '@/lib/icons';
 import type { AbsPath, TaskId } from '@swarmide/shared';
 import { Button, Input } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../../store/SwarmContext';
@@ -54,20 +54,13 @@ export function WorkspaceHeader({
       <div className="flex items-center justify-between gap-3 px-5 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
-          <span className="text-sm font-semibold text-foreground">主工作区未提交改动</span>
+          <span className="text-sm font-semibold text-foreground">未提交的改动</span>
           <span className="text-xs text-muted-foreground">{fileCount ? `${fileCount} 个文件` : '干净'}</span>
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
-      {isGitRepo && projectDir && (
-        <GitRemoteBar projectDir={projectDir} taskId={taskId} branch={branch} onChanged={() => void onChanged()} />
-      )}
       {isGitRepo && gitFileCount > 0 && (
-        <div
-          data-testid="git-commit-bar"
-          className="mx-5 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5"
-        >
-          <GitCommitHorizontal className="size-4 shrink-0 text-muted-foreground" />
+        <div data-testid="git-commit-bar" className="flex items-center gap-2 px-5 pb-2">
           <Input
             value={message}
             onChange={(e) => setMessage(e.target.value)}
@@ -77,19 +70,17 @@ export function WorkspaceHeader({
                 void commit();
               }
             }}
-            placeholder={`输入提交说明（将暂存并提交当前 ${gitFileCount} 个变更文件，⌘Enter 提交）…`}
+            placeholder={`提交说明，会包含这 ${gitFileCount} 个文件`}
+            title="⌘Enter 提交"
             className="min-w-[220px] flex-1"
           />
-          <Button
-            type="button"
-            size="sm"
-            data-testid="git-commit-btn"
-            onClick={() => void commit()}
-            disabled={committing || !message.trim()}
-          >
+          <Button type="button" data-testid="git-commit-btn" onClick={() => void commit()} disabled={committing || !message.trim()}>
             {committing ? '提交中…' : '提交变更'}
           </Button>
         </div>
+      )}
+      {isGitRepo && projectDir && (
+        <GitRemoteBar projectDir={projectDir} taskId={taskId} branch={branch} onChanged={() => void onChanged()} />
       )}
     </div>
   );

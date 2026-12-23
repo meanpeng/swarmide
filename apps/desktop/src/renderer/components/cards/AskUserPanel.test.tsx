@@ -43,7 +43,7 @@ describe('AskUserWizard', () => {
     const { onSubmit } = setup(multi());
     expect(progress()).toBe('1/3');
     const rec = screen.getByTestId('ask-user-option-1');
-    expect(within(rec).getByTestId('ask-user-recommended')).toHaveTextContent('Recommended');
+    expect(within(rec).getByTestId('ask-user-recommended')).toHaveTextContent('推荐');
     expect(rec).not.toHaveTextContent('(Recommended)');
 
     await user.click(screen.getByRole('radio', { name: /华东/ }));

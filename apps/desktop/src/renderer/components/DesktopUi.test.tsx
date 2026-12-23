@@ -127,7 +127,7 @@ describe('Desktop UI key V1 contracts', () => {
     await user.click(screen.getByRole('tab', { name: '看板' }));
     await user.click(screen.getByTestId('global-approval-badge'));
     const tray = await screen.findByRole('dialog', { name: /待你处理/ });
-    await user.click(within(tray).getAllByRole('button', { name: /切至该任务/ })[0]!);
+    await user.click(within(tray).getAllByRole('button', { name: '打开任务' })[0]!);
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: '打开预览，我要调UI' })).toBeInTheDocument();
       expect(screen.getByRole('tab', { name: '对话' })).toHaveAttribute('data-state', 'active');
@@ -176,7 +176,7 @@ describe('Desktop UI key V1 contracts', () => {
     opt.focus();
     await user.keyboard('{Enter}');
     expect(onExec).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('code')).toHaveClass('text-2xs');
+    expect(container.querySelector('code')).toHaveClass('text-xs');
     const avatar = container.querySelector('span[aria-hidden="true"]') as HTMLElement;
     expect(avatar.style.width).toBe('32px');
     expect(avatar.querySelector('path')!.getAttribute('style')).toContain('var(--bot-lead)');

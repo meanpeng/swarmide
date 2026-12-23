@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Search } from '@/lib/icons';
 import {
   BACKEND_LABEL,
   type BackendKind,
@@ -167,10 +167,10 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
           <BackendIcon backend={item.backend} size={15} />
           <div className="min-w-0">
             <div className="truncate text-ui font-medium text-foreground">{item.label}</div>
-            <div className="truncate text-2xs text-muted-foreground">{BACKEND_LABEL[item.backend]}</div>
+            <div className="truncate text-xs text-muted-foreground">{BACKEND_LABEL[item.backend]}</div>
           </div>
         </div>
-        {isActive && <Check className="size-3.5 shrink-0 stroke-[2.2] text-foreground" />}
+        {isActive && <Check className="size-3.5 shrink-0 text-foreground" />}
       </Button>
     );
   };
@@ -272,7 +272,7 @@ export function ModelPicker({ value, modelLists, onChange, open, onOpenChange }:
         </div>
 
         <div className="space-y-2 border-t border-border bg-surface px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>推理档位</span>
             <span className="min-w-0 truncate font-medium text-foreground">{formatModelShortName(activeBaseId)}</span>
           </div>

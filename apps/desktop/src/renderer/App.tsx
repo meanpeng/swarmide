@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, X } from '@/lib/icons';
 import type { KernelClient } from '@swarmide/shared';
 import { Badge, Button, Card, CardContent, CardFooter, CardHeader, CardTitle, Tabs, TabsContent, TooltipProvider } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -43,9 +43,9 @@ import { InAppFileOpener } from './components/InAppFileOpener';
 const TAB_PANEL_CLS = 'flex-1 min-h-0 flex flex-col overflow-hidden rounded-none focus-visible:ring-inset focus-visible:ring-offset-0';
 
 const NOTICE_TONE: Record<NoticeBanner['level'], string> = {
-  error: 'bg-destructive-subtle border-destructive-line text-destructive-subtle-foreground',
-  warn: 'bg-warning-subtle border-warning-line text-warning-subtle-foreground',
-  info: 'bg-info-subtle border-info-line text-info-subtle-foreground',
+  error: 'text-destructive-subtle-foreground',
+  warn: 'text-warning-subtle-foreground',
+  info: 'text-foreground',
 };
 
 const EXTRA_TABS: readonly [CenterTab, React.ComponentType][] = [
@@ -143,7 +143,7 @@ function SwarmShell() {
                           onMouseEnter={() => pauseNoticeDismiss(n.id)}
                           onMouseLeave={() => resumeNoticeDismiss(n.id)}
                           className={cn(
-                            'pointer-events-auto rounded-xl border px-3 py-1.5 text-xs shadow-md backdrop-blur-sm flex items-center gap-2',
+                            'pointer-events-auto rounded-xl border border-border bg-popover px-3 py-1.5 text-ui shadow-lg flex items-center gap-2',
                             NOTICE_TONE[n.level],
                           )}
                         >

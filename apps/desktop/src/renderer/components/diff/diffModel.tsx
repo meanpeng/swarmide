@@ -49,7 +49,7 @@ export function matchDiffFile(files: { path: string }[], blockerFile: string): s
 export function DiffCountStat({ additions, deletions }: { additions: number | null; deletions: number | null }) {
   if (additions === null || deletions === null) return null;
   return (
-    <span className="shrink-0 font-mono text-2xs tabular-nums">
+    <span className="shrink-0 font-mono text-xs tabular-nums">
       <span className="text-success-subtle-foreground">+{additions}</span>{' '}
       <span className="text-destructive-subtle-foreground">-{deletions}</span>
     </span>

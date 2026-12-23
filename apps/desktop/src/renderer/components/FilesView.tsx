@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FileText, Folder, FolderOpen, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FileText, Folder, FolderOpen, RefreshCw } from '@/lib/icons';
 import type { WorkspaceDirEntry, WorkspaceFileEntry, WorkspaceFilePreview } from '@swarmide/shared';
 import { Button, Input, EmptyState } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
@@ -465,7 +465,7 @@ export function FilesView() {
                 );
               })}
               {!treeError && !rows.length && !loadingDirs.size && <EmptyState variant="list">目录为空</EmptyState>}
-              {truncatedDirs.size > 0 && <div className="px-2 py-2 text-2xs text-muted-foreground">部分目录条目过多，仅显示前一部分</div>}
+              {truncatedDirs.size > 0 && <div className="px-2 py-2 text-xs text-muted-foreground">部分目录条目过多，仅显示前一部分</div>}
             </>
           )}
         </div>
@@ -490,7 +490,7 @@ export function FilesView() {
               </span>
             </div>
             {preview && isMarkdown(preview.path) && preview.kind === 'text' && (
-              <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-2xs" onClick={() => setShowSource((v) => !v)}>
+              <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setShowSource((v) => !v)}>
                 {showSource ? '渲染预览' : '查看源码'}
               </Button>
             )}

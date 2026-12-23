@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert } from '@/lib/icons';
 import type { ApprovalRequest } from '@swarmide/shared';
 import { Button, SectionLabel } from '@/components/ui';
 import { useSwarmActions } from '../../store/SwarmContext';
@@ -44,10 +44,7 @@ export function ApprovalGroups({ approvals, inDock = false }: { approvals: Appro
   return (
     <div className="space-y-3" data-testid="approval-groups">
       {strict.length > 0 && (
-        <section
-          data-testid="approval-group-strict"
-          className={inDock ? undefined : 'space-y-2 rounded-xl border border-destructive-line bg-destructive-subtle p-2'}
-        >
+        <section data-testid="approval-group-strict" className={inDock ? undefined : 'space-y-2'}>
           {!inDock && (
             <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-destructive-subtle-foreground">
               <ShieldAlert className="size-3.5 shrink-0" />
@@ -81,7 +78,7 @@ export function ApprovalGroups({ approvals, inDock = false }: { approvals: Appro
               </div>
             )}
             {notes[key] && (
-              <p role="alert" className="px-1 text-2xs text-destructive-subtle-foreground">
+              <p role="alert" className="px-1 text-xs text-destructive-subtle-foreground">
                 {notes[key]}
               </p>
             )}

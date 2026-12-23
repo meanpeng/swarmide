@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Dialog as DialogP, DropdownMenu as MenuP, Popover as PopoverP, Tooltip as TooltipP } from 'radix-ui';
-import { X } from 'lucide-react';
+import { X } from '@/lib/icons';
 import { cn } from '@/lib/utils';
 
 const FADE_ANIM = 'data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0';

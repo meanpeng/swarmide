@@ -1,4 +1,4 @@
-import { ChevronRight, Users, Activity } from 'lucide-react';
+import { ChevronRight, Users, Activity } from '@/lib/icons';
 import type { AssignmentId, AssignmentView } from '@swarmide/shared';
 import type { RequestActivity } from './requestActivity';
 import { ASSIGNMENT_STATE_LABEL, type HandleOf } from './mainline';

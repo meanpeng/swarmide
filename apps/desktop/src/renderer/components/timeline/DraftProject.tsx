@@ -1,4 +1,4 @@
-import { ChevronRight, Folder, X } from 'lucide-react';
+import { ChevronRight, Folder, X } from '@/lib/icons';
 import { Button } from '@/components/ui';
 import { shortenPath } from '../../lib/avatars';
 import { useSwarmActions } from '../../store/SwarmContext';

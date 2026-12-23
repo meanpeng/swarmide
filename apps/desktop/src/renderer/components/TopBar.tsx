@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Ellipsis, FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal, type LucideIcon } from 'lucide-react';
+import { Ellipsis, FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal, type IconType } from '@/lib/icons';
 import {
   Badge,
   Button,
@@ -40,7 +40,7 @@ function TopBarIconBtn({
   testId,
   onClick,
 }: {
-  icon: LucideIcon;
+  icon: IconType;
   label: string;
   tip?: string;
   title?: string;
@@ -65,7 +65,7 @@ function TopBarIconBtn({
           title={title}
           className={cn(active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}
         >
-          <Icon className="size-4 stroke-[1.75]" />
+          <Icon className="size-4" />
         </Button>
       </TooltipTrigger>
       <TooltipContent>{tip}</TooltipContent>
@@ -138,7 +138,7 @@ export function TopBar() {
                 setEditingTitle(true);
               }}
               title="点击重命名任务"
-              className="block w-full truncate rounded-md px-1.5 -mx-1.5 py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-accent cursor-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              className="block w-[calc(100%+0.75rem)] truncate rounded-md px-1.5 -mx-1.5 py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-accent cursor-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
             >
               {displayTitle}
             </button>
@@ -212,13 +212,13 @@ export function TopBar() {
             data-testid="global-approval-badge"
             title="其他后台任务有待你处理的事项"
             onClick={() => setApprovalTrayOpen(true)}
-            className="h-7 rounded-full border border-warning-line bg-warning-subtle px-2.5 text-xs text-warning-subtle-foreground hover:bg-warning-subtle"
+            className="h-7 rounded-full bg-warning-subtle px-2.5 text-xs text-warning-subtle-foreground hover:bg-warning-subtle"
           >
             <ShieldAlert className="size-3.5 text-warning-subtle-foreground" />
             <span>待你处理</span>
             <Badge
               variant="warning"
-              className="h-4 min-w-4 border-transparent bg-warning px-1 py-0 text-2xs font-semibold text-warning-foreground tabular-nums"
+              className="h-4 min-w-4 border-transparent bg-warning px-1 py-0 text-xs font-semibold text-warning-foreground tabular-nums"
             >
               {backgroundPendingCount}
             </Badge>

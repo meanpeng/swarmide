@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ArrowRight, FolderGit2, GitBranch, GitMerge, RefreshCw } from 'lucide-react';
+import { ArrowRight, FolderGit2, GitBranch, GitMerge, RefreshCw } from '@/lib/icons';
 import { Badge, SectionLabel } from '@/components/ui';
 import { SeatAvatar } from '../../lib/avatars';
 import {
@@ -70,7 +70,7 @@ export function DiffSidebar({
       >
         <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-mono text-foreground-secondary">{branch}</span>
-        <span data-testid="diff-summary" className="ml-auto shrink-0 text-2xs text-muted-foreground">
+        <span data-testid="diff-summary" className="ml-auto shrink-0 text-xs text-muted-foreground">
           {summary}
         </span>
         <button
@@ -98,7 +98,7 @@ export function DiffSidebar({
               <span
                 data-testid="workspace-file-count"
                 data-count={workspaceFileCount}
-                className="ml-auto text-2xs font-normal tabular-nums text-muted-foreground"
+                className="ml-auto text-xs font-normal tabular-nums text-muted-foreground"
               >
                 {workspaceFileCount ? `${workspaceFileCount} 个改动` : '干净'}
               </span>
@@ -116,7 +116,7 @@ export function DiffSidebar({
         {DELIVERY_COLUMNS.map((col) =>
           !grouped[col.id].length ? null : (
             <div key={col.id} data-testid={`delivery-group-${col.id}`} className="space-y-0.5">
-              <SectionLabel className="px-2 py-1 text-2xs">
+              <SectionLabel className="px-2 py-1 text-xs">
                 {col.label} ({grouped[col.id].length})
               </SectionLabel>
               {grouped[col.id].map((d) => (
@@ -137,7 +137,7 @@ export function DiffSidebar({
                         </Badge>
                       </div>
                     )}
-                    <div className="mt-1 flex items-center gap-1 text-2xs text-muted-foreground">
+                    <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
                       <SeatAvatar handle={d.authorHandle} size={14} />
                       <span className="max-w-[70px] truncate">{d.authorHandle}</span>
                       {d.checkerHandles[0] && (
@@ -167,7 +167,7 @@ export function DiffSidebar({
             <div className="flex items-center gap-1.5 text-ui font-medium">
               <GitMerge className="size-3.5 text-muted-foreground" />
               合入预览
-              <span className="ml-auto text-2xs font-normal text-muted-foreground">{mergeHint}</span>
+              <span className="ml-auto text-xs font-normal text-muted-foreground">{mergeHint}</span>
             </div>
           </PaneItem>
         </div>
