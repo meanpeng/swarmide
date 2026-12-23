@@ -8,7 +8,7 @@ import { useShallowSwarm } from './useShallowSelector';
 import { MergePreviewCard } from './cards/MergePreviewCard';
 import type { DiffLineNote } from './CodeDiffViewer';
 import { buildLineCommentMessage } from '../lib/lineComment';
-import { groupDeliveries, useDeliveries, type DeliveryEntry } from '../lib/deliveryView';
+import { groupDeliveries, openBlockerCount, useDeliveries, type DeliveryEntry } from '../lib/deliveryView';
 import { errorMessage, isRpcConflict } from './shared';
 import {
   DIFF_LAYOUTS,
@@ -21,10 +21,12 @@ import {
 import { DiffSidebar } from './diff/DiffSidebar';
 import { DeliveryHeader } from './diff/DeliveryHeader';
 import { WorkspaceHeader } from './diff/WorkspaceHeader';
-import { FileDiffPanes } from './diff/FileDiffPanes';
+import { DiffFileList } from './diff/DiffFileList';
+import { FilePatchPane } from './diff/FilePatchPane';
 
 /**
- * Diff page: three panes — entries (workspace, merge preview, deliveries by state) · changed files · patch.
+ * Diff page: two panes — entries (workspace, deliveries by state, merge preview) with the selected one's files · patch
+ * with the reviewer's open blockers under the lines they are about.
  * This component owns selection and data loading; the panes live in ./diff/.
  */
 export function DiffView() {
@@ -228,13 +230,23 @@ export function DiffView() {
 
   const isWorkspace = effectiveSelection?.kind === 'workspace';
   const files = isWorkspace ? workspaceFiles : deliveryFiles;
-  const activeFile = files.find((f) => f.path === selectedPath) ?? files[0] ?? null;
+  // Blockers sit under their lines only while the patch on screen is the one they were raised on.
+  const verdict = activeDelivery?.latestVerdict ?? null;
+  const blockersOfPatch =
+    activeDelivery && verdict && openBlockerCount(activeDelivery) > 0 && verdict.reviewedSha === activeDelivery.deliverySha
+      ? activeDelivery.blockers
+      : [];
+  const blockerFile = (b: ReviewBlocker) => matchDiffFile(deliveryFiles, b.file);
+  const blockedPaths = new Set(blockersOfPatch.flatMap((b) => blockerFile(b) ?? []));
+  const activeFile = files.find((f) => f.path === selectedPath) ?? files.find((f) => blockedPaths.has(f.path)) ?? files[0] ?? null;
   const gitFileCount = gitStatus?.isGitRepo ? gitStatus.files.length : 0;
   const currentDiff = deliveryDiff?.key === diffKey ? deliveryDiff : null;
-  const lineNotes: DiffLineNote[] =
-    focusedBlocker && focusedBlocker.line !== null && activeFile && matchDiffFile([activeFile], focusedBlocker.file)
-      ? [{ line: focusedBlocker.line, text: focusedBlocker.why, detail: focusedBlocker.repro }]
-      : [];
+  const noted = focusedBlocker && !blockersOfPatch.includes(focusedBlocker) ? [...blockersOfPatch, focusedBlocker] : blockersOfPatch;
+  const lineNotes: DiffLineNote[] = noted.flatMap((b) =>
+    b.line !== null && activeFile && blockerFile(b) === activeFile.path
+      ? [{ line: b.line, text: b.why, detail: b.repro, author: verdict?.checkerHandle, focused: b === focusedBlocker }]
+      : [],
+  );
 
   const selectEntry = (next: DiffSelection) => {
     setSelection(next);
@@ -344,6 +356,20 @@ export function DiffView() {
         onRetryList={refreshDeliveries}
         selection={effectiveSelection}
         onSelect={selectEntry}
+        fileList={
+          files.length > 0 && (
+            <DiffFileList
+              files={files}
+              activePath={activeFile?.path ?? null}
+              blockedPaths={blockedPaths}
+              onSelect={(path) => {
+                setSelectedPath(path);
+                setFocusedBlocker(null);
+                setRevertConfirm(null);
+              }}
+            />
+          )
+        }
       />
 
       <section className="flex min-w-0 flex-1 flex-col" aria-label="变更内容">
@@ -441,15 +467,9 @@ export function DiffView() {
         )}
 
         {!isMerge && files.length > 0 && (
-          <FileDiffPanes
-            files={files}
+          <FilePatchPane
             activeFile={activeFile}
             layout={diffStyle}
-            onSelectFile={(path) => {
-              setSelectedPath(path);
-              setFocusedBlocker(null);
-              setRevertConfirm(null);
-            }}
             viewerKey={`${taskId}:${diffKey ?? 'ws'}:${activeFile?.path ?? ''}`}
             lineNotes={lineNotes}
             onLineComment={handleLineComment}

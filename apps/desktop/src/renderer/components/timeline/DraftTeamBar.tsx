@@ -1,16 +1,19 @@
 import { useMemo } from 'react';
 import { useSwarmActions } from '../../store/SwarmContext';
 import { useShallowSwarm } from '../useShallowSelector';
-import { AvatarSlotsProvider, AvatarStack, shortenPath } from '../../lib/avatars';
+import { AvatarSlotsProvider, SeatAvatar } from '../../lib/avatars';
 
 const LEAD_HANDLE = '主控';
-const MAX_TEAM_AVATARS = 5;
+const MAX_TEAM_AVATARS = 6;
+const LEAD_SIZE = 64;
+const MEMBER_SIZE = 48;
 
 const normalizeDir = (dir: string | null | undefined): string | null => {
   const t = dir?.trim();
   return !t ? null : t === '/' ? '/' : t.replace(/\/+$/, '');
 };
 
+/** The project's last team, which the new task starts with. Hidden for a project without one and for pure chats. */
 export function DraftTeamBar() {
   const { setRightPanelOpen } = useSwarmActions();
   const { draftConfig, draftMentionCandidates, tasks, rightPanelOpen } = useShallowSwarm((s) => ({
@@ -62,25 +65,31 @@ export function DraftTeamBar() {
 
   if (!normDir || memberHandles.length === 0) return null;
 
-  const { folderName } = shortenPath(normDir);
-  const shownMembers = memberHandles.slice(0, MAX_TEAM_AVATARS);
-  const overflow = memberHandles.length - shownMembers.length;
+  const shown = memberHandles.slice(0, MAX_TEAM_AVATARS);
+  const half = Math.ceil(shown.length / 2);
+  const row = [...shown.slice(0, half), LEAD_HANDLE, ...shown.slice(half)];
+  const overflow = memberHandles.length - shown.length;
 
   return (
-    <div data-testid="draft-team-bar" className="flex justify-center px-6 pt-2 select-none">
+    <div data-testid="draft-team-bar" className="flex justify-center select-none">
       <AvatarSlotsProvider value={avatarSlots}>
         <button
           type="button"
           onClick={() => setRightPanelOpen(!rightPanelOpen)}
-          title={`包含 ${memberHandles.join('、')} · 点击查看工作区成员`}
-          className="inline-flex items-center gap-2.5 rounded-full px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          aria-label={`沿用上次的编队：${[LEAD_HANDLE, ...memberHandles].join('、')}`}
+          title={`沿用上次的编队：${memberHandles.join('、')}`}
+          className="flex cursor-pointer items-end gap-3.5 rounded-t-xl px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
-          <AvatarStack handles={[LEAD_HANDLE, ...shownMembers]} size={22} overlap={4} />
-          <span>
-            上次在 {folderName} 的编队
-            {overflow > 0 ? ` (+${overflow})` : ''}
-            {' · '}自动沿用
-          </span>
+          {/* The team leans on the composer: each bot is cropped at its lower edge. */}
+          {row.map((handle) => {
+            const size = handle === LEAD_HANDLE ? LEAD_SIZE : MEMBER_SIZE;
+            return (
+              <span key={handle} className="overflow-hidden" style={{ height: Math.round(size * 0.74) }}>
+                <SeatAvatar handle={handle} size={size} mood="idle" />
+              </span>
+            );
+          })}
+          {overflow > 0 && <span className="pb-2 text-xs text-muted-foreground tabular-nums">+{overflow}</span>}
         </button>
       </AvatarSlotsProvider>
     </div>

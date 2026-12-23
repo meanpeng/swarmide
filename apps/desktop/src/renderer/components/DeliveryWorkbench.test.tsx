@@ -198,6 +198,9 @@ describe('Delivery workbench: helpers, sidebar status, DiffView, BoardView & Mer
 
     const blockers = await screen.findByTestId('delivery-blockers', undefined, { timeout: 4000 });
     await screen.findByTestId('code-diff-viewer', undefined, { timeout: 4000 });
+    // Open blockers are on their lines without a click, and the files sit under their delivery in the list.
+    expect(await screen.findByTestId('diff-line-note-134')).toBeInTheDocument();
+    expect(within(within(list).getByTestId('diff-file-list')).getAllByRole('img', { name: '有未解决的审查阻断' })).not.toHaveLength(0);
     await user.click(within(blockers).getByTestId('blocker-0'));
     const note = await screen.findByTestId('diff-line-note-134');
     expect(note.previousElementSibling).toHaveAttribute('data-new-line', '134');
