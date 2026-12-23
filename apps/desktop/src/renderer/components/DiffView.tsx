@@ -8,7 +8,7 @@ import { useShallowSwarm } from './useShallowSelector';
 import { MergePreviewCard } from './cards/MergePreviewCard';
 import type { DiffLineNote } from './CodeDiffViewer';
 import { buildLineCommentMessage } from '../lib/lineComment';
-import { groupDeliveries, openBlockerCount, useDeliveries, type DeliveryEntry } from '../lib/deliveryView';
+import { blockerAuthor, groupDeliveries, openBlockerCount, useDeliveries, type DeliveryEntry } from '../lib/deliveryView';
 import { errorMessage, isRpcConflict } from './shared';
 import {
   DIFF_LAYOUTS,
@@ -244,7 +244,15 @@ export function DiffView() {
   const noted = focusedBlocker && !blockersOfPatch.includes(focusedBlocker) ? [...blockersOfPatch, focusedBlocker] : blockersOfPatch;
   const lineNotes: DiffLineNote[] = noted.flatMap((b) =>
     b.line !== null && activeFile && blockerFile(b) === activeFile.path
-      ? [{ line: b.line, text: b.why, detail: b.repro, author: verdict?.checkerHandle, focused: b === focusedBlocker }]
+      ? [
+          {
+            line: b.line,
+            text: b.why,
+            detail: b.repro,
+            author: activeDelivery ? blockerAuthor(activeDelivery, b) : undefined,
+            focused: b === focusedBlocker,
+          },
+        ]
       : [],
   );
 
