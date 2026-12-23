@@ -258,182 +258,178 @@ export function Composer({ initialDoc }: ComposerProps = {}) {
   const contextUsage = activeSession?.context ? formatContextUsage(activeSession.context) : null;
 
   return (
-    <div className="shrink-0 bg-background px-6 pb-4 pt-2">
-      <div className="relative mx-auto max-w-[780px]">
-        <ComposerTriggerPopups
-          editor={editor}
-          task={task}
-          switchingTask={switchingTask}
-          effectiveProjectDir={effectiveProjectDir}
-          mentionPopupOpen={triggers.mentionPopupOpen}
-          scopedCandidates={triggers.scopedCandidates}
-          filteredCandidates={triggers.filteredCandidates}
-          fileTrigger={triggers.fileTrigger}
-          filesLoading={triggers.filesLoading}
-          filteredFiles={triggers.filteredFiles}
-          slashTrigger={triggers.slashTrigger}
-          filteredSlash={triggers.filteredSlash}
-          selectedIndex={triggers.selectedIndex}
-          onSelectIndex={triggers.setSelectedIndex}
-          onInsertCandidate={triggers.insertCandidate}
-          onInsertFileEntry={triggers.insertFileEntry}
-          onExecuteSlashCommand={triggers.executeSlashCommand}
-          onCloseMention={triggers.closeMentionTrigger}
-          onNavigateRoles={setPrimaryNav}
-        />
+    <div className="relative">
+      <ComposerTriggerPopups
+        editor={editor}
+        task={task}
+        switchingTask={switchingTask}
+        effectiveProjectDir={effectiveProjectDir}
+        mentionPopupOpen={triggers.mentionPopupOpen}
+        scopedCandidates={triggers.scopedCandidates}
+        filteredCandidates={triggers.filteredCandidates}
+        fileTrigger={triggers.fileTrigger}
+        filesLoading={triggers.filesLoading}
+        filteredFiles={triggers.filteredFiles}
+        slashTrigger={triggers.slashTrigger}
+        filteredSlash={triggers.filteredSlash}
+        selectedIndex={triggers.selectedIndex}
+        onSelectIndex={triggers.setSelectedIndex}
+        onInsertCandidate={triggers.insertCandidate}
+        onInsertFileEntry={triggers.insertFileEntry}
+        onExecuteSlashCommand={triggers.executeSlashCommand}
+        onCloseMention={triggers.closeMentionTrigger}
+        onNavigateRoles={setPrimaryNav}
+      />
 
-        {showRoutePill && <ComposerRouteBar sendState={sendState} hasPayload={hasPayload} />}
+      {showRoutePill && <ComposerRouteBar sendState={sendState} hasPayload={hasPayload} />}
 
-        <div
-          onPaste={(e) => void att.handlePaste(e)}
-          onDragOver={(e) => {
-            e.preventDefault();
-            if (!att.dragOver) att.setDragOver(true);
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) att.setDragOver(false);
-          }}
-          onDrop={(e) => void att.handleDrop(e)}
-          className={cn(
-            'relative rounded-2xl border bg-card transition-all',
-            att.dragOver
-              ? 'border-info ring-2 ring-info-line bg-info-subtle'
-              : 'border-border shadow-xs focus-within:border-faint-foreground focus-within:shadow-sm',
-          )}
-        >
-          {att.dragOver && (
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-background/85 text-ui font-medium text-info-subtle-foreground">
-              松开即可把图片或文件添加到上下文
-            </div>
-          )}
-          {att.attachments.length > 0 && (
-            <AttachmentStrip
-              attachments={att.attachments}
-              onRemove={att.removeAttachment}
-              compact
-              className="px-3 pt-2.5 pb-2 border-b border-border"
+      <div
+        onPaste={(e) => void att.handlePaste(e)}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!att.dragOver) att.setDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) att.setDragOver(false);
+        }}
+        onDrop={(e) => void att.handleDrop(e)}
+        className={cn(
+          'relative rounded-2xl border bg-card transition-colors',
+          att.dragOver ? 'border-info ring-2 ring-info-line bg-info-subtle' : 'border-border focus-within:border-input',
+        )}
+      >
+        {att.dragOver && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-background/85 text-ui font-medium text-info-subtle-foreground">
+            松开即可把图片或文件添加到上下文
+          </div>
+        )}
+        {att.attachments.length > 0 && (
+          <AttachmentStrip
+            attachments={att.attachments}
+            onRemove={att.removeAttachment}
+            compact
+            className="px-3 pt-2.5 pb-2 border-b border-border"
+          />
+        )}
+        <div className="px-3.5 pt-2.5 pb-1.5 swarm-tiptap-editor">
+          <EditorContent editor={editor} />
+        </div>
+
+        <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5 select-none">
+          <div className="flex items-center gap-1 min-w-0">
+            <DropdownMenu open={addMenuOpen} onOpenChange={setAddMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  data-testid="composer-add-btn"
+                  disabled={switchingTask}
+                  className="rounded-full text-muted-foreground hover:text-foreground"
+                  title="添加内容"
+                  aria-label="添加内容"
+                >
+                  <Plus className="size-4 stroke-[1.9]" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent data-testid="composer-add-menu" side="top" align="start" sideOffset={8} className="w-52">
+                <DropdownMenuItem onSelect={() => void att.handlePickNativeFiles(true)}>
+                  <ImageIcon className="text-muted-foreground" />
+                  <span>添加图片</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void att.handlePickNativeFiles(false)}>
+                  <Paperclip className="text-muted-foreground" />
+                  <span>添加本地文件</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'mention', draftText)}>
+                  <AtSign className="text-muted-foreground" />
+                  <span>提及成员</span>
+                  <DropdownMenuShortcut>@</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'file', draftText)}>
+                  <Hash className="text-info-subtle-foreground" />
+                  <span>引用项目文件</span>
+                  <DropdownMenuShortcut>#</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'slash', draftText)}>
+                  <Slash className="text-muted-foreground" />
+                  <span>斜杠命令</span>
+                  <DropdownMenuShortcut>/</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {activeSeat && (
+              <span
+                data-testid="composer-target"
+                title="不带 @ 的消息发给这位成员"
+                className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground"
+              >
+                <SeatAvatar
+                  handle={activeSeat.handle}
+                  size={16}
+                  runtime={activeSeat.runtime}
+                  mood={activeSeat.runtime === 'idle' && hasPayload ? 'listening' : undefined}
+                />
+                @{activeSeat.handle}
+              </span>
+            )}
+            <ComposerPermissionMenu activeSeat={activeSeat} effectivePermission={effectivePermission} backend={effectiveModel.backend} />
+
+            <ModelPicker
+              value={effectiveModel}
+              modelLists={modelLists}
+              open={modelMenuOpen}
+              onOpenChange={setModelMenuOpen}
+              onChange={(m) => {
+                if (activeSeat) stageSeatModel(activeSeat.id, m);
+                else updateDraftConfig({ model: m });
+              }}
             />
-          )}
-          <div className="px-3.5 pt-2.5 pb-1.5 swarm-tiptap-editor">
-            <EditorContent editor={editor} />
           </div>
 
-          <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5 select-none">
-            <div className="flex items-center gap-1 min-w-0">
-              <DropdownMenu open={addMenuOpen} onOpenChange={setAddMenuOpen}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    data-testid="composer-add-btn"
-                    disabled={switchingTask}
-                    className="rounded-full text-muted-foreground hover:text-foreground"
-                    title="添加内容"
-                    aria-label="添加内容"
-                  >
-                    <Plus className="size-4 stroke-[1.9]" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent data-testid="composer-add-menu" side="top" align="start" sideOffset={8} className="w-52">
-                  <DropdownMenuItem onSelect={() => void att.handlePickNativeFiles(true)}>
-                    <ImageIcon className="text-muted-foreground" />
-                    <span>添加图片</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => void att.handlePickNativeFiles(false)}>
-                    <Paperclip className="text-muted-foreground" />
-                    <span>添加本地文件</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'mention', draftText)}>
-                    <AtSign className="text-muted-foreground" />
-                    <span>提及成员</span>
-                    <DropdownMenuShortcut>@</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'file', draftText)}>
-                    <Hash className="text-info-subtle-foreground" />
-                    <span>引用项目文件</span>
-                    <DropdownMenuShortcut>#</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => triggers.insertManualTrigger(editor, 'slash', draftText)}>
-                    <Slash className="text-muted-foreground" />
-                    <span>斜杠命令</span>
-                    <DropdownMenuShortcut>/</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              {activeSeat && (
-                <span
-                  data-testid="composer-target"
-                  title="不带 @ 的消息发给这位成员"
-                  className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground"
-                >
-                  <SeatAvatar
-                    handle={activeSeat.handle}
-                    size={16}
-                    runtime={activeSeat.runtime}
-                    mood={activeSeat.runtime === 'idle' && hasPayload ? 'listening' : undefined}
-                  />
-                  @{activeSeat.handle}
-                </span>
-              )}
-              <ComposerPermissionMenu activeSeat={activeSeat} effectivePermission={effectivePermission} backend={effectiveModel.backend} />
-
-              <ModelPicker
-                value={effectiveModel}
-                modelLists={modelLists}
-                open={modelMenuOpen}
-                onOpenChange={setModelMenuOpen}
-                onChange={(m) => {
-                  if (activeSeat) stageSeatModel(activeSeat.id, m);
-                  else updateDraftConfig({ model: m });
-                }}
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {' '}
-              {contextUsage && !rightPanelOpen && (
-                <ComposerContextIndicator contextUsage={contextUsage} onOpenPanel={() => setRightPanelOpen(true)} />
-              )}
-              {isRunning && activeSeat && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={() => void interruptSeat(activeSeat.id)}
-                  className="size-7 rounded-full border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground hover:bg-destructive-subtle"
-                  title="停止当前回合"
-                  aria-label="停止当前回合"
-                >
-                  <Square className="size-3 fill-current" />
-                </Button>
-              )}
-              {(!isRunning || hasPayload) && (
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  onClick={() => void sendState.handleSend()}
-                  disabled={sendState.sending || switchingTask || !hasPayload}
-                  data-testid="composer-send-btn"
-                  className={cn(
-                    'size-7 rounded-full',
-                    isRunning ? 'bg-info text-info-foreground hover:bg-info/90' : 'bg-primary text-primary-foreground hover:bg-primary/90',
-                  )}
-                  title={
-                    sendState.targetIsRunning
-                      ? sendState.effectiveFollowUpMode === 'steer'
-                        ? '立即插话到当前回合 (Enter)'
-                        : '加入待发队列，回合结束后发送 (Enter)'
-                      : '发送 (Enter)'
-                  }
-                  aria-label={isRunning ? '插话或排队发送' : '发送消息'}
-                >
-                  <ArrowUp className="size-4 stroke-[2.2]" />
-                </Button>
-              )}
-            </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {' '}
+            {contextUsage && !rightPanelOpen && (
+              <ComposerContextIndicator contextUsage={contextUsage} onOpenPanel={() => setRightPanelOpen(true)} />
+            )}
+            {isRunning && activeSeat && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => void interruptSeat(activeSeat.id)}
+                className="size-7 rounded-full border-destructive-line bg-destructive-subtle text-destructive-subtle-foreground hover:bg-destructive-subtle"
+                title="停止当前回合"
+                aria-label="停止当前回合"
+              >
+                <Square className="size-3 fill-current" />
+              </Button>
+            )}
+            {(!isRunning || hasPayload) && (
+              <Button
+                type="button"
+                size="icon-sm"
+                onClick={() => void sendState.handleSend()}
+                disabled={sendState.sending || switchingTask || !hasPayload}
+                data-testid="composer-send-btn"
+                className={cn(
+                  'size-7 rounded-full',
+                  isRunning ? 'bg-info text-info-foreground hover:bg-info/90' : 'bg-primary text-primary-foreground hover:bg-primary/90',
+                )}
+                title={
+                  sendState.targetIsRunning
+                    ? sendState.effectiveFollowUpMode === 'steer'
+                      ? '立即插话到当前回合 (Enter)'
+                      : '加入待发队列，回合结束后发送 (Enter)'
+                    : '发送 (Enter)'
+                }
+                aria-label={isRunning ? '插话或排队发送' : '发送消息'}
+              >
+                <ArrowUp className="size-4 stroke-[2.2]" />
+              </Button>
+            )}
           </div>
         </div>
       </div>

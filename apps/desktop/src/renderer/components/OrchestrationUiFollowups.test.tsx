@@ -287,7 +287,7 @@ describe('Orchestration UI follow-ups', () => {
     expect(target).toHaveAttribute('role', 'group');
     expect(target).toHaveAccessibleName(/等你决定 · @后端大师 · motionState 增加乐观并发校验 · 第 3 轮/);
     expect(target.className).toContain('focus:ring-2');
-    expect(screen.getByTestId(`action-dock-gate-${seed.escalationSeq}`)).not.toBe(target);
+    expect(screen.queryByTestId(`action-dock-gate-${seed.escalationSeq}`)).not.toBeInTheDocument();
 
     // Tab moves into the focused card; its 退回继续修复 decides that gate only.
     for (let i = 0; i < 12 && (document.activeElement as HTMLElement | null)?.textContent !== '退回继续修复'; i++) await user.tab();

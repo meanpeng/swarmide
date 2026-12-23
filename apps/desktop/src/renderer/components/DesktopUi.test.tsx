@@ -7,7 +7,7 @@ import { SeatAvatar } from '../lib/avatars';
 import { MarkdownContent } from './MarkdownContent';
 import { ComposerTriggerPopups } from './composer/ComposerPopups';
 import { createKernelTestHarness, seedStandardWorkspace, wrapKernelClient } from '../test/kernelTestHarness';
-import { expandActionDock } from './actionDockTestUtils';
+import { pageDockTo } from './actionDockTestUtils';
 import { bootStandardApp, renderWithSwarm } from '../test/componentTestHelpers';
 
 describe('Desktop UI key V1 contracts', () => {
@@ -19,10 +19,9 @@ describe('Desktop UI key V1 contracts', () => {
     expect(screen.getByTestId('context-detail')).toHaveTextContent('58.2k / 750k');
     expect(screen.getByTestId('token-rate-display')).toHaveTextContent('64 Token/s');
 
-    await expandActionDock();
-    const regularCard = await screen.findByTestId(`approval-card-${seed.regularApprovalId}`);
+    const regularCard = await pageDockTo((dock) => within(dock).queryByTestId(`approval-card-${seed.regularApprovalId}`));
     expect(regularCard).toHaveTextContent('本任务内同类都允许');
-    const hardGateCard = screen.getByTestId(`approval-card-${seed.hardGateApprovalId}`);
+    const hardGateCard = await pageDockTo((dock) => within(dock).queryByTestId(`approval-card-${seed.hardGateApprovalId}`));
     expect(hardGateCard).toHaveTextContent('硬门禁');
     expect(hardGateCard).not.toHaveTextContent('本任务内同类都允许');
   });

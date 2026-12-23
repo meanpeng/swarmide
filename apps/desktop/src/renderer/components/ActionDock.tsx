@@ -1,7 +1,8 @@
 import { attentionApprovals, attentionGates } from '../store/taskState';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, ShieldAlert } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import {
+  type ApprovalRequest,
   type AssignmentView,
   type BoardSeq,
   type QuotaBlockedPayload,
@@ -10,18 +11,19 @@ import {
   type TaskId,
 } from '@swarmide/shared';
 import { Badge, Button } from '@/components/ui';
-import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector } from '../store/SwarmContext';
-import { ApprovalGroups } from './cards/ApprovalGroups';
+import { ApprovalGroups, partitionApprovals } from './cards/ApprovalGroups';
 import { StaffingCard } from './cards/StaffingCard';
 import { ReviewEscalationCard } from './cards/ReviewEscalationCard';
 import { QuotaBlockedCard } from './cards/QuotaBlockedCard';
 import { MarkdownContent } from './MarkdownContent';
 
-const EXPANDED_KEY = 'swarmide:actionDockExpanded:v1';
-const loadExpanded = (): Record<string, boolean> => {
+const COLLAPSED_KEY = 'swarmide:actionDockCollapsed:v1';
+/** After a decision the next item takes the same spot: ignore input briefly so a double click cannot decide it too. */
+const SETTLE_MS = 400;
+const loadCollapsed = (): Record<string, boolean> => {
   try {
-    const parsed = JSON.parse(window.localStorage?.getItem(EXPANDED_KEY) || '{}') as unknown;
+    const parsed = JSON.parse(window.localStorage?.getItem(COLLAPSED_KEY) || '{}') as unknown;
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
   } catch {
     return {};
@@ -59,24 +61,50 @@ const GATE_RANK: Record<DockGate['type'], number> = {
   review_escalation: 2,
   staffing_proposal: 3,
 };
+
+/** One screenful of the dock: approvals that may be decided together, or a single gate. */
+type DockPage =
+  | { key: string; kind: 'approvals'; title: string; approvals: ApprovalRequest[] }
+  | { key: string; kind: 'gate'; title: string; entry: PendingGateEntry };
+
+function buildPages(approvals: readonly ApprovalRequest[], gates: readonly PendingGateEntry[]): DockPage[] {
+  const { strict, groups } = partitionApprovals(approvals);
+  const approvalPage = (key: string, list: ApprovalRequest[]): DockPage => ({
+    key: `approval:${key}`,
+    kind: 'approvals',
+    title: `需要审批：${list[0]!.title}`,
+    approvals: list,
+  });
+  return [
+    ...strict.map((a) => approvalPage(a.id, [a])),
+    ...groups.map(([key, list]) => approvalPage(key, list)),
+    ...gates.map((entry): DockPage => ({ key: `gate:${entry.id}`, kind: 'gate', title: gateTitle(entry.gate), entry })),
+  ];
+}
+
+/**
+ * 待你处理, joined to the top of the composer. It shows one item at a time in full, so nothing can be approved
+ * without its command or reasons on screen; collapsed, it only names the item and offers no decision.
+ */
 export function ActionDock() {
-  const { respondApproval, decideReviewEscalation, clearActionDockFocus, pushNotice } = useSwarmActions();
+  const { clearActionDockFocus, pushNotice } = useSwarmActions();
   const assignments = useSwarmSelector((s) => s.snapshot?.assignments);
   const attention = useSwarmSelector((s) => s.snapshot?.attention);
   const actionDockFocus = useSwarmSelector((s) => s.actionDockFocus);
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>(loadExpanded);
-  const [focusGateSeq, setFocusGateSeq] = useState<BoardSeq | null>(null);
-  const [quickBusy, setQuickBusy] = useState(false);
-
   const taskId = useSwarmSelector((s) => s.snapshot?.task.id ?? null);
-  const expanded = taskId ? expandedMap[taskId] === true : false;
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>(loadCollapsed);
+  const [focusGateSeq, setFocusGateSeq] = useState<BoardSeq | null>(null);
+  const [position, setPosition] = useState<{ key: string | null; index: number }>({ key: null, index: 0 });
+  const [settling, setSettling] = useState(false);
+
+  const expanded = !(taskId && collapsedMap[taskId]);
   const setExpanded = useCallback(
     (next: boolean) => {
       if (!taskId) return;
-      setExpandedMap((prev) => {
-        const merged = { ...prev, [taskId]: next };
+      setCollapsedMap((prev) => {
+        const merged = { ...prev, [taskId]: !next };
         try {
-          window.localStorage?.setItem(EXPANDED_KEY, JSON.stringify(merged));
+          window.localStorage?.setItem(COLLAPSED_KEY, JSON.stringify(merged));
         } catch {
           /* noop */
         }
@@ -98,6 +126,26 @@ export function ActionDock() {
         .sort((a, b) => GATE_RANK[a.gate.type] - GATE_RANK[b.gate.type] || a.id - b.id),
     [attention],
   );
+  const pages = buildPages(pendingApprovals, pendingGates);
+
+  // The page follows its item, not its index: a new arrival never swaps the card under the pointer. Once the item
+  // is decided, the one that moved into its place is shown.
+  const held = pages.findIndex((p) => p.key === position.key);
+  const index = held >= 0 ? held : Math.min(position.index, Math.max(0, pages.length - 1));
+  const page = pages[index] ?? null;
+  const pageKey = page?.key ?? null;
+
+  useEffect(() => setPosition({ key: null, index: 0 }), [taskId]);
+  useEffect(() => {
+    if (position.key === pageKey && position.index === index) return;
+    if (position.key !== null && position.key !== pageKey && pageKey !== null) setSettling(true);
+    setPosition({ key: pageKey, index });
+  }, [position, pageKey, index]);
+  useEffect(() => {
+    if (!settling) return;
+    const timer = setTimeout(() => setSettling(false), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [settling, pageKey]);
 
   // A jump from elsewhere (e.g. a delivery's 处理决定) lands on that exact card: expanded, scrolled and focused,
   // never on whichever todo happens to sort first. A target that is no longer pending gets feedback instead.
@@ -108,109 +156,119 @@ export function ActionDock() {
       pushNotice('info', '这项决定已处理或已失效，无需再操作', taskId);
       return;
     }
+    const key = `gate:${actionDockFocus.gateSeq}`;
+    setPosition({
+      key,
+      index: buildPages(pendingApprovals, pendingGates).findIndex((p) => p.key === key),
+    });
     setExpanded(true);
     setFocusGateSeq(actionDockFocus.gateSeq);
-  }, [actionDockFocus, taskId, pendingGates, setExpanded, clearActionDockFocus, pushNotice]);
+  }, [actionDockFocus, taskId, pendingApprovals, pendingGates, setExpanded, clearActionDockFocus, pushNotice]);
 
   useEffect(() => {
     if (!expanded || focusGateSeq === null) return;
     const el = document.getElementById(`action-dock-gate-${focusGateSeq}`);
-    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-    el?.focus({ preventScroll: true });
+    if (!el) return;
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    el.focus({ preventScroll: true });
     setFocusGateSeq(null);
-  }, [expanded, focusGateSeq]);
+  }, [expanded, focusGateSeq, pageKey]);
 
   const counted = pendingApprovals.length + pendingGates.filter((item) => item.countsAsTodo).length;
-  const total = pendingApprovals.length + pendingGates.length;
-  if (!taskId || total === 0) return null;
+  if (!taskId || !page) return null;
 
-  const topApproval = pendingApprovals[0] ?? null;
-  const topGate = pendingGates[0] ?? null;
-  const topTitle = topApproval ? `需要审批：${topApproval.title}` : topGate ? gateTitle(topGate.gate) : '';
-
-  const quick = async (fn: () => Promise<void>) => {
-    if (quickBusy) return;
-    setQuickBusy(true);
-    try {
-      await fn();
-    } catch {
-      setExpanded(true);
-    } finally {
-      setQuickBusy(false);
-    }
+  const goTo = (next: number) => {
+    const target = pages[next];
+    if (target) setPosition({ key: target.key, index: next });
   };
 
-  let primary = { label: '去处理', onClick: () => setExpanded(true) };
-  if (topApproval) {
-    primary = topApproval.hardGate
-      ? { label: '查看', onClick: () => setExpanded(true) }
-      : { label: '仅这一次', onClick: () => void quick(() => respondApproval(topApproval.id, 'allow_once')) };
-  } else if (topGate?.gate.type === 'review_escalation') {
-    const { taskId: tid, id } = topGate;
-    primary = { label: '退回继续修复', onClick: () => void quick(() => decideReviewEscalation(tid, id, 'reopen')) };
-  }
-
   return (
-    <div data-testid="composer-action-dock" className="shrink-0 bg-background px-6 pt-2 pb-0.5">
-      <div className="mx-auto max-w-[780px] overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-        <div className="flex items-center gap-2 bg-surface px-3.5 py-1.5">
-          <div className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
-            <ShieldAlert className="size-3.5 text-warning-subtle-foreground" />
-            <span>{counted > 0 ? '待你处理' : '待确认'}</span>
-            <Badge variant="default" className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums">
-              {counted > 0 ? counted : total}
-            </Badge>
-          </div>
-          <div data-testid="action-dock-top-title" className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={topTitle}>
-            <MarkdownContent content={topTitle} inline />
-          </div>
+    <section data-testid="composer-action-dock" data-dock aria-label="待你处理" className="px-2.5 pt-1.5 pb-2.5">
+      <div className="flex h-7 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
+          <span>{counted > 0 ? '待你处理' : '待确认'}</span>
+          <Badge variant="default" className="h-4 min-w-4 px-1 py-0 text-2xs font-semibold tabular-nums">
+            {counted > 0 ? counted : pendingApprovals.length + pendingGates.length}
+          </Badge>
+        </div>
+        <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {!expanded && (
+            <span data-testid="action-dock-top-title" title={page.title}>
+              <MarkdownContent content={page.title} inline />
+            </span>
+          )}
+        </div>
+        {expanded && pages.length > 1 && (
+          <div className="flex shrink-0 items-center text-xs text-muted-foreground tabular-nums">
             <Button
               type="button"
-              size="sm"
-              disabled={quickBusy}
-              onClick={primary.onClick}
-              className="h-6 shrink-0 whitespace-nowrap rounded-sm px-2.5 text-xs"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="上一项"
+              disabled={index === 0}
+              onClick={() => goTo(index - 1)}
+              className="size-6"
             >
-              {quickBusy ? '处理中…' : primary.label}
+              <ChevronLeft className="size-3.5" />
             </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setExpanded(!expanded)}
-            className="h-6 shrink-0 gap-0.5 rounded-sm px-1.5 text-2xs text-muted-foreground hover:text-foreground"
-          >
-            <span>{expanded ? '收起' : '展开'}</span>
-            {expanded ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
-          </Button>
-        </div>
-
-        {expanded && (
-          <div data-testid="action-dock-body" className="max-h-[30vh] space-y-3 overflow-y-auto border-t border-border p-3">
-            {pendingApprovals.length > 0 && <ApprovalGroups approvals={pendingApprovals} compact />}
-            {pendingGates.map(({ id, taskId, gate }, index) => (
-              <div
-                key={`gate-${id}`}
-                id={`action-dock-gate-${id}`}
-                data-testid={`action-dock-gate-${id}`}
-                role="group"
-                tabIndex={-1}
-                aria-label={gateLabel(gate, assignments)}
-                className={cn(
-                  'rounded-lg outline-none focus:ring-2 focus:ring-ring/60',
-                  (index > 0 || pendingApprovals.length > 0) && 'border-t border-border pt-3',
-                )}
-              >
-                {gate.type === 'staffing_proposal' && <StaffingCard taskId={taskId} proposalSeq={id} payload={gate} inDock />}
-                {gate.type === 'review_escalation' && <ReviewEscalationCard taskId={taskId} gateSeq={id} payload={gate} inDock />}
-                {gate.type === 'quota_blocked' && <QuotaBlockedCard taskId={taskId} gateSeq={id} payload={gate} inDock />}
-              </div>
-            ))}
+            <span data-testid="action-dock-position">
+              {index + 1} / {pages.length}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="下一项"
+              disabled={index === pages.length - 1}
+              onClick={() => goTo(index + 1)}
+              className="size-6"
+            >
+              <ChevronRight className="size-3.5" />
+            </Button>
           </div>
         )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="h-6 shrink-0 gap-0.5 rounded-sm px-1.5 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <span>{expanded ? '收起' : '展开'}</span>
+          {expanded ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
+        </Button>
       </div>
-    </div>
+
+      {expanded && (
+        <div key={page.key} data-testid="action-dock-body" inert={settling} className="max-h-[30vh] overflow-y-auto pt-1">
+          {page.kind === 'approvals' ? (
+            <ApprovalGroups approvals={page.approvals} inDock />
+          ) : (
+            <div
+              id={`action-dock-gate-${page.entry.id}`}
+              data-testid={`action-dock-gate-${page.entry.id}`}
+              role="group"
+              tabIndex={-1}
+              aria-label={gateLabel(page.entry.gate, assignments)}
+              className="rounded-lg p-1 outline-none focus:ring-2 focus:ring-inset focus:ring-ring/60"
+            >
+              <GateCard entry={page.entry} />
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
+}
+
+function GateCard({ entry: { gate, taskId, id } }: { entry: PendingGateEntry }) {
+  switch (gate.type) {
+    case 'staffing_proposal':
+      return <StaffingCard taskId={taskId} proposalSeq={id} payload={gate} inDock />;
+    case 'review_escalation':
+      return <ReviewEscalationCard taskId={taskId} gateSeq={id} payload={gate} inDock />;
+    case 'quota_blocked':
+      return <QuotaBlockedCard taskId={taskId} gateSeq={id} payload={gate} inDock />;
+  }
 }

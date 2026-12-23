@@ -1,11 +1,11 @@
 import { attentionApprovals } from '../store/taskState';
 /** 待你处理 inbox: thin dock, unified counts, quota-blocked decision card, structured-only escalation decisions. */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { formatLocalClock } from '@swarmide/shared';
 import { App } from '../App';
 import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTestHarness';
-import { expandActionDock } from './actionDockTestUtils';
+import { expandActionDock, pageDockTo } from './actionDockTestUtils';
 import { bootStandardApp } from '../test/componentTestHelpers';
 
 beforeEach(() => {
@@ -14,27 +14,46 @@ beforeEach(() => {
 });
 
 describe('待你处理 inbox', () => {
-  it('is a thin bar by default (count + most urgent item + primary action), expands to a ~30vh scroll area and remembers per task', async () => {
+  it('shows the most urgent item in full by default; collapsed it names the item but offers no decision, and remembers per task', async () => {
     const { unmount } = await bootStandardApp();
 
     const dock = await screen.findByTestId('composer-action-dock');
-    expect(within(dock).queryByTestId('action-dock-body')).not.toBeInTheDocument();
     expect(dock).toHaveTextContent('待你处理');
-    expect(within(dock).getByTestId('action-dock-top-title')).toHaveTextContent('需要审批');
-    expect(within(dock).getByRole('button', { name: /仅这一次|查看/ })).toBeInTheDocument();
+    expect(within(dock).getByRole('button', { name: '仅这一次' })).toBeInTheDocument();
     expect(screen.queryByTestId('global-approval-badge')).not.toBeInTheDocument();
 
-    await expandActionDock();
     const body = screen.getByTestId('action-dock-body');
     expect(body.className).toContain('max-h-[30vh]');
     expect(body.className).toContain('overflow-y-auto');
-    expect(body.className).not.toContain('44vh');
+
+    fireEvent.click(within(dock).getByRole('button', { name: '收起' }));
+    expect(within(dock).queryByTestId('action-dock-body')).not.toBeInTheDocument();
+    expect(within(dock).getByTestId('action-dock-top-title')).toHaveTextContent('需要审批');
+    expect(within(dock).queryByRole('button', { name: '仅这一次' })).not.toBeInTheDocument();
 
     unmount();
     const h2 = createKernelTestHarness();
     await seedStandardWorkspace(h2);
     render(<App injectedClient={h2.client} />);
-    await waitFor(() => expect(screen.getByTestId('action-dock-body')).toBeInTheDocument());
+    await screen.findByTestId('action-dock-top-title');
+    expect(screen.queryByTestId('action-dock-body')).not.toBeInTheDocument();
+    await expandActionDock();
+  });
+
+  it('keeps the item on screen when a new one arrives, and moves on only once it is decided', async () => {
+    const { h, seed, user } = await bootStandardApp();
+    const card = await pageDockTo((dock) => within(dock).queryByTestId(`approval-card-${seed.regularApprovalId}`));
+    const position = () => screen.getByTestId('action-dock-position').textContent;
+    const before = position();
+    act(() => h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, null));
+    await waitFor(() => expect(position()).not.toBe(before));
+    expect(screen.getByTestId(`approval-card-${seed.regularApprovalId}`)).toBeInTheDocument();
+
+    await user.click(within(card).getByRole('button', { name: '拒绝' }));
+    await waitFor(() => expect(screen.queryByTestId(`approval-card-${seed.regularApprovalId}`)).not.toBeInTheDocument());
+    // The next item took the same spot: it ignores input for a moment, then accepts it.
+    expect(screen.getByTestId('action-dock-body')).toHaveAttribute('inert');
+    await waitFor(() => expect(screen.getByTestId('action-dock-body')).not.toHaveAttribute('inert'));
   });
 
   it('top bar, sidebar and dock count the same thing: approvals + pending decision gates', async () => {
@@ -55,9 +74,8 @@ describe('待你处理 inbox', () => {
     const resetsAt = new Date(2026, 11, 3, 14, 40).getTime();
     const { calls } = await bootStandardApp({ onSeed: ({ h, seed }) => h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, resetsAt) });
 
-    await expandActionDock();
+    await pageDockTo((dock) => within(dock).queryByRole('button', { name: `等待重置（本地时间 ${formatLocalClock(resetsAt)}）` }));
     const switchBtn = (await screen.findAllByRole('button', { name: /^换成 / }))[0]!;
-    expect(screen.getByRole('button', { name: `等待重置（本地时间 ${formatLocalClock(resetsAt)}）` })).toBeInTheDocument();
     expect(screen.getByTestId('action-dock-body')).not.toHaveTextContent(/T\d{2}:\d{2}:\d{2}/);
 
     fireEvent.click(switchBtn);
@@ -69,14 +87,13 @@ describe('待你处理 inbox', () => {
   it('waiting for the quota reset resolves the card through gate/decideQuotaBlocked', async () => {
     const { calls } = await bootStandardApp({ onSeed: ({ h, seed }) => h.triggerQuotaBlocked(seed.taskUiId, seed.leadId, null) });
 
-    await expandActionDock();
-    fireEvent.click(await screen.findByRole('button', { name: '等待额度恢复' }));
+    fireEvent.click(await pageDockTo((dock) => within(dock).queryByRole('button', { name: '等待额度恢复' })));
     await waitFor(() => expect(calls.filter((c) => c.method === 'gate/decideQuotaBlocked')).toHaveLength(1));
     expect(calls.filter((c) => c.method === 'composer/send')).toHaveLength(0);
     await waitFor(() => expect(screen.queryByRole('button', { name: '等待额度恢复' })).not.toBeInTheDocument());
   });
 
-  it('thin-bar primary action for a review escalation is the structured reopen decision, once', async () => {
+  it('the action for a review escalation is the structured reopen decision, once', async () => {
     const { h, seed } = await bootStandardApp();
     const snap = await h.client.call('task/get', { taskId: seed.taskUiId });
     for (const ap of attentionApprovals(snap.attention)) {

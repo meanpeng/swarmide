@@ -5,9 +5,8 @@ import { useSwarmSelector } from '../store/SwarmContext';
 import { AvatarSlotsProvider, AvatarStack, SeatAvatar } from '../lib/avatars';
 import { MarkdownContent } from './MarkdownContent';
 import { PlainMessageText } from './PlainMessageText';
-import { groupTasksByWorkspace } from './Sidebar';
 import { createKernelTestHarness, seedStandardWorkspace } from '../test/kernelTestHarness';
-import { makeTaskSummary, renderWithSwarm } from '../test/componentTestHelpers';
+import { renderWithSwarm } from '../test/componentTestHelpers';
 
 function FocusProbe() {
   const focusSeatId = useSwarmSelector((s) => s.focusSeatId);
@@ -73,24 +72,6 @@ describe('SeatAvatar (Grok-style bots), SeatMention jump & Sidebar workspace ava
       await user.click(mentions[idx]!);
       expect(screen.getByTestId('focus-probe')).toHaveTextContent(expected);
     }
-  });
-
-  it('aggregates deduplicated workspace memberHandles for the sidebar header avatar stack', () => {
-    const groups = groupTasksByWorkspace([
-      makeTaskSummary('t1', { memberHandles: ['后端大师', '审查官', '界面核心', '内核开发'], updatedAt: 200 }),
-      makeTaskSummary('t2', { memberHandles: ['审查官', '消融评测', '规则落地', '体验补全', '界面视图'], updatedAt: 100 }),
-    ]);
-    expect(groups).toHaveLength(1);
-    expect(groups[0]!.memberHandles).toEqual([
-      '后端大师',
-      '审查官',
-      '界面核心',
-      '内核开发',
-      '消融评测',
-      '规则落地',
-      '体验补全',
-      '界面视图',
-    ]);
   });
 
   it('the stack starts with the lead, and every later bot is cut out of the one before it', () => {
