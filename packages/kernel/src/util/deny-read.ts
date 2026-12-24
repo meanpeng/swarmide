@@ -58,6 +58,7 @@ const KERNEL_PROTECTED_ENTRIES: readonly string[] = [
   'kernel.sqlite-shm',
   'backups',
   'codex-home',
+  'codex-accounts',
   'agy-home',
   'pids.json',
   'Local Storage',

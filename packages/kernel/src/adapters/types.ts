@@ -134,12 +134,51 @@ export function sessionPermissionFingerprint({ permission, unattended, grants }:
   return `${permission}:${unattended}${g}`;
 }
 
-/** `accountKey`: the source's stable account identity, used to keep account numbering fixed; never persisted on the snapshot. */
-export type SupplementalSnapshot = QuotaSnapshot & { accountKey?: string };
+/** Home id of the user's own login; every other home belongs to one account added in the app. */
+export const LOCAL_ACCOUNT_HOME = 'local';
 
-export interface SupplementalQuotaSource {
-  readonly backends: readonly BackendKind[];
-  read(now: number): Promise<Partial<Record<BackendKind, SupplementalSnapshot[]>>>;
+/** What an account reports about itself through the engine's own interface. */
+export type AccountReading =
+  | {
+      status: 'ok';
+      /** Opaque and stable per user and workspace; null when the engine does not say who is signed in. */
+      identity: string | null;
+      email: string | null;
+      plan: string | null;
+      /** Null when usage could not be read; `error` then says why. */
+      quota: QuotaSnapshot | null;
+      /** False when the backend refuses ordinary usage whatever the windows say. */
+      usageAllowed: boolean | null;
+      error: string | null;
+    }
+  | { status: 'signed_out' }
+  | { status: 'failed'; error: string };
+
+export type AccountLoginResult = { ok: true; reading: AccountReading } | { ok: false; reason: 'cancelled' | 'timeout' | 'failed' };
+
+export interface AccountLogin {
+  /** The new home the login is written to; deleted again unless the login succeeds. */
+  home: string;
+  authUrl: string;
+  completed: Promise<AccountLoginResult>;
+  cancel(): void;
+}
+
+/** Several logins of one backend, each in its own home. An engine process belongs to one home for its whole life. */
+export interface EngineAccounts {
+  /** New turns run on this home. Turns already running elsewhere finish there; idle processes of other homes exit. */
+  activate(home: string): void;
+  /** The home the session's latest turn ran on. */
+  homeOf(sessionId: EngineSessionId): string | null;
+  isBusy(home: string): boolean;
+  read(home: string, timeoutMs: number): Promise<AccountReading>;
+  /** Names a home that does not exist yet, so the caller can record it as its own before anything is written there. */
+  newHome(): string;
+  startLogin(home: string, timeoutMs: number): Promise<AccountLogin>;
+  /** Deletes the home's login once nothing uses it. The directory stays: stored sessions may refer to paths in it. */
+  discard(home: string, opts: { signOut: boolean }): Promise<void>;
+  /** Startup: deletes the logins of these homes, left by a sign-in or removal that a crash cut short. */
+  sweep(abandoned: readonly string[]): void;
 }
 
 export interface AdapterTurnMetrics {
@@ -176,10 +215,9 @@ export function turnMetricsFor(adapter: Pick<KernelAdapter, 'backend' | 'turnMet
 }
 
 export interface KernelAdapter extends EngineAdapter {
-  readonly supplementalQuotaSource?: SupplementalQuotaSource;
+  /** Present when the backend can hold several logins. */
+  readonly accounts?: EngineAccounts;
   readonly turnMetrics?: AdapterTurnMetrics;
-  /** Resolves backend-specific precedence between supplemental and native snapshots. */
-  refreshQuota?(supplemental: readonly QuotaSnapshot[]): Promise<QuotaSnapshot[]>;
   listSlashCommands?(projectDir?: AbsPath | null): SlashCommandItem[];
   /** False when the adapter manages its sandbox independently of the fallback preference. */
   readonly sandboxFallback?: false | { unavailableNotice?: string };

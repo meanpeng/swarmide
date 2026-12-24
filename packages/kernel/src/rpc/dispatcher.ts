@@ -10,6 +10,7 @@ import type {
 import { KernelError, toRpcError } from '../errors';
 import type { Coordinator } from '../orchestrator/coordinator';
 import type { KernelEvents } from '../util/kernel-events';
+import { createCodexAccountHandlers } from './handlers/codex-accounts';
 import { createKnowledgeHandlers } from './handlers/knowledge';
 import { createProjectEnvHandlers } from './handlers/project-env';
 import { createReviewGateHandlers } from './handlers/review-gate';
@@ -43,6 +44,7 @@ export class RpcDispatcher {
       ...createKnowledgeHandlers(this.orch),
       ...createWorkspaceHandlers(this.orch),
       ...createProjectEnvHandlers(this.orch),
+      ...createCodexAccountHandlers(this.orch),
     };
   }
 

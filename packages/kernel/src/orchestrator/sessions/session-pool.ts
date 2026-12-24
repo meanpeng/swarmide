@@ -41,6 +41,8 @@ import {
   type ActiveTurnState,
   type OrchestratorContext,
 } from '../context';
+import type { CodexAccounts } from './codex-accounts';
+import type { CodexFailover } from './codex-failover';
 import { EngineCatalog } from './engine-catalog';
 import type { DecisionGates } from '../gates';
 import { filterHiringModels, formatHiringModelDisabledError, isHiringModelDisabled } from './hiring-models';
@@ -59,6 +61,8 @@ export interface SessionPoolDeps {
   readonly checkpoints: TurnCheckpoints;
   readonly approvals: ApprovalDesk;
   readonly gates: DecisionGates;
+  readonly codexAccounts: CodexAccounts;
+  readonly codexFailover: CodexFailover;
   readonly wtFlow: WorktreeFlow;
   readonly ledger: AutoApprovalLedger;
   readonly experience: ExperienceService;
@@ -83,7 +87,7 @@ export class SessionPool {
     private readonly deps: SessionPoolDeps,
     mcpServer: SwarmMcpServer | null = null,
   ) {
-    this.catalog = new EngineCatalog(ctx);
+    this.catalog = new EngineCatalog(ctx, deps.codexAccounts);
     this.sessions = new SessionLifecycle(
       ctx,
       deps,
@@ -504,7 +508,7 @@ export class SessionPool {
     const task = store.tasks.getTask(taskId);
     const refresh = args.refresh !== false;
     const includeRoster = args.includeRoster === true;
-    const quotas = refresh ? await this.refreshQuota() : store.runtime.latestQuotas();
+    const quotas = refresh ? await this.refreshQuota() : this.deps.codexAccounts.decorate(store.runtime.latestQuotas());
     const modelLists = await this.listModels();
     const hiringSettings = this.getHiringModelSettings();
     const tierSettings = this.getSubscriptionTiers();

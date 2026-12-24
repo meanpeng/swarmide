@@ -371,6 +371,7 @@ function compactQuotaPool(q: QuotaSnapshot, tier: string | null, exhausted: bool
   return {
     group: q.group,
     plan: q.plan,
+    ...(q.current ? { current: true } : {}),
     tier,
     exhausted,
     windows: q.windows.map((w) => ({

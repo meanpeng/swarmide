@@ -31,6 +31,8 @@ export interface RpcEvents {
   'engine/event': { taskId: TaskId; seatId: SeatId; event: EngineEvent };
   'approval/updated': { approval: ApprovalRequest };
   'quota/updated': { snapshot: QuotaSnapshot };
+  /** Signal only: the account list carries e-mail addresses, so views fetch it with `codexAccounts/get`. */
+  'codexAccounts/updated': Record<string, never>;
   'worktree/updated': { worktree: WorktreeInfo };
   'projectEnv/updated': { run: EnvironmentRun };
   'merge/checkUpdated': { taskId: TaskId };

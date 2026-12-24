@@ -13,7 +13,7 @@ const text = (t) => [{ type: 'text', text: t, text_elements: [] }];
 
 // Worker-seat trim (S0 verified via mcpServerStatus/list): user MCP servers are disabled per name,
 // plugin- and connector-contributed servers (codex_apps, cua_repl, data, ...) only go away with
-// features.apps=false + features.plugins=false. Top-level magpie gateway keys are untouched.
+// features.apps=false + features.plugins=false. Top-level gateway keys are untouched.
 const HEAVY_MCP = ['node_repl', 'frontend-game-v5', 'frontend-game-v6', 'openaiDeveloperDocs'];
 export function workerTrimConfig() {
   const c = { 'features.apps': false, 'features.plugins': false };

@@ -9,12 +9,12 @@ import {
   type Seat,
   type SlashCommandItem,
 } from '@swarmide/shared';
-import type { KernelAdapter, SupplementalQuotaSource } from '../../adapters/types';
+import type { KernelAdapter } from '../../adapters/types';
 import { KernelError } from '../../errors';
 import { listSlashCommands } from '../../worktree/workspace';
 import { ALL_BACKENDS, type OrchestratorContext } from '../context';
 import { readStoredPermissionSettings } from '../permission-settings';
-import { labelQuotaAccounts } from './quota-accounts';
+import type { CodexAccounts } from './codex-accounts';
 
 export function supportsNativeSandbox(adapter: KernelAdapter): boolean {
   return adapter.supportsNativeSandbox?.() ?? adapter.capabilities.sandbox === 'cli';
@@ -25,7 +25,10 @@ export class EngineCatalog {
   private probedCache: EngineCapabilities[] | null = null;
   private probeInFlight: Promise<EngineCapabilities[]> | null = null;
 
-  constructor(private readonly ctx: OrchestratorContext) {}
+  constructor(
+    private readonly ctx: OrchestratorContext,
+    private readonly accounts: CodexAccounts,
+  ) {}
 
   async probeBackends(): Promise<EngineCapabilities[]> {
     if (this.probedCache) return this.probedCache;
@@ -57,33 +60,18 @@ export class EngineCatalog {
 
   async refreshQuota(backend?: BackendKind): Promise<QuotaSnapshot[]> {
     const targets = backend ? [backend] : ALL_BACKENDS;
-    const sources = new Set(
-      Object.values(this.ctx.adapters).flatMap((adapter) => {
-        const source = adapter.supplementalQuotaSource;
-        return source?.backends.some((kind) => targets.includes(kind)) ? [source] : [];
-      }),
-    );
-    const readSource = async (source: SupplementalQuotaSource): ReturnType<SupplementalQuotaSource['read']> => {
-      try {
-        return await source.read(this.ctx.now());
-      } catch {
-        return {};
-      }
-    };
-    const supplemental = await Promise.all([...sources].map(readSource));
     return (
       await Promise.all(
         targets.map(async (kind) => {
-          const adapter = this.ctx.adapters[kind];
-          const cached = () => this.ctx.store.runtime.latestQuotas().filter((q) => q.backend === kind);
+          const cached = () => this.accounts.decorate(this.ctx.store.runtime.latestQuotas().filter((q) => q.backend === kind));
           try {
-            const extra = supplemental.flatMap((quotas) => quotas[kind] ?? []);
-            const read = await (adapter.refreshQuota ? adapter.refreshQuota(extra) : adapter.readQuota());
+            const managed = kind === 'codex' ? await this.accounts.refreshQuota() : null;
+            if (managed) return managed;
+            const read = await this.ctx.adapters[kind].readQuota();
             if (!read.length) return cached();
-            const snaps = labelQuotaAccounts(this.ctx.store, kind, read);
-            this.ctx.store.runtime.replaceBackendQuotas(kind, snaps);
-            for (const snapshot of snaps) this.ctx.emit('quota/updated', { snapshot });
-            return snaps;
+            this.ctx.store.runtime.replaceBackendQuotas(kind, read);
+            for (const snapshot of read) this.ctx.emit('quota/updated', { snapshot });
+            return read;
           } catch {
             return cached();
           }

@@ -7,6 +7,7 @@ import { deriveTitle, emitSeat, emitSession, emitTask, type OrchestratorContext 
 import { canTransitionSeatRuntime } from '../../util/seat-runtime-transitions';
 import { classifyFailure } from '../turns/failures';
 import type { SeatPlans } from '../seat-plans';
+import type { CodexAccounts } from './codex-accounts';
 import type { SessionLifecycle } from './session-lifecycle';
 import type { TurnRunner } from '../turns/turn-runner';
 import type { TurnStream } from '../turns/turn-stream';
@@ -15,6 +16,7 @@ interface NormIngestDeps {
   readonly turns: TurnStream;
   readonly ledger: AutoApprovalLedger;
   readonly approvals: ApprovalDesk;
+  readonly codexAccounts: CodexAccounts;
   readonly seatPlans?: SeatPlans;
   checkStall(taskId: TaskId): void;
 }
@@ -162,6 +164,7 @@ export class NormIngest {
         break;
       }
       case 'quota':
+        if (this.deps.codexAccounts.acceptQuota(ev.sessionId, ev.snapshot)) break;
         store.runtime.insertQuota(ev.snapshot);
         this.ctx.emit('quota/updated', { snapshot: ev.snapshot });
         break;

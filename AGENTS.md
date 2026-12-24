@@ -56,7 +56,7 @@ packages/kernel (Headless Node utilityProcess / stdio; single SQLite writer)
     ├─ orchestrator: coordinator.ts, projections/, gates.ts, seat-plans.ts;
     │                assignments/, checks/, mailbox/, roster/, sessions/, turns/
     ├─ domains:      experience/, talent/, worktree/, terminal/, metrics/
-    ├─ adapters:     claude*.ts, codex*.ts, agy*.ts, magpie-quota.ts; ports: types.ts, approval-raw.ts
+    ├─ adapters:     claude*.ts, codex*.ts, agy*.ts; ports: types.ts, approval-raw.ts
     └─ platform:     db/{database,schema.sql,store,*-repo}.ts, util/*, errors.ts
 ```
 

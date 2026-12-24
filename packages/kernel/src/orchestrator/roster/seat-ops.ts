@@ -523,12 +523,13 @@ export class SeatOps {
         store.board.insertDelivery(taskId, resumeEvent.seq, seatId, seat.role === 'lead' ? 'lead' : 'direct');
         if (!resumedTask) store.tasks.touchTask(taskId, now);
       }
+      // Together with the requeued mail: a crash must not leave a settled card with a seat nobody retries.
+      this.deps.gates.resolveQuotaGatesOfSeat(taskId, seatId, 'superseded');
       return r;
     });
     if (resumedTask) this.ctx.emit('task/updated', { task: resumedTask });
     if (resumeEvent) this.ctx.emit('board/appended', { event: store.board.getEvent(taskId, (resumeEvent as BoardRecord).seq)! });
     this.ctx.emit('seat/updated', { seat: store.tasks.getSeat(taskId, seatId)! });
-    this.deps.gates.resolveQuotaGatesOfSeat(taskId, seatId, 'superseded');
     if (opts.drain !== false) this.ctx.drainQueue();
     return { seat: store.tasks.getSeat(taskId, seatId)!, requeued };
   }

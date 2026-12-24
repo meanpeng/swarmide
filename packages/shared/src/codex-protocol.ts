@@ -107,6 +107,14 @@ export namespace v2 {
     status: string;
   }
 
+  export type LoginAccountResponse = { type: 'chatgpt'; loginId: string; authUrl: string } | { type: 'apiKey' };
+
+  export interface AccountLoginCompletedNotification {
+    loginId: string | null;
+    success: boolean;
+    error: string | null;
+  }
+
   export interface TurnStartParams {
     threadId: string;
     input: UserInput[];

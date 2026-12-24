@@ -51,7 +51,8 @@ import {
 } from '@swarmide/shared';
 import type { AdapterControl, KernelAdapter } from '../../../../../packages/kernel/src/adapters/types';
 import { Store } from '../../../../../packages/kernel/src/db/store';
-import { Coordinator, type OrchestratorOptions } from '../../../../../packages/kernel/src/orchestrator/coordinator';
+import { Coordinator } from '../../../../../packages/kernel/src/orchestrator/coordinator';
+import type { OrchestratorOptions } from '../../../../../packages/kernel/src/orchestrator/options';
 import { RpcDispatcher, type AttachedConnection } from '../../../../../packages/kernel/src/rpc/dispatcher';
 import { Emitter } from '../../../../../packages/kernel/src/util/emitter';
 import { WorktreeManager } from '../../../../../packages/kernel/src/worktree/manager';

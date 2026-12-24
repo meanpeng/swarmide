@@ -16,6 +16,8 @@ import type { LineTransport } from '../util/transport';
 
 export interface CodexServer {
   key: string;
+  /** Account home the process runs in, fixed for its lifetime. */
+  home: string;
   authStamp: string;
   proc: LineTransport;
   peer: JsonRpcPeer;
@@ -58,6 +60,8 @@ export interface CodexSession {
   compacting: boolean;
   compactPre: number | null;
   frozen: Set<string>;
+  /** Nothing was answered in this thread yet, so a new one can take its place if it was never stored. */
+  empty: boolean;
   closing: boolean;
 }
 

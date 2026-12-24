@@ -1,6 +1,6 @@
 import type { EngineSessionId, QuotaSnapshot, TurnId } from '@swarmide/shared';
 import type { v2 } from '@swarmide/shared/codex';
-import { contextUsage, num } from '../metrics/context';
+import { contextUsage, mergeQuota, num } from '../metrics/context';
 import { asArray, asRecord, isRecord, type JsonRecord } from '../util/json';
 import type { IncomingNotification, IncomingRequest } from '../util/jsonrpc';
 import { descendantsOf, killTree, matchOrphans, type OrphanItem } from '../util/proc';
@@ -24,7 +24,11 @@ import { AdapterBase, parsePlanEntries } from './types';
 export abstract class CodexEventMapper extends AdapterBase {
   protected readonly sessions = new Map<EngineSessionId, CodexSession>();
   protected readonly byThread = new Map<string, CodexSession>();
-  protected lastQuota: QuotaSnapshot | null = null;
+  /** Latest usage per account home. */
+  protected readonly lastQuota = new Map<string, QuotaSnapshot>();
+
+  /** A session may have stopped using its server: its turn ended or its leftover commands did. */
+  protected abstract sessionSettled(): void;
 
   protected beginTurn(s: CodexSession, id: TurnId, compact: boolean): void {
     if (s.turn?.id === id) return;
@@ -90,9 +94,10 @@ export abstract class CodexEventMapper extends AdapterBase {
     const p = asRecord(n.params);
     if (n.method === 'thread/closed') return;
     if (n.method === 'account/rateLimits/updated') {
-      const snap = codexQuota(p.rateLimits ?? p, this.deps.now());
-      if (snap) {
-        this.lastQuota = snap;
+      const update = codexQuota(p.rateLimits ?? p, this.deps.now());
+      if (update) {
+        const snap = mergeQuota(this.lastQuota.get(srv.home), update);
+        this.lastQuota.set(srv.home, snap);
         const first = [...srv.sessions].map((id) => this.sessions.get(id)).find(Boolean);
         if (first) this.emitEv(first.handle.sessionId, null, { type: 'quota', snapshot: snap });
       }
@@ -170,9 +175,13 @@ export abstract class CodexEventMapper extends AdapterBase {
     if (typeof item.cwd === 'string') tracked.cwd = item.cwd;
     if (Array.isArray(item.changes)) tracked.paths = item.changes.map((c) => String(asRecord(c).path ?? '')).filter(Boolean);
     s.items.set(id, tracked);
+    if (type !== 'userMessage') s.empty = false;
     if (completed && s.frozen.has(id)) {
       s.frozen.delete(id);
-      if (s.frozen.size === 0) this.control.emit({ type: 'write_lock', sessionId: sid, frozen: false, reason: '中断后残留命令已结束' });
+      if (s.frozen.size === 0) {
+        this.control.emit({ type: 'write_lock', sessionId: sid, frozen: false, reason: '中断后残留命令已结束' });
+        this.sessionSettled();
+      }
     }
     switch (type) {
       case 'agentMessage':
@@ -327,6 +336,7 @@ export abstract class CodexEventMapper extends AdapterBase {
             .filter(([, it]) => it.type === 'commandExecution' && it.status === 'inProgress' && it.command && it.cwd)
             .map(([itemId, it]) => ({ id: itemId, command: it.command!, cwd: it.cwd! }))
         : [];
+    if (stop === 'end_turn') s.empty = false;
     s.turn = null;
     s.approvals.clear();
     this.emitEv(sid, id, {
@@ -337,6 +347,7 @@ export abstract class CodexEventMapper extends AdapterBase {
     });
     if (orphans.length > 0) this.reapOrphans(s, orphans);
     for (const [k, v] of s.items) if (v.status !== 'inProgress') s.items.delete(k);
+    this.sessionSettled();
   }
 
   reapOrphans(s: CodexSession, orphans: OrphanItem[]): { killed: number[]; unresolved: string[] } {

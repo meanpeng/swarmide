@@ -23,6 +23,7 @@ import { QuotaCards } from './QuotaCards';
 import { SendKeySetting } from './composer/SendKeySetting';
 import { PermissionNoiseSettings } from './PermissionNoiseSettings';
 import { AppearanceSettings, HiringModelsSettings, KeybindingsSettings, SubscriptionTierSettings } from './SettingsPanels';
+import { CodexAccountsSettings } from './CodexAccountsSettings';
 import { ConcurrencySettings } from './ConcurrencySettings';
 import { AutoResumeSettings } from './AutoResumeSettings';
 import { ProjectEnvironmentSettings } from './ProjectEnvironmentSettings';
@@ -45,7 +46,7 @@ const CATEGORIES: { id: CategoryId; label: string; icon: IconType; keywords: str
     id: 'quota',
     label: '订阅与额度',
     icon: BarChart3,
-    keywords: ['订阅额度快照', '订阅档位', '1X', '5X', '20X', '额度', '用量', '重置时间'],
+    keywords: ['Codex 账号', '多账号', '自动换号', '登录', '订阅额度快照', '订阅档位', '1X', '5X', '20X', '额度', '用量', '重置时间'],
   },
   { id: 'models', label: '招聘可用模型', icon: Cpu, keywords: ['招聘可用模型', '模型', 'Claude Code', 'Codex', 'Antigravity'] },
   {
@@ -244,6 +245,7 @@ export function SettingsView() {
                 >
                   <QuotaCards quotas={quotas} />
                 </PageSection>
+                <CodexAccountsSettings />
                 <SubscriptionTierSettings />
               </>
             )}

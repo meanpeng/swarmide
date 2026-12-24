@@ -3,7 +3,7 @@
  * Each member carries `Placement` (anchor / links / severity) so the UI never infers importance or position from `body`.
  * Field shapes mirror what the kernel writes today; the six body-only writes and `seat_plan` are resolved as noted.
  */
-import type { AssignmentId, BoardSeq, SeatId, TaskId } from '../core';
+import type { AssignmentId, BackendKind, BoardSeq, SeatId, TaskId } from '../core';
 import type { HostInterruptedStatusReason, HostInterruptOrigin, HostResumeBlockReason } from '../host-recovery';
 import type { AssignmentState, ReviewBlocker } from '../assignment';
 import type { AutoApprovalSummaryPayload } from '../approval';
@@ -206,6 +206,8 @@ export type SystemPayload =
       }
     > // compactions.ts
   | Sys<'context_compact_failed', TaskA, { seatId: SeatId; trigger: 'manual' | 'auto'; reason: string }> // compactions.ts
+  /** A backend's account ran out and the seats go on with another one. Accounts are named by number only. */
+  | Sys<'account_switched', TaskA, { backend: BackendKind; fromAccount: number | null; toAccount: number; seatIds: SeatId[] }> // codex-failover.ts
   | Sys<'quota_retry_failed', GateA, { gateSeq: BoardSeq; seatId: SeatId; error: string }> // gates.ts
   | Sys<'workspace_member_dismissed', TaskA, { seatId: SeatId; handle: string; sourceTaskId: TaskId; reason: string }> // workspace-roster-sync.ts
   | Sys<

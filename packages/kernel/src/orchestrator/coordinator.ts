@@ -30,24 +30,21 @@ import { ExperienceService } from '../experience/service';
 import { dispatchRegisteredMcpTool, type McpDispatchServices } from '../mcp/registry';
 import type { McpCallerContext, SwarmMcpServer } from '../mcp/server';
 import { resolveSeatToolProfile, type SeatToolProfile } from '../mcp/tools';
-import { TerminalManager, type PtySpawner } from '../terminal/manager';
+import { TerminalManager } from '../terminal/manager';
 import { Emitter } from '../util/emitter';
 import { resolveTaskTerminalCwd } from '../util/lead-worktree';
 import { listFiles } from '../util/list-files';
-import type { PidRegistry } from '../util/proc';
 import type { WorktreeManager } from '../worktree/manager';
 import type { GitInitOptions } from '../worktree/git-init';
 import { ApprovalDesk } from './approvals';
 import { kernelProtectedPaths, sandboxDenyRead } from '../util/deny-read';
 import { CommandRequestDesk } from './command-requests';
-import type { CommandRunner } from './command-runner';
 import { AssignmentFlow } from './assignments/assignment-flow';
 import { BackgroundChecks } from './checks/background-checks';
 import { CheckpointCommands } from './checkpoint-commands';
 import { AutoApprovalLedger } from './auto-approval-ledger';
 import { TurnCheckpoints } from './turns/checkpoints';
 import { emitSeat, requireTask, type OrchestratorContext, resolveActiveSeat } from './context';
-import type { AiCommandReviewer } from './decision-reviewer';
 import { DeliveryReader } from './assignments/deliveries';
 import { DecisionGates } from './gates';
 import { IntegrationChecks } from './checks/integration-checks';
@@ -62,29 +59,13 @@ import { SteerRequests } from './mailbox/steer-requests';
 import { SeatPlans } from './seat-plans';
 import { autoResumeInterruptedSeats, collectAutoResumeCandidates } from './sessions/host-resume';
 import { syncHostInterruptBarriersOnStartup } from './sessions/host-interrupt-barriers';
+import { CodexAccounts } from './sessions/codex-accounts';
+import { CodexFailover } from './sessions/codex-failover';
 import { SessionPool } from './sessions/session-pool';
 import { TurnStream } from './turns/turn-stream';
-import type { Confine } from './environment-runner';
+import type { OrchestratorOptions } from './options';
 import { WorktreeEnvironments } from './worktree-environments';
 import { WorktreeFlow } from './worktree-flow';
-
-export interface OrchestratorOptions {
-  dataDir?: AbsPath;
-  experienceMirrorEnabled?: boolean;
-  maxGlobalConcurrent?: number;
-  maxPerBackendConcurrent?: number;
-  maxReviewRounds?: number;
-  maxCrashRestarts?: number;
-  now?: () => number;
-  aiReviewer?: AiCommandReviewer;
-  /** Runs a lead-approved member command; tests inject a fake. */
-  commandRunner?: CommandRunner;
-  terminalSpawner?: PtySpawner;
-  /** Confines a project's initialization command; tests inject one without the OS sandbox. */
-  environmentConfine?: Confine;
-  environmentTimeoutMs?: number;
-  pids?: Pick<PidRegistry, 'add' | 'remove'>;
-}
 
 export class Coordinator {
   private readonly eventBus = new Emitter<{ event: EventName; payload: KernelEvents[EventName] }>();
@@ -105,6 +86,8 @@ export class Coordinator {
   private readonly denyRead: readonly string[];
   readonly checkpoints: TurnCheckpoints;
   readonly gates: DecisionGates;
+  readonly codexAccounts: CodexAccounts;
+  private readonly codexFailover: CodexFailover;
   readonly approvals: ApprovalDesk;
   readonly commandRequests: CommandRequestDesk;
   readonly deliveries: DeliveryReader;
@@ -159,13 +142,22 @@ export class Coordinator {
     this.gates = new DecisionGates(
       this.ctx,
       this.turns,
-      (tid, sid) => this.retrySeat(tid, sid),
+      {
+        retrySeat: (tid, sid) => this.retrySeat(tid, sid, { mode: 'auto' }),
+        prepare: (tid, sid, backend) => this.codexFailover.prepareRetry(tid, sid, backend),
+      },
       async (tid) => {
         // 先收口尚在启动（还没有 sessionId）的回合，避免用户已暂停任务后台仍启动模型；投递回到 pending，恢复后重投。
         this.cancelPendingLaunches(tid, (t) => (t.launchState === 'sending' ? 'unknown_outcome' : 'pending'), true);
         for (const sessionId of this.turns.activeSessionIdsOfTask(tid)) await this.sessions.interruptHandle(sessionId).catch(() => false);
       },
     );
+    this.codexAccounts = new CodexAccounts(this.ctx);
+    this.codexFailover = new CodexFailover(this.ctx, {
+      accounts: this.codexAccounts,
+      gates: this.gates,
+      retrySeat: (tid, sid, retry) => this.retrySeat(tid, sid, retry),
+    });
     this.deliveries = new DeliveryReader(store);
     const commandDenyRead = sandboxDenyRead(opts.dataDir ? kernelProtectedPaths(opts.dataDir) : []);
     this.environments = new WorktreeEnvironments(this.ctx, {
@@ -200,6 +192,8 @@ export class Coordinator {
         checkpoints: this.checkpoints,
         approvals: this.approvals,
         gates: this.gates,
+        codexAccounts: this.codexAccounts,
+        codexFailover: this.codexFailover,
         wtFlow: this.wtFlow,
         ledger,
         experience: this.experience,
@@ -285,6 +279,7 @@ export class Coordinator {
     this.eventBus.emit({ event, payload });
     this.projections.onDomainEvent(event, payload);
     this.seatPlans.onDomainEvent(event, payload);
+    if (event === 'task/updated') this.codexFailover.onTaskUpdated((payload as KernelEvents['task/updated']).task);
   }
 
   attachMcpServer(server: SwarmMcpServer): void {
@@ -312,6 +307,7 @@ export class Coordinator {
     this.mailbox.setStartupHold(hold);
   }
   async reconcileOnStartup(): Promise<void> {
+    this.codexAccounts.restore();
     this.sessions.reconcileDeadSessions(this.ctx.now());
     syncHostInterruptBarriersOnStartup(this.store);
     this.commandRequests.reconcileOnStartup();
@@ -328,6 +324,7 @@ export class Coordinator {
     }
   }
   startAutoResumeOnStartup(): void {
+    this.codexFailover.kick();
     if (this.closed || this.autoResumeInFlight) return;
     const candidates = collectAutoResumeCandidates(this.store);
     if (candidates.length === 0) return;

@@ -24,6 +24,7 @@ import type { TurnSummary } from '../views/turn';
 import type { AskUserQuestionAnswer, AskUserResolvedBy } from '../ask-user';
 import type { EngineCapabilities, ApprovalDecision } from '../engine';
 import type { QuotaSnapshot, TaskMetrics } from '../metrics';
+import type { CodexAccountsView } from '../codex-accounts';
 import type { DeliveryDiffResult, DeliverySummary } from '../delivery';
 import type { GitInitApplyResult, GitInitPreviewResult } from '../git-init';
 import type {
@@ -233,6 +234,15 @@ export interface RpcCommands {
   };
   'slash/list': { params: { projectDir?: AbsPath | null; backend?: BackendKind }; result: SlashCommandItem[] };
   'quota/refresh': { params: { backend?: BackendKind }; result: QuotaSnapshot[] };
+  // ---- Codex 多账号 ----
+  'codexAccounts/get': { params: Record<string, never>; result: CodexAccountsView };
+  /** Starts the one sign-in allowed at a time; without `accountId` it adds an account. */
+  'codexAccounts/login': { params: { accountId?: string }; result: { authUrl: string } };
+  'codexAccounts/cancelLogin': { params: Record<string, never>; result: CodexAccountsView };
+  'codexAccounts/update': { params: { accountId: string; enabled?: boolean; move?: 'up' | 'down' }; result: CodexAccountsView };
+  'codexAccounts/setCurrent': { params: { accountId: string }; result: CodexAccountsView };
+  'codexAccounts/remove': { params: { accountId: string }; result: CodexAccountsView };
+  'codexAccounts/setAutoSwitch': { params: { enabled: boolean }; result: CodexAccountsView };
   'models/list': { params: { backend?: BackendKind }; result: BackendModelList[] };
   'search/query': { params: { query: string; limit?: number }; result: SearchHit[] };
   'model/scorecards': { params: Record<string, never>; result: ModelScorecard[] };

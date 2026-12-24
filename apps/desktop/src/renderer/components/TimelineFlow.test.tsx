@@ -361,7 +361,10 @@ describe('TimelineView information flow (review-replay scenario)', () => {
         });
       }
 
-      await waitFor(() => expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent(`tok${deltaCount - 1}`));
+      const streamed = () => expect(screen.getByTestId(`live-stream-${seed.leadId}`)).toHaveTextContent(`tok${deltaCount - 1}`);
+      // Sync mode has rendered everything by now. Waiting would let the turn's one-second clock add a render of its own.
+      if (batchMode === 'sync') streamed();
+      else await waitFor(streamed);
       expect(counts.sidebar).toBe(0);
       expect(counts.topbar).toBe(0);
       expect(counts.composer).toBe(0);

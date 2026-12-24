@@ -106,12 +106,14 @@ export function deriveSeatDoing(seat: Seat, stream: LiveSeatStream | undefined, 
   return null;
 }
 
+/** Codex pools are accounts, and the seat goes on with the first to recover: no reset time while one still has quota. */
 function findQuotaResetAt(quotas: QuotaSnapshot[], seat: Seat): number | null {
-  const times = quotas
+  const pools = quotas
     .filter((q) => q.backend === seat.model.backend)
-    .flatMap((q) => q.windows)
-    .filter((w) => w.status === 'exhausted' && w.resetsAt)
-    .map((w) => w.resetsAt as number);
+    .map((q) => q.windows.filter((w) => w.status === 'exhausted' && w.resetsAt).map((w) => w.resetsAt as number));
+  if (seat.model.backend === 'codex')
+    return pools.length && pools.every((p) => p.length) ? Math.min(...pools.map((p) => Math.max(...p))) : null;
+  const times = pools.flat();
   return times.length > 0 ? Math.min(...times) : null;
 }
 

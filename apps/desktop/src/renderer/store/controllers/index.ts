@@ -27,6 +27,16 @@ export function createControllers(ctx: SyncContext) {
       listTaskAllowlist: rpc('taskAllowlist/list'),
       revokeTaskAllowlist: rpc('taskAllowlist/revoke'),
     },
+    codexAccounts: {
+      get: rpc('codexAccounts/get'),
+      login: rpc('codexAccounts/login'),
+      cancelLogin: rpc('codexAccounts/cancelLogin'),
+      update: rpc('codexAccounts/update'),
+      setCurrent: rpc('codexAccounts/setCurrent'),
+      remove: rpc('codexAccounts/remove'),
+      setAutoSwitch: rpc('codexAccounts/setAutoSwitch'),
+      onUpdated: bindEvent(ctx, 'codexAccounts/updated'),
+    },
     environment: {
       get: rpc('projectEnv/get'),
       set: rpc('projectEnv/set'),

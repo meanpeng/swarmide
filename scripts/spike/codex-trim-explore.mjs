@@ -1,4 +1,4 @@
-// Explore which thread config keys trim heavy MCP servers / plugins without dropping the magpie gateway (no model turn).
+// Explore which thread config keys trim heavy MCP servers / plugins without dropping the configured gateway (no model turn).
 import { ndjsonProc, jsonRpc, scratch, BIN, sleep } from './lib.mjs';
 import { workerTrimConfig } from './codex-probe.mjs';
 const variants = {

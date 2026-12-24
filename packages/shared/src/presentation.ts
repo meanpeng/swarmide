@@ -103,6 +103,7 @@ export const PRESENTATION = {
   'system:context_compact_requested': p('process', 'task'),
   'system:context_compacted': p('process', 'task'),
   'system:context_compact_failed': p('process', 'task', 'warn'),
+  'system:account_switched': p('process', 'task'),
   'system:quota_retry_failed': p('process', 'gate', 'error'),
   'system:workspace_member_dismissed': p('process', 'task'),
   'system:seat_resumed': p('process', 'task'),

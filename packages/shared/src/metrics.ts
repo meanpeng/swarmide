@@ -45,6 +45,8 @@ export interface QuotaSnapshot {
   backend: BackendKind;
   group: string | null;
   plan: string | null;
+  /** Set only when a backend has several accounts: whether new turns run on this one. */
+  current?: boolean;
   windows: QuotaWindow[];
   provenance: Provenance;
   fetchedAt: EpochMs;

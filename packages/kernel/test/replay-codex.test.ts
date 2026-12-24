@@ -443,18 +443,18 @@ test('codex config builder: lead/solo chat keeps user extensions', () => {
     mcpServers: [],
     trimUserExtensions: false,
     userMcpServers: USER_MCP,
-    keepMcpServers: ['magpie'],
+    keepMcpServers: ['gateway'],
     addDirs: [],
   });
   assert.deepEqual(cfg, {});
   const w = buildCodexThreadConfig({
     mcpServers: [],
     trimUserExtensions: true,
-    userMcpServers: [...USER_MCP, 'magpie'],
-    keepMcpServers: ['magpie'],
+    userMcpServers: [...USER_MCP, 'gateway'],
+    keepMcpServers: ['gateway'],
     addDirs: [],
   });
-  assert.equal(w['mcp_servers.magpie.enabled'], undefined);
+  assert.equal(w['mcp_servers.gateway.enabled'], undefined);
   assert.equal(w['features.apps'], false);
   assert.equal(w['skills.config'], undefined);
   const skills = buildCodexThreadConfig({

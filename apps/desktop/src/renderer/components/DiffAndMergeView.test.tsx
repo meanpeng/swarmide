@@ -7,6 +7,9 @@ import { bootStandardApp, makeBoardEvent, makeTurnFeedFixtures, renderWithSwarm 
 import { DiffView } from './DiffView';
 import { MergePreviewCard } from './cards/MergePreviewCard';
 
+/** For waits on a diff read by real git processes, which are slow on a busy machine. */
+const git = { timeout: 10_000 };
+
 describe('DiffView & MergePreviewCard: git actions, live diff events, task isolation & verification gates', () => {
   it('DiffView supports 2-click git/revert & git/commit; Timeline renders WorkLog Shell/Edit/Read cards', async () => {
     const repo = createTempGitRepo({ 'src/app.ts': 'export const a = 1;\n', 'src/other.ts': 'export const b = 1;\n' });
@@ -76,7 +79,7 @@ describe('DiffView & MergePreviewCard: git actions, live diff events, task isola
 
     await user.click(screen.getByRole('tab', { name: 'Diff' }));
     await user.click(await screen.findByTestId('delivery-item-workspace'));
-    const revBtn = await screen.findByTestId('git-revert-file-btn');
+    const revBtn = await screen.findByTestId('git-revert-file-btn', {}, git);
     await user.click(revBtn);
     expect(revBtn).toHaveTextContent('再点确认撤回');
     expect(spy.mock.calls.filter(([m]) => m === 'git/revert')).toHaveLength(0);
@@ -277,8 +280,8 @@ it('keeps commit selection and comments through refresh and tabs, searches, quot
   await user.keyboard('已有');
   const tab = (name: string) => user.click(screen.getByRole('tab', { name }));
   await tab('Diff');
-  await user.click(await screen.findByTestId('delivery-item-workspace'));
-  await user.click(await screen.findByLabelText('提交 a.txt'));
+  await user.click(await screen.findByTestId('delivery-item-workspace', {}, git));
+  await user.click(await screen.findByLabelText('提交 a.txt', {}, git));
   await user.click(screen.getByTitle('b.txt'));
   await user.type(screen.getByPlaceholderText(/提交说明/), '保存');
   await user.click(screen.getByLabelText('忽略空白'));
@@ -292,10 +295,10 @@ it('keeps commit selection and comments through refresh and tabs, searches, quot
   fireEvent.keyDown(search, { key: 'Escape' });
   expect(search).not.toBeInTheDocument();
   await user.click(screen.getByTestId('diff-comment-btn-2'));
-  await user.type(screen.getByLabelText('第 2 行评论'), '意见');
+  await user.type(await screen.findByLabelText('第 2 行评论'), '意见');
   await tab('对话');
   await tab('Diff');
-  expect(await screen.findByLabelText('第 2 行评论')).toHaveValue('意见');
+  expect(await screen.findByLabelText('第 2 行评论', {}, git)).toHaveValue('意见');
   expect(screen.getByLabelText('忽略空白')).toBeChecked();
   await user.click(screen.getByText('快速排查构建缓存问题'));
   await screen.findByRole('heading', { name: '快速排查构建缓存问题' });
@@ -303,12 +306,12 @@ it('keeps commit selection and comments through refresh and tabs, searches, quot
   expect(screen.queryByDisplayValue('意见')).toBeNull();
   await user.click(screen.getByText('打开预览，我要调UI'));
   await tab('Diff');
-  expect(await screen.findByLabelText('第 2 行评论')).toHaveValue('意见');
+  expect(await screen.findByLabelText('第 2 行评论', {}, git)).toHaveValue('意见');
 
   repo.writeFile('b.txt', 'value  x\nneedle needle\nnext\n');
   fireEvent.focus(window);
   fireEvent.focus(window);
-  await waitFor(() => expect(screen.getByTestId('code-diff-viewer')).toHaveTextContent('next'));
+  await waitFor(() => expect(screen.getByTestId('code-diff-viewer')).toHaveTextContent('next'), git);
   expect(screen.getByLabelText('第 2 行评论')).toHaveValue('意见');
   expect(screen.getByPlaceholderText(/提交说明/)).toHaveValue('保存');
   expect(screen.getByLabelText('提交 a.txt')).not.toBeChecked();

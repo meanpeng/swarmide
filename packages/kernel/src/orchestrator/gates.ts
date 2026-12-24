@@ -18,6 +18,7 @@ import {
   type DecisionOwner,
   type ModelRef,
   type QuotaBlockedGatePayload,
+  type QuotaSnapshot,
   type Seat,
   type SeatId,
   type TaskId,
@@ -28,13 +29,13 @@ import {
   ALL_BACKENDS,
   emitTask,
   fromSnapshotOf,
-  notifyLeadSystem,
   requireTask,
   supersededGatePayload,
   type OrchestratorContext,
   type SeatWorktreeSummary,
 } from './context';
 import { askUserReceiptBody, canonicalAskUserAnswers, formatTimeout, type StoredAskUserGate } from './ask-user-answers';
+import { QuotaRetries, type QuotaRetryDeps } from './quota-retries';
 import type { TurnStream } from './turns/turn-stream';
 
 export interface PendingDecisionGate {
@@ -46,20 +47,21 @@ export interface PendingDecisionGate {
 }
 
 export class DecisionGates {
-  private readonly quotaRetries = new Map<SeatId, ReturnType<typeof setTimeout>>();
+  private readonly quotaRetries: QuotaRetries;
   /** 主控向用户提问的自动采纳倒计时，key = `${taskId}:${gateSeq}`。 */
   private readonly askTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly ctx: OrchestratorContext,
     private readonly turns: TurnStream,
-    private readonly retrySeat: (taskId: TaskId, seatId: SeatId) => Promise<unknown>,
+    retries: QuotaRetryDeps,
     private readonly interruptTaskSessions: (taskId: TaskId) => Promise<void> = async () => {},
-  ) {}
+  ) {
+    this.quotaRetries = new QuotaRetries(ctx, retries);
+  }
 
   shutdown(): void {
-    for (const timer of this.quotaRetries.values()) clearTimeout(timer);
-    this.quotaRetries.clear();
+    this.quotaRetries.shutdown();
     for (const timer of this.askTimers.values()) clearTimeout(timer);
     this.askTimers.clear();
   }
@@ -79,74 +81,7 @@ export class DecisionGates {
 
   /** Kernel start / task resume: re-arm quota retries that were waiting for a reset. */
   restoreQuotaRetries(taskId: TaskId): void {
-    const seen = new Set<SeatId>();
-    for (const event of this.ctx.store.gates.scheduledQuotaWaits(taskId)) {
-      const payload = event.payload as QuotaBlockedGatePayload;
-      if (seen.has(payload.seatId)) continue;
-      seen.add(payload.seatId);
-      this.scheduleQuotaRetry(taskId, event.seq, payload);
-    }
-  }
-
-  private scheduleQuotaRetry(taskId: TaskId, seq: BoardSeq, payload: QuotaBlockedGatePayload): void {
-    const { store } = this.ctx;
-    const { seatId, resetsAt } = payload;
-    const seat = store.tasks.getSeat(taskId, seatId);
-    if (
-      resetsAt === null ||
-      seat?.runtime !== 'quota_blocked' ||
-      seat.model.backend !== payload.backend ||
-      seat.model.modelId !== payload.modelId
-    )
-      return;
-    const previous = this.quotaRetries.get(seatId);
-    if (previous) clearTimeout(previous);
-    const delay = Math.min(Math.max(0, resetsAt - this.ctx.now()), 2_147_483_647);
-    const timer = setTimeout(() => {
-      this.quotaRetries.delete(seatId);
-      if (this.ctx.isClosed()) return;
-      const current = store.tasks.getSeat(taskId, seatId);
-      const task = store.tasks.getTask(taskId);
-      if (
-        !task ||
-        (task.status !== 'active' && task.status !== 'paused') ||
-        current?.lifecycle !== 'active' ||
-        current.runtime !== 'quota_blocked' ||
-        current.model.backend !== payload.backend ||
-        current.model.modelId !== payload.modelId
-      )
-        return;
-      const live = store.gates.getGateEvent(taskId, seq)?.payload as QuotaBlockedGatePayload | undefined;
-      if (
-        !live ||
-        live.resetsAt !== resetsAt ||
-        live.retryAttemptedAt !== undefined ||
-        (live.status !== 'pending' && live.decision !== 'wait')
-      )
-        return;
-      if (this.ctx.now() < resetsAt) {
-        this.scheduleQuotaRetry(taskId, seq, live);
-        return;
-      }
-      store.gates.updatePayload(taskId, seq, live.status, { ...live, retryAttemptedAt: this.ctx.now() });
-      this.emitGateUpdated(taskId, seq);
-      void this.retrySeat(taskId, seatId).catch((error: unknown) => {
-        if (this.ctx.isClosed()) return;
-        notifyLeadSystem(
-          this.ctx,
-          taskId,
-          task.leadSeatId,
-          `@${payload.seatHandle} 等待额度后重试失败：${error instanceof Error ? error.message : String(error)}。请主控决定下一步。`,
-          {
-            refs: [seq],
-            drain: true,
-            payload: { type: 'quota_retry_failed', gateSeq: seq, seatId, error: error instanceof Error ? error.message : String(error) },
-          },
-        );
-      });
-    }, delay);
-    timer.unref();
-    this.quotaRetries.set(seatId, timer);
+    this.quotaRetries.restore(taskId);
   }
 
   emitGateUpdated(taskId: TaskId, seq: BoardSeq): void {
@@ -184,10 +119,11 @@ export class DecisionGates {
     return [...updated, ...touched];
   }
 
-  quotaResetsAt(backend: BackendKind): number | null {
+  /** `group`: only that account's pool, when the backend has several. */
+  quotaResetsAt(backend: BackendKind, group?: string | null): number | null {
     const windows = this.ctx.store.runtime
       .latestQuotas()
-      .filter((q) => q.backend === backend)
+      .filter((q) => q.backend === backend && (group === undefined || q.group === group))
       .flatMap((q) => q.windows);
     const times = (list: typeof windows) => list.map((w) => w.resetsAt).filter((t): t is number => typeof t === 'number');
     const exhausted = times(windows.filter((w) => w.status === 'exhausted'));
@@ -199,16 +135,38 @@ export class DecisionGates {
   private noQuotaReplacement(blocked: BackendKind): boolean {
     const quotas = this.ctx.store.runtime.latestQuotas();
     const now = this.ctx.now();
-    return ALL_BACKENDS.every(
-      (backend) =>
-        backend === blocked ||
-        quotas.some(
-          (snapshot) =>
-            snapshot.backend === backend &&
-            snapshot.group === null &&
-            snapshot.windows.some((window) => window.status === 'exhausted' && (window.resetsAt === null || window.resetsAt > now)),
-        ),
-    );
+    const spent = (q: QuotaSnapshot) => q.windows.some((w) => w.status === 'exhausted' && (w.resetsAt === null || w.resetsAt > now));
+    return ALL_BACKENDS.every((backend) => {
+      if (backend === blocked) return true;
+      const pools = quotas.filter((q) => q.backend === backend);
+      // Codex pools are accounts and any of them will do; Antigravity pools cover different models.
+      return backend === 'codex' ? pools.length > 0 && pools.every(spent) : pools.some((q) => q.group === null && spent(q));
+    });
+  }
+
+  private quotaReason(seat: Seat, resetsAt: number | null, at: number, wt: SeatWorktreeSummary | null, noReplacement: boolean): string {
+    const when = resetsAt !== null ? `预计 ${formatLocalDateTime(resetsAt, at)} 恢复` : '恢复时间未知';
+    const wtNote = wt ? `当前${wt.summary}。` : '';
+    const next = noReplacement ? '当前各后端额度均已耗尽，请用户决定下一步。' : '可以换成其他有额度的模型，或等额度恢复。';
+    return `@${seat.handle} 的 ${BACKEND_LABEL[seat.model.backend]} 额度已用完（${when}）。${wtNote}${next}`;
+  }
+
+  /** Gives the seat's open quota card another reset time and arms its retry again. False when the seat has none. */
+  moveQuotaBlocked(taskId: TaskId, seat: Seat, resetsAt: number | null, at: number, wt: SeatWorktreeSummary | null): boolean {
+    const { gates } = this.ctx.store;
+    const cards = [...gates.pendingGates(taskId, ['quota_blocked']), ...gates.scheduledQuotaWaits(taskId)];
+    const card = cards.find((e) => (e.payload as QuotaBlockedGatePayload).seatId === seat.id);
+    if (!card) return false;
+    const { retryAttemptedAt: _tried, ...gp } = card.payload as QuotaBlockedGatePayload;
+    const reason = this.quotaReason(seat, resetsAt, at, wt, this.noQuotaReplacement(seat.model.backend));
+    const waiting =
+      resetsAt !== null ? `预计 ${formatLocalDateTime(resetsAt, at)} 恢复，到时自动重试一次。` : '恢复时间未知，恢复后可手动重试。';
+    const resolution = gp.decision === 'wait' ? { resolution: `等待 @${seat.handle} 的额度恢复：${waiting}` } : {};
+    gates.updatePayload(taskId, card.seq, gp.status, { ...gp, resetsAt, reason, ...resolution });
+    this.quotaRetries.clear(seat.id);
+    this.emitGateUpdated(taskId, card.seq);
+    this.quotaRetries.restore(taskId);
+    return true;
   }
 
   raiseQuotaBlockedInTx(
@@ -223,12 +181,9 @@ export class DecisionGates {
     if (!task || store.gates.pendingGates(taskId, ['quota_blocked']).some((e) => (e.payload as { seatId?: string }).seatId === seat.id))
       return null;
     if (resetsAt !== null && resetsAt <= this.ctx.now()) resetsAt = null;
-    const when = resetsAt !== null ? `预计 ${formatLocalDateTime(resetsAt, at)} 恢复` : '恢复时间未知';
-    const wtNote = wt ? `当前${wt.summary}。` : '';
     const noReplacement = this.noQuotaReplacement(seat.model.backend);
     const toLead = seat.id !== task.leadSeatId && !noReplacement;
-    const next = noReplacement ? '当前各后端额度均已耗尽，请用户决定下一步。' : '可以换成其他有额度的模型，或等额度恢复。';
-    const reason = `@${seat.handle} 的 ${BACKEND_LABEL[seat.model.backend]} 额度已用完（${when}）。${wtNote}${next}`;
+    const reason = this.quotaReason(seat, resetsAt, at, wt, noReplacement);
     const payload: QuotaBlockedGatePayload = {
       type: 'quota_blocked',
       status: 'pending',
@@ -264,9 +219,7 @@ export class DecisionGates {
     const { store } = this.ctx,
       now = this.ctx.now(),
       seqs: BoardSeq[] = [];
-    const timer = this.quotaRetries.get(seatId);
-    if (timer) clearTimeout(timer);
-    this.quotaRetries.delete(seatId);
+    this.quotaRetries.clear(seatId);
     store.tx(() => {
       // A pending gate with a reset time is in both lists; decide each gate once.
       for (const ev of [...store.gates.pendingGates(taskId, ['quota_blocked']), ...store.gates.scheduledQuotaWaits(taskId)]) {
@@ -332,8 +285,7 @@ export class DecisionGates {
     });
     this.emitGateUpdated(taskId, gateSeq);
     this.ctx.emit('board/appended', { event: store.board.getEvent(taskId, receipt.seq)! });
-    if (gp.resetsAt !== null)
-      this.scheduleQuotaRetry(taskId, gateSeq, store.gates.getGateEvent(taskId, gateSeq)!.payload as QuotaBlockedGatePayload);
+    this.quotaRetries.schedule(taskId, gateSeq);
     this.ctx.drainQueue();
     return { gateSeq, decision, receiptSeq: receipt.seq };
   }

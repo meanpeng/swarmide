@@ -5,18 +5,11 @@ import { Clock, ReplayTransport, type Frame, type ReplayOptions } from './replay
 
 type FakeCapabilities = Pick<
   KernelAdapter,
-  | 'refreshQuota'
-  | 'supplementalQuotaSource'
-  | 'listSlashCommands'
-  | 'sandboxFallback'
-  | 'supportsNativeSandbox'
-  | 'sessionConfigFingerprint'
-  | 'turnMetrics'
+  'listSlashCommands' | 'sandboxFallback' | 'supportsNativeSandbox' | 'sessionConfigFingerprint' | 'turnMetrics'
 >;
 
 export function withFakeCapabilities<T extends KernelAdapter>(adapter: T, capabilities: FakeCapabilities = {}): T {
   return Object.assign(adapter, {
-    refreshQuota: () => adapter.readQuota(),
     listSlashCommands: () => [],
     supportsNativeSandbox: () => adapter.capabilities.sandbox === 'cli',
     sessionConfigFingerprint: sessionPermissionFingerprint,

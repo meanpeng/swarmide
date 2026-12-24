@@ -36,6 +36,15 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
 
 describe('preview file access', () => {
+  it('refuses the Codex account homes, whichever file is asked for', async () => {
+    const home = 'home/Library/SwarmIDE/codex-accounts/00000000000000ff';
+    write(`${home}/index.html`);
+    write(`${home}/auth.json`, '{}');
+    for (const rel of ['index.html', 'auth.json']) expect((await files.open(path.join(base, home), rel)).ok).toBe(false);
+    fs.symlinkSync(path.join(base, home), path.join(proj, 'linked'));
+    expect((await files.open(proj, 'linked/index.html')).ok).toBe(false);
+  });
+
   it('serves a page and its sibling resources with the right types, uncached and closed to other origins', async () => {
     const url = await open('game/index.html');
     const page = await get(url);

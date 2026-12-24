@@ -1,5 +1,5 @@
 import { BACKEND_LABEL, type BackendKind, type QuotaSnapshot } from '@swarmide/shared';
-import { Card, CardContent, CardHeader, Progress } from '@/components/ui';
+import { Badge, Card, CardContent, CardHeader, Progress } from '@/components/ui';
 import { BackendIcon } from '../lib/avatars';
 import { formatQuotaRemaining, formatQuotaStaleness, formatQuotaWindowLabel, formatResetTime } from '../lib/metricsFormat';
 
@@ -26,8 +26,11 @@ function Pool({ q, showGroup }: { q: QuotaSnapshot; showGroup: boolean }) {
   return (
     <div className="space-y-2">
       {showGroup && q.group && (
-        <div className="truncate text-xs font-medium text-muted-foreground" title={q.group}>
-          {q.group}
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-xs font-medium text-muted-foreground" title={q.group}>
+            {q.group}
+          </span>
+          {q.current && <Badge variant="info">当前</Badge>}
         </div>
       )}
       {stale && <div className="text-xs text-warning-subtle-foreground">{stale}</div>}

@@ -9,7 +9,8 @@ import { CodexAdapter } from './adapters/codex';
 import { defaultDeps, type KernelAdapter } from './adapters/types';
 import { Store } from './db/store';
 import { SwarmMcpServer } from './mcp/server';
-import { Coordinator, type OrchestratorOptions } from './orchestrator/coordinator';
+import { Coordinator } from './orchestrator/coordinator';
+import type { OrchestratorOptions } from './orchestrator/options';
 import { RpcDispatcher } from './rpc/dispatcher';
 import { PidRegistry } from './util/proc';
 import { WorktreeManager, type WorktreeManagerOptions } from './worktree/manager';
@@ -73,7 +74,12 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
   const deps = (backend: BackendKind) => defaultDeps({ bin: resolveBin(backend).path, pids, now, protectedPaths });
   const adapters: Record<BackendKind, KernelAdapter> = {
     'claude-code': opts.adapters?.['claude-code'] ?? new ClaudeCodeAdapter(deps('claude-code')),
-    codex: opts.adapters?.codex ?? new CodexAdapter(deps('codex'), { homeDirectory: path.resolve(dataDir, 'codex-home') }),
+    codex:
+      opts.adapters?.codex ??
+      new CodexAdapter(deps('codex'), {
+        homeDirectory: path.resolve(dataDir, 'codex-home'),
+        accountsDirectory: path.resolve(dataDir, 'codex-accounts'),
+      }),
     antigravity: opts.adapters?.antigravity ?? new AgyAdapter(deps('antigravity'), { homeDirectory: path.resolve(dataDir, 'agy-home') }),
   };
   const orchestrator = new Coordinator(store, adapters, worktrees, null, {

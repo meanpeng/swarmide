@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   copyFileSync,
   constants,
   existsSync,
@@ -39,6 +40,8 @@ export class CodexHome {
   constructor(
     readonly directory: string,
     env = process.env,
+    /** Set for the home of an account added in the app: the main private home, whose sessions it shares. */
+    private readonly sessionsFrom: string | null = null,
   ) {
     this.source = path.resolve(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'));
     if (this.source === directory) throw new Error('SwarmIDE requires a separate Codex home');
@@ -46,9 +49,30 @@ export class CodexHome {
 
   prepare(): void {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    if (this.sessionsFrom) chmodSync(this.directory, 0o700);
     this.syncConfig();
-    this.linkAuth();
+    // An added account has its own login file, written only by the Codex processes of that home.
+    if (this.sessionsFrom) this.linkSessions(this.sessionsFrom);
+    else this.linkAuth();
     seedFile(path.join(this.source, 'AGENTS.md'), path.join(this.directory, 'AGENTS.md'));
+  }
+
+  /** Every account sees the same threads, so a seat goes on in its own session after a switch. */
+  private linkSessions(main: string): void {
+    for (const name of ['sessions', 'archived_sessions']) {
+      const source = path.join(main, name);
+      mkdirSync(source, { recursive: true, mode: 0o700 });
+      try {
+        symlinkSync(source, path.join(this.directory, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    }
+  }
+
+  removeLogin(): void {
+    if (!this.sessionsFrom) throw new Error('the local Codex login is not managed by the app');
+    rmSync(path.join(this.directory, 'auth.json'), { force: true });
   }
 
   /**
@@ -75,8 +99,12 @@ export class CodexHome {
    * start. A `model_catalog_json` pointing at a missing file is dropped: Codex refuses to load such a config at all.
    */
   private syncConfig(): void {
-    const source = readIfPresent(path.join(this.source, 'config.toml'));
-    if (source === null) return;
+    const raw = readIfPresent(path.join(this.source, 'config.toml'));
+    if (raw === null && !this.sessionsFrom) return;
+    // An added account's login always lives in its own home, never in the system keychain.
+    const source = this.sessionsFrom
+      ? `cli_auth_credentials_store = "file"\n${(raw ?? '').replace(/^[ \t]*cli_auth_credentials_store[ \t]*=.*(?:\r?\n|$)/gm, '')}`
+      : raw!;
     const config = source.replace(/^[ \t]*model_catalog_json[ \t]*=[ \t]*"([^"\n]*)".*(?:\r?\n|$)/gm, (line, file: string) =>
       existsSync(path.resolve(this.directory, file)) ? line : '',
     );

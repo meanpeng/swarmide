@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import type { BoardRecord, NormEvent, TurnId } from '@swarmide/shared';
+import type { BoardRecord, NormEvent, StopReason, TurnId } from '@swarmide/shared';
 import { ClaudeCodeAdapter } from '../src/adapters/claude';
 import { collect, ofType, openOpts, replayRig, waitFor } from './helpers/adapters';
 import { flush, newTask, send, useEnv } from './helpers/flow';
@@ -192,3 +192,50 @@ test('claude: a failed or empty /compact is reported as failed with the CLI reas
   );
   assert.equal(ofType(evs, 'compacting').length, 1);
 });
+
+for (const stop of ['end_turn', 'error', 'interrupted', 'quota_exhausted'] as StopReason[])
+  for (const answer of ['pending', 'wait'] as const)
+    test(`a compaction ending with ${stop} leaves a quota block and its due retry alone (${answer} card)`, async (t) => {
+      const { env, taskId, leadId, handle } = await idleLead(t);
+      const resetsAt = Date.now() + 250;
+      env.store.runtime.insertQuota({
+        backend: 'claude-code',
+        group: null,
+        plan: null,
+        windows: [{ name: 'five_hour', windowMinutes: 300, usedFraction: 1, resetsAt, status: 'exhausted' }],
+        provenance: 'reported',
+        fetchedAt: Date.now(),
+      });
+      send(env, taskId, '关键派工', 'm2');
+      await waitFor(() => env.claude.sent.length === 2, 'second turn');
+      env.claude.finish(handle, 'quota_exhausted');
+      const lead = () => env.store.tasks.getSeat(taskId, leadId)!;
+      await waitFor(() => lead().runtime === 'quota_blocked', 'blocked');
+      const reason = lead().statusReason;
+      const cards = () =>
+        env.store.board.page(taskId, undefined, 200).filter((e) => (e.payload as { type?: string } | null)?.type === 'quota_blocked');
+      assert.equal(cards().length, 1);
+      if (answer === 'wait') env.orch.decideQuotaBlocked({ taskId, gateSeq: cards()[0]!.seq, decision: 'wait' });
+
+      await env.orch.compactSession(taskId, leadId);
+      env.claude.finish(handle, stop);
+      await flush();
+      assert.deepEqual([lead().runtime, lead().statusReason], ['quota_blocked', reason]);
+      assert.equal(cards().length, 1);
+      await waitFor(() => env.claude.sent.length === 3, 'retried at the reset');
+      assert.match(env.claude.sent[2]!.input.text, /关键派工/);
+    });
+
+for (const [stop, runtime] of [
+  ['end_turn', 'idle'],
+  ['interrupted', 'idle'],
+  ['error', 'idle'],
+  ['quota_exhausted', 'quota_blocked'],
+] as const)
+  test(`without a quota block a compaction ending with ${stop} leaves the seat ${runtime}, as before`, async (t) => {
+    const { env, taskId, leadId, handle } = await idleLead(t);
+    await env.orch.compactSession(taskId, leadId);
+    env.claude.finish(handle, stop);
+    await flush();
+    assert.equal(env.store.tasks.getSeat(taskId, leadId)!.runtime, runtime);
+  });

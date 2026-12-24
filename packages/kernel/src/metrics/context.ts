@@ -49,3 +49,10 @@ export function quotaStatus(usedFraction: number | null, explicit?: string | nul
 export function isExhausted(s: QuotaSnapshot): boolean {
   return s.windows.some((w) => w.status === 'exhausted');
 }
+
+/** Live updates are sparse: what an update leaves out keeps its last known value. */
+export function mergeQuota(last: QuotaSnapshot | undefined, next: QuotaSnapshot): QuotaSnapshot {
+  if (!last) return next;
+  const kept = last.windows.filter((w) => !next.windows.some((n) => n.name === w.name));
+  return { ...next, plan: next.plan ?? last.plan, windows: [...next.windows, ...kept].sort((a, b) => a.name.localeCompare(b.name)) };
+}

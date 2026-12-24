@@ -65,7 +65,8 @@ export { ALL_MCP_TOOLS, toolsForRole, isToolAllowedForRole } from './mcp/tools';
 export { WorktreeManager, type ProjectInspection, type AutoCommitResult, type IntegrateResult, type SyncResult } from './worktree/manager';
 export { canonicalModelId, profileKeyOf, parseProfileKey } from './util/model-keys';
 export { roleCategoryOf } from './util/role-category';
-export { Coordinator, Coordinator as Orchestrator, type OrchestratorOptions } from './orchestrator/coordinator';
+export { Coordinator, Coordinator as Orchestrator } from './orchestrator/coordinator';
+export type { OrchestratorOptions } from './orchestrator/options';
 export { resolveRoute, type RouteResolution } from './orchestrator/mailbox/router';
 export {
   evaluatePolicy,

@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { KernelError } from '../../errors';
 import { formatZodValidationError } from '../../mcp/schema-normalize';
 import { BOARD_RPC_SCHEMAS } from './board';
+import { CODEX_ACCOUNTS_RPC_SCHEMAS } from './codex-accounts';
 import { GATE_RPC_SCHEMAS } from './gate';
 import { KNOWLEDGE_RPC_SCHEMAS } from './knowledge';
 import { PROJECT_ENV_RPC_SCHEMAS } from './project-env';
@@ -23,6 +24,7 @@ const RAW_RPC_SCHEMAS = {
   ...KNOWLEDGE_RPC_SCHEMAS,
   ...WORKSPACE_RPC_SCHEMAS,
   ...PROJECT_ENV_RPC_SCHEMAS,
+  ...CODEX_ACCOUNTS_RPC_SCHEMAS,
 } as const;
 
 export const RPC_COMMAND_SCHEMAS: ExactRpcSchemaMap<typeof RAW_RPC_SCHEMAS> = RAW_RPC_SCHEMAS;

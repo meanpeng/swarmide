@@ -23,6 +23,8 @@ import { AutoApprovalLedger } from '../auto-approval-ledger';
 import { emitSeat, emitSession, type ActiveTurnState, type OrchestratorContext, type SeatWorktreeSummary } from '../context';
 import { classifyFailure, permanentFailureReason, transientReason } from './failures';
 import type { DecisionGates } from '../gates';
+import type { CodexFailover } from '../sessions/codex-failover';
+import type { CodexAccounts } from '../sessions/codex-accounts';
 import type { TurnStream } from './turn-stream';
 import { buildTurnSummary } from './turn-summaries';
 import { memberStoppedReminder } from './state-reminders';
@@ -34,6 +36,8 @@ export interface TurnFinalizeDeps {
   readonly ctx: OrchestratorContext;
   readonly turns: TurnStream;
   readonly gates: DecisionGates;
+  readonly codexAccounts: CodexAccounts;
+  readonly codexFailover: CodexFailover;
   readonly ledger: AutoApprovalLedger;
   readonly maxCrashRestarts: number;
   readonly steer: SteerRequests;
@@ -174,13 +178,20 @@ export function finalizeTurnEndAtomic(
       appendedEvents.push(...deps.turns.appendFinalRecords(turn, seat, ev));
     }
 
-    if (ev.stopReason === 'quota_exhausted') {
-      const resetsAt = deps.gates.quotaResetsAt(seat.model.backend);
-      const reason = `${seat.model.backend} 额度已耗尽${resetsAt !== null ? `（预计 ${formatLocalDateTime(resetsAt, ev.at)} 恢复）` : ''}；不做跨后端自动回退，请等待重置或手动换人。`;
+    if (!turn && seat.runtime === 'quota_blocked') {
+      // Not the seat's own turn: a compaction runs in one the kernel never opened. However it ends, the seat still waits
+      // for its quota, and the card or account switch that wakes it goes by this state.
+    } else if (ev.stopReason === 'quota_exhausted') {
+      const held = deps.codexFailover.hold(taskId, seat, ev.sessionId);
+      const group = seat.model.backend === 'codex' ? deps.codexAccounts.groupOfSession(ev.sessionId) : undefined;
+      const resetsAt = deps.gates.quotaResetsAt(seat.model.backend, group);
+      const reason =
+        held ??
+        `${seat.model.backend} 额度已耗尽${resetsAt !== null ? `（预计 ${formatLocalDateTime(resetsAt, ev.at)} 恢复）` : ''}；不做跨后端自动回退，请等待重置或手动换人。`;
       store.tasks.updateSeat(taskId, seatId, { runtime: 'quota_blocked', statusReason: reason });
-      const gateEv = deps.gates.raiseQuotaBlockedInTx(taskId, seat, resetsAt, ev.at, worktreeSummary);
+      const gateEv = held ? null : deps.gates.raiseQuotaBlockedInTx(taskId, seat, resetsAt, ev.at, worktreeSummary);
       if (gateEv) appendedEvents.push(gateEv);
-      if (seat.role === 'lead') {
+      if (seat.role === 'lead' && !held) {
         notices.push({ level: 'warn', message: `@${seat.handle}：${reason}`, taskId });
       }
     } else if (ev.stopReason === 'interrupted') {
@@ -236,7 +247,10 @@ export function finalizeTurnEndAtomic(
   // Post-commit broadcasts (strictly outside SQLite transaction)
   if (emitSessionUpdate) emitSession(ctx, ev.sessionId);
   for (const event of appendedEvents) ctx.emit('board/appended', { event });
-  if (ev.stopReason === 'quota_exhausted' && !ctx.isClosed()) deps.gates.restoreQuotaRetries(taskId);
+  if (ev.stopReason === 'quota_exhausted' && !ctx.isClosed()) {
+    deps.gates.restoreQuotaRetries(taskId);
+    deps.codexFailover.kick();
+  }
   if (turnSummary) ctx.emit('turn/summary', { taskId, summary: turnSummary });
   emitSeat(ctx, taskId, seatId);
   for (const n of notices) ctx.emit('kernel/notice', n);

@@ -26,6 +26,8 @@ import {
 import { classifyFailure, permanentFailureReason, transientReason } from './failures';
 import { recordHostInterruptBarrier } from '../sessions/host-interrupt-barriers';
 import type { DecisionGates } from '../gates';
+import type { CodexAccounts } from '../sessions/codex-accounts';
+import type { CodexFailover } from '../sessions/codex-failover';
 import { contractUpdate, formatMailboxBatch } from '../prompts';
 import type { SessionLifecycle } from '../sessions/session-lifecycle';
 import { finalizeTurnEndAtomic, persistTurnSummary, type TurnEnd } from './turn-finalizer';
@@ -37,6 +39,8 @@ interface TurnRunnerDeps {
   readonly turns: TurnStream;
   readonly checkpoints: TurnCheckpoints;
   readonly gates: DecisionGates;
+  readonly codexAccounts: CodexAccounts;
+  readonly codexFailover: CodexFailover;
   readonly wtFlow: WorktreeFlow;
   readonly ledger: AutoApprovalLedger;
   readonly experience: ExperienceService;
@@ -262,13 +266,28 @@ export class TurnRunner {
         this.ctx.drainQueue();
         return;
       }
-      store.tasks.updateSeat(seat.taskId, seat.id, { runtime: cls === 'quota' ? 'quota_blocked' : 'failed', statusReason });
+      const held = store.tx(() => {
+        const switching = cls === 'quota' ? this.deps.codexFailover.hold(seat.taskId, seat, turnState.sessionId) : null;
+        store.tasks.updateSeat(seat.taskId, seat.id, {
+          runtime: cls === 'quota' ? 'quota_blocked' : 'failed',
+          statusReason: switching ?? statusReason,
+        });
+        return switching !== null;
+      });
       this.ctx.emit('seat/updated', { seat: store.tasks.getSeat(seat.taskId, seat.id)! });
+      if (held) {
+        this.deps.codexFailover.kick();
+        this.ctx.drainQueue();
+        return;
+      }
       if (cls === 'quota')
         this.deps.gates.raiseQuotaBlocked(
           seat.taskId,
           seat,
-          this.deps.gates.quotaResetsAt(seat.model.backend),
+          this.deps.gates.quotaResetsAt(
+            seat.model.backend,
+            seat.model.backend === 'codex' ? this.deps.codexAccounts.groupOfSession(turnState.sessionId) : undefined,
+          ),
           this.ctx.now(),
           await summarizeSeatWorktree(store, seat.taskId, seat.id),
         );
@@ -332,10 +351,13 @@ export class TurnRunner {
     const turn = this.deps.turns.get(seatId);
     if (this.turnFinishes.has(seatId) || (turn && !this.deps.turns.matchesTurnIdentity(turn, ev))) return;
     const seat = this.ctx.store.tasks.getSeat(taskId, seatId);
-    const steer = turn ? this.deps.steer.get(seatId) : undefined;
-    const capture = () => (turn && seat ? this.deps.checkpoints.captureAfter(turn, seat) : undefined);
+    // No turn of the seat's own (a compaction): settled here and now. Waiting for anything would let the next turn begin,
+    // and this end would then take that turn, its mail and the seat's state; its own end would be dropped meanwhile.
+    if (!turn) return this.finalizeTurnEnd(taskId, seatId, ev, null, rate);
+    const steer = this.deps.steer.get(seatId);
+    const capture = () => (seat ? this.deps.checkpoints.captureAfter(turn, seat) : undefined);
     const basePending = steer ? steer.then(capture) : capture();
-    const observeFiles = (): TurnFiles | Promise<TurnFiles> => (turn && seat ? this.turnFiles.observe(turn, seat) : NO_FILES);
+    const observeFiles = (): TurnFiles | Promise<TurnFiles> => (seat ? this.turnFiles.observe(turn, seat) : NO_FILES);
     const needsWtSummary = ev.stopReason === 'quota_exhausted' && hasSeatWorktreeDir(this.ctx.store, taskId, seatId);
     const files = basePending ? basePending.then(observeFiles) : observeFiles();
     if (!(files instanceof Promise) && !needsWtSummary) {
@@ -346,7 +368,7 @@ export class TurnRunner {
     const pending = Promise.resolve(files).then(async (observed) => ({ observed, wtSummary: await loadSummary() }));
     const finish = pending.then(({ observed, wtSummary }) => {
       this.turnFinishes.delete(seatId);
-      if (!turn || this.deps.turns.isCurrent(seatId, turn)) this.finalizeTurnEnd(taskId, seatId, ev, wtSummary, rate, true, observed);
+      if (this.deps.turns.isCurrent(seatId, turn)) this.finalizeTurnEnd(taskId, seatId, ev, wtSummary, rate, true, observed);
     });
     this.turnFinishes.set(seatId, finish);
     void finish.catch(() => this.ctx.emit('kernel/notice', { taskId, level: 'error', message: '无法保存回合结束记录。' }));
@@ -402,6 +424,8 @@ export class TurnRunner {
         ctx: this.ctx,
         turns: this.deps.turns,
         gates: this.deps.gates,
+        codexAccounts: this.deps.codexAccounts,
+        codexFailover: this.deps.codexFailover,
         ledger: this.deps.ledger,
         maxCrashRestarts: this.deps.maxCrashRestarts,
         steer: this.deps.steer,

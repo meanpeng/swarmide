@@ -264,12 +264,6 @@ export class ClaudeCodeAdapter extends ClaudeEventMapper implements KernelAdapte
     await Promise.all([...this.sessions.values()].map((s) => this.close(s.handle)));
   }
 
-  async refreshQuota(supplemental: readonly QuotaSnapshot[]): Promise<QuotaSnapshot[]> {
-    const native = await this.readQuota();
-    const latest = (snapshots: readonly QuotaSnapshot[]) => snapshots.reduce((max, snapshot) => Math.max(max, snapshot.fetchedAt), 0);
-    return supplemental.length && latest(supplemental) >= latest(native) ? [...supplemental] : native;
-  }
-
   async readQuota(): Promise<QuotaSnapshot[]> {
     return this.lastQuota ? [this.lastQuota] : [];
   }

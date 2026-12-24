@@ -17,41 +17,17 @@ const quota = (backend: BackendKind, fetchedAt: number): QuotaSnapshot => ({
   provenance: 'reported',
 });
 
-test('quota refresh reads a shared source once, applies adapter policy, and retains cached data on failure', async (t) => {
-  const { agy, claude, codex, orch } = useEnv(t);
-  const codexSupplemental = quota('codex', 20);
-  const claudeNative = quota('claude-code', 30);
-  let sourceReads = 0;
-  withFakeCapabilities(agy, {
-    supplementalQuotaSource: {
-      backends: ['codex', 'claude-code'],
-      async read() {
-        sourceReads++;
-        return { codex: [codexSupplemental], 'claude-code': [quota('claude-code', 10)] };
-      },
-    },
-  });
-  withFakeCapabilities(codex, {
-    async refreshQuota(extra) {
-      return [...extra];
-    },
-  });
-  withFakeCapabilities(claude, {
-    async refreshQuota(extra) {
-      assert.equal(extra[0]?.fetchedAt, 10);
-      return [claudeNative];
-    },
-  });
+test('quota refresh reads each backend itself and keeps cached data on failure', async (t) => {
+  const { claude, codex, orch } = useEnv(t);
+  t.mock.method(codex, 'readQuota', async () => [quota('codex', 20)]);
+  const read = t.mock.method(claude, 'readQuota', async () => [quota('claude-code', 30)]);
   assert.deepEqual(await orch.sessions.refreshQuota('antigravity'), []);
-  assert.equal(sourceReads, 0);
-  assert.deepEqual(await orch.sessions.refreshQuota(), [claudeNative, codexSupplemental]);
-  assert.equal(sourceReads, 1);
-  withFakeCapabilities(claude, {
-    async refreshQuota() {
-      throw new Error('offline');
-    },
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(await orch.sessions.refreshQuota(), [quota('claude-code', 30), quota('codex', 20)]);
+  read.mock.mockImplementation(async () => {
+    throw new Error('offline');
   });
-  assert.deepEqual(await orch.sessions.refreshQuota('claude-code'), [claudeNative]);
+  assert.deepEqual(await orch.sessions.refreshQuota('claude-code'), [quota('claude-code', 30)]);
 });
 
 test('slash command discovery forwards the project directory and preserves builtin priority', (t) => {

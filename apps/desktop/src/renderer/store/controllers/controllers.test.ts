@@ -56,7 +56,8 @@ describe('SwarmStore feature controllers', () => {
     const { controllers: ctl } = new SwarmStore({ batchMode: 'sync' });
     const count = Object.values(ctl).reduce((n, group) => n + Object.keys(group).length, 0);
     // 14 settings + 7 environment (incl. 1 event) + 7 workspace + 20 git (incl. 1 event) + 8 terminal (incl. 2 events) + 5 history + 2 scorecards
-    expect(count).toBe(63);
+    // + 8 codexAccounts (incl. 1 event)
+    expect(count).toBe(71);
   });
 
   it('resolves the client at call time, never a client captured at creation', async () => {
