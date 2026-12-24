@@ -61,12 +61,22 @@ function SessionMetrics({ session, running }: { session: EngineSession | null; r
 
 function SeatStatusText({ seat, quotaResetsAt }: { seat: Seat; quotaResetsAt: number | null }) {
   const runningSince = useSwarmSelector((s) => s.liveStreams[seat.id]?.startedAt ?? null);
+  const background = useSwarmSelector((s) => s.snapshot?.activity.background[seat.id]);
   const now = useIntervalNow(seat.runtime === 'running' && runningSince !== null);
-  const line = deriveSeatStatusLine({ runtime: seat.runtime, statusReason: seat.statusReason, runningSince, now, quotaResetsAt });
+  const line = deriveSeatStatusLine({
+    runtime: seat.runtime,
+    statusReason: seat.statusReason,
+    runningSince,
+    now,
+    quotaResetsAt,
+    background,
+  });
+  const hint =
+    seat.runtime !== 'idle' ? seat.statusReason : background === null ? '该后端不上报后台命令，无法确认是否还有命令在运行' : null;
   return (
     <span
       data-testid={`seat-status-${seat.id}`}
-      title={seat.statusReason ?? undefined}
+      title={hint ?? undefined}
       className={cn('text-xs font-medium tabular-nums truncate', line.toneClass)}
     >
       {line.text}

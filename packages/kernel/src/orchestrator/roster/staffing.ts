@@ -374,6 +374,8 @@ export class StaffingService {
       store.tasks.updateSeat(taskId, seatId, { lifecycle: 'active', statusReason: null });
       const active = current();
       this.ctx.emit('seat/updated', { seat: active });
+      // In the background: hiring returns at once, and the member's first turn waits for the result.
+      this.deps.wtFlow.environments.begin(active);
       return active;
     } catch (err) {
       if (current().lifecycle !== 'provisioning') return this.abandonProvisioning(taskId, seatId);
@@ -388,6 +390,7 @@ export class StaffingService {
   }
 
   private async abandonProvisioning(taskId: TaskId, seatId: SeatId): Promise<Seat> {
+    await this.deps.wtFlow.environments.stop(taskId, seatId);
     await this.ctx.worktrees.removeSeatWorktree(taskId, seatId, { discardUnmergedWork: false }).catch(() => false);
     const wt = this.ctx.store.runtime.worktrees(taskId).find((w) => w.seatId === seatId) ?? null;
     if (wt) this.ctx.emit('worktree/updated', { worktree: wt });

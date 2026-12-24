@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { BoardEvent, Seat, SeatId, TaskId } from '@swarmide/shared';
-import type { LiveSeatStream } from '../../store/SwarmContext';
 import { extractEditDiff, humanizeToolName, isEventBackedSwarmStep, summarizeToolError, unwrapShellCommand } from './toolMeta';
 import { SystemNotice } from './SystemNotice';
 import { isTeamStatusSeat, TeamStatusBarView } from './TeamStatusBar';
@@ -55,22 +54,15 @@ describe('TeamStatusBarView', () => {
       seat('a', '实现', 'running'),
       seat('b', '评审', 'awaiting_approval'),
       seat('c', '空闲', 'idle'),
+      seat('d', '构建', 'idle'),
       seat('l', '主控', 'running', 'lead'),
     ];
-    const working = seats.filter(isTeamStatusSeat);
-    expect(working.map((s) => s.handle)).toEqual(['实现', '评审']);
-    const streams: Record<string, LiveSeatStream> = {
-      a: {
-        taskId: TASK,
-        text: '',
-        thought: '',
-        lastLine: '',
-        updatedAt: 1,
-        activeTools: [],
-        steps: [makeToolStep({ toolCallId: 't', title: 'x', status: 'in_progress', input: { command: "/bin/zsh -lc 'npm test'" } })],
-      },
-    };
-    render(<TeamStatusBarView taskId={TASK} seats={working} streams={streams} onOpenSeat={onOpen} />);
+    const working = seats.filter((s) => isTeamStatusSeat(s, { ['d' as SeatId]: 1 }));
+    expect(working.map((s) => s.handle)).toEqual(['实现', '评审', '构建']);
+    const activityBySeatId = { a: '正在运行 $ npm test', b: '待审批', d: '后台运行 1 项' };
+    render(<TeamStatusBarView line="等待 @实现 实现" seats={working} activityBySeatId={activityBySeatId} onOpenSeat={onOpen} />);
+    expect(screen.getByTestId('task-activity-line')).toHaveTextContent('等待 @实现 实现');
+    expect(screen.getByTestId('team-status-d')).toHaveTextContent('后台运行 1 项');
     expect(screen.getByTestId('team-status-a')).toHaveTextContent('@实现正在运行 $ npm test');
     expect(screen.getByTestId('team-status-b')).toHaveTextContent('@评审待审批');
     await user.click(screen.getByTestId('team-status-b'));

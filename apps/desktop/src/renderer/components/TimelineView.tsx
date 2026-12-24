@@ -64,6 +64,7 @@ export function TimelineView() {
     assignments,
     turnSummaries,
     attention,
+    activity,
     activeTaskId,
     boardEvents,
     modelLists,
@@ -76,6 +77,7 @@ export function TimelineView() {
     assignments: s.snapshot?.assignments,
     turnSummaries: s.snapshot?.turnSummaries,
     attention: s.snapshot?.attention,
+    activity: s.snapshot?.activity,
     activeTaskId: s.activeTaskId,
     boardEvents: s.boardEvents,
     modelLists: s.modelLists,
@@ -249,7 +251,7 @@ export function TimelineView() {
   }, [highlightedSeq, task, boardEvents, focusSeatId, timelineActivityMode, sourceFilterState, setFocusSeatId, assignmentById]);
 
   const bottomBarShown = groupedMainline || Boolean(task && focusSeatId);
-  const bottomBarMode = useBottomBarMode({ allSeats: seats ?? [], focusSeatId, leadSeatId, enabled: bottomBarShown });
+  const bottomBarMode = useBottomBarMode({ activity, allSeats: seats ?? [], focusSeatId, leadSeatId, enabled: bottomBarShown });
   const flatRows = useMemo(
     () => buildFlatTimelineRows(shownTimelineItems, displayEvents, expandedRuns),
     [shownTimelineItems, displayEvents, expandedRuns],
@@ -554,8 +556,15 @@ export function TimelineView() {
         </div>
       </div>
 
-      {bottomBarShown && (
-        <TeamStatusBar taskId={task.id} allSeats={seats} focusSeatId={focusSeatId} leadSeatId={leadSeatId} onOpenSeat={setDrawerSeatId} />
+      {bottomBarShown && activity && (
+        <TeamStatusBar
+          activity={activity}
+          taskId={task.id}
+          allSeats={seats}
+          focusSeatId={focusSeatId}
+          leadSeatId={leadSeatId}
+          onOpenSeat={setDrawerSeatId}
+        />
       )}
       <TurnMinimap items={minimapItems} scrollRef={scrollRef} onJumpItem={handleMinimapJump} currentHint={minimapCurrentHint} />
       {!isAtBottom && (
@@ -566,7 +575,10 @@ export function TimelineView() {
           aria-label="回到底部"
           title="回到底部"
           onClick={() => void scrollToBottom()}
-          className={cn('absolute right-3 z-20 rounded-full bg-background/95 shadow-md', bottomBarMode ? 'bottom-12' : 'bottom-3')}
+          className={cn(
+            'absolute right-3 z-20 rounded-full bg-background/95 shadow-md',
+            !bottomBarMode ? 'bottom-3' : bottomBarMode === 'lead_plan_status' ? 'bottom-20' : 'bottom-12',
+          )}
         >
           <ArrowDown className="size-4" />
         </Button>

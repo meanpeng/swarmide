@@ -4,6 +4,7 @@
  * kernel runs an approved command exactly once.
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -472,12 +473,23 @@ test('planCommand, redaction and the sandbox profile', () => {
     denyRead: ['~/.ssh', '/data/kernel.sqlite'],
     network: false,
     home: '/Users/me',
+    checkout: { root: '/wt/seat', gitDirs: ['/repo/.git/worktrees/seat', '/repo/.git'] },
   });
   assert.match(profile, /\(deny network\*\)/);
   assert.match(profile, /\(deny file-read\* \(subpath "\/Users\/me\/\.ssh"\)\)/);
   assert.match(profile, /\(deny file-read\* \(subpath "\/data\/kernel\.sqlite"\)\)/);
   assert.match(profile, /\(require-not \(subpath "\/wt\/seat"\)\)/);
-  assert.doesNotMatch(commandSandboxProfile({ writable: ['/wt'], denyRead: [], network: true, home: '/h' }), /deny network/);
+  for (const rule of [
+    '(deny file-write* (subpath "/wt/seat/.git"))',
+    '(deny file-write* (subpath "/repo/.git/worktrees/seat"))',
+    '(deny file-write* (subpath "/repo/.git"))',
+    '(deny file-write-create file-write-unlink (literal "/wt/seat"))',
+  ])
+    assert.ok(profile.indexOf(rule) > profile.indexOf('require-not'), rule);
+  assert.doesNotMatch(
+    commandSandboxProfile({ writable: ['/wt'], denyRead: [], network: true, home: '/h', checkout: { root: '/wt', gitDirs: [] } }),
+    /deny network/,
+  );
 });
 
 test(
@@ -488,7 +500,10 @@ test(
     const wt = path.join(root, 'wt'),
       secrets = path.join(root, 'secrets'),
       outside = path.join(root, 'outside');
-    fs.mkdirSync(wt);
+    const repo = path.join(root, 'repo');
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--allow-empty', '-m', 'init']);
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '--detach', wt]);
     fs.mkdirSync(secrets);
     fs.mkdirSync(outside);
     fs.writeFileSync(path.join(secrets, 'fake-token.txt'), 'not-a-real-credential\n');
@@ -506,6 +521,22 @@ test(
     assert.ok(fs.existsSync(path.join(wt, 'inside.txt')));
     assert.notEqual((await run(['touch', path.join(outside, 'x.txt')])).exitCode, 0, 'writes outside the worktree are blocked');
     assert.ok(!fs.existsSync(path.join(outside, 'x.txt')));
+    const link = fs.readFileSync(path.join(wt, '.git'), 'utf8');
+    const config = fs.readFileSync(path.join(repo, '.git/config'), 'utf8');
+    fs.writeFileSync(path.join(wt, 'bad'), 'gitdir: /nowhere');
+    for (const argv of [
+      ['cp', 'bad', '.git'],
+      ['mv', '-f', 'bad', '.git'],
+      ['rm', '-f', '.git'],
+      ['mv', '.git', 'moved'],
+      ['mv', wt, path.join(root, 'wt2')],
+      ['cp', 'bad', path.join(repo, '.git/config')],
+      ['touch', path.join(repo, '.git/hooks/post-commit')],
+      ['touch', path.join(repo, '.git/worktrees/wt/planted')],
+    ])
+      assert.notEqual((await run(argv)).exitCode, 0, argv.join(' '));
+    assert.equal(fs.readFileSync(path.join(wt, '.git'), 'utf8'), link);
+    assert.equal(fs.readFileSync(path.join(repo, '.git/config'), 'utf8'), config);
     const read = await run(['cat', path.join(secrets, 'fake-token.txt')]);
     assert.notEqual(read.exitCode, 0, 'denied paths are unreadable');
     assert.doesNotMatch(read.output, /not-a-real-credential/);
@@ -533,6 +564,13 @@ test(
     assert.match(online.output, /local-ok/);
   },
 );
+
+test('a command is refused when the Git directories of its directory cannot be determined', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('needs macOS');
+  const dir = fs.realpathSync(tempProject(t));
+  const res = await runSandboxedCommand({ argv: ['pwd'], cwd: dir, network: false, denyRead: [], signal: new AbortController().signal });
+  assert.match(res.refused ?? '', /无法确认工作树的 Git 目录/);
+});
 
 test('a failed run tells the member and the lead what the kernel environment cannot do; a clean run does not', async (t) => {
   const { env, taskId, lead, dev, member, assignmentId, setRunner } = await setup(t);

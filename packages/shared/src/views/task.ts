@@ -11,6 +11,7 @@ import type { EngineSession, SeatSessionHint } from '../session';
 import type { Task } from '../task';
 import type { ActiveTurnSnapshot } from '../turn';
 import type { SeatPlanView } from '../plan';
+import type { TaskActivityState, TaskActivityView } from './activity';
 import type { AssignmentView } from './assignment';
 import type { AttentionItem } from './attention';
 import type { TurnSummary } from './turn';
@@ -32,6 +33,7 @@ export interface TaskSnapshot {
   seatPlans: SeatPlanView[];
   seatSessionHints: Record<SeatId, SeatSessionHint>;
   idleRosterSeatIds: SeatId[];
+  activity: TaskActivityView;
 }
 
 export const TASK_SNAPSHOT_FIELDS = [
@@ -49,6 +51,7 @@ export const TASK_SNAPSHOT_FIELDS = [
   'seatPlans',
   'seatSessionHints',
   'idleRosterSeatIds',
+  'activity',
 ] as const satisfies readonly (keyof TaskSnapshot)[];
 
 export interface TaskSummary {
@@ -67,6 +70,10 @@ export interface TaskSummary {
   /** Count of attention items with `countsAsTodo` and owner `user`. */
   todoCount: number;
   failedSeatCount: number;
+  /** Same rule as `TaskActivityView.state`, for tasks that are not open. */
+  activityState: TaskActivityState;
+  /** Background commands reported by the task's live sessions. */
+  backgroundTaskCount: number;
   updatedAt: EpochMs;
 }
 

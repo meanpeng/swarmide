@@ -19,6 +19,8 @@ export interface EngineCapabilities {
   liveModelSwitch: boolean;
   readOnlyEnforcement: 'cli' | 'host_only' | 'none';
   sandbox?: 'cli' | 'none';
+  /** Whether the engine reports commands that keep running after a turn ends. */
+  backgroundTasks: 'reported' | 'unknown';
 }
 
 export interface McpServerSpec {

@@ -14,12 +14,23 @@ import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { terminalDrawer, unseenTerminalChunk, useTerminalDrawerOpen, type TerminalChunk } from '../lib/terminalDrawer';
+import { showFileContextMenu } from '../lib/localFileOpener';
+import { openWebLink } from '../lib/webLinkOpener';
 import { errorMessage } from './shared';
 
 /** Exited tabs kept per task; mirrors the kernel's retention so the two lists stay in step. */
 const MAX_EXITED_TABS = 4;
 const CHAR_W = 7.8;
 const LINE_H = 17;
+
+/** The link under the pointer in any terminal, for its context menu. */
+let hoveredLink: string | null = null;
+const hoverLink = (_event: MouseEvent, uri: string) => {
+  hoveredLink = uri;
+};
+const leaveLink = () => {
+  hoveredLink = null;
+};
 
 interface TermView {
   session: TerminalSession;
@@ -72,6 +83,7 @@ export function TerminalDrawer() {
     const v = views.current.get(id);
     if (!v) return;
     v.disposed = true;
+    leaveLink();
     v.term.dispose();
     views.current.delete(id);
     hosts.current.delete(id);
@@ -85,10 +97,12 @@ export function TerminalDrawer() {
       lineHeight: 1.15,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       theme: { background: '#0b0b0c', foreground: '#e5e5e5' },
+      // Links a program marks explicitly (OSC 8); xterm only passes http(s) here.
+      linkHandler: { activate: (_event, uri) => openWebLink(uri), hover: hoverLink, leave: leaveLink },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(new WebLinksAddon((_event, uri) => openWebLink(uri), { hover: hoverLink, leave: leaveLink }));
     const view: TermView = { session, term, fit, queue: [], cursor: null, opened: false, disposed: false };
     views.current.set(session.id, view);
     return view;
@@ -426,6 +440,7 @@ export function TerminalDrawer() {
       </div>
       <div
         ref={areaRef}
+        onContextMenuCapture={(e) => hoveredLink && showFileContextMenu(e, { url: hoveredLink })}
         onKeyDownCapture={(e) => {
           if (active && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'k' && !e.nativeEvent.isComposing) {
             e.preventDefault();

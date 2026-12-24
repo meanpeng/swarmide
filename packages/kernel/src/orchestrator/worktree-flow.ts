@@ -2,6 +2,7 @@ import type { AbsPath, EngineSessionId, Seat, SeatId, TaskId, WorktreeCleanupRep
 import { KernelError } from '../errors';
 import type { SyncResult } from '../worktree/manager';
 import { emitSeat, emitTask, requireSeat, type OrchestratorContext } from './context';
+import type { WorktreeEnvironments } from './worktree-environments';
 
 export class WorktreeFlow {
   private readonly inflight = new Map<string, Promise<Seat>>();
@@ -10,12 +11,24 @@ export class WorktreeFlow {
   constructor(
     private readonly ctx: OrchestratorContext,
     private readonly activeSessionIdsOfTask: (taskId: TaskId) => EngineSessionId[],
+    readonly environments: WorktreeEnvironments,
   ) {}
 
   needsWorktree(seat: Seat): boolean {
     return (
       seat.role === 'member' && seat.access === 'write' && !seat.worktree && Boolean(this.ctx.store.tasks.getTask(seat.taskId)?.projectDir)
     );
+  }
+
+  /** Whether a turn of this seat must first create its worktree or wait for its initialization. */
+  needsPreparation(seat: Seat): boolean {
+    return this.needsWorktree(seat) || this.environments.isDue(seat);
+  }
+
+  async prepareSeat(seat: Seat): Promise<Seat> {
+    const ready = this.needsWorktree(seat) ? await this.ensureSeatWorktree(seat.taskId, seat.id) : seat;
+    await this.environments.settle(ready);
+    return ready;
   }
 
   ensureSeatWorktree(taskId: TaskId, seatId: SeatId): Promise<Seat> {
@@ -75,6 +88,7 @@ export class WorktreeFlow {
       if (wt) ctx.emit('worktree/updated', { worktree: wt });
       const fresh = ctx.store.tasks.getSeat(taskId, seatId)!;
       ctx.emit('seat/updated', { seat: fresh });
+      this.environments.begin(fresh);
       return fresh;
     } catch (err) {
       if (ctx.store.tasks.getSeat(taskId, seatId)?.lifecycle === 'dismissed')
@@ -115,6 +129,7 @@ export class WorktreeFlow {
 
   async cleanupTask(taskId: TaskId, closeSession: (seat: Seat) => Promise<void>): Promise<WorktreeCleanupReport> {
     const { ctx } = this;
+    await this.environments.stop(taskId);
     const keepPaths = new Map<AbsPath, string>();
     for (const sessionId of this.activeSessionIdsOfTask(taskId)) {
       const cwd = ctx.store.runtime.getSession(sessionId)?.cwd;

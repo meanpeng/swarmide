@@ -25,6 +25,15 @@ export function createControllers(ctx: SyncContext) {
       listTaskAllowlist: rpc('taskAllowlist/list'),
       revokeTaskAllowlist: rpc('taskAllowlist/revoke'),
     },
+    environment: {
+      get: rpc('projectEnv/get'),
+      set: rpc('projectEnv/set'),
+      trial: rpc('projectEnv/trial'),
+      worktree: rpc('projectEnv/worktree'),
+      run: rpc('projectEnv/run'),
+      cancel: rpc('projectEnv/cancel'),
+      onUpdated: bindEvent(ctx, 'projectEnv/updated'),
+    },
     scorecards: { models: rpc('model/scorecards'), task: rpc('task/metrics') },
     workspace: {
       listDir: rpc('workspace/listDir'),

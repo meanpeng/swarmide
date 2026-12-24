@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { bootStandardApp } from '../test/componentTestHelpers';
-import { deriveSeatStatusLine, deriveTaskStatus, formatElapsed, formatRelativeTime, formatTokenRateForRuntime } from '../lib/metricsFormat';
+import type { SeatId, TaskActivityState, TaskActivityView } from '@swarmide/shared';
+import {
+  describeTaskActivity,
+  deriveSeatStatusLine,
+  deriveTaskStatus,
+  formatElapsed,
+  formatRelativeTime,
+  formatTokenRateForRuntime,
+} from '../lib/metricsFormat';
 
 describe('status helpers', () => {
   it('formats relative time and elapsed in plain Chinese', () => {
@@ -25,6 +33,9 @@ describe('status helpers', () => {
       [{ runtime: 'running', runningSince: null, now }, '运行中'],
       [{ runtime: 'awaiting_approval', now }, '等你审批'],
       [{ runtime: 'idle', now }, '空闲'],
+      [{ runtime: 'idle', now, background: 2 }, '后台运行 2 项'],
+      [{ runtime: 'idle', now, background: null }, '空闲'],
+      [{ runtime: 'running', runningSince: null, now, background: 2 }, '运行中'],
       [{ runtime: 'failed', now }, '出错'],
       [{ runtime: 'quota_blocked', now, quotaResetsAt: resets }, '额度受阻（预计 14:40 恢复）'],
       [{ runtime: 'quota_blocked', now, quotaResetsAt: null }, '额度受阻'],
@@ -32,13 +43,53 @@ describe('status helpers', () => {
       expect(deriveSeatStatusLine(input as Parameters<typeof deriveSeatStatusLine>[0]).text).toBe(expected);
   });
 
-  it('derives task status with error > attention > running priority', () => {
-    const base = { isRunning: true, pendingCount: 2, completed: false };
-    expect(deriveTaskStatus({ ...base, hasError: true }).kind).toBe('error');
-    expect(deriveTaskStatus(base).kind).toBe('attention');
-    expect(deriveTaskStatus({ ...base, pendingCount: 0 }).kind).toBe('running');
-    expect(deriveTaskStatus({ isRunning: false, pendingCount: 0, completed: true }).kind).toBe('ended');
-    expect(deriveTaskStatus({ isRunning: false, pendingCount: 0, completed: false }).label).toBe('空闲');
+  it('labels every task state, with member faults and todos ahead of running', () => {
+    const of = (activityState: TaskActivityState, over: Partial<Parameters<typeof deriveTaskStatus>[0]> = {}) => {
+      const { kind, label } = deriveTaskStatus({ activityState, pendingCount: 0, ...over });
+      return [kind, label];
+    };
+    expect(of('running')).toEqual(['running', '运行中']);
+    expect(of('checking')).toEqual(['running', '交付检查中']);
+    expect(of('background', { backgroundTaskCount: 2 })).toEqual(['background', '后台运行 2 项']);
+    expect(of('needs_user', { pendingCount: 1 })).toEqual(['attention', '等你处理']);
+    expect(of('quota_blocked', { hasError: true })).toEqual(['error', '额度受阻']);
+    expect(of('failed', { hasError: true })).toEqual(['error', '出错']);
+    expect(of('running', { hasError: true, pendingCount: 2 })).toEqual(['error', '有成员出错或额度受阻']);
+    expect(of('running', { pendingCount: 2 })[0]).toBe('attention');
+    expect(of('host_interrupted')).toEqual(['interrupted', '应用重启，运行被中断']);
+    expect(of('paused')).toEqual(['idle', '已暂停']);
+    expect(of('stalled')).toEqual(['idle', '派工未完成，没有成员在工作']);
+    expect(of('completed')).toEqual(['ended', '已结束']);
+    expect(of('idle')).toEqual(['idle', '空闲']);
+    expect(of('idle', { streaming: true })[0]).toBe('running');
+  });
+
+  it('says whom the lead waits for or why the task stopped, and stays silent where a card or banner explains it', () => {
+    const lead = { id: 'lead' as SeatId, busy: false };
+    const handles: Record<string, string> = { a: '作者', b: '审查' };
+    const line = (over: Partial<TaskActivityView>, busy = false) =>
+      describeTaskActivity(
+        { state: 'running', waitingFor: [], background: {}, openAssignments: 0, leadStopReason: 'end_turn', ...over },
+        { ...lead, busy },
+        (id) => handles[id],
+      );
+    const wait = (seatId: string, reason: TaskActivityView['waitingFor'][number]['reason']) => ({
+      seatId: seatId as SeatId,
+      assignmentId: null,
+      reason,
+    });
+    expect(line({ waitingFor: [wait('a', 'work'), wait('b', 'review')] })).toBe('等待 @作者 实现、@审查 审查');
+    expect(line({ waitingFor: [wait('a', 'rework'), wait('a', 'rework')] })).toBe('等待 @作者 修改');
+    expect(line({ waitingFor: [wait('a', 'check')], state: 'checking' })).toBe('等待 @作者 的交付检查');
+    expect(line({ waitingFor: [wait('a', 'reply')], background: { ['lead' as SeatId]: 2 } })).toBe('主控后台运行 2 项 · 等待 @作者 回复');
+    expect(line({ background: { ['lead' as SeatId]: 2 } }, true)).toBeNull();
+    expect(line({ state: 'idle' })).toBe('本轮已完成，等你回复');
+    expect(line({ state: 'idle', leadStopReason: 'interrupted' })).toBe('本轮已停止，等你回复');
+    expect(line({ state: 'idle', leadStopReason: null })).toBeNull();
+    expect(line({ state: 'stalled', openAssignments: 2 })).toBe('有 2 项派工未完成，但没有成员在工作');
+    expect(line({ state: 'paused' })).toBe('任务已暂停，发消息可继续');
+    for (const state of ['needs_user', 'quota_blocked', 'failed', 'host_interrupted', 'completed'] as const)
+      expect(line({ state })).toBeNull();
   });
 
   it('keeps both live and persisted turn_avg token rates visible', () => {

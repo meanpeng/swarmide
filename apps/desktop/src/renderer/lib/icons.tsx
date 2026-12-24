@@ -9,6 +9,7 @@ export { ArrowDownIcon as ArrowDown } from '@phosphor-icons/react/dist/csr/Arrow
 export { ArrowElbowDownLeftIcon as CornerDownLeft } from '@phosphor-icons/react/dist/csr/ArrowElbowDownLeft';
 export { ArrowElbowDownRightIcon as CornerDownRight } from '@phosphor-icons/react/dist/csr/ArrowElbowDownRight';
 export { ArrowElbowUpLeftIcon as CornerUpLeft } from '@phosphor-icons/react/dist/csr/ArrowElbowUpLeft';
+export { ArrowLeftIcon as ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 export { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 export { ArrowSquareOutIcon as ExternalLink } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 export { ArrowUUpLeftIcon as Undo2 } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';

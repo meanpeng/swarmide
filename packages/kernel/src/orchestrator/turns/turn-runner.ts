@@ -162,7 +162,7 @@ export class TurnRunner {
   async executeTurn(seat: Seat, turnState: ActiveTurnState): Promise<void> {
     const { store } = this.ctx;
     try {
-      const ready = this.deps.wtFlow.needsWorktree(seat) ? await this.deps.wtFlow.ensureSeatWorktree(seat.taskId, seat.id) : seat;
+      const ready = this.deps.wtFlow.needsPreparation(seat) ? await this.deps.wtFlow.prepareSeat(seat) : seat;
       if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState)) return;
       let { handle, relayContext } = await this.sessions.ensureHandle(ready, turnState);
       while (this.deps.turns.isCurrent(seat.id, turnState)) {
@@ -191,7 +191,8 @@ export class TurnRunner {
       if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState)) return;
       const update = contractUpdate(handle, store.tasks.getTask(seat.taskId)?.contract ?? null);
       if (update) turnState.contractUpdate = update;
-      const turnText = [relayContext, update?.text, batch.text, recall?.text].filter(Boolean).join('\n\n');
+      const environment = this.deps.wtFlow.environments.notice(ready);
+      const turnText = [relayContext, update?.text, environment?.text, batch.text, recall?.text].filter(Boolean).join('\n\n');
       if (recall) this.pendingRecalls.set(turnState, recall);
       turnState.launchState = 'sending';
       const turnId = await this.ctx.adapters[seat.model.backend].send(handle, {
@@ -200,6 +201,7 @@ export class TurnRunner {
       });
       turnState.launchState = 'sent';
       turnState.turnId = turnId;
+      environment?.delivered();
       // 发送期间回合被取消（用户关闭提问暂停任务）：确认启动后补发中断，避免模型在暂停状态继续执行。
       if (turnState.cancelled) {
         await this.sessions.interruptHandle(handle.sessionId).catch(() => false);

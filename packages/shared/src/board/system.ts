@@ -167,6 +167,13 @@ export type SystemPayload =
     >
   | Sys<'stall', TaskA, { stage: 1; pendingWork: string }>
   // ── previously body-only writes; payloads added in contract v5 stage 2A-6 ──
+  // ── worktree initialization (worktree-environments.ts); seatId is null for a forked task's lead worktree ──
+  | Sys<
+      'environment_failed',
+      TaskA,
+      { seatId: SeatId | null; runId: string; reason: string; exitCode: number | null; durationMs: number; log: string }
+    >
+  | Sys<'environment_ready', TaskA, { seatId: SeatId | null; runId: string; durationMs: number }>
   | Sys<'foreign_commit', TurnA | TaskA, { seatId: SeatId; from: string; to: string }> // turn-runner.ts
   | Sys<
       'context_compact_requested',

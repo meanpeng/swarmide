@@ -87,6 +87,12 @@ export async function discardWorktreeCheckout(repoRoot: string, wtPath: string, 
   if (createdBranch) await gitExec(repoRoot, ['branch', '-D', branch]).catch(() => undefined);
 }
 
+/** Real Git directories behind a checkout: its own (for a linked worktree) and the shared one. */
+export async function gitDirsOf(dir: AbsPath): Promise<string[]> {
+  const out = await gitOrThrow(dir, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']);
+  return [...new Set(out.split('\n').filter(Boolean))];
+}
+
 /** Commit identity for merges and commits the kernel makes on behalf of members. */
 export const GIT_ID = ['-c', 'user.name=SwarmIDE Kernel', '-c', 'user.email=kernel@swarmide.local'];
 

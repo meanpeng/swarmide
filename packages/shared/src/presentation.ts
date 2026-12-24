@@ -95,6 +95,8 @@ export const PRESENTATION = {
   'system:command_claim': p('process', 'assignment'),
   'system:command_response': p('process', 'assignment', 'info', EVIDENCE),
   'system:stall': p('process', 'task', 'warn'),
+  'system:environment_failed': p('process', 'task', 'warn'),
+  'system:environment_ready': p('process', 'task'),
   'system:foreign_commit': p('process', 'turn', 'warn'),
   'system:context_compact_requested': p('process', 'task'),
   'system:quota_retry_failed': p('process', 'gate', 'error'),

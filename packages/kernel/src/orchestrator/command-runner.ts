@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CHECK_TIMEOUT_MS, removeDirTree, spawnCapturedProcess } from './checks/review-check-runner';
+import { gitDirsOf } from '../worktree/git';
 import { parseShellLine, unwrapShell } from './shell-safety';
 
 /**
@@ -138,7 +139,16 @@ const real = (p: string) => {
     return path.resolve(p);
   }
 };
-const expandHome = (p: string, home: string) => (p === '~' ? home : p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
+export const expandHome = (p: string, home: string) => (p === '~' ? home : p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
+
+const protectionRules = (root: string, gitDirs: readonly string[], keep: readonly string[]): string[] => [
+  ...[...new Set([root, ...keep].flatMap((p) => [p, real(p)]))].map(
+    (p) => `(deny file-write-create file-write-unlink (literal ${sbString(p)}))`,
+  ),
+  ...[
+    ...new Set([path.join(root, '.git'), ...gitDirs].flatMap((p) => [p, path.join(real(path.dirname(p)), path.basename(p)), real(p)])),
+  ].map((p) => `(deny file-write* (subpath ${sbString(p)}))`),
+];
 
 /** Seatbelt profile: everything allowed except credential reads, writes outside `writable`, and (optionally) network. */
 export function commandSandboxProfile(o: {
@@ -146,6 +156,13 @@ export function commandSandboxProfile(o: {
   denyRead: readonly string[];
   network: boolean;
   home: string;
+  /**
+   * The checkout the command works in. The kernel runs Git there later, outside any sandbox, so its Git link and Git
+   * directories stay read-only and the root cannot be replaced: a command must not point Git at a repository of its own.
+   */
+  checkout: { root: string; gitDirs: readonly string[] };
+  /** Writable directories that must not themselves be removed, renamed or replaced. */
+  keep?: readonly string[];
 }): string {
   const deny = [
     ...new Set(
@@ -161,13 +178,15 @@ export function commandSandboxProfile(o: {
     '(allow default)',
     `(deny file-write* (require-all ${writable.map((w) => `(require-not (subpath ${sbString(w)}))`).join(' ')} (require-not (subpath "/dev"))))`,
     ...deny.map((p) => `(deny file-read* (subpath ${sbString(p)}))`),
+    // Later rules win. The root itself may not be renamed or replaced either: a new directory could bring its own `.git`.
+    ...protectionRules(o.checkout.root, o.checkout.gitDirs, o.keep ?? []),
     ...(o.network ? [] : ['(deny network*)']),
   ].join('\n');
 }
 
 /** Appended to a failed run's report so the member and the lead stop retrying what this environment cannot do. */
 export const COMMAND_ENV_NOTE =
-  '代执行环境说明：读权限与成员沙箱相同（HOME 是真实家目录，但凭证目录与密钥文件不可读），只能写你的工作树和一次性临时目录，未获批时断网，环境变量只保留 PATH、HOME 和 LANG，单次最长 120 秒。无头浏览器和共享内存在这里可用，访问本机端口需获批联网。写到草稿目录等工作树外的路径会失败：把脚本、浏览器配置目录和输出改到工作树内再申请；缺少依赖时用装有依赖的解释器绝对路径。因其余限制失败的命令，换个写法重新申请也不会成功，请改由能访问这些资源的一方处理，或向用户说明。';
+  '代执行环境说明：读权限与成员沙箱相同（HOME 是真实家目录，但凭证目录与密钥文件不可读），只能写你的工作树（其中的 .git 不可写）和一次性临时目录，未获批时断网，环境变量只保留 PATH、HOME 和 LANG，单次最长 120 秒。无头浏览器和共享内存在这里可用，访问本机端口需获批联网。写到草稿目录等工作树外的路径会失败：把脚本、浏览器配置目录和输出改到工作树内再申请；缺少依赖时用装有依赖的解释器绝对路径。因其余限制失败的命令，换个写法重新申请也不会成功，请改由能访问这些资源的一方处理，或向用户说明。';
 
 export const runSandboxedCommand: CommandRunner = async (req) => {
   if (process.platform !== 'darwin' || !fs.existsSync(SANDBOX_EXEC)) {
@@ -179,10 +198,22 @@ export const runSandboxedCommand: CommandRunner = async (req) => {
     };
   }
   if (req.signal.aborted) return { exitCode: null, timedOut: false, output: '', refused: '命令执行已取消' };
+  let gitDirs: string[];
+  try {
+    gitDirs = await gitDirsOf(req.cwd);
+  } catch {
+    return { exitCode: null, timedOut: false, output: '', refused: '无法确认工作树的 Git 目录，不能保证命令不改动它，已拒绝执行' };
+  }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-cmd-'));
   const home = os.homedir();
   try {
-    const profile = commandSandboxProfile({ writable: [req.cwd, scratch], denyRead: req.denyRead, network: req.network, home });
+    const profile = commandSandboxProfile({
+      writable: [req.cwd, scratch],
+      denyRead: req.denyRead,
+      network: req.network,
+      home,
+      checkout: { root: req.cwd, gitDirs },
+    });
     // The member's own sandbox keeps the real HOME and relies on the read-deny list; so does this run, so whatever the
     // member can use (user-level packages, browser and toolchain caches) works here too. Credential files stay
     // unreadable through the same list, HOME stays unwritable, and no variable beyond this minimal set is inherited.

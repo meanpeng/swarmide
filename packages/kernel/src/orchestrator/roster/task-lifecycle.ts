@@ -12,13 +12,13 @@ import type {
   SeatId,
   Task,
   TaskId,
-  TaskSummary,
   WorktreeInfo,
 } from '@swarmide/shared';
 import { emptyCharter } from '../../db/store';
 import { KernelError } from '../../errors';
 import { newId } from '../../util/ids';
 import type { GitCheckpoint } from '../../worktree/checkpoints';
+import { markEnvironmentPending } from '../../worktree/environment-store';
 import type { CheckpointForkOrigin } from '../turns/checkpoint-history';
 import { emitSeat, emitTask, requireTask, type OrchestratorContext } from '../context';
 import { makeSeat, resolveCheckTargets, type RosterServiceDeps } from './roster-shared';
@@ -37,10 +37,6 @@ export class TaskLifecycle {
     private readonly workspaceSync: WorkspaceRosterSyncPort,
     private readonly retryPendingWorktreeCleanups: (taskId?: TaskId) => Promise<void>,
   ) {}
-
-  listTasks(opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
-    return this.ctx.store.tasks.listTaskSummaries(opts);
-  }
 
   async createTask(
     params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile },
@@ -102,6 +98,8 @@ export class TaskLifecycle {
         if (worktree) {
           store.tasks.updateTask(taskId, { integrationBranch: worktree.branch, baseSha: worktree.baseSha }, now);
           store.runtime.insertWorktree(worktree);
+          // A forked task's lead works in this worktree, unlike the integration worktree of an ordinary task.
+          markEnvironmentPending(store, worktree);
         }
         if (fork) {
           forkEvent = store.board.appendEvent({
@@ -122,6 +120,7 @@ export class TaskLifecycle {
     emitTask(this.ctx, taskId);
     if (forkWorktree) this.ctx.emit('worktree/updated', { worktree: forkWorktree });
     if (forkEvent) this.ctx.emit('board/appended', { event: forkEvent });
+    if (forkWorktree) this.deps.wtFlow.environments.begin(leadSeat);
     this.ctx.emit('seat/updated', { seat: leadSeat });
     const inheritedSeatIds: CreatedTaskSnapshot['inheritedSeatIds'] = {};
     for (const [srcId, seat] of inherited) {
@@ -179,7 +178,7 @@ export class TaskLifecycle {
     const { store } = this.ctx;
     requireTask(store, taskId);
     store.tasks.updateTask(taskId, { status: 'archived' }, this.ctx.now());
-    const checksStopped = this.deps.checks.cancel(taskId);
+    const checksStopped = Promise.all([this.deps.checks.cancel(taskId), this.deps.wtFlow.environments.stop(taskId)]);
     this.deps.sessions.revokeTaskMcp(taskId);
     for (const turn of this.deps.turns.cancelPendingStartupTurns(taskId)) {
       this.deps.steer.clear(turn.seatId);

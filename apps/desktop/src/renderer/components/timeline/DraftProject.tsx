@@ -2,6 +2,7 @@ import { ChevronRight, Folder, X } from '@/lib/icons';
 import { Button } from '@/components/ui';
 import { shortenPath } from '../../lib/avatars';
 import { useSwarmActions } from '../../store/SwarmContext';
+import { isTaskBusy } from '../../store/taskState';
 import { useShallowSwarm } from '../useShallowSelector';
 
 /** Project of the new task, on the composer's lower edge. Without one the task is a pure chat. */
@@ -67,7 +68,7 @@ export function DraftResumeList() {
   const { selectTask } = useSwarmActions();
   const { projectDir, tasks } = useShallowSwarm((s) => ({ projectDir: s.draftConfig.projectDir ?? null, tasks: s.tasks }));
   const going = projectDir
-    ? tasks.filter((t) => t.projectDir === projectDir && t.status === 'active' && (t.anyRunning || t.todoCount > 0))
+    ? tasks.filter((t) => t.projectDir === projectDir && t.status === 'active' && (isTaskBusy(t) || t.todoCount > 0))
     : [];
   if (going.length === 0) return null;
   return (

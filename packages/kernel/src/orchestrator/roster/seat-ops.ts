@@ -252,7 +252,7 @@ export class SeatOps {
     const { store } = this.ctx;
     this.state.retiring.add(seat.id);
     try {
-      await this.deps.checks.cancel(seat.taskId, seat.id);
+      await Promise.all([this.deps.checks.cancel(seat.taskId, seat.id), this.deps.wtFlow.environments.stop(seat.taskId, seat.id)]);
       return await this.deps.assignments.runSeatExclusive(seat.taskId, seat.id, async () => {
         await this.ctx.worktrees.assertRemovableWorktree(seat.taskId, seat.id, { discardUnmergedWork });
         await this.deps.terminals.closeSeat(seat.taskId, seat.id);

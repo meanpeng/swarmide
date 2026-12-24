@@ -1,4 +1,5 @@
 import type { DraftAttachment, RpcFrame } from '@swarmide/shared';
+import type { PreviewBlockedEvent, PreviewOpenResult } from './preview';
 
 export interface DesktopRuntimeInfo {
   isElectron: boolean;
@@ -48,6 +49,12 @@ export interface SwarmDesktopApi {
   saveClipboardImage?(opts: { base64: string; mimeType: string; name?: string }): Promise<DraftAttachment | null>;
   readImageDataUrl?(filePath: string): Promise<string | null>;
   getPathForFile?(file: File): string | null;
+  /** Grants the preview guest one file and its folder tree under `root`; release the returned address when done. */
+  previewOpen?(root: string, path: string): Promise<PreviewOpenResult>;
+  previewRelease?(url: string): Promise<void>;
+  /** Opens a previewable file with the system's default app. */
+  previewOpenDefault?(root: string, path: string): Promise<{ ok: boolean; error?: string }>;
+  onPreviewBlocked?(listener: (event: PreviewBlockedEvent) => void): () => void;
   /** Mirrors the appearance setting to Electron's `nativeTheme.themeSource`. */
   setThemeSource?(source: 'system' | 'light' | 'dark'): Promise<void>;
 }

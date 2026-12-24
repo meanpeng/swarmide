@@ -11,6 +11,7 @@ import { KernelError, toRpcError } from '../errors';
 import type { Coordinator } from '../orchestrator/coordinator';
 import type { KernelEvents } from '../util/kernel-events';
 import { createKnowledgeHandlers } from './handlers/knowledge';
+import { createProjectEnvHandlers } from './handlers/project-env';
 import { createReviewGateHandlers } from './handlers/review-gate';
 import { createTaskBoardHandlers } from './handlers/task-board';
 import { createTeamSessionHandlers } from './handlers/team-session';
@@ -41,6 +42,7 @@ export class RpcDispatcher {
       ...createReviewGateHandlers(this.orch),
       ...createKnowledgeHandlers(this.orch),
       ...createWorkspaceHandlers(this.orch),
+      ...createProjectEnvHandlers(this.orch),
     };
   }
 

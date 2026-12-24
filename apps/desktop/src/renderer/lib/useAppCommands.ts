@@ -103,6 +103,9 @@ export function useAppCommands(): { run: (id: CommandId) => void; exportActiveTa
         case 'view.files':
           needTask(() => actions.setCenterTab('files'));
           break;
+        case 'view.preview':
+          needTask(() => actions.setCenterTab('preview'));
+          break;
         case 'panel.toggleRight':
           actions.setRightPanelOpen(!st.rightPanelOpen);
           break;

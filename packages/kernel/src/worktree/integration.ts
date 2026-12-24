@@ -4,6 +4,8 @@ import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import type { KeyedMutex } from '../util/emitter';
 import { shortOf } from '../util/ids';
+import { assertNoLocalCommits, deliveryStatus, stageDelivery, unstageLocalPaths } from './delivery-paths';
+import { localPathsOf } from './environment-store';
 import { dirtyFiles, GIT_ID, gitExec, gitOrThrow, isAncestor, revParse, SHA_RE, unmergedFiles } from './git';
 import { syncStashRef, syncWorktreeWithPrivateStash } from './private-stash';
 import type { AutoCommitResult, IntegrateResult, SyncResult } from './worktree-types';
@@ -54,10 +56,14 @@ export async function commitSeatWork(
   const wt = deps.store.runtime.worktree(taskId, worktreeSeatId);
   if (!wt || !fs.existsSync(wt.path)) return null;
   return deps.mutex.run(wt.repoRoot, async () => {
-    const [statusOut, currentHead] = await Promise.all([
-      gitOrThrow(wt.path, ['status', '--porcelain', '--untracked-files=all']),
-      revParse(wt.path),
-    ]);
+    const local = localPathsOf(deps.store, wt.path);
+    if (local.length > 0) {
+      const integration = wt.seatId ? deps.store.runtime.worktree(taskId, null) : null;
+      const base = integration && fs.existsSync(integration.path) ? await revParse(integration.path) : wt.baseSha;
+      await assertNoLocalCommits(wt.path, base, local);
+      await unstageLocalPaths(wt.path, local);
+    }
+    const [statusOut, currentHead] = await Promise.all([deliveryStatus(wt.path, local), revParse(wt.path)]);
     assertSeatNotFrozen(deps.store, taskId, seat.id);
     validate?.();
     if (!statusOut.trim()) {
@@ -65,7 +71,7 @@ export async function commitSeatWork(
       deps.store.runtime.updateWorktree(wt.path, { headSha: currentHead });
       return { committed: false, sha: currentHead, diffStat };
     }
-    await gitOrThrow(wt.path, ['add', '-A']);
+    await stageDelivery(wt.path, local);
     const clean = summary.replace(/\r?\n/g, ' ').trim().slice(0, 120) || `Delivery from ${seat.handle}`;
     const msg = `[${seat.handle}] ${clean}\n\nCo-authored-by: ${seat.handle} (${seat.model.modelId}) <${seat.id}@swarmide.local>\n`;
     const commitRes = await gitExec(wt.path, [...GIT_ID, 'commit', '-m', msg]);
@@ -85,7 +91,7 @@ export async function inspectSeatDelivery(deps: WorktreeSyncDeps, taskId: TaskId
     const cur = deps.store.runtime.worktree(taskId, seatId);
     if (!cur || cur.path !== wt.path || !fs.existsSync(cur.path)) throw new KernelError('conflict', '成员工作树已变化，请重新准备验证');
     const sha = await revParse(cur.path);
-    const status = await gitOrThrow(cur.path, ['status', '--porcelain', '--untracked-files=all']);
+    const status = await deliveryStatus(cur.path, localPathsOf(deps.store, cur.path));
     const finalSha = await revParse(cur.path);
     if (status || finalSha !== sha) throw new KernelError('conflict', '验证要求工作树干净且 HEAD 一致，请重新准备并运行验证');
     return { path: cur.path, sha };
@@ -174,6 +180,7 @@ export async function syncSeatWorktreeFromIntegration(
     if (seatDirty.size > 0) {
       if (!opts.stashDirty)
         return skip('写岗工作树有未提交改动，未自动同步（避免覆盖作者工作；可传入 stashDirty: true 尝试安全暂存并同步）', seatHead);
+      await unstageLocalPaths(seatWt.path, localPathsOf(deps.store, seatWt.path));
       const synced = await syncWorktreeWithPrivateStash({
         seatPath: seatWt.path,
         seatHead,

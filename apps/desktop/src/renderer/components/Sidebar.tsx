@@ -7,7 +7,7 @@ import { useSwarmActions, useSwarmSelector, type LiveSeatStream } from '../store
 import { useShallowSwarm } from './useShallowSelector';
 import { shortenPath } from '../lib/avatars';
 import { deriveTaskStatus, formatRelativeTime } from '../lib/metricsFormat';
-import { taskTodoCount } from '../store/taskState';
+import { isTaskBusy, taskTodoCount } from '../store/taskState';
 
 const COLLAPSED_GROUPS_KEY = 'swarmide:sidebarCollapsedGroups:v1';
 export const PURE_CHAT_GROUP_KEY = '__pure_chat__';
@@ -67,7 +67,7 @@ export function groupTasksByWorkspace(
       map.set(key, group);
     }
     (task.status === 'completed' ? group.endedTasks : group.activeTasks).push(task);
-    if (task.anyRunning || (liveStreamsByTask[task.id] && Object.keys(liveStreamsByTask[task.id]!).length > 0)) group.anyRunning = true;
+    if (isTaskBusy(task) || (liveStreamsByTask[task.id] && Object.keys(liveStreamsByTask[task.id]!).length > 0)) group.anyRunning = true;
     group.pendingApprovals += taskTodoCount(task);
     if (task.updatedAt > group.latestUpdatedAt) group.latestUpdatedAt = task.updatedAt;
   }
@@ -138,7 +138,7 @@ export function Sidebar() {
   }, [openArchive, listArchivedTasks, pushNotice]);
   const changeArchive = async (id: TaskId, task?: TaskSummary) => {
     if (busy) return;
-    if (task && (task.anyRunning || liveStreamPresence[id]) && !window.confirm('任务仍在运行，归档会中止运行。确认归档？')) return;
+    if (task && (isTaskBusy(task) || liveStreamPresence[id]) && !window.confirm('任务仍在运行，归档会中止运行。确认归档？')) return;
     setBusy(true);
     try {
       if (task) {
@@ -199,13 +199,13 @@ export function Sidebar() {
   const renderTaskRow = (task: TaskSummary, isEnded = false) => {
     const isSelected = primaryNav === 'task' && activeTaskId === task.id;
     const isEditing = editingTaskId === task.id;
-    const isTaskRunning = task.anyRunning || Boolean(liveStreamPresence[task.id]);
     const hasError = task.failedSeatCount > 0;
     const todoCount = taskTodoCount(task);
     const status = deriveTaskStatus({
-      isRunning: isTaskRunning,
+      activityState: task.activityState,
+      backgroundTaskCount: task.backgroundTaskCount,
+      streaming: Boolean(liveStreamPresence[task.id]),
       pendingCount: todoCount,
-      completed: task.status === 'completed',
       hasError,
     });
     const rowTitle = `${task.title} · 状态：${status.label} · 更新于 ${formatRelativeTime(task.updatedAt)} (${new Date(task.updatedAt).toLocaleString()})`;

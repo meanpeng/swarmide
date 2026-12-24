@@ -42,6 +42,7 @@ export const CODEX_CAPABILITIES: Omit<EngineCapabilities, 'cliVersion'> = {
   quota: 'poll',
   liveModelSwitch: true,
   readOnlyEnforcement: 'cli',
+  backgroundTasks: 'unknown',
   sandbox: 'cli',
 };
 

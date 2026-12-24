@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { useSeatLiveStream } from '../../store/SwarmContext';
 import type { ToolStep, ToolTiming } from '../../store/timelineTypes';
 import { MarkdownContent } from '../MarkdownContent';
+import { SeatLinkBase } from '../SeatLinkBase';
 import { PlainMessageText } from '../PlainMessageText';
 import { AttachmentStrip } from '../AttachmentStrip';
 import { StaffingCard } from '../cards/StaffingCard';
@@ -163,7 +164,11 @@ function LiveMemberWorkCard({
   ...props
 }: Omit<React.ComponentProps<typeof MemberWorkCard>, 'liveLine'> & { fallbackLine?: string }) {
   const stream = useSeatLiveStream(props.runtime === 'running' ? props.senderSeatId : null);
-  return <MemberWorkCard {...props} liveLine={stream?.lastLine || fallbackLine} />;
+  return (
+    <SeatLinkBase seatId={props.senderSeatId}>
+      <MemberWorkCard {...props} liveLine={stream?.lastLine || fallbackLine} />
+    </SeatLinkBase>
+  );
 }
 
 function renderGateCard(
@@ -503,6 +508,8 @@ export const TIMELINE_RENDERERS = {
   'system:command_claim': renderCommandRequestEvent,
   'system:command_response': renderCommandRequestEvent,
   'system:stall': renderSystemEvent,
+  'system:environment_failed': renderSystemEvent,
+  'system:environment_ready': renderSystemEvent,
   'system:foreign_commit': renderSystemEvent,
   'system:context_compact_requested': renderSystemEvent,
   'system:quota_retry_failed': renderSystemEvent,

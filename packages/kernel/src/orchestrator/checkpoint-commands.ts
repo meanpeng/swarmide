@@ -1,5 +1,6 @@
 import type { CommandParams, TaskId, TaskSnapshot } from '@swarmide/shared';
 import { KernelError } from '../errors';
+import { markEnvironmentPending } from '../worktree/environment-store';
 import type { BackgroundChecks } from './checks/background-checks';
 import type { OrchestratorContext } from './context';
 import type { DecisionGates } from './gates';
@@ -46,9 +47,10 @@ export class CheckpointCommands {
     const seat = this.deps.checkpoints.rollbackSeat(params);
     if (this.deps.checkpoints.isTaskCheckpoint(params)) return this.rollbackTask(params);
     return this.deps.wtFlow.track(seat.taskId, () =>
-      this.deps.sessions.withCheckpointRollback(seat, () =>
-        this.deps.checkpoints.rollback(params, seat, () => this.deps.sessions.dropSeatSession(seat)),
-      ),
+      this.deps.sessions.withCheckpointRollback(seat, async () => {
+        await this.deps.wtFlow.environments.stop(seat.taskId, seat.id);
+        return this.deps.checkpoints.rollback(params, seat, () => this.deps.sessions.dropSeatSession(seat));
+      }),
     );
   }
 
@@ -65,6 +67,7 @@ export class CheckpointCommands {
           await Promise.all([
             ...seats.map((seat) => this.deps.sessions.stopForTaskRollback(seat)),
             this.deps.wtFlow.settled(taskId),
+            this.deps.wtFlow.environments.stop(taskId),
             this.deps.checks.cancel(taskId),
           ]);
           // Second pass: tracked operations already in flight (MCP tool calls, staffing, model switches) may hire seats,
@@ -73,6 +76,7 @@ export class CheckpointCommands {
           await Promise.all([
             ...this.ctx.store.tasks.listSeats(taskId).map((seat) => this.deps.sessions.stopForTaskRollback(seat)),
             this.deps.checks.cancel(taskId),
+            this.deps.wtFlow.environments.stop(taskId),
           ]);
         },
         (seat) =>
@@ -85,6 +89,7 @@ export class CheckpointCommands {
           if (!origin || origin.isolatedWorktree === false || this.ctx.store.runtime.worktree(taskId, null)) return;
           const worktree = await this.ctx.worktrees.ensureIntegration(taskId);
           if (!worktree) throw new KernelError('conflict', '分叉任务的独立工作树已不可用');
+          markEnvironmentPending(this.ctx.store, worktree);
           this.ctx.emit('worktree/updated', { worktree });
         },
         (seatIds) => this.deps.seatPlans.clearTask(taskId, seatIds),

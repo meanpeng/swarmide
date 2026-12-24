@@ -104,6 +104,7 @@ export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen:
       streams.applySummary(payload.summary);
     }),
     onBuf('idleRoster/updated', (payload, eventSeq) => activeTask.applyProjection(c, { kind: 'idleRoster/updated', eventSeq, ...payload })),
+    onBuf('activity/updated', (payload, eventSeq) => activeTask.applyProjection(c, { kind: 'activity/updated', eventSeq, ...payload })),
     onBuf('turn/item', (item) => {
       streams.applyTurnItem(item);
     }),

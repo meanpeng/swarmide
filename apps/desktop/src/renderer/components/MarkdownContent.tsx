@@ -12,6 +12,8 @@ import { Check, Copy } from '@/lib/icons';
 import { Button } from '@/components/ui';
 import { formatLocalFileTitle, isRelativeFileHref, parseLocalFileLink } from '../lib/localFileLink';
 import { openLocalFile, showFileContextMenu } from '../lib/localFileOpener';
+import { openWebLink } from '../lib/webLinkOpener';
+import { isLoopbackUrl } from '../../shared/preview';
 import { MarkdownImage } from './MarkdownImage';
 import { SeatMention } from './SeatMention';
 import { highlightCode, useHighlightLanguage } from './highlight';
@@ -71,7 +73,13 @@ export function LocalFileAnchor({
       href={href}
       target="_blank"
       rel="noreferrer"
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!href || !isLoopbackUrl(href)) return;
+        e.preventDefault();
+        openWebLink(href);
+      }}
+      onContextMenu={(e) => href && /^https?:/i.test(href) && showFileContextMenu(e, { url: href })}
       className="text-info-subtle-foreground underline decoration-info/40 underline-offset-2 hover:text-info"
     >
       {children}
@@ -280,6 +288,8 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
         text.includes('\n') ||
         Boolean(node?.position && node.position.start.line !== node.position.end.line);
       if (isBlock) return <CodeBlock language={match?.[1] ?? null} code={text} compact={compact} />;
+      // Agents usually write a dev server's address as inline code; keep it one click away.
+      const content = interactiveLinks && isLoopbackUrl(text) ? <LocalFileAnchor href={text}>{children}</LocalFileAnchor> : children;
       return (
         <code
           className={
@@ -288,7 +298,7 @@ function buildBlockComponents(compact: boolean, interactiveLinks: boolean): Comp
               : 'mx-0.5 rounded-sm bg-surface px-1 py-0.5 font-mono text-xs text-foreground'
           }
         >
-          {children}
+          {content}
         </code>
       );
     },

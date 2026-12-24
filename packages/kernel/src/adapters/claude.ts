@@ -37,6 +37,7 @@ export const CLAUDE_CAPABILITIES: Omit<EngineCapabilities, 'cliVersion'> = {
   quota: 'push',
   liveModelSwitch: false,
   readOnlyEnforcement: 'cli',
+  backgroundTasks: 'reported',
 };
 
 /** Claude Code stream-json adapter: process lifecycle and the outbound API; inbound mapping lives in `ClaudeEventMapper`. */
@@ -88,6 +89,8 @@ export class ClaudeCodeAdapter extends ClaudeEventMapper implements KernelAdapte
       pendingApprovals: new Map(),
       denied: new Set(),
       tasks: new Map(),
+      background: 0,
+      listsBackground: false,
       controlSeq: 0,
       pendingControl: new Map(),
       turnsCompleted: opts.resumeNativeId ? 1 : 0,
@@ -124,6 +127,9 @@ export class ClaudeCodeAdapter extends ClaudeEventMapper implements KernelAdapte
     });
     const proc = this.deps.spawn(this.requireBin(), args, { cwd: s.opts.cwd, env: childEnv(this.deps.env) });
     s.proc = proc;
+    // Background commands die with the process that started them.
+    s.tasks.clear();
+    this.reportBackground(s, 0);
     s.handle.pid = proc.pid;
     this.trackPid(proc.pid, s.nativeId);
     const subscriptions = new DisposableStore();

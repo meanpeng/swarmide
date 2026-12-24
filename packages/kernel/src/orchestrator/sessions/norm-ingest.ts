@@ -195,10 +195,14 @@ export class NormIngest {
       case 'turn_end':
         this.runner.handleTurnEnd(ref.taskId, ref.seatId, contentBlocked ? { ...ev, stopReason: 'error' } : ev, rate);
         break;
-      case 'session_closed':
+      case 'session_closed': {
+        const hadBackground = this.sessions.backgroundTasks(ev.sessionId) > 0;
         this.sessions.markExited(ev);
         this.runner.handleSessionExit(ref.taskId, ref.seatId, ev);
+        // Background commands held the stall check back; without a turn nothing else would run it now.
+        if (hadBackground && !turn) this.deps.checkStall(ref.taskId);
         break;
+      }
     }
   }
 }

@@ -1,3 +1,5 @@
+import { useContext } from 'react';
+import { LinkBaseDirContext } from '../MarkdownContent';
 import { openLocalFile, showFileContextMenu } from '../../lib/localFileOpener';
 import { FileCode2, FilePlus2 } from '@/lib/icons';
 import type { TurnFiles } from '@swarmide/shared';
@@ -24,6 +26,8 @@ export const hasTurnFileDetails = (files: TurnFiles | undefined): boolean =>
 
 /** Changed files of a turn, shown inside the expanded process row. */
 export function TurnFilesList({ files, projectDir, onOpenDiff }: { files: TurnFiles; projectDir: string | null; onOpenDiff?: () => void }) {
+  // A member's turn runs in its own worktree, which the surrounding SeatLinkBase provides.
+  const baseDir = useContext(LinkBaseDirContext) ?? projectDir;
   if (files.status !== 'observed' || files.items.length === 0) return null;
   return (
     <div data-testid="turn-change-summary" className="text-xs">
@@ -42,7 +46,7 @@ export function TurnFilesList({ files, projectDir, onOpenDiff }: { files: TurnFi
       </div>
       <ul data-testid="turn-change-summary-files" className="mt-0.5">
         {files.items.map((c) => {
-          const abs = resolvePath(c.path, projectDir);
+          const abs = resolvePath(c.path, baseDir);
           const Icon = c.untracked ? FilePlus2 : FileCode2;
           return (
             <li key={c.path}>

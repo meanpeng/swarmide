@@ -11,7 +11,6 @@ import type {
   StaffingRow,
   Task,
   TaskId,
-  TaskSummary,
 } from '@swarmide/shared';
 import type { GitCheckpoint } from '../../worktree/checkpoints';
 import type { CheckpointForkOrigin } from '../turns/checkpoint-history';
@@ -45,10 +44,6 @@ export class RosterService {
     this.seatOps = new SeatOps(this.ctx, this.deps, this.state, this.workspaceSync);
     this.tasks = new TaskLifecycle(this.ctx, this.deps, this.workspaceSync, (taskId) => this.seatOps.retryPendingWorktreeCleanups(taskId));
     this.staffing = new StaffingService(this.ctx, this.deps, this.state, this.workspaceSync);
-  }
-
-  listTasks(opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
-    return this.tasks.listTasks(opts);
   }
 
   createTask(

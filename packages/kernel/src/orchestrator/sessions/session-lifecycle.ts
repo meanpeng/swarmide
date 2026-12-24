@@ -36,6 +36,8 @@ interface SessionLifecycleDeps {
   readonly ledger: AutoApprovalLedger;
   readonly experience: ExperienceService;
   readonly steer: SteerRequests;
+  /** Background counts live only in memory, so the projection is told directly. */
+  backgroundChanged(taskId: TaskId): void;
 }
 
 interface ClosingTurnHooks {
@@ -95,8 +97,19 @@ export class SessionLifecycle {
   backgroundTasks(id: EngineSessionId): number {
     return this.bgTasks.get(id) ?? 0;
   }
+  /** Null when the session is live on a backend that does not report background commands. */
+  observedBackgroundTasks(id: EngineSessionId): number | null {
+    const h = this.handles.get(id);
+    if (!h) return 0;
+    return this.ctx.adapters[h.backend].capabilities.backgroundTasks === 'reported' ? this.backgroundTasks(id) : null;
+  }
   setBackgroundTasks(id: EngineSessionId, running: number): void {
-    this.bgTasks.set(id, running);
+    // A late report must not revive the count of a session that is closed or closing.
+    if (running === this.backgroundTasks(id) || (running > 0 && (!this.handles.has(id) || this.closingSessions.has(id)))) return;
+    if (running > 0) this.bgTasks.set(id, running);
+    else this.bgTasks.delete(id);
+    const ref = this.sessionToSeat.get(id);
+    if (ref) this.deps.backgroundChanged(ref.taskId);
   }
   isTurnActive(id: EngineSessionId): boolean {
     const h = this.handles.get(id);
@@ -107,6 +120,7 @@ export class SessionLifecycle {
   }
 
   private forgetHandle(id: EngineSessionId): void {
+    this.setBackgroundTasks(id, 0);
     this.handles.delete(id);
     this.sessionPermissions.delete(id);
     this.sessionCharters.delete(id);
@@ -135,6 +149,7 @@ export class SessionLifecycle {
 
   clearHandles(): void {
     this.handles.clear();
+    this.bgTasks.clear();
     this.sessionPermissions.clear();
     this.sessionCharters.clear();
     this.sessionTools.clear();
@@ -360,7 +375,6 @@ export class SessionLifecycle {
     this.sessionToSeat.delete(sessionId);
     this.deps.turns.forgetSession(sessionId);
     this.rateMeters.delete(sessionId);
-    this.bgTasks.delete(sessionId);
     this.deps.experience.clearSessionRecall(sessionId);
     this.ctx.store.runtime.updateSession(sessionId, { state: 'closed', closedAt: this.ctx.now() });
     emitSession(this.ctx, sessionId);

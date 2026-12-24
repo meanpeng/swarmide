@@ -6,6 +6,7 @@ import { KernelError } from '../errors';
 import type { KeyedMutex } from '../util/emitter';
 import { shortOf } from '../util/ids';
 import { assertManagedCheckout, captureCheckpoint, forkCheckpointBase, restoreCheckpoint, type GitCheckpoint } from './checkpoints';
+import { localPathsOf } from './environment-store';
 import { gitExec, gitOrThrow } from './git';
 
 export interface TaskWorktreeRestore {
@@ -28,14 +29,14 @@ const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const isAncestor = async (dir: AbsPath, a: string, b: string) => (await gitExec(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
 
 export async function captureTurnCheckpoint(
-  deps: Pick<CheckpointRestoreDeps, 'mutex'>,
+  deps: Pick<CheckpointRestoreDeps, 'mutex' | 'store'>,
   wt: WorktreeInfo,
   projectDir: AbsPath,
   ref: string,
 ): Promise<void> {
   await deps.mutex.run(wt.repoRoot, async () => {
     const head = await assertManagedCheckout(wt, projectDir);
-    await captureCheckpoint(wt.path, ref, head);
+    await captureCheckpoint(wt.path, ref, head, localPathsOf(deps.store, wt.path));
   });
 }
 
@@ -70,7 +71,7 @@ export async function restoreTurnCheckpoint(
       }
     }
     await closeSession();
-    const previous = await captureCheckpoint(current.path, recoveryRef, head);
+    const previous = await captureCheckpoint(current.path, recoveryRef, head, localPathsOf(deps.store, current.path));
     await restoreCheckpoint(current, previous, checkpoint, recoveryRef);
     deps.store.runtime.updateWorktree(current.path, { headSha: checkpoint.head, state: 'ready' });
     return deps.store.runtime.worktree(current.taskId, current.seatId)!;
@@ -96,7 +97,7 @@ export async function restoreTaskCheckpoints(
       }
       if (current.seatId) deps.assertSeatNotFrozen(taskId, current.seatId);
       const head = await assertManagedCheckout(current, projectDir);
-      const previous = await captureCheckpoint(current.path, recoveryRef, head);
+      const previous = await captureCheckpoint(current.path, recoveryRef, head, localPathsOf(deps.store, current.path));
       prepared.push({ ...entry, worktree: current, previous });
     }
 

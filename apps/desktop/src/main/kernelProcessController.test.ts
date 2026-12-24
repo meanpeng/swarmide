@@ -175,6 +175,17 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
       dialog: { showOpenDialog: vi.fn() },
       ipcMain: { handle: (ch: string, fn: (...args: unknown[]) => Promise<unknown>) => handlers.set(ch, fn) },
       MessageChannelMain: vi.fn(),
+      protocol: { registerSchemesAsPrivileged: vi.fn() },
+      session: {
+        fromPartition: () => ({
+          setPermissionRequestHandler: vi.fn(),
+          setPermissionCheckHandler: vi.fn(),
+          setDevicePermissionHandler: vi.fn(),
+          on: vi.fn(),
+          webRequest: { onBeforeRequest: vi.fn() },
+          protocol: { handle: vi.fn() },
+        }),
+      },
       nativeTheme,
       Notification: { isSupported: () => false },
       shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
@@ -203,6 +214,10 @@ describe('Electron main & preload lifecycle and origin trust (B07, B08)', () => 
       await expect(saveText(evt, { path: tmpDir })).rejects.toThrow('粘贴文本无效');
       await expect(saveText(evt, '中'.repeat(7 * 1024 * 1024))).rejects.toThrow('超过');
       expect(() => saveText({ ...evt, senderFrame: { url: rendererUrl } }, text)).toThrow('Untrusted IPC sender');
+      // A preview guest resolves to the same window, but its frame is not the window's own main frame.
+      for (const [channel, handler] of handlers)
+        for (const url of [rendererUrl, 'swarm-preview://token/index.html', 'http://localhost:5173/'])
+          expect(() => handler({ sender: {}, senderFrame: { url } }), channel).toThrow('Untrusted IPC sender');
       const b64 = Buffer.from([1]).toString('base64');
 
       const ctorAtt = (await save(evt, { base64: b64, mimeType: 'constructor' })) as { path: string };

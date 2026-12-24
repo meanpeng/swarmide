@@ -9,10 +9,12 @@ import type { ExperienceUpdatedEvent } from '../experience';
 import type { QuotaSnapshot } from '../metrics';
 import type { EngineEvent, TurnItemEvent } from '../norm-event';
 import type { SeatPlanView } from '../plan';
+import type { TaskActivityView } from '../views/activity';
 import type { AssignmentView } from '../views/assignment';
 import type { AttentionItem } from '../views/attention';
 import type { TurnSummary } from '../views/turn';
 import type { TaskSummary } from '../views/task';
+import type { EnvironmentRun } from '../project-env';
 import type { TerminalId } from './commands';
 
 export interface RpcEvents {
@@ -30,6 +32,7 @@ export interface RpcEvents {
   'approval/updated': { approval: ApprovalRequest };
   'quota/updated': { snapshot: QuotaSnapshot };
   'worktree/updated': { worktree: WorktreeInfo };
+  'projectEnv/updated': { run: EnvironmentRun };
   'merge/checkUpdated': { taskId: TaskId };
   'kernel/notice': { level: 'info' | 'warn' | 'error'; message: string; taskId: TaskId | null };
   'queue/updated': { taskId: TaskId; queue: QueuedMessage[] };
@@ -38,5 +41,6 @@ export interface RpcEvents {
   'terminal/exit': { terminalId: TerminalId; exitCode: number | null };
   'taskSummary/updated': { taskId: TaskId; summary: TaskSummary | null };
   'idleRoster/updated': { taskId: TaskId; idleSeatIds: SeatId[] };
+  'activity/updated': { taskId: TaskId; activity: TaskActivityView };
   'seatPlan/updated': { taskId: TaskId; seatId: SeatId; plan: SeatPlanView | null };
 }

@@ -52,6 +52,46 @@ it('reports task activity and keeps selectable errors across settings and member
   fireEvent.click(screen.getByRole('button', { name: '成员' }));
   expect(screen.getByText('无法打开日志').closest('.select-text')).toBeTruthy();
 });
+it('counts a task with only background commands as active and updates every surface from pushes alone', async () => {
+  const reportActivity = vi.fn(async () => undefined);
+  vi.stubGlobal('swarmDesktop', { reportActivity });
+  const h = createKernelTestHarness();
+  const seed = await seedStandardWorkspace(h, { withoutPendingItems: true });
+  const { client, emit, calls } = wrapKernelClient(h.client);
+  render(<App injectedClient={client} />);
+  await screen.findByTestId('context-headline');
+  const summary = (await h.client.call('task/list', {})).find((t) => t.id === seed.taskUiId)!;
+  const { activity } = await h.client.call('task/get', { taskId: seed.taskUiId });
+  const loads = () => calls.filter((c) => c.method === 'task/get' || c.method === 'task/list').length;
+  const before = loads();
+  const dot = () => screen.getByTestId(`sidebar-task-status-${seed.taskUiId}`);
+  const push = (count: number) => {
+    const state = count ? 'background' : 'idle';
+    const background = count ? { [seed.reviewerId]: count } : {};
+    emit('taskSummary/updated', {
+      taskId: seed.taskUiId,
+      summary: { ...summary, anyRunning: false, failedSeatCount: 0, todoCount: 0, activityState: state, backgroundTaskCount: count },
+    });
+    emit('activity/updated', {
+      taskId: seed.taskUiId,
+      activity: { ...activity, state, waitingFor: [], background, leadStopReason: 'end_turn' },
+    });
+  };
+
+  push(2);
+  expect(dot()).toHaveAttribute('aria-label', '后台运行 2 项');
+  expect(dot()).toHaveAttribute('data-status', 'background');
+  expect(screen.getByTestId(`seat-status-${seed.reviewerId}`)).toHaveTextContent('后台运行 2 项');
+  expect(screen.getByTestId(`team-status-${seed.reviewerId}`)).toHaveTextContent('后台运行 2 项');
+  await waitFor(() => expect(reportActivity).toHaveBeenLastCalledWith(1, expect.any(Number)));
+
+  push(0);
+  expect(screen.getByTestId(`seat-status-${seed.reviewerId}`)).toHaveTextContent('空闲');
+  expect(screen.queryByTestId(`team-status-${seed.reviewerId}`)).not.toBeInTheDocument();
+  expect(screen.getByTestId('task-activity-line')).toHaveTextContent('本轮已完成，等你回复');
+  await waitFor(() => expect(reportActivity).toHaveBeenLastCalledWith(0, expect.any(Number)));
+  expect(loads()).toBe(before);
+});
 it('never saves an API key or blurs concurrency while composing', async () => {
   const calls = await start();
   mod(',');

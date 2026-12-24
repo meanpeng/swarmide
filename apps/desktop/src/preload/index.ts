@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DraftAttachment, RpcFrame } from '@swarmide/shared';
 import type { DesktopNotificationClick, DesktopRuntimeInfo, SwarmDesktopApi } from '../shared/desktopApi';
+import type { PreviewBlockedEvent } from '../shared/preview';
 import { isTrustedPreloadLocation } from '../shared/originTrust';
 
 const trusted = isTrustedPreloadLocation(window.location, Boolean(process.isMainFrame), process.env.VITE_DEV_SERVER_URL ?? null);
@@ -118,6 +119,16 @@ if (trusted) {
     saveClipboardText: (text) => ipcRenderer.invoke('desktop:saveClipboardText', text),
     saveClipboardImage: (opts): Promise<DraftAttachment | null> => ipcRenderer.invoke('desktop:saveClipboardImage', opts),
     readImageDataUrl: (filePath): Promise<string | null> => ipcRenderer.invoke('desktop:readImageDataUrl', filePath),
+    previewOpen: (root, file) => ipcRenderer.invoke('desktop:previewOpen', root, file),
+    previewRelease: (url) => ipcRenderer.invoke('desktop:previewRelease', url),
+    previewOpenDefault: (root, file) => ipcRenderer.invoke('desktop:previewOpenDefault', root, file),
+    onPreviewBlocked: (listener) => {
+      const forward = (_event: unknown, blocked: PreviewBlockedEvent) => listener(blocked);
+      ipcRenderer.on('swarmide:preview-blocked', forward);
+      return () => {
+        ipcRenderer.off('swarmide:preview-blocked', forward);
+      };
+    },
     setThemeSource: (source) => ipcRenderer.invoke('desktop:setThemeSource', source),
     getPathForFile: (file) => {
       try {

@@ -11,6 +11,7 @@ import {
   type CenterTab,
   type NoticeBanner,
 } from './store/SwarmContext';
+import { isTaskBusy } from './store/taskState';
 import { Sidebar } from './components/Sidebar';
 import { AvatarSlotsProvider } from './lib/avatars';
 import { TopBar } from './components/TopBar';
@@ -37,6 +38,7 @@ import { ImageViewer } from './components/ImageViewer';
 import { CommandPalette } from './components/CommandPalette';
 import { GlobalKeybindings } from './components/GlobalKeybindings';
 import { FilesView } from './components/FilesView';
+import { WebPreviewView } from './components/preview/WebPreviewView';
 import { FileContextMenu } from './components/FileContextMenu';
 import { InAppFileOpener } from './components/InAppFileOpener';
 
@@ -52,6 +54,7 @@ const EXTRA_TABS: readonly [CenterTab, React.ComponentType][] = [
   ['board', BoardView],
   ['diff', DiffView],
   ['files', FilesView],
+  ['preview', WebPreviewView],
 ];
 
 function SwarmShell() {
@@ -68,7 +71,7 @@ function SwarmShell() {
   const notices = useSwarmSelector((s) => s.notices);
   const visibleNotices = filterVisibleNotices(notices, activeTaskId);
 
-  const running = useSwarmSelector((s) => s.tasks.filter((t) => t.anyRunning).length);
+  const running = useSwarmSelector((s) => s.tasks.filter(isTaskBusy).length);
   const todo = useSwarmSelector((s) => s.tasks.reduce((n, t) => n + t.todoCount, 0));
   useEffect(() => {
     if (!loading && !connectionError)

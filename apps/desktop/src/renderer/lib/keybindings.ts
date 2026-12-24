@@ -9,6 +9,7 @@ export type CommandId =
   | 'view.board'
   | 'view.diff'
   | 'view.files'
+  | 'view.preview'
   | 'panel.toggleRight'
   | 'chat.find'
   | 'turn.stop'
@@ -34,6 +35,7 @@ export const COMMAND_DEFS: readonly CommandDef[] = [
   { id: 'view.board', title: '切换到看板', defaultCombo: 'Mod+2' },
   { id: 'view.diff', title: '切换到 Diff', defaultCombo: 'Mod+3' },
   { id: 'view.files', title: '切换到文件', defaultCombo: 'Mod+4' },
+  { id: 'view.preview', title: '切换到预览', defaultCombo: 'Mod+5' },
   { id: 'panel.toggleRight', title: '显示/隐藏右侧成员栏', defaultCombo: 'Mod+Shift+B' },
   { id: 'chat.find', title: '查找当前对话', defaultCombo: 'Mod+F' },
   { id: 'turn.stop', title: '停止当前回合', defaultCombo: 'Escape' },

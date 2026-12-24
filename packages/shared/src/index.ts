@@ -3,6 +3,7 @@
  * Codex native protocol types: import from '@swarmide/shared/codex' (generated, do not edit).
  */
 export * from './core';
+export * from './credential-path';
 export * from './metrics';
 export * from './task';
 export * from './seat';
@@ -22,6 +23,7 @@ export * from './board/turn-message';
 export * from './views/turn';
 export * from './views/assignment';
 export * from './views/attention';
+export * from './views/activity';
 export * from './views/task';
 export * from './presentation';
 export * from './norm-event';
@@ -35,4 +37,5 @@ export * from './board/ask-user';
 export * from './board/parse-gate';
 export * from './experience';
 export * from './plan';
+export * from './project-env';
 export * from './talent';

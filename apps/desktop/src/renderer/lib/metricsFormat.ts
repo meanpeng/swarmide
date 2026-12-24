@@ -1,4 +1,15 @@
-import type { ContextUsage, Provenance, QuotaSnapshot, QuotaWindow, TokenRate } from '@swarmide/shared';
+import type {
+  ContextUsage,
+  Provenance,
+  QuotaSnapshot,
+  QuotaWindow,
+  SeatId,
+  StopReason,
+  TaskActivityState,
+  TaskActivityView,
+  TaskWaitReason,
+  TokenRate,
+} from '@swarmide/shared';
 
 export interface FormattedContextUsage {
   headline: string;
@@ -20,14 +31,14 @@ export interface QuotaPoolSummary {
   usedFraction: number | null;
   provenance: Provenance;
 }
-type TaskStatusKind = 'running' | 'attention' | 'error' | 'idle' | 'ended';
+type TaskStatusKind = 'running' | 'background' | 'interrupted' | 'attention' | 'error' | 'idle' | 'ended';
 export interface TaskStatusInfo {
   kind: TaskStatusKind;
   label: string;
   dotClass: string;
 }
 export interface SeatStatusLine {
-  kind: 'running' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle';
+  kind: 'running' | 'background' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle';
   text: string;
   toneClass: string;
 }
@@ -225,18 +236,70 @@ export function formatClockTime(ts: number, now: number = Date.now()): string {
   return sameDay ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+export const backgroundLabel = (count: number): string => `后台运行 ${count} 项`;
+
+const TASK_STATUS: Record<Exclude<TaskActivityState, 'background'>, TaskStatusInfo> = {
+  running: { kind: 'running', label: '运行中', dotClass: 'bg-success animate-pulse' },
+  checking: { kind: 'running', label: '交付检查中', dotClass: 'bg-success animate-pulse' },
+  needs_user: { kind: 'attention', label: '等你处理', dotClass: 'bg-warning' },
+  quota_blocked: { kind: 'error', label: '额度受阻', dotClass: 'bg-destructive' },
+  failed: { kind: 'error', label: '出错', dotClass: 'bg-destructive' },
+  host_interrupted: { kind: 'interrupted', label: '应用重启，运行被中断', dotClass: 'bg-warning' },
+  paused: { kind: 'idle', label: '已暂停', dotClass: 'bg-faint-foreground' },
+  completed: { kind: 'ended', label: '已结束', dotClass: 'bg-faint-foreground' },
+  stalled: { kind: 'idle', label: '派工未完成，没有成员在工作', dotClass: 'bg-faint-foreground' },
+  idle: { kind: 'idle', label: '空闲', dotClass: 'bg-faint-foreground' },
+};
+
+/** 侧栏状态点。`activityState` 由内核给出；出错成员和待办即使任务仍在运行也优先提示。 */
 export function deriveTaskStatus(input: {
-  isRunning: boolean;
+  activityState: TaskActivityState;
+  backgroundTaskCount?: number;
+  /** 本机已收到实时输出，但任务摘要尚未到达。 */
+  streaming?: boolean;
   pendingCount: number;
-  completed: boolean;
   hasError?: boolean;
 }): TaskStatusInfo {
-  if (input.hasError) return { kind: 'error', label: '出错', dotClass: 'bg-destructive' };
-  if (input.pendingCount > 0) return { kind: 'attention', label: '等你处理', dotClass: 'bg-warning' };
-  if (input.isRunning) return { kind: 'running', label: '运行中', dotClass: 'bg-success animate-pulse' };
-  return input.completed
-    ? { kind: 'ended', label: '已结束', dotClass: 'bg-faint-foreground' }
-    : { kind: 'idle', label: '空闲', dotClass: 'bg-faint-foreground' };
+  const state = input.activityState;
+  if (input.hasError)
+    return state === 'quota_blocked' || state === 'failed' ? TASK_STATUS[state] : { ...TASK_STATUS.failed, label: '有成员出错或额度受阻' };
+  if (input.pendingCount > 0) return TASK_STATUS.needs_user;
+  if (input.streaming) return TASK_STATUS.running;
+  return state === 'background'
+    ? { kind: 'background', label: backgroundLabel(input.backgroundTaskCount ?? 0), dotClass: 'border border-success bg-transparent' }
+    : TASK_STATUS[state];
+}
+
+const WAIT_TEXT: Record<TaskWaitReason, string> = { work: '实现', rework: '修改', check: '的交付检查', review: '审查', reply: '回复' };
+
+const LEAD_STOP_TEXT: Record<StopReason, string> = {
+  end_turn: '本轮已完成，等你回复',
+  interrupted: '本轮已停止，等你回复',
+  max_tokens: '回复达到长度上限后停止，等你回复',
+  refusal: '模型拒绝了本轮请求，等你回复',
+  error: '上一轮因错误结束，等你回复',
+  quota_exhausted: '上一轮因额度用尽结束，等你回复',
+};
+
+/** 主线底部的一句话：主控在等谁，或任务为什么停了。决定卡和恢复横幅已说明的原因返回 null，不重复。 */
+export function describeTaskActivity(
+  activity: TaskActivityView,
+  lead: { id: SeatId; busy: boolean },
+  handleOf: (id: SeatId) => string | undefined,
+): string | null {
+  const parts: string[] = [];
+  const background = activity.background[lead.id];
+  if (background && !lead.busy) parts.push(`主控${backgroundLabel(background)}`);
+  const waits = activity.waitingFor.flatMap((w) => {
+    const handle = handleOf(w.seatId);
+    return handle ? [`@${handle} ${WAIT_TEXT[w.reason]}`] : [];
+  });
+  if (waits.length > 0) parts.push(`等待 ${[...new Set(waits)].join('、')}`);
+  if (parts.length > 0) return parts.join(' · ');
+  if (activity.state === 'stalled') return `有 ${activity.openAssignments} 项派工未完成，但没有成员在工作`;
+  if (activity.state === 'paused') return '任务已暂停，发消息可继续';
+  if (activity.state === 'idle' && activity.leadStopReason) return LEAD_STOP_TEXT[activity.leadStopReason];
+  return null;
 }
 
 const STATIC_SEAT_STATUS: Record<'awaiting_approval' | 'failed' | 'interrupted' | 'idle', SeatStatusLine> = {
@@ -252,6 +315,8 @@ export function deriveSeatStatusLine(input: {
   runningSince?: number | null;
   now?: number;
   quotaResetsAt?: number | null;
+  /** 回合结束后仍在运行的后台命令数；null 表示该后端不上报。 */
+  background?: number | null;
 }): SeatStatusLine {
   const now = input.now ?? Date.now();
   if (input.runtime === 'running') {
@@ -273,6 +338,8 @@ export function deriveSeatStatusLine(input: {
       toneClass: 'text-destructive-subtle-foreground',
     };
   }
+  if (input.runtime === 'idle' && input.background)
+    return { kind: 'background', text: backgroundLabel(input.background), toneClass: 'text-success-subtle-foreground' };
   return STATIC_SEAT_STATUS[input.runtime];
 }
 

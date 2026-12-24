@@ -5,6 +5,7 @@ import { formatZodValidationError } from '../../mcp/schema-normalize';
 import { BOARD_RPC_SCHEMAS } from './board';
 import { GATE_RPC_SCHEMAS } from './gate';
 import { KNOWLEDGE_RPC_SCHEMAS } from './knowledge';
+import { PROJECT_ENV_RPC_SCHEMAS } from './project-env';
 import { REVIEW_RPC_SCHEMAS } from './review';
 import { SESSION_RPC_SCHEMAS } from './session';
 import type { ExactRpcSchemaMap } from './shared';
@@ -21,6 +22,7 @@ const RAW_RPC_SCHEMAS = {
   ...GATE_RPC_SCHEMAS,
   ...KNOWLEDGE_RPC_SCHEMAS,
   ...WORKSPACE_RPC_SCHEMAS,
+  ...PROJECT_ENV_RPC_SCHEMAS,
 } as const;
 
 export const RPC_COMMAND_SCHEMAS: ExactRpcSchemaMap<typeof RAW_RPC_SCHEMAS> = RAW_RPC_SCHEMAS;

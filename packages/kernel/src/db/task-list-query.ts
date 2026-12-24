@@ -1,7 +1,11 @@
-import { type AbsPath, type TaskId, type TaskStatus, type TaskSummary } from '@swarmide/shared';
+import { type AbsPath, type EngineSessionId, type SeatRuntime, type TaskId, type TaskStatus, type TaskSummary } from '@swarmide/shared';
+import { taskActivityState } from '../util/task-activity';
 import { normalizeProjectDir } from '../util/paths';
 import { gateTodoCondition, gateTodoKinds } from './gate-todo';
 import { placeholders, type KernelDatabase, type Row } from './database';
+
+/** Background commands of a live session; they are engine reports held in memory, not rows. */
+export type BackgroundOf = (sessionId: EngineSessionId) => number | null;
 
 const SQLITE_IN_CHUNK = 400;
 
@@ -41,13 +45,15 @@ function taskAvatarSlots(projectSlots: ReadonlyMap<string, number> | undefined, 
   return slots;
 }
 
-function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): TaskSummary[] {
+function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[], backgroundOf: BackgroundOf): TaskSummary[] {
   if (taskRows.length === 0) return [];
 
   const taskIds = taskRows.map((r) => r.id as TaskId);
   const memberHandlesByTask = new Map<TaskId, string[]>();
   const anyRunningByTask = new Map<TaskId, boolean>();
   const failedCountByTask = new Map<TaskId, number>();
+  const seatsByTask = new Map<TaskId, Row[]>();
+  const openByTask = new Map<TaskId, { open: number; verifying: number }>();
   const pendingApprovalsByTask = new Map<TaskId, number>();
   const pendingDecisionGatesByTask = new Map<TaskId, number>();
 
@@ -56,7 +62,7 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
 
     // 1. Active seats ordered identically to TaskSeatRepo.listSeats (`ORDER BY created_at, id`)
     const seatRows = db.all(
-      `SELECT task_id, handle, role, runtime
+      `SELECT task_id, handle, role, runtime, status_reason, current_session_id
        FROM seats
        WHERE task_id IN (${ph}) AND lifecycle = 'active'
        ORDER BY created_at, id`,
@@ -64,6 +70,9 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
     );
     for (const s of seatRows) {
       const tid = s.task_id as TaskId;
+      const seats = seatsByTask.get(tid);
+      if (seats) seats.push(s);
+      else seatsByTask.set(tid, [s]);
       if (s.role === 'member') {
         let arr = memberHandlesByTask.get(tid);
         if (!arr) {
@@ -101,6 +110,16 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
       ...gateTodoKinds,
     );
     for (const g of gateRows) pendingDecisionGatesByTask.set(g.task_id as TaskId, Number(g.cnt ?? 0));
+
+    // 4. Open assignments of active seats
+    const openRows = db.all(
+      `SELECT a.task_id, COUNT(*) AS open, SUM(a.state = 'verifying') AS verifying
+       FROM assignments a JOIN seats s ON s.task_id = a.task_id AND s.id = a.seat_id
+       WHERE a.task_id IN (${ph}) AND s.lifecycle = 'active' AND a.state NOT IN ('accepted', 'cancelled')
+       GROUP BY a.task_id`,
+      ...batch,
+    );
+    for (const o of openRows) openByTask.set(o.task_id as TaskId, { open: Number(o.open), verifying: Number(o.verifying) });
   }
 
   // Members are keyed by the normalized project dir (see TaskSeatRepo.upsertWorkspaceMember).
@@ -109,16 +128,33 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
   return taskRows.map((r) => {
     const id = r.id as TaskId;
     const memberHandles = memberHandlesByTask.get(id) ?? [];
+    const status = r.status as TaskStatus;
+    const todoCount = (pendingApprovalsByTask.get(id) ?? 0) + (pendingDecisionGatesByTask.get(id) ?? 0);
+    const seats = seatsByTask.get(id) ?? [];
+    const backgroundTaskCount = seats.reduce(
+      (n, s) => n + (s.current_session_id ? (backgroundOf(s.current_session_id as EngineSessionId) ?? 0) : 0),
+      0,
+    );
+    const { open, verifying } = openByTask.get(id) ?? { open: 0, verifying: 0 };
     return {
       id,
       title: String(r.title),
-      status: r.status as TaskStatus,
+      status,
       projectDir: (r.project_dir ?? null) as AbsPath | null,
       memberHandles,
       avatarSlots: taskAvatarSlots(slotsByProject.get(memberDir(r) ?? ''), memberHandles),
       anyRunning: anyRunningByTask.get(id) ?? false,
-      todoCount: (pendingApprovalsByTask.get(id) ?? 0) + (pendingDecisionGatesByTask.get(id) ?? 0),
+      todoCount,
       failedSeatCount: failedCountByTask.get(id) ?? 0,
+      activityState: taskActivityState({
+        status,
+        seats: seats.map((s) => ({ runtime: s.runtime as SeatRuntime, statusReason: (s.status_reason ?? null) as string | null })),
+        todoCount,
+        backgroundTaskCount,
+        openAssignments: open,
+        verifyingAssignments: verifying,
+      }),
+      backgroundTaskCount,
       updatedAt: Number(r.updated_at),
     };
   });
@@ -129,7 +165,11 @@ function hydrateTaskSummaries(db: KernelDatabase, taskRows: readonly Row[]): Tas
  * Uses `idx_gates_pending` partial index for pending decision gate counts and preserves
  * exact `TaskSummary` field semantics and `updated_at DESC` ordering.
  */
-export function listTaskSummaries(db: KernelDatabase, opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
+export function listTaskSummaries(
+  db: KernelDatabase,
+  opts: { query?: string; includeArchived?: boolean },
+  backgroundOf: BackgroundOf,
+): TaskSummary[] {
   const includeArchived = opts.includeArchived === true;
   const q = opts.query?.trim().toLowerCase() ?? '';
   const taskRows = db.all(
@@ -147,12 +187,12 @@ export function listTaskSummaries(db: KernelDatabase, opts: { query?: string; in
         .includes(q)
     );
   });
-  return hydrateTaskSummaries(db, matched);
+  return hydrateTaskSummaries(db, matched, backgroundOf);
 }
 
 /** Single-task summary query sharing the exact aggregation semantics of `listTaskSummaries`. */
-export function getTaskSummary(db: KernelDatabase, taskId: TaskId): TaskSummary | null {
+export function getTaskSummary(db: KernelDatabase, taskId: TaskId, backgroundOf: BackgroundOf): TaskSummary | null {
   const row = db.get('SELECT id, title, status, project_dir, updated_at FROM tasks WHERE id = ?', taskId);
   if (!row) return null;
-  return hydrateTaskSummaries(db, [row])[0] ?? null;
+  return hydrateTaskSummaries(db, [row], backgroundOf)[0] ?? null;
 }

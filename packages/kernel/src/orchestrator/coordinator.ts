@@ -33,6 +33,7 @@ import { resolveSeatToolProfile, type SeatToolProfile } from '../mcp/tools';
 import { TerminalManager, type PtySpawner } from '../terminal/manager';
 import { Emitter } from '../util/emitter';
 import { listFiles } from '../util/list-files';
+import type { PidRegistry } from '../util/proc';
 import type { WorktreeManager } from '../worktree/manager';
 import { ApprovalDesk } from './approvals';
 import { kernelProtectedPaths, sandboxDenyRead } from '../util/deny-read';
@@ -58,6 +59,8 @@ import { SteerRequests } from './mailbox/steer-requests';
 import { SeatPlans } from './seat-plans';
 import { SessionPool } from './sessions/session-pool';
 import { TurnStream } from './turns/turn-stream';
+import type { Confine } from './environment-runner';
+import { WorktreeEnvironments } from './worktree-environments';
 import { WorktreeFlow } from './worktree-flow';
 
 export interface OrchestratorOptions {
@@ -72,6 +75,10 @@ export interface OrchestratorOptions {
   /** Runs a lead-approved member command; tests inject a fake. */
   commandRunner?: CommandRunner;
   terminalSpawner?: PtySpawner;
+  /** Confines a project's initialization command; tests inject one without the OS sandbox. */
+  environmentConfine?: Confine;
+  environmentTimeoutMs?: number;
+  pids?: Pick<PidRegistry, 'add' | 'remove'>;
 }
 
 export class Coordinator {
@@ -101,6 +108,7 @@ export class Coordinator {
   readonly experience: ExperienceService;
   readonly seatPlans: SeatPlans;
   readonly terminals: TerminalManager;
+  readonly environments: WorktreeEnvironments;
 
   constructor(
     readonly store: Store,
@@ -147,7 +155,15 @@ export class Coordinator {
       },
     );
     this.deliveries = new DeliveryReader(store);
-    this.wtFlow = new WorktreeFlow(this.ctx, (tid) => this.turns.activeSessionIdsOfTask(tid));
+    const commandDenyRead = sandboxDenyRead(opts.dataDir ? kernelProtectedPaths(opts.dataDir) : []);
+    this.environments = new WorktreeEnvironments(this.ctx, {
+      denyRead: commandDenyRead,
+      hasTurn: (sid) => this.turns.has(sid),
+      confine: opts.environmentConfine,
+      timeoutMs: opts.environmentTimeoutMs,
+      pids: opts.pids,
+    });
+    this.wtFlow = new WorktreeFlow(this.ctx, (tid) => this.turns.activeSessionIdsOfTask(tid), this.environments);
     this.approvals = new ApprovalDesk(
       this.ctx,
       { getHandle: (id) => this.sessions.getHandle(id), hasActiveTurn: (sid) => this.turns.has(sid) },
@@ -155,7 +171,6 @@ export class Coordinator {
       undefined,
       opts.aiReviewer,
     );
-    const commandDenyRead = sandboxDenyRead(opts.dataDir ? kernelProtectedPaths(opts.dataDir) : []);
     this.denyRead = commandDenyRead;
     this.commandRequests = new CommandRequestDesk(this.ctx, {
       aiReviewer: opts.aiReviewer,
@@ -180,6 +195,7 @@ export class Coordinator {
         maxCrashRestarts: opts.maxCrashRestarts ?? 3,
         steer: this.steer,
         checkStall: (tid) => this.mailbox.checkStall(tid),
+        backgroundChanged: (tid) => this.projections.backgroundChanged(tid),
       },
       mcpServer,
     );
@@ -243,6 +259,7 @@ export class Coordinator {
       turns: this.turns,
       seatPlans: this.seatPlans,
       rosterService: this.rosterService,
+      sessions: this.sessions,
       isClosed: () => this.closed,
       emitProjection: (event, payload) => {
         if (!this.closed) this.eventBus.emit({ event, payload });
@@ -273,11 +290,12 @@ export class Coordinator {
     await this.terminals.shutdown();
     this.gates.shutdown();
     this.commandRequests.shutdown();
-    await Promise.all([this.sessions.shutdown(), this.checks.cancel()]);
+    await Promise.all([this.sessions.shutdown(), this.checks.cancel(), this.environments.shutdown()]);
   }
   async reconcileOnStartup(): Promise<void> {
     this.sessions.reconcileDeadSessions(this.ctx.now());
     this.commandRequests.reconcileOnStartup();
+    await this.environments.reconcileOnStartup();
     await reconcileMergeIntentsOnStartup(this.ctx, (tid) => this.wtFlow.cleanupTask(tid, (seat) => this.sessions.dropSeatSession(seat)));
     await this.rosterService.reconcileOnStartup();
     await this.experience.reconcilePendingMirrors();
@@ -318,7 +336,7 @@ export class Coordinator {
   }
 
   listTasks(opts: { query?: string; includeArchived?: boolean } = {}) {
-    return this.rosterService.listTasks(opts);
+    return this.projections.listTasks(opts);
   }
   async createTask(params: CommandParams<'task/create'>, fork?: Parameters<RosterService['createTask']>[1], eventSeq?: () => number) {
     const { taskId, inheritedSeatIds } = await this.rosterService.createTask(params, fork);

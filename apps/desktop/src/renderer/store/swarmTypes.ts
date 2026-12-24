@@ -73,6 +73,8 @@ export interface ExperienceSlice {
 }
 
 interface FileOpenRequest {
+  /** 项目目录或成员工作树；path 相对于它。 */
+  root: string;
   path: string;
   abs: string;
   line?: number;
@@ -94,8 +96,10 @@ export interface SwarmState extends ExperienceSlice {
   rightPanelOpen: boolean;
   searchOpen: boolean;
   paletteOpen: boolean;
-  /** 会话/时间线里点本地文件链接后，请求内置文件面板打开（path 为项目内相对路径）。 */
+  /** 会话/时间线里点本地文件链接后，请求内置文件面板打开（path 相对于 root）。 */
   fileOpenRequest: FileOpenRequest | null;
+  /** 点击本机网址后，请求「预览」标签打开它。 */
+  previewRequest: { url: string; nonce: number } | null;
   draftConfig: DraftTaskConfig;
   approvalTrayOpen: boolean;
   capabilities: EngineCapabilities[];
@@ -135,8 +139,10 @@ export interface SwarmActions {
   setRightPanelOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   setPaletteOpen: (open: boolean) => void;
-  requestOpenFile: (req: { path: string; abs: string; line?: number }) => void;
+  requestOpenFile: (req: { root: string; path: string; abs: string; line?: number }) => void;
   clearFileOpenRequest: () => void;
+  requestPreview: (url: string) => void;
+  clearPreviewRequest: () => void;
   updateDraftConfig: (patch: Partial<DraftTaskConfig>) => void;
   startDraftTask: (presetProjectDir?: string | null) => void;
   setApprovalTrayOpen: (open: boolean) => void;

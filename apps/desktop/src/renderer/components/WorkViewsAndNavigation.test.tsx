@@ -43,6 +43,7 @@ const capBase = {
   hostApprovals: true,
   mcpInjection: true,
   liveModelSwitch: true,
+  backgroundTasks: 'unknown' as const,
 };
 const SAMPLE_CAPABILITIES: EngineCapabilities[] = [
   {

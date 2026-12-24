@@ -27,6 +27,7 @@ const VIEW_TABS: { id: CenterTab; label: string }[] = [
   { id: 'board', label: '看板' },
   { id: 'diff', label: 'Diff' },
   { id: 'files', label: '文件' },
+  { id: 'preview', label: '预览' },
 ];
 
 function TopBarIconBtn({

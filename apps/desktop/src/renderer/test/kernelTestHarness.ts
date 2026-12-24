@@ -145,6 +145,7 @@ class FakeKernelAdapter implements KernelAdapter {
       liveModelSwitch: backend !== 'claude-code',
       readOnlyEnforcement: 'cli',
       sandbox: 'cli',
+      backgroundTasks: backend === 'claude-code' ? 'reported' : 'unknown',
       ...capOverrides,
     };
     this.models = meta.models.map((m) => ({ ...m, efforts: [...m.efforts] }));

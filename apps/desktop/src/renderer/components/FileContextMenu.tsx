@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useSwarmActions } from '../store/SwarmContext';
-import { hideFileContextMenu, openExternally, useFileContextMenu } from '../lib/localFileOpener';
+import { openInBrowser, openInPreview } from '../lib/webLinkOpener';
+import { hideFileContextMenu, openExternally, useFileContextMenu, type FileMenuTarget } from '../lib/localFileOpener';
 
-/** 本地文件右键菜单：会话链接、时间线变更文件、文件树节点共用。 */
+/** 本地文件与网址的右键菜单：会话链接、时间线变更文件、文件树节点、终端链接共用。 */
 export function FileContextMenu() {
   const menu = useFileContextMenu();
   const { pushNotice } = useSwarmActions();
@@ -34,9 +35,23 @@ export function FileContextMenu() {
     hideFileContextMenu();
     void fn();
   };
+  const copy = (text: string, what: string) =>
+    run(async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        fail(what);
+      }
+    });
   const canReveal = Boolean(window.swarmDesktop?.revealInFolder);
-  const canEditor = !menu.isDir && Boolean(window.swarmDesktop?.openFileAt);
-  const items: { id: string; label: string; disabled?: boolean; onSelect: () => void }[] = [
+  const canEditor = Boolean(window.swarmDesktop?.openFileAt);
+  type Item = { id: string; label: string; disabled?: boolean; onSelect: () => void };
+  const urlItems = (url: string): Item[] => [
+    { id: 'open-preview', label: '在应用内预览', onSelect: () => run(() => openInPreview(url)) },
+    { id: 'open-browser', label: '用系统浏览器打开', onSelect: () => run(() => openInBrowser(url)) },
+    { id: 'copy-url', label: '复制网址', onSelect: () => copy(url, '复制网址') },
+  ];
+  const fileItems = (menu: FileMenuTarget): Item[] => [
     ...(menu.isDir
       ? []
       : [
@@ -64,23 +79,17 @@ export function FileContextMenu() {
     {
       id: 'copy-path',
       label: '复制路径',
-      onSelect: () =>
-        run(async () => {
-          try {
-            await navigator.clipboard.writeText(menu.path);
-          } catch {
-            fail('复制路径');
-          }
-        }),
+      onSelect: () => copy(menu.path, '复制路径'),
     },
   ];
+  const items = 'url' in menu ? urlItems(menu.url) : fileItems(menu);
   const left = Math.min(menu.x, window.innerWidth - 180);
   const top = Math.min(menu.y, window.innerHeight - items.length * 32 - 12);
   return (
     <div
       ref={ref}
       role="menu"
-      aria-label="文件操作"
+      aria-label={'url' in menu ? '链接操作' : '文件操作'}
       data-testid="file-context-menu"
       style={{ left, top }}
       className="fixed z-[100] min-w-[160px] rounded-xl border border-border bg-popover p-1 text-ui text-popover-foreground shadow-lg"

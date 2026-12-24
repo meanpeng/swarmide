@@ -43,6 +43,10 @@ export interface ClaudeSession {
   pendingApprovals: Map<string, { input: unknown; toolUseId: string | null }>;
   denied: Set<string>;
   tasks: Map<string, { backgrounded: boolean }>;
+  /** Background commands last reported to the kernel. */
+  background: number;
+  /** The CLI sends the full background list; the per-task frames then no longer decide the count. */
+  listsBackground: boolean;
   controlSeq: number;
   pendingControl: Map<string, (resp: unknown) => void>;
   turnsCompleted: number;
@@ -68,6 +72,12 @@ export abstract class ClaudeEventMapper extends AdapterBase {
   private startsSelfTurn(s: ClaudeSession, m: JsonRecord): boolean {
     if (s.turn || s.closing || m.parent_tool_use_id) return false;
     return m.type === 'assistant' || (m.type === 'stream_event' && asRecord(m.event).type === 'message_start');
+  }
+
+  protected reportBackground(s: ClaudeSession, running: number): void {
+    if (running === s.background) return;
+    s.background = running;
+    this.control.emit({ type: 'background', sessionId: s.handle.sessionId, running });
   }
 
   protected onFrame(s: ClaudeSession, raw: unknown): void {
@@ -162,19 +172,24 @@ export abstract class ClaudeEventMapper extends AdapterBase {
       case 'task_updated':
       case 'task_notification': {
         const taskId = String(m.task_id ?? '');
-        const bg = () => [...s.tasks.values()].filter((t) => t.backgrounded).length;
-        const before = bg();
-        const terminal = m.subtype === 'task_notification' || ['completed', 'stopped', 'killed', 'failed'].includes(String(m.status ?? ''));
+        const patch = asRecord(m.patch); // `task_updated` nests the changed fields
+        const terminal =
+          m.subtype === 'task_notification' || ['completed', 'stopped', 'killed', 'failed'].includes(String(patch.status ?? ''));
         if (terminal) s.tasks.delete(taskId);
         else {
-          s.tasks.set(taskId, { backgrounded: m.is_backgrounded === true || s.tasks.get(taskId)?.backgrounded === true });
+          const backgrounded = m.is_backgrounded === true || patch.is_backgrounded === true || s.tasks.get(taskId)?.backgrounded === true;
+          s.tasks.set(taskId, { backgrounded });
           if (m.subtype === 'task_started' && m.tool_use_id)
             this.emitEv(sid, turnId, { type: 'tool_update', toolCallId: String(m.tool_use_id), status: 'in_progress' });
         }
-        const after = bg();
-        if (after !== before) this.control.emit({ type: 'background', sessionId: sid, running: after });
+        if (!s.listsBackground) this.reportBackground(s, [...s.tasks.values()].filter((t) => t.backgrounded).length);
         return;
       }
+      case 'background_tasks_changed':
+        // Full list on every change, so a missed start or end cannot leave a stale count. `ambient` is the CLI's own housekeeping.
+        s.listsBackground = true;
+        this.reportBackground(s, asArray(m.tasks).filter((t) => asRecord(t).ambient !== true).length);
+        return;
       case 'permission_denied':
         if (m.tool_use_id)
           this.emitEv(sid, turnId, {

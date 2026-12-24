@@ -5,6 +5,7 @@ import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import type { KeyedMutex } from '../util/emitter';
 import { shortOf } from '../util/ids';
+import { markEnvironmentPending } from './environment-store';
 import { discardWorktreeCheckout, gitExec, gitOrThrow, revParse } from './git';
 import type { ProjectInspection } from './worktree-types';
 
@@ -181,8 +182,12 @@ function recordWorktree(
 ): WorktreeInfo {
   const prior = store.runtime.worktreeByPath(wtPath);
   if (prior?.state === 'removed' && prior.taskId === taskId && prior.seatId === seatId) {
-    store.runtime.updateWorktree(wtPath, { state: 'ready', baseSha, headSha, clonedDeps });
-    return store.runtime.worktreeByPath(wtPath)!;
+    return store.tx(() => {
+      store.runtime.updateWorktree(wtPath, { state: 'ready', baseSha, headSha, clonedDeps });
+      const revived = store.runtime.worktreeByPath(wtPath)!;
+      if (seatId) markEnvironmentPending(store, revived);
+      return revived;
+    });
   }
   const wt: WorktreeInfo = {
     taskId,
@@ -197,7 +202,11 @@ function recordWorktree(
     state: 'ready',
     createdAt,
   };
-  store.runtime.insertWorktree(wt);
+  store.tx(() => {
+    store.runtime.insertWorktree(wt);
+    // Nobody works in the integration worktree of an ordinary task, so only seat worktrees are initialized.
+    if (seatId) markEnvironmentPending(store, wt);
+  });
   return wt;
 }
 

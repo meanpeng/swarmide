@@ -1,13 +1,25 @@
 import { useWorkspaceValue, useWorkspaceRefresh } from './diff/workspaceMemory';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FileText, Folder, FolderOpen, RefreshCw } from '@/lib/icons';
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ExternalLink,
+  FileText,
+  Folder,
+  FolderOpen,
+  RefreshCw,
+} from '@/lib/icons';
 import type { WorkspaceDirEntry, WorkspaceFileEntry, WorkspaceFilePreview } from '@swarmide/shared';
 import { Button, Input, EmptyState } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
-import { LinkBaseDirContext, MarkdownContent } from './MarkdownContent';
-import { BlockLocalImagesContext } from './MarkdownImage';
-import { highlightCode, useHighlightLanguage } from './highlight';
+import { ArtifactPreview } from './files/ArtifactPreview';
+import { isMarkdown, PreviewBody } from './files/PreviewBody';
+import type { PreviewControls } from './preview/PreviewFrame';
+import { artifactKind, isLiveArtifact } from '../../shared/preview';
+import { workspaceRoots } from '../lib/workspaceRoots';
 import { errorMessage } from './shared';
 import {
   ancestorDirs,
@@ -22,9 +34,6 @@ import {
 } from '../lib/fileTree';
 import { openExternally, showFileContextMenu } from '../lib/localFileOpener';
 
-const isMarkdown = (p: string) => /\.(md|markdown|mdx)$/i.test(p);
-const LINE_HEIGHT = 20;
-const CODE_PAD_Y = 12;
 const EXPAND_ALL_MAX_DIRS = 200;
 
 export function filterFiles(files: WorkspaceFileEntry[], query: string, max = 300): WorkspaceFileEntry[] {
@@ -32,87 +41,19 @@ export function filterFiles(files: WorkspaceFileEntry[], query: string, max = 30
   return (q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files).slice(0, max);
 }
 
-function CodePreview({ path, content, line }: { path: string; content: string; line?: number }) {
-  const lang = useHighlightLanguage(path);
-  const html = useMemo(() => (lang ? highlightCode(content, lang) : null), [lang, content]);
-  const lineCount = useMemo(() => {
-    const n = content.split('\n').length;
-    return content.endsWith('\n') ? n - 1 : n;
-  }, [content]);
-  const ref = useRef<HTMLDivElement | null>(null);
-  const target = line && line >= 1 && line <= lineCount ? line : undefined;
-  useEffect(() => {
-    const el = ref.current;
-    if (el && target) el.scrollTop = Math.max(0, CODE_PAD_Y + (target - 1) * LINE_HEIGHT - el.clientHeight / 2);
-  }, [target, path]);
-  const style = { lineHeight: `${LINE_HEIGHT}px` };
-  return (
-    <div ref={ref} className="h-full overflow-auto font-mono text-xs" data-testid="file-preview-code">
-      <div className="relative flex min-w-max" style={{ paddingTop: CODE_PAD_Y, paddingBottom: CODE_PAD_Y }}>
-        {target && (
-          <div
-            data-testid="file-preview-line-highlight"
-            data-line={target}
-            className="pointer-events-none absolute inset-x-0 bg-warning-subtle"
-            style={{ top: CODE_PAD_Y + (target - 1) * LINE_HEIGHT, height: LINE_HEIGHT }}
-          />
-        )}
-        <pre aria-hidden className="select-none px-3 text-right text-muted-foreground" style={style}>
-          {Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}
-        </pre>
-        <pre className="pr-4" style={style}>
-          {html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{content}</code>}
-        </pre>
-      </div>
-    </div>
-  );
-}
-
-function PreviewBody({
-  preview,
-  absPath,
-  showSource,
-  line,
-}: {
-  preview: WorkspaceFilePreview;
-  absPath: string;
-  showSource: boolean;
-  line?: number;
-}) {
-  if (preview.kind === 'image' && preview.dataUrl) {
-    return (
-      <div className="flex justify-center p-4">
-        <img src={preview.dataUrl} alt={preview.path} data-testid="file-preview-image" className="max-h-full max-w-full object-contain" />
-      </div>
-    );
-  }
-  if (preview.kind === 'binary') return <EmptyState>二进制文件，不支持预览（{preview.sizeBytes} 字节）</EmptyState>;
-  if (preview.kind === 'too_large')
-    return <EmptyState>文件过大（{(preview.sizeBytes / 1024 / 1024).toFixed(1)} MB），不支持预览</EmptyState>;
-  const content = preview.content ?? '';
-  if (isMarkdown(preview.path) && !showSource) {
-    return (
-      <BlockLocalImagesContext.Provider value>
-        <div className="overflow-auto p-4" data-testid="file-preview-markdown">
-          <LinkBaseDirContext.Provider value={absPath.slice(0, absPath.lastIndexOf('/'))}>
-            <MarkdownContent content={content} />
-          </LinkBaseDirContext.Provider>
-        </div>
-      </BlockLocalImagesContext.Provider>
-    );
-  }
-  return <CodePreview path={preview.path} content={content} line={line} />;
-}
-
 export function FilesView() {
   const { pushNotice, clearFileOpenRequest } = useSwarmActions();
   const ctl = useSwarmControllers();
-  const { client, taskId, projectDir, fileOpenRequest } = useShallowSwarm((s) => ({
+  const { client, snapshot, fileOpenRequest } = useShallowSwarm((s) => ({
     client: s.client,
-    taskId: s.snapshot?.task.id,
-    projectDir: s.snapshot?.task.projectDir ?? null,
+    snapshot: s.snapshot,
     fileOpenRequest: s.fileOpenRequest,
   }));
+  const taskId = snapshot?.task.id;
+  const roots = useMemo(() => workspaceRoots(snapshot), [snapshot]);
+  const [chosenRoot, setChosenRoot] = useWorkspaceValue<string | null>('files-root:' + taskId, null);
+  // The folder being browsed: the project, or a member worktree. A cleaned-up worktree falls back to the project.
+  const projectDir = (roots.find((r) => r.path === chosenRoot) ?? roots[0])?.path ?? null;
 
   const memoryRef = useRef<FileTreeMemory>(loadFileTreeMemory());
   const [width, setWidth] = useState(() => memoryRef.current.width);
@@ -132,6 +73,10 @@ export function FilesView() {
   const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useWorkspaceValue('source:' + scope + ':' + selected, false);
+  const artifact = selected ? artifactKind(selected) : null;
+  /** Shown live in the sandboxed guest instead of being read as text. */
+  const live = selected !== null && isLiveArtifact(selected) && !(artifact === 'page' && showSource);
+  const liveControls = useRef<PreviewControls>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = previewRef.current;
@@ -301,12 +246,17 @@ export function FilesView() {
   );
 
   useEffect(() => {
-    if (link?.line && link.path === selected && isMarkdown(selected)) setShowSource(true);
+    if (link?.line && link.path === selected && (isMarkdown(selected) || artifactKind(selected) === 'page')) setShowSource(true);
   }, [link, selected, setShowSource]);
   const reqNonce = fileOpenRequest?.nonce;
   useEffect(() => {
     const req = fileOpenRequest;
     if (!req || !client || !projectDir) return;
+    if (req.root !== projectDir && roots.some((r) => r.path === req.root)) {
+      // Switching roots resets the tree; this effect then runs again and opens the file there.
+      setChosenRoot(req.root);
+      return;
+    }
     clearFileOpenRequest();
     setLink({ id: req.nonce, path: req.path, abs: req.abs, line: req.line });
     setQuery('');
@@ -317,8 +267,9 @@ export function FilesView() {
   }, [reqNonce, client, projectDir]);
 
   useEffect(() => {
-    if (!client || !projectDir || !selected) {
+    if (!client || !projectDir || !selected || live) {
       setPreview(null);
+      setError(null);
       return;
     }
     let cancelled = false;
@@ -326,7 +277,7 @@ export function FilesView() {
     const active = link && link.path === selected ? link : null;
 
     const fallback = async (why: string) => {
-      if (!active || fallbackDoneRef.current === active.id) return;
+      if (!active || artifactKind(selected) || fallbackDoneRef.current === active.id) return;
       fallbackDoneRef.current = active.id;
       const r = await openExternally(active.abs, active.line);
       pushNotice('info', r.ok ? `${why}，已用外部应用打开` : `${why}，且外部打开失败：${r.error ?? '未知原因'}`, null);
@@ -349,7 +300,7 @@ export function FilesView() {
     return () => {
       cancelled = true;
     };
-  }, [client, ctl, projectDir, taskId, selected, link, pushNotice, revision]);
+  }, [client, ctl, projectDir, taskId, selected, live, link, pushNotice, revision]);
 
   useEffect(() => {
     if (!query.trim() || allFiles || !client || !projectDir) return;
@@ -380,6 +331,12 @@ export function FilesView() {
   const rows = useMemo(() => flattenTree(children, expanded), [children, expanded]);
   const matches = useMemo(() => (query.trim() && allFiles ? filterFiles(allFiles, query) : []), [allFiles, query]);
   const absOf = (rel: string) => `${projectDir}/${rel}`;
+
+  const openDefault = async () => {
+    if (!projectDir || !selected) return;
+    const r = await window.swarmDesktop?.previewOpenDefault?.(projectDir, selected);
+    if (!r?.ok) pushNotice('warn', `用默认应用打开失败${r?.error ? `：${r.error}` : ''}`, null);
+  };
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -429,6 +386,21 @@ export function FilesView() {
             <RefreshCw className={`size-3.5 ${loadingDirs.size > 0 ? 'animate-spin' : ''}`} />
           </Button>
         </div>
+        {roots.length > 1 && (
+          <select
+            aria-label="浏览目录"
+            data-testid="files-root-select"
+            value={projectDir}
+            onChange={(e) => setChosenRoot(e.target.value)}
+            className="mx-2 mb-1.5 h-7 shrink-0 cursor-pointer rounded-md border-0 bg-transparent px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            {roots.map((r) => (
+              <option key={r.path} value={r.path}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-2" role={searching ? 'list' : 'tree'}>
           {searching ? (
             <>
@@ -519,11 +491,37 @@ export function FilesView() {
                 {targetLine ? `:${targetLine}` : ''}
               </span>
             </div>
-            {preview && isMarkdown(preview.path) && preview.kind === 'text' && (
-              <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setShowSource(!showSource)}>
-                {showSource ? '渲染预览' : '查看源码'}
-              </Button>
-            )}
+            <div className="flex shrink-0 items-center gap-1">
+              {(artifact === 'page' || (preview?.kind === 'text' && isMarkdown(preview.path))) && (
+                <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setShowSource(!showSource)}>
+                  {showSource ? '渲染预览' : '查看源码'}
+                </Button>
+              )}
+              {live && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="刷新预览"
+                  title="刷新预览"
+                  onClick={() => liveControls.current?.reload()}
+                >
+                  <RefreshCw className="size-3.5" />
+                </Button>
+              )}
+              {artifact && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="用默认应用打开"
+                  title="用默认应用打开"
+                  onClick={() => void openDefault()}
+                >
+                  <ExternalLink className="size-3.5" />
+                </Button>
+              )}
+            </div>
           </div>
         )}
         <div
@@ -533,7 +531,9 @@ export function FilesView() {
           }}
           className="min-h-0 flex-1 overflow-auto"
         >
-          {error ? (
+          {live && projectDir && selected ? (
+            <ArtifactPreview key={`${projectDir}:${selected}`} root={projectDir} path={selected} controls={liveControls} />
+          ) : error ? (
             <div role="alert" className="p-6 text-center text-ui text-destructive-subtle-foreground">
               {error}
             </div>

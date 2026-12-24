@@ -3,10 +3,6 @@ import type { PlanMemberState, PlanStatus, PlanStepView, Seat, SeatId, SeatPlanV
 
 /** Pure view models for the plan drawer (lead timeline bar / member checklist). No React, no store. */
 
-const LIVE_RUNTIMES: ReadonlySet<SeatRuntime> = new Set<SeatRuntime>(['running', 'queued', 'awaiting_approval']);
-
-const isLive = (seat: Seat): boolean => seat.lifecycle !== 'dismissed' && LIVE_RUNTIMES.has(seat.runtime);
-
 export interface LeadBarMember {
   seatId: SeatId | null;
   /** Latest seat handle when the seat resolves (rename-safe), otherwise the label stored with the plan. */
@@ -44,7 +40,7 @@ export interface LeadBarModel {
 export interface LeadBarParams {
   plan: SeatPlanView | null;
   seats: readonly Seat[];
-  /** Non-dismissed members that are running / queued / awaiting approval. */
+  /** Non-dismissed members that are running / queued / awaiting approval, or have background commands running. */
   activeMemberSeats: readonly Seat[];
   activityBySeatId?: Readonly<Record<string, string>>;
 }
@@ -55,6 +51,7 @@ export function buildLeadBarModel(params: LeadBarParams): LeadBarModel {
   if (!plan || plan.steps.length === 0) {
     return { hasPlan: false, doneCount: 0, totalCount: 0, currentIndex: -1, collapsed: null, stages: [], offPlanActive: [...live] };
   }
+  const liveIds = new Set(live.map((s) => s.id));
   const seatById = new Map(seats.map((s) => [s.id, s]));
   const currentIndex = currentStepIndex(plan.steps);
   const total = plan.steps.length;
@@ -66,7 +63,7 @@ export function buildLeadBarModel(params: LeadBarParams): LeadBarModel {
     title: step.title,
     shortTitle: shortStepTitle(step.title),
     status: step.status,
-    members: (step.members ?? []).map((m) => resolveMember(m, step, index === currentIndex, seatById, activityBySeatId)),
+    members: (step.members ?? []).map((m) => resolveMember(m, step, index === currentIndex, seatById, liveIds, activityBySeatId)),
   }));
   const collapsed = stages[currentIndex] ?? null;
   const listed = new Set(collapsed?.members.map((m) => m.seatId).filter((id): id is SeatId => id !== null));
@@ -86,6 +83,7 @@ function resolveMember(
   step: PlanStepView,
   isCurrent: boolean,
   seatById: ReadonlyMap<SeatId, Seat>,
+  liveIds: ReadonlySet<SeatId>,
   activityBySeatId: LeadBarParams['activityBySeatId'],
 ): LeadBarMember {
   const seat = member.seatId ? seatById.get(member.seatId) : undefined;
@@ -96,7 +94,7 @@ function resolveMember(
   let state = member.state;
   if (dismissed) {
     if (state === 'running') state = step.status === 'completed' ? 'done' : 'pending';
-  } else if (isLive(seat) && (isCurrent || step.status === 'in_progress')) {
+  } else if (liveIds.has(seat.id) && (isCurrent || step.status === 'in_progress')) {
     state = 'running';
   }
   const activity = state === 'running' ? activityBySeatId?.[seat.id] : undefined;

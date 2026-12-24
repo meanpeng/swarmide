@@ -25,7 +25,7 @@ import type {
 import type { QueuedMessageItem } from './timelineTypes';
 
 export type PrimaryNav = 'task' | 'roles' | 'settings';
-export type CenterTab = 'chat' | 'board' | 'diff' | 'files';
+export type CenterTab = 'chat' | 'board' | 'diff' | 'files' | 'preview';
 export type TimelineActivityMode = 'main' | 'all';
 export const DEFAULT_TIMELINE_ACTIVITY_MODE: TimelineActivityMode = 'main';
 
@@ -75,7 +75,13 @@ const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
 };
 const VALID_PERMISSIONS = new Set<PermissionProfile>(['read_only', 'ask', 'auto_edit', 'full_access']);
 
-type ProjectionName = 'sessionHint/updated' | 'assignment/updated' | 'attention/updated' | 'turn/summary' | 'idleRoster/updated';
+type ProjectionName =
+  | 'sessionHint/updated'
+  | 'assignment/updated'
+  | 'attention/updated'
+  | 'turn/summary'
+  | 'idleRoster/updated'
+  | 'activity/updated';
 export type TaskProjectionEvent = {
   [K in ProjectionName]: { kind: K; eventSeq: number } & RpcEvents[K];
 }[ProjectionName];
@@ -86,7 +92,8 @@ export function isTaskProjection(item: BufferedEvent): item is TaskProjectionEve
     item.kind === 'assignment/updated' ||
     item.kind === 'attention/updated' ||
     item.kind === 'turn/summary' ||
-    item.kind === 'idleRoster/updated'
+    item.kind === 'idleRoster/updated' ||
+    item.kind === 'activity/updated'
   );
 }
 
@@ -118,6 +125,8 @@ export function applyTaskProjection(snapshot: ActiveSnapshot, item: TaskProjecti
       return { ...snapshot, attention: item.items };
     case 'idleRoster/updated':
       return { ...snapshot, idleRosterSeatIds: item.idleSeatIds };
+    case 'activity/updated':
+      return { ...snapshot, activity: item.activity };
   }
 }
 
@@ -331,5 +340,9 @@ export function getSeatSession(snapshot: ActiveSnapshot | null, seat: Seat | nul
   const id = seat.currentSessionId ?? snapshot.seatSessionHints[seat.id]?.resumableSession?.sessionId;
   return id ? (snapshot.sessions.find((s) => s.id === id) ?? null) : null;
 }
+
+/** Work that quitting, sleeping or archiving would cut off: turns, delivery checks and background commands. */
+export const isTaskBusy = (task: Pick<TaskSummary, 'anyRunning' | 'activityState' | 'backgroundTaskCount'>): boolean =>
+  task.anyRunning || task.activityState === 'checking' || task.backgroundTaskCount > 0;
 
 export const taskTodoCount = (task: Pick<TaskSummary, 'todoCount'>): number => task.todoCount;

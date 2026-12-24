@@ -23,10 +23,11 @@ import {
   formatPermissionLabel,
   formatRuntimeLabel,
 } from '../lib/avatars';
-import { formatContextUsage } from '../lib/metricsFormat';
+import { backgroundLabel, formatContextUsage } from '../lib/metricsFormat';
 import { MarkdownContent } from './MarkdownContent';
 import { ModelPicker } from './ModelPicker';
 import { SeatRecoveryBanner, isRecoverableSeatFailure } from './cards/SeatRecoveryBanner';
+import { SeatEnvironmentRow } from './SeatEnvironmentRow';
 import { SandboxBadge } from './SandboxBadge';
 import { TaskAllowlistSection } from './TaskAllowlistSection';
 import { SeatExperienceSection } from './experience/SeatExperienceSection';
@@ -100,6 +101,7 @@ export function SeatDrawer() {
   const session = getSeatSession(snapshot, seat);
   const ctx = formatContextUsage(session?.context ?? null);
   const rt = formatRuntimeLabel(seat.runtime);
+  const background = seat.runtime === 'idle' ? snapshot?.activity.background[seat.id] : 0;
   const contextPct = session?.context?.fraction != null ? Math.min(100, Math.round(session.context.fraction * 100)) : 0;
   const isRunning = seat.runtime === 'running';
   const displayedModel = pendingSeatModels[seat.id] ?? seat.model;
@@ -253,8 +255,8 @@ export function SeatDrawer() {
                 </div>
               )}
               <SheetDescription className="mt-0.5 flex items-center gap-1.5 text-xs">
-                <span aria-hidden="true" className={`size-1.5 rounded-full ${rt.dotClass}`} />
-                {rt.text}
+                <span aria-hidden="true" className={`size-1.5 rounded-full ${background ? 'bg-success' : rt.dotClass}`} />
+                {background ? backgroundLabel(background) : rt.text}
               </SheetDescription>
             </div>
           </div>
@@ -406,6 +408,9 @@ export function SeatDrawer() {
                   </span>
                 </div>
               </div>
+            )}
+            {(seat.worktree || seat.role === 'lead') && seat.lifecycle === 'active' && (
+              <SeatEnvironmentRow taskId={seat.taskId} seatId={seat.id} busy={isRunning} />
             )}
           </ListGroup>
 

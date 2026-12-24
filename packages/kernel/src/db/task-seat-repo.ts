@@ -1,6 +1,6 @@
 import type { AbsPath, MemberId, ProjectId, Seat, SeatId, SeatRuntime, Task, TaskId, TaskMetrics, TaskSummary } from '@swarmide/shared';
 import { j, placeholders, type KernelDatabase, type Row } from './database';
-import { getTaskSummary, listTaskSummaries } from './task-list-query';
+import { getTaskSummary, listTaskSummaries, type BackgroundOf } from './task-list-query';
 import { insertModelSegment, retagOpenModelSegment, switchModelSegment } from './seat-model-segments';
 import { hasSeatBoardActivity, idleRosterCandidateIds, nonIdleRosterSeatIds, taskParticipantIds } from './seat-activity-query';
 import { toSeat, toTask, type SeatExt, type TaskExt } from './task-seat-rows';
@@ -18,6 +18,8 @@ const PRE_ACTIVE: ReadonlySet<string> = new Set(['proposed', 'approved', 'provis
  * Projects, tasks and seats. Row mapping, model segments, participation queries and the workspace roster live in
  * sibling modules (`task-seat-rows`, `seat-model-segments`, `seat-activity-query`, `workspace-member-repo`).
  */
+export type ActivitySeat = Pick<Seat, 'id' | 'role' | 'runtime' | 'currentSessionId'>;
+
 export class TaskSeatRepo {
   private readonly members: WorkspaceMemberRepo;
 
@@ -66,11 +68,21 @@ export class TaskSeatRepo {
   listTasks(includeArchived: boolean): Task[] {
     return this.db.all(`SELECT * FROM tasks ${includeArchived ? '' : "WHERE status <> 'archived'"} ORDER BY updated_at DESC`).map(toTask);
   }
-  listTaskSummaries(opts: { query?: string; includeArchived?: boolean } = {}): TaskSummary[] {
-    return listTaskSummaries(this.db, opts);
+  listTaskSummaries(opts: { query?: string; includeArchived?: boolean }, backgroundOf: BackgroundOf): TaskSummary[] {
+    return listTaskSummaries(this.db, opts, backgroundOf);
   }
-  getTaskSummary(taskId: TaskId): TaskSummary | null {
-    return getTaskSummary(this.db, taskId);
+  getTaskSummary(taskId: TaskId, backgroundOf: BackgroundOf): TaskSummary | null {
+    return getTaskSummary(this.db, taskId, backgroundOf);
+  }
+
+  /** Active seats with only what the activity projection needs (no worktree or checker reads). */
+  activitySeats(taskId: TaskId): ActivitySeat[] {
+    return this.db
+      .all(
+        "SELECT id, role, runtime, current_session_id FROM seats WHERE task_id = ? AND lifecycle = 'active' ORDER BY created_at, id",
+        taskId,
+      )
+      .map((r) => ({ id: r.id, role: r.role, runtime: r.runtime, currentSessionId: r.current_session_id ?? null }));
   }
 
   countMcpCall(taskId: TaskId, knowledge: 'read' | 'write' | undefined): void {

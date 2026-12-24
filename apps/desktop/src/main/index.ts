@@ -30,6 +30,7 @@ import type { DesktopNotificationClick, DesktopNotificationOptions, DesktopRunti
 import { isTrustedDevOrigin } from '../shared/originTrust';
 import { KernelProcessController, type ManagedChildProcess } from './kernelProcessController';
 import { openFileAtLine, validateFolderPath } from './openFileAt';
+import { registerPreviewScheme, setupPreview } from './preview';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_VERSION = '0.1.0';
@@ -55,6 +56,8 @@ if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', path.join(app.getPath('appData'), 'SwarmIDE'));
 }
 
+registerPreviewScheme();
+
 const primary = claimInstance(app, () => {
   if (app.isReady() && !app.isQuitting) focusOrCreateWindowForNotification(null);
 });
@@ -62,6 +65,7 @@ const activity = createActivity(powerSaveBlocker, (text) => app.dock?.setBadge(t
 const logsDir = () => path.join(getSwarmDataDir(), 'logs');
 let shutdown = false;
 let mainWindow: BrowserWindow | null = null;
+let hostPreviews: (win: BrowserWindow) => void = () => undefined;
 let portSeq = 0;
 const activeNotifications = new Map<Notification, ReturnType<typeof setTimeout>>();
 let pendingNotificationClick: DesktopNotificationClick | null = null;
@@ -226,8 +230,11 @@ function createMainWindow(): BrowserWindow {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      // Preview guests only: every attach is checked and stripped by hostPreviews.
+      webviewTag: true,
     },
   });
+  hostPreviews(win);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -449,6 +456,7 @@ if (primary)
       app.quit();
     });
     registerIpcHandlers();
+    hostPreviews = setupPreview(handleTrusted, getSwarmDataDir());
     kernelController.start();
     mainWindow = createMainWindow();
     app.on('activate', () => {

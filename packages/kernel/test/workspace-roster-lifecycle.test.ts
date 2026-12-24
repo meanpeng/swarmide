@@ -83,7 +83,7 @@ test('workspace roster propagation, dismissal protection & archived isolation', 
       { handle: '作者', access: 'write', backend: 'codex', modelId: 'gpt-5' },
       { handle: '审查', access: 'read', backend: 'antigravity', modelId: 'gemini-3', checks: ['作者'] },
     ]);
-    const slotsOf = (id: string) => k.store.tasks.listTaskSummaries().find((t) => t.id === id)!.avatarSlots;
+    const slotsOf = (id: string) => k.store.tasks.listTaskSummaries({}, () => 0).find((t) => t.id === id)!.avatarSlots;
     // Hires register as provisioning finishes, so the two first members may take slots 0 and 1 in either order.
     const firstSlots = slotsOf(t1.task.id);
     assert.deepEqual(new Set([firstSlots['作者'], firstSlots['审查']]), new Set([0, 1]));

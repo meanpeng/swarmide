@@ -80,6 +80,7 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
     ...opts.orchestrator,
     dataDir: opts.orchestrator?.dataDir ?? dataDir,
     experienceMirrorEnabled: opts.orchestrator?.experienceMirrorEnabled ?? Boolean(opts.dataDir || dbPath !== ':memory:'),
+    pids,
     now,
   });
   await orchestrator.reconcileOnStartup();

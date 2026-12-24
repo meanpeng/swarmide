@@ -16,7 +16,17 @@ import {
   restoreTurnCheckpoint as restoreTurnCheckpointOp,
   type TaskWorktreeRestore,
 } from './checkpoint-restore';
-import { dirtyFiles, gitExec, gitOrThrow, parsePorcelainPaths, resolveTargetBranch, revParse, touchedFiles, unmergedFiles } from './git';
+import {
+  discardWorktreeCheckout,
+  dirtyFiles,
+  gitExec,
+  gitOrThrow,
+  parsePorcelainPaths,
+  resolveTargetBranch,
+  revParse,
+  touchedFiles,
+  unmergedFiles,
+} from './git';
 import {
   assertSeatNotFrozen,
   assertTaskNotFrozen,
@@ -314,6 +324,27 @@ export class WorktreeManager {
     if (!fs.existsSync(wtPath)) return false;
     const files = await dirtyFiles(wtPath);
     return files === null || files.size > 0;
+  }
+
+  /** Throwaway detached checkout of the project's current commit, for a trial run of the environment settings. */
+  async createTrialWorktree(project: ProjectInspection, wtPath: AbsPath): Promise<void> {
+    const { repoRoot, baseSha } = project;
+    if (!repoRoot || !baseSha) throw new KernelError('conflict', 'Git 仓库尚无任何提交，请先做出初始提交');
+    await this.mutex.run(repoRoot, async () => {
+      fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+      await gitOrThrow(repoRoot, ['worktree', 'add', '--detach', wtPath, baseSha]);
+      await this.cloneDependencies(repoRoot, wtPath);
+    });
+  }
+
+  /** False when the directory could not be removed, so the caller keeps its path for another attempt. */
+  async discardTrialWorktree(repoRoot: AbsPath, wtPath: AbsPath): Promise<boolean> {
+    return this.mutex.run(repoRoot, async () => {
+      await discardWorktreeCheckout(repoRoot, wtPath, '', false);
+      if (fs.existsSync(wtPath)) return false;
+      await gitExec(repoRoot, ['worktree', 'prune']);
+      return true;
+    });
   }
 
   async cloneDependencies(repoRoot: AbsPath, wtPath: AbsPath): Promise<string[]> {

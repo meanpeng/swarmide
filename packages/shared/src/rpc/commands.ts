@@ -40,6 +40,7 @@ import type {
 } from '../experience';
 import type { ModelScorecard } from '../talent';
 
+import type { EnvironmentRun, ProjectEnvironment, WorktreeEnvironment } from '../project-env';
 import type { TaskSnapshot, TaskSummary } from '../views/task';
 
 export interface ClearIdleRosterResult {
@@ -240,6 +241,15 @@ export interface RpcCommands {
   'subscriptionTiers/set': { params: SubscriptionTierSettings; result: SubscriptionTierSettings };
   'concurrencySettings/get': { params: Record<string, never>; result: ConcurrencySettings };
   'concurrencySettings/set': { params: Partial<ConcurrencySettings>; result: ConcurrencySettings };
+  // ---- 项目环境：成员工作树的初始化命令与带入文件 ----
+  'projectEnv/get': { params: { projectDir: AbsPath }; result: ProjectEnvironment };
+  'projectEnv/set': { params: { projectDir: AbsPath; initCommand: string; files: string[] }; result: ProjectEnvironment };
+  /** Runs the saved configuration once in a throwaway worktree. */
+  'projectEnv/trial': { params: { projectDir: AbsPath }; result: EnvironmentRun };
+  'projectEnv/worktree': { params: { taskId: TaskId; seatId: SeatId }; result: WorktreeEnvironment };
+  /** Initializes the seat's existing worktree again. */
+  'projectEnv/run': { params: { taskId: TaskId; seatId: SeatId }; result: EnvironmentRun };
+  'projectEnv/cancel': { params: { runId: string }; result: { cancelled: boolean } };
   'experience/list': { params: ExperienceListParams; result: ExperienceListResult };
   'experience/get': { params: { id: ExperienceId }; result: ExperienceEntry };
   'experience/create': { params: ExperienceCreateParams; result: ExperienceEntry };

@@ -1,5 +1,18 @@
 import { useMemo, useState } from 'react';
-import { BarChart3, Bell, Cpu, Gauge, Keyboard, RefreshCw, Search, ShieldQuestion, Wrench, Palette, type IconType } from '@/lib/icons';
+import {
+  BarChart3,
+  Bell,
+  Cpu,
+  FolderGit2,
+  Gauge,
+  Keyboard,
+  RefreshCw,
+  Search,
+  ShieldQuestion,
+  Wrench,
+  Palette,
+  type IconType,
+} from '@/lib/icons';
 import { BACKEND_LABEL, type EngineCapabilities } from '@swarmide/shared';
 import { Button, Input, PageHeader, PageSection } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -11,9 +24,19 @@ import { SendKeySetting } from './composer/SendKeySetting';
 import { PermissionNoiseSettings } from './PermissionNoiseSettings';
 import { AppearanceSettings, HiringModelsSettings, KeybindingsSettings, SubscriptionTierSettings } from './SettingsPanels';
 import { ConcurrencySettings } from './ConcurrencySettings';
+import { ProjectEnvironmentSettings } from './ProjectEnvironmentSettings';
 import { NotificationSettings } from './NotificationSettings';
 
-type CategoryId = 'appearance' | 'notifications' | 'quota' | 'models' | 'concurrency' | 'permissions' | 'keybindings' | 'diagnostics';
+type CategoryId =
+  | 'appearance'
+  | 'notifications'
+  | 'quota'
+  | 'models'
+  | 'concurrency'
+  | 'environment'
+  | 'permissions'
+  | 'keybindings'
+  | 'diagnostics';
 
 /** keywords：该分类下各设置项标题，搜索框按它们过滤左侧分类。 */
 const CATEGORIES: { id: CategoryId; label: string; icon: IconType; keywords: string[] }[] = [
@@ -29,6 +52,12 @@ const CATEGORIES: { id: CategoryId; label: string; icon: IconType; keywords: str
     label: '成员并发',
     icon: Gauge,
     keywords: ['成员并发', '并发', '并发上限', '单引擎并发上限', '全局成员并发上限', '槽位', '调度'],
+  },
+  {
+    id: 'environment',
+    label: '项目环境',
+    icon: FolderGit2,
+    keywords: ['项目环境', '初始化命令', '工作树', '本地文件', '依赖', '虚拟环境', '.env', '试运行'],
   },
   {
     id: 'permissions',
@@ -207,6 +236,7 @@ export function SettingsView() {
             )}
             {current?.id === 'models' && <HiringModelsSettings />}
             {current?.id === 'concurrency' && <ConcurrencySettings />}
+            {current?.id === 'environment' && <ProjectEnvironmentSettings />}
             {current?.id === 'permissions' && <PermissionNoiseSettings />}
             {current?.id === 'notifications' && <NotificationSettings />}
             {current?.id === 'appearance' && <AppearanceSettings />}

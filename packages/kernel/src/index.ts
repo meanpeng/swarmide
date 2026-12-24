@@ -72,7 +72,6 @@ export {
   hardGateReason,
   matchesAllowlist,
   unwrapShell,
-  isSecretPath,
   describeSessionApproval,
   isSafeReadOnlyCommand,
   autoEditCommandReason,

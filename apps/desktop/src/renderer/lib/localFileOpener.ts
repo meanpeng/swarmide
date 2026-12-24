@@ -5,14 +5,11 @@ export interface FileMenuTarget {
   line?: number;
   isDir?: boolean;
 }
-interface FileMenuState extends FileMenuTarget {
-  x: number;
-  y: number;
-}
+type LinkMenuState = (FileMenuTarget | { url: string }) & { x: number; y: number };
 
 type InAppOpener = (target: { path: string; line?: number }) => boolean;
 let inApp: InAppOpener | null = null;
-const menuStore = createExternalStore<FileMenuState | null>(null);
+const menuStore = createExternalStore<LinkMenuState | null>(null);
 
 export function registerInAppFileOpener(fn: InAppOpener | null): () => void {
   inApp = fn;
@@ -30,7 +27,7 @@ export function openLocalFile(path: string, line?: number): void {
 
 export function showFileContextMenu(
   e: { preventDefault(): void; stopPropagation(): void; clientX: number; clientY: number },
-  target: FileMenuTarget,
+  target: FileMenuTarget | { url: string },
 ): void {
   e.preventDefault();
   e.stopPropagation();

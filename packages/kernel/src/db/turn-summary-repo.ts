@@ -81,6 +81,16 @@ export class TurnSummaryRepo {
     return r?.at ?? null;
   }
 
+  /** How the seat's latest finished turn ended; null before the first one. */
+  lastStopReason(taskId: TaskId, seatId: SeatId): TurnSummary['stopReason'] {
+    const r = this.db.get(
+      'SELECT stop_reason FROM turn_summaries WHERE task_id = ? AND seat_id = ? AND ended_at IS NOT NULL ORDER BY started_at DESC, kernel_turn_id DESC LIMIT 1',
+      taskId,
+      seatId,
+    );
+    return r?.stop_reason ?? null;
+  }
+
   byIds(taskId: TaskId, ids: readonly string[]): TurnSummary[] {
     if (ids.length === 0) return [];
     const marks = ids.map(() => '?').join(',');

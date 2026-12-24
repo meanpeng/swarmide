@@ -1,6 +1,8 @@
 import type {
   AssignmentId,
   AttentionItem,
+  EngineSessionId,
+  TaskSummary,
   BoardRecord,
   TaskSnapshot,
   EventName,
@@ -13,6 +15,7 @@ import type { KernelEvents } from '../../util/kernel-events';
 import { computeSeatSessionHints } from './session-hints';
 import { taskSnapshot, type SnapshotSources } from './task-snapshot';
 import { buildAssignmentViews } from './assignment-views';
+import { buildTaskActivity } from './activity';
 import { buildAttention } from './attention';
 
 type ProjectionEventName =
@@ -20,10 +23,13 @@ type ProjectionEventName =
   | 'taskSummary/updated'
   | 'idleRoster/updated'
   | 'assignment/updated'
-  | 'attention/updated';
+  | 'attention/updated'
+  | 'activity/updated';
 
 interface DirtyChannels {
   summary: boolean;
+  /** Implies `summary`: the state in both comes from the same facts. */
+  activity: boolean;
   assignments: Set<AssignmentId>;
   hints: Set<SeatId>;
   idleRoster: boolean;
@@ -37,6 +43,7 @@ interface PublishedCache {
   /** Last pushed `AssignmentView` per assignment id (contract v5 `assignment/updated`). */
   assignmentViews?: Map<string, string>;
   attention?: string;
+  activity?: string;
   hints: Map<SeatId, string>;
 }
 
@@ -84,11 +91,11 @@ export class ProjectionPublisher {
     this.unsubscribe = deps.store.onChange((change) => {
       switch (change.kind) {
         case 'assignment':
-          return this.markDirty(change.taskId, { assignmentId: change.id });
+          return this.markDirty(change.taskId, { assignmentId: change.id, activity: true });
         case 'attention':
-          return this.markDirty(change.taskId, { attention: true, summary: true });
+          return this.markDirty(change.taskId, { attention: true, activity: true });
         case 'session':
-          return this.markDirty(change.taskId, { hint: change.seatId, idleRoster: true });
+          return this.markDirty(change.taskId, { hint: change.seatId, idleRoster: true, activity: true });
       }
     });
   }
@@ -119,7 +126,19 @@ export class ProjectionPublisher {
       entry.idleSeatSet = new Set(snap.idleRosterSeatIds);
     }
     this.seedAttention(taskId, snap.attention);
+    if (entry.activity === undefined && !pending?.activity) entry.activity = JSON.stringify(snap.activity);
     return snap;
+  }
+
+  private readonly backgroundOf = (id: EngineSessionId) => this.deps.sessions.observedBackgroundTasks(id);
+
+  listTasks(opts: { query?: string; includeArchived?: boolean }): TaskSummary[] {
+    return this.deps.store.tasks.listTaskSummaries(opts, this.backgroundOf);
+  }
+
+  /** A session's background commands started, ended or were dropped with it. */
+  backgroundChanged(taskId: TaskId): void {
+    if (!this.deps.isClosed()) this.markDirty(taskId, { activity: true });
   }
 
   private seedAttention(taskId: TaskId, items: readonly AttentionItem[]) {
@@ -152,12 +171,12 @@ export class ProjectionPublisher {
     switch (event) {
       case 'task/updated': {
         const p = payload as RpcEvents['task/updated'];
-        this.markDirty(p.task.id, { summary: true, idleRoster: true });
+        this.markDirty(p.task.id, { activity: true, idleRoster: true });
         return;
       }
       case 'seat/updated': {
         const p = payload as RpcEvents['seat/updated'];
-        this.markDirty(p.seat.taskId, { summary: true, idleRoster: true });
+        this.markDirty(p.seat.taskId, { activity: true, idleRoster: true });
         return;
       }
       case 'approval/updated': {
@@ -173,9 +192,11 @@ export class ProjectionPublisher {
       case 'queue/updated': {
         const p = payload as RpcEvents['queue/updated'];
         // Queue insertion touches `tasks.updated_at` without emitting `task/updated` on active tasks.
-        this.markDirty(p.taskId, { summary: true, idleRoster: true });
+        this.markDirty(p.taskId, { activity: true, idleRoster: true });
         return;
       }
+      case 'turn/summary':
+        return this.markDirty((payload as RpcEvents['turn/summary']).taskId, { activity: true });
       case 'board/appended':
       case 'board/updated': {
         const ev = (payload as KernelEvents['board/appended']).event;
@@ -197,6 +218,7 @@ export class ProjectionPublisher {
           idleRoster: touchesIdleRoster,
           hint: reset,
           attention: isRollback,
+          activity: isRollback,
         });
         return;
       }
@@ -238,6 +260,7 @@ export class ProjectionPublisher {
     taskId: TaskId,
     opts: {
       summary?: boolean;
+      activity?: boolean;
       assignmentId?: AssignmentId;
       hint?: SeatId;
       idleRoster?: boolean;
@@ -248,6 +271,7 @@ export class ProjectionPublisher {
     if (!flags) {
       flags = {
         summary: false,
+        activity: false,
         assignments: new Set(),
         hints: new Set(),
         idleRoster: false,
@@ -255,7 +279,8 @@ export class ProjectionPublisher {
       };
       this.dirty.set(taskId, flags);
     }
-    if (opts.summary) flags.summary = true;
+    if (opts.summary || opts.activity) flags.summary = true;
+    if (opts.activity) flags.activity = true;
     if (opts.hint) flags.hints.add(opts.hint);
     if (opts.assignmentId) flags.assignments.add(opts.assignmentId);
     if (opts.idleRoster) flags.idleRoster = true;
@@ -297,12 +322,20 @@ export class ProjectionPublisher {
       }
       let archived = false;
       if (flags.summary) {
-        const summary = this.deps.store.tasks.getTaskSummary(taskId);
+        const summary = this.deps.store.tasks.getTaskSummary(taskId, this.backgroundOf);
         archived = !summary || summary.status === 'archived';
         const serialized = JSON.stringify(summary);
         if (entry.summary !== serialized) {
           entry.summary = serialized;
           this.deps.emitProjection('taskSummary/updated', { taskId, summary });
+        }
+        if (flags.activity && summary && !archived) {
+          const activity = buildTaskActivity(this.deps.store, taskId, summary.activityState, this.backgroundOf);
+          const view = JSON.stringify(activity);
+          if (entry.activity !== view) {
+            entry.activity = view;
+            this.deps.emitProjection('activity/updated', { taskId, activity });
+          }
         }
       }
 

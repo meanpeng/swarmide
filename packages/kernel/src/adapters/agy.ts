@@ -47,6 +47,7 @@ export const AGY_CAPABILITIES: Omit<EngineCapabilities, 'cliVersion'> = {
   quota: 'poll',
   liveModelSwitch: true,
   readOnlyEnforcement: 'host_only',
+  backgroundTasks: 'unknown',
   sandbox: 'none',
 };
 

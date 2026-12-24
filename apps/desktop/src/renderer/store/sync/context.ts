@@ -77,6 +77,7 @@ function initialState(client: KernelClient | null): SwarmState {
     searchOpen: false,
     paletteOpen: false,
     fileOpenRequest: null,
+    previewRequest: null,
     draftConfig,
     approvalTrayOpen: false,
     capabilities: [],

@@ -64,6 +64,7 @@ export interface SessionPoolDeps {
   readonly maxCrashRestarts: number;
   readonly steer: SteerRequests;
   checkStall(taskId: TaskId): void;
+  backgroundChanged(taskId: TaskId): void;
 }
 
 export class SessionPool {
@@ -137,6 +138,9 @@ export class SessionPool {
   }
   hasBackgroundTasks(id: EngineSessionId): boolean {
     return this.sessions.backgroundTasks(id) > 0;
+  }
+  observedBackgroundTasks(id: EngineSessionId): number | null {
+    return this.sessions.observedBackgroundTasks(id);
   }
   isTurnActive(id: EngineSessionId): boolean {
     return this.sessions.isTurnActive(id);
@@ -417,7 +421,7 @@ export class SessionPool {
             model: s.model,
             runtime: s.runtime,
             statusReason: s.statusReason,
-            backgroundTasks: sess ? (this.sessions.backgroundTasks(sess.id) ?? 0) : 0,
+            backgroundTasks: sess ? this.sessions.observedBackgroundTasks(sess.id) : 0,
             sessionStartedAt: sess?.createdAt ?? null,
             successionReason: sess?.successionReason ?? null,
             usedTokens: c?.usedTokens ?? null,
@@ -453,7 +457,7 @@ export class SessionPool {
       this.deps.turns.has(target.id) ||
       this.contextActions.has(target.id) ||
       this.sessions.hasOpeningSession(target.id) ||
-      (h && (this.ctx.adapters[h.backend].isTurnActive(h) || (this.sessions.backgroundTasks(h.sessionId) ?? 0) > 0))
+      (h && (this.ctx.adapters[h.backend].isTurnActive(h) || this.sessions.backgroundTasks(h.sessionId) > 0))
     ) {
       throw new KernelError('conflict', `成员 @${target.handle} 当前未空闲`);
     }

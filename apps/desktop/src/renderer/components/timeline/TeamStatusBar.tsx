@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
-import type { Seat, SeatId, TaskId } from '@swarmide/shared';
+import type { Seat, SeatId, TaskActivityView, TaskId } from '@swarmide/shared';
 import { SeatAvatar, formatRuntimeLabel } from '../../lib/avatars';
+import { backgroundLabel, describeTaskActivity } from '../../lib/metricsFormat';
 import { buildLeadBarModel, buildMemberChecklist } from '../../lib/planModel';
 import { useActiveLiveStreams, useSeatPlan, type LiveSeatStream } from '../../store/SwarmContext';
 import { streamToSteps } from './steps';
@@ -12,10 +13,25 @@ import { MemberPlanChecklist } from './MemberPlanChecklist';
 
 const ACTIVE_RUNTIMES = new Set<Seat['runtime']>(['running', 'queued', 'awaiting_approval']);
 
-export const isTeamStatusSeat = (seat: Seat): boolean =>
-  seat.role === 'member' && seat.lifecycle !== 'dismissed' && ACTIVE_RUNTIMES.has(seat.runtime);
+type Background = TaskActivityView['background'];
+
+export const isTeamStatusSeat = (seat: Seat, background: Background): boolean =>
+  seat.role === 'member' && seat.lifecycle !== 'dismissed' && (ACTIVE_RUNTIMES.has(seat.runtime) || Boolean(background[seat.id]));
+
+/** 主控在等谁、任务为什么停了；没有要说的返回 null。 */
+function activityLine(activity: TaskActivityView, seats: readonly Seat[], leadSeatId: SeatId): string | null {
+  const lead = seats.find((s) => s.id === leadSeatId);
+  if (!lead) return null;
+  return describeTaskActivity(
+    activity,
+    { id: lead.id, busy: ACTIVE_RUNTIMES.has(lead.runtime) },
+    (id) => seats.find((s) => s.id === id)?.handle,
+  );
+}
 
 export interface BottomBarParams {
+  /** Undefined until the snapshot is loaded. */
+  activity: TaskActivityView | undefined;
   allSeats: readonly Seat[];
   focusSeatId: SeatId | null;
   leadSeatId: SeatId;
@@ -23,23 +39,27 @@ export interface BottomBarParams {
   enabled: boolean;
 }
 
-export type BottomBarMode = 'member_plan' | 'lead_plan' | 'status' | null;
+/** `lead_plan_status`: the plan drawer with the activity line above it. */
+export type BottomBarMode = 'member_plan' | 'lead_plan' | 'lead_plan_status' | 'status' | null;
 
 /** 底部条显示什么：聚焦成员 → 成员清单；主线/主控 → 主控计划抽屉，无计划时退化为运行中成员状态条。 */
-export function useBottomBarMode({ allSeats, focusSeatId, leadSeatId, enabled }: BottomBarParams): BottomBarMode {
+export function useBottomBarMode({ activity, allSeats, focusSeatId, leadSeatId, enabled }: BottomBarParams): BottomBarMode {
   const memberFocus = focusSeatId !== null && focusSeatId !== leadSeatId;
   const plan = useSeatPlan(memberFocus ? focusSeatId : leadSeatId);
-  if (!enabled) return null;
+  if (!enabled || !activity) return null;
   if (memberFocus) return buildMemberChecklist(plan) ? 'member_plan' : null;
-  if (plan && plan.steps.length > 0) return 'lead_plan';
-  return allSeats.some(isTeamStatusSeat) ? 'status' : null;
+  const line = activityLine(activity, allSeats, leadSeatId);
+  if (plan && plan.steps.length > 0) return line ? 'lead_plan_status' : 'lead_plan';
+  return line || allSeats.some((s) => isTeamStatusSeat(s, activity.background)) ? 'status' : null;
 }
 
 /** 一句话描述成员此刻在做什么：运行中取正在执行的步骤或最后一行输出，否则取运行态文案。 */
-function describeSeatActivity(seat: Seat, streams: Record<string, LiveSeatStream>, taskId: TaskId): string {
+function describeSeatActivity(seat: Seat, streams: Record<string, LiveSeatStream>, taskId: TaskId, background: Background): string {
   const stream = streams[seat.id];
   const live = stream && stream.taskId === taskId ? stream : null;
   const rt = formatRuntimeLabel(seat.runtime);
+  const running = background[seat.id];
+  if (seat.runtime === 'idle' && running) return backgroundLabel(running);
   if (seat.runtime !== 'running') return rt.text;
   const steps = live ? streamToSteps(live).filter((s): s is WorkStep => s.kind !== 'text') : [];
   return describeRunningStep(steps) ?? (live?.lastLine?.trim() || rt.text);
@@ -49,12 +69,14 @@ function describeSeatActivity(seat: Seat, streams: Record<string, LiveSeatStream
  * 时间线底部的计划与状态容器。成员的实时输出不进主线信息流，这里写他此刻在做什么，点击打开成员详情。
  */
 export function TeamStatusBar({
+  activity,
   taskId,
   allSeats,
   focusSeatId,
   leadSeatId,
   onOpenSeat,
 }: {
+  activity: TaskActivityView;
   taskId: TaskId;
   allSeats: readonly Seat[];
   focusSeatId: SeatId | null;
@@ -64,35 +86,53 @@ export function TeamStatusBar({
   const streams = useActiveLiveStreams();
   const memberFocus = focusSeatId !== null && focusSeatId !== leadSeatId;
   const plan = useSeatPlan(memberFocus ? focusSeatId : leadSeatId);
-  const activeSeats = useMemo(() => allSeats.filter(isTeamStatusSeat), [allSeats]);
+  const { background } = activity;
+  const activeSeats = useMemo(() => allSeats.filter((s) => isTeamStatusSeat(s, background)), [allSeats, background]);
   const activityBySeatId = useMemo(
-    () => Object.fromEntries(activeSeats.map((s) => [s.id, describeSeatActivity(s, streams, taskId)])),
-    [activeSeats, streams, taskId],
+    () => Object.fromEntries(activeSeats.map((s) => [s.id, describeSeatActivity(s, streams, taskId, background)])),
+    [activeSeats, streams, taskId, background],
   );
   if (memberFocus) {
     const handle = allSeats.find((s) => s.id === focusSeatId)?.handle ?? '';
     return <MemberPlanChecklist key={`${taskId}:${focusSeatId}`} model={buildMemberChecklist(plan)} handle={handle} />;
   }
   const leadModel = buildLeadBarModel({ plan, seats: allSeats, activeMemberSeats: activeSeats, activityBySeatId });
-  if (leadModel.hasPlan) return <PlanDrawer key={taskId} model={leadModel} activityBySeatId={activityBySeatId} onOpenSeat={onOpenSeat} />;
-  return <TeamStatusBarView taskId={taskId} seats={activeSeats} streams={streams} onOpenSeat={onOpenSeat} />;
+  const line = activityLine(activity, allSeats, leadSeatId);
+  if (!leadModel.hasPlan)
+    return <TeamStatusBarView line={line} seats={activeSeats} activityBySeatId={activityBySeatId} onOpenSeat={onOpenSeat} />;
+  return (
+    <>
+      {line && <TeamStatusBarView line={line} seats={[]} activityBySeatId={activityBySeatId} onOpenSeat={onOpenSeat} />}
+      <PlanDrawer key={taskId} model={leadModel} activityBySeatId={activityBySeatId} onOpenSeat={onOpenSeat} />
+    </>
+  );
 }
 
 export function TeamStatusBarView({
-  taskId,
+  line,
   seats,
-  streams,
+  activityBySeatId,
   onOpenSeat,
 }: {
-  taskId: TaskId;
+  line: string | null;
   seats: readonly Seat[];
-  streams: Record<string, LiveSeatStream>;
+  activityBySeatId: Readonly<Record<string, string>>;
   onOpenSeat: (seatId: SeatId) => void;
 }) {
-  if (seats.length === 0) return null;
+  if (seats.length === 0 && !line) return null;
   return (
     <div data-testid="team-status-bar" className="shrink-0 px-6 py-1">
       <div className="mx-auto flex w-full max-w-[780px] items-center gap-1 overflow-x-auto">
+        {line && (
+          <span
+            data-testid="task-activity-line"
+            role="status"
+            title={line}
+            className="min-w-0 shrink truncate px-1.5 py-1 text-xs text-muted-foreground"
+          >
+            {line}
+          </span>
+        )}
         {seats.map((seat) => (
           <button
             key={seat.id}
@@ -106,7 +146,7 @@ export function TeamStatusBarView({
             <span className="shrink-0 font-medium text-foreground-secondary">@{seat.handle}</span>
             {seat.ephemeral && <EphemeralTag />}
             <span className={seat.runtime === 'running' ? 'min-w-0 truncate activity-shimmer' : 'min-w-0 truncate'}>
-              {describeSeatActivity(seat, streams, taskId)}
+              {activityBySeatId[seat.id]}
             </span>
           </button>
         ))}

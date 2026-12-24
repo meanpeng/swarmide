@@ -25,6 +25,7 @@ import type { KernelEvents } from '../../src/util/kernel-events';
 import { grantGapsFor, type AdapterControl, type KernelAdapter } from '../../src/adapters/types';
 import { Store } from '../../src/db/store';
 import type { AiCommandReviewer } from '../../src/orchestrator/decision-reviewer';
+import type { Confine } from '../../src/orchestrator/environment-runner';
 import type { CommandRunner } from '../../src/orchestrator/command-runner';
 import { Coordinator as Orchestrator } from '../../src/orchestrator/coordinator';
 import { Emitter } from '../../src/util/emitter';
@@ -75,6 +76,7 @@ export class FlowAdapter implements KernelAdapter {
       liveModelSwitch: true,
       readOnlyEnforcement: 'cli',
       sandbox: 'cli',
+      backgroundTasks: backend === 'claude-code' ? 'reported' : 'unknown',
     };
   }
   onEvent(l: (e: NormEvent) => void): () => void {
@@ -207,6 +209,8 @@ export function makeEnv(
     aiReviewer?: AiCommandReviewer;
     commandRunner?: CommandRunner;
     worktreeRoot?: string;
+    environmentConfine?: Confine;
+    environmentTimeoutMs?: number;
   } = {},
 ) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-flow-'));
@@ -220,6 +224,8 @@ export function makeEnv(
     maxPerBackendConcurrent: limits.maxPerBackend ?? 2,
     aiReviewer: limits.aiReviewer,
     commandRunner: limits.commandRunner,
+    environmentConfine: limits.environmentConfine,
+    environmentTimeoutMs: limits.environmentTimeoutMs,
     maxReviewRounds: limits.maxReviewRounds,
   });
   const emitted: { event: EventName; payload: KernelEvents[EventName] }[] = [];

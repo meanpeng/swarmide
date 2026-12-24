@@ -1,6 +1,7 @@
 import { memo, useMemo, type ReactNode } from 'react';
 import type { BoardEvent, SeatId } from '@swarmide/shared';
 import { cn } from '@/lib/utils';
+import { SeatLinkBase } from '../SeatLinkBase';
 import { SeatAvatar } from '../../lib/avatars';
 import { formatClockTime } from '../../lib/metricsFormat';
 import { useSeatLiveStream } from '../../store/SwarmContext';
@@ -121,21 +122,23 @@ export const TimelineTurnRow = memo(function TimelineTurnRow({
     />
   ) : undefined;
   return (
-    <div data-testid="timeline-turn" className={cn('group/msg relative space-y-1', highlighted && 'seq-highlight rounded-xl')}>
-      {!seatHandle && trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
-      <TurnBlock
-        header={header}
-        bodyClassName={seatHandle ? 'pl-[26px]' : undefined}
-        parts={item.parts}
-        loadSteps={ctx.loadTurnSteps}
-        final={item.final}
-        live={live}
-        forceOpenSeqs={forceOpenSeqs}
-        renderEvent={(ev) => renderRow(ev)}
-        renderFoldEvent={(ev) => renderRow(ev, true)}
-        onInspectTool={(tool, timing) => ctx.onInspectTool({ tool, timing, seatHandle })}
-        end={turnEndContext(item.final, ctx)}
-      />
-    </div>
+    <SeatLinkBase seatId={item.seatId}>
+      <div data-testid="timeline-turn" className={cn('group/msg relative space-y-1', highlighted && 'seq-highlight rounded-xl')}>
+        {!seatHandle && trigger && <TurnTrigger ev={trigger} handleOf={ctx.handleOf} onJump={ctx.onJumpToSeq} />}
+        <TurnBlock
+          header={header}
+          bodyClassName={seatHandle ? 'pl-[26px]' : undefined}
+          parts={item.parts}
+          loadSteps={ctx.loadTurnSteps}
+          final={item.final}
+          live={live}
+          forceOpenSeqs={forceOpenSeqs}
+          renderEvent={(ev) => renderRow(ev)}
+          renderFoldEvent={(ev) => renderRow(ev, true)}
+          onInspectTool={(tool, timing) => ctx.onInspectTool({ tool, timing, seatHandle })}
+          end={turnEndContext(item.final, ctx)}
+        />
+      </div>
+    </SeatLinkBase>
   );
 });

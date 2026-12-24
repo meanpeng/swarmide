@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { SeatId, TaskId, WorktreeInfo } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { indexGit, withCaptureIndex, withIsolatedIndex } from './checkpoint-index';
+import { hasStagedLocalPaths } from './delivery-paths';
 import { gitExec, gitOrThrow } from './git';
 
 const GIT_ID = ['-c', 'user.name=SwarmIDE Kernel', '-c', 'user.email=kernel@swarmide.local', '-c', 'commit.gpgSign=false'];
@@ -58,11 +59,18 @@ export async function assertManagedCheckout(wt: WorktreeInfo, projectDir: string
   return (await gitOrThrow(wt.path, ['rev-parse', '--verify', 'HEAD'])).trim();
 }
 
-export async function captureCheckpoint(dir: string, ref: string, head: string): Promise<GitCheckpoint> {
+/** `localPaths`: files the kernel copied in; they are captured only where HEAD already tracks them. */
+export async function captureCheckpoint(
+  dir: string,
+  ref: string,
+  head: string,
+  localPaths: readonly string[] = [],
+): Promise<GitCheckpoint> {
   const [indexPath, commonDir] = (
     await gitOrThrow(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-common-dir'])
   ).split('\n');
   if (!indexPath || !commonDir) throw new Error('无法定位 Git 索引');
+  if (await hasStagedLocalPaths(dir, head, localPaths)) throw new KernelError('conflict', '暂存区包含从主目录带入的本地文件');
   const indexTree = await withIsolatedIndex(async (env, index) => {
     await fs.copyFile(indexPath, index);
     const stagedCredentials = await gitExec(dir, ['diff', '--cached', '--quiet', head, '--', ...credentialPaths], undefined, { env });

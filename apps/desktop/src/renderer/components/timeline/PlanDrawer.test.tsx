@@ -1,7 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { BoardEvent, PlanStatus, PlanStepMember, PlanStepView, Seat, SeatId, SeatPlanView, TaskId } from '@swarmide/shared';
+import type {
+  BoardEvent,
+  PlanStatus,
+  PlanStepMember,
+  PlanStepView,
+  Seat,
+  SeatId,
+  SeatPlanView,
+  TaskId,
+  TaskActivityView,
+} from '@swarmide/shared';
 import { buildLeadBarModel, buildMemberChecklist } from '../../lib/planModel';
 import { makeBoardEvent, makeSeat, makeToolStep } from '../../test/componentTestHelpers';
 import type { LiveSeatStream } from '../../store/SwarmContext';
@@ -176,7 +186,14 @@ describe('TeamStatusBar container', () => {
     store.plans = {};
     store.streams = {};
   });
-  const props = { taskId: TASK, allSeats: seats, leadSeatId: LEAD, onOpenSeat: vi.fn() };
+  const activity: TaskActivityView = {
+    state: 'running',
+    waitingFor: [],
+    background: {},
+    openAssignments: 0,
+    leadStopReason: null,
+  };
+  const props = { activity, taskId: TASK, allSeats: seats, leadSeatId: LEAD, onOpenSeat: vi.fn() };
 
   it('uses the lead plan drawer on the mainline and fills live activity from streams', () => {
     store.plans = { lead: leadPlan };
@@ -210,6 +227,26 @@ describe('TeamStatusBar container', () => {
     expect(screen.queryByTestId('plan-drawer')).toBeNull();
     expect(screen.getByTestId('team-status-ui')).toBeInTheDocument();
     expect(screen.getByTestId('team-status-ops')).toBeInTheDocument();
+  });
+
+  it('shows the activity line above the plan and a background member as still running', () => {
+    store.plans = { lead: leadPlan };
+    const idle = seats.map((s) => (s.id === 'ui' ? { ...s, runtime: 'idle' as const } : s));
+    render(
+      <TeamStatusBar
+        {...props}
+        allSeats={idle}
+        focusSeatId={null}
+        activity={{
+          ...activity,
+          background: { ['ui' as SeatId]: 2 },
+          waitingFor: [{ seatId: 'ui' as SeatId, assignmentId: null, reason: 'work' }],
+        }}
+      />,
+    );
+    expect(screen.getByTestId('plan-drawer')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-member-ui')).toHaveTextContent('后台运行 2 项');
+    expect(screen.getByTestId('task-activity-line')).toHaveTextContent('实现');
   });
 
   it('shows the focused member checklist only, and nothing when it has no plan', () => {

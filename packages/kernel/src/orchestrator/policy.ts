@@ -1,5 +1,12 @@
 import path from 'node:path';
-import type { ApprovalKind, ApprovalRequest, PermissionProfile, SeatCharter, SeatRole } from '@swarmide/shared';
+import {
+  isCredentialPath,
+  type ApprovalKind,
+  type ApprovalRequest,
+  type PermissionProfile,
+  type SeatCharter,
+  type SeatRole,
+} from '@swarmide/shared';
 import type { ApprovalRaw } from '../adapters/approval-raw';
 import {
   displayPattern,
@@ -46,14 +53,9 @@ export interface SessionApprovalInfo {
 export const NON_COMMAND_SESSION_REASON = '非命令类审批（文件改动、权限申请等）无法按任务记住，只能单次放行';
 const SANDBOX_ESCAPE_REASON = '沙箱外执行：该命令在沙箱内被拦下，模型要求不受沙箱限制地重试，每次都必须单独确认';
 
-const SECRET_PATH =
-  /(^|\/)(\.env(\.[\w-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa[^/]*|id_ed25519[^/]*|id_ecdsa[^/]*|credentials(\.json)?|[^/]*\.pem|[^/]*\.p12|[^/]*\.key|auth\.json|\.credentials\.json)$|(^|\/)\.(ssh|aws|gnupg|kube|docker)\//i;
-const SAFE_ENV_TEMPLATE = /(^|\/)\.env\.(example|sample|template|dist)$/i;
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=.*/;
 const GIT_ARG_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--exec-path']);
 const NET_BINS = new Set(['scp', 'sftp', 'ftp', 'nc', 'ncat', 'netcat', 'ssh', 'telnet']);
-
-export const isSecretPath = (p: string) => SECRET_PATH.test(p) && !SAFE_ENV_TEMPLATE.test(p);
 
 const segments = (cmd: string): string[][] =>
   cmd
@@ -148,7 +150,7 @@ function networkRequestReason(raw: ApprovalRaw | null, command: string | null = 
 
 export function hardGateReason(input: Pick<PolicyInput, 'command' | 'paths' | 'writableRoot' | 'cwd' | 'raw'>): string | null {
   const kind = input.raw?.kind ?? (input.command ? 'command' : input.paths.length ? 'file_change' : 'other');
-  for (const p of input.paths) if (isSecretPath(p)) return `涉及密钥/凭证文件：${p}`;
+  for (const p of input.paths) if (isCredentialPath(p)) return `涉及密钥/凭证文件：${p}`;
   if (kind === 'file_change') {
     for (const p of input.paths) if (outside(p, input.writableRoot, input.cwd)) return `写入工作树之外：${p}`;
   }
@@ -157,7 +159,7 @@ export function hardGateReason(input: Pick<PolicyInput, 'command' | 'paths' | 'w
       input.raw.input as { permissions?: { network?: { enabled?: boolean } | null; fileSystem?: { write?: string[] | null } | null } }
     ).permissions;
     for (const wp of perms?.fileSystem?.write ?? []) {
-      if (isSecretPath(wp)) return `涉及密钥/凭证文件：${wp}`;
+      if (isCredentialPath(wp)) return `涉及密钥/凭证文件：${wp}`;
       if (outside(wp, input.writableRoot, input.cwd)) return `申请写入工作树之外：${wp}`;
     }
   }
@@ -175,7 +177,7 @@ export function hardGateReason(input: Pick<PolicyInput, 'command' | 'paths' | 'w
         if (outside(t, input.writableRoot, input.cwd)) return `删除工作树之外的文件：${t}`;
     }
     if (bin === 'security' && /find-(generic|internet)-password|dump-keychain|export/.test(rest.join(' '))) return '读取钥匙串凭证';
-    for (const a of rest) if (isSecretPath(a)) return `命令涉及密钥/凭证文件：${a}`;
+    for (const a of rest) if (isCredentialPath(a)) return `命令涉及密钥/凭证文件：${a}`;
     if (
       bin === 'curl' &&
       rest.some(

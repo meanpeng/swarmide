@@ -14,6 +14,7 @@ import {
 export function createUiActions(p: StoreParts) {
   const { ctx, notices, board } = p;
   let fileOpenNonce = 0;
+  let previewNonce = 0;
   let jumpSeq = 0;
   let highlightOwnerJump = 0;
 
@@ -54,6 +55,15 @@ export function createUiActions(p: StoreParts) {
         fileOpenRequest: { ...req, nonce: ++fileOpenNonce },
       }),
     clearFileOpenRequest: () => ctx.setState({ fileOpenRequest: null }, SKIP),
+    requestPreview: (url) =>
+      ctx.setState({
+        primaryNav: 'task',
+        centerTab: 'preview',
+        searchOpen: false,
+        paletteOpen: false,
+        previewRequest: { url, nonce: ++previewNonce },
+      }),
+    clearPreviewRequest: () => ctx.setState({ previewRequest: null }, SKIP),
     updateDraftConfig: (patch) => {
       const prev = ctx.state.draftConfig;
       const next: DraftTaskConfig = { ...prev, ...patch, model: patch.model ? { ...patch.model } : prev.model };
