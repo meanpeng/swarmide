@@ -131,6 +131,12 @@ it('archives the referenced dispute and alert only after a matching final decisi
   expect(items[0]).toMatchObject({ type: 'activity', assignments: [assignmentId], seqs: [47, 48, 51, 61] });
   expect(buildFlatTimelineRows(items, events, new Set([-47, 47]), 0).flatMap((r) => r.seqs)).toEqual([47, 48, 51, 61]);
 });
+it('keeps the lead compaction result visible and folds the ones of members', () => {
+  const done = (seq: number, seatId: string) =>
+    makeBoardEvent({ seq, kind: 'system', payload: { type: 'context_compacted', seatId, confirmed: true } });
+  const items = requestActivity(groupTimelineItems([done(1, dev), done(2, lead)], lead), [], lead);
+  expect(items.map((i) => i.type)).toEqual(['activity', 'event']);
+});
 it('shows only linked verdicts and integrated checks to the assignment author', () => {
   const a = { ...fixtureAssignments[0]!, authorSeatId: dev };
   const assignments = new Map([[a.id, a]]);

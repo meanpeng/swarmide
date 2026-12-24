@@ -27,6 +27,7 @@ import { backgroundLabel, formatContextUsage } from '../lib/metricsFormat';
 import { liveIntegrationWorktree } from '../lib/workspaceRoots';
 import { MarkdownContent } from './MarkdownContent';
 import { ModelPicker } from './ModelPicker';
+import { CompactButton } from './CompactButton';
 import { SeatRecoveryBanner, isRecoverableSeatFailure } from './cards/SeatRecoveryBanner';
 import { SeatEnvironmentRow } from './SeatEnvironmentRow';
 import { SandboxBadge } from './SandboxBadge';
@@ -103,6 +104,7 @@ export function SeatDrawer() {
   const ctx = formatContextUsage(session?.context ?? null);
   const rt = formatRuntimeLabel(seat.runtime);
   const background = seat.runtime === 'idle' ? snapshot?.activity.background[seat.id] : 0;
+  const compacting = Boolean(snapshot?.activity.compacting[seat.id]);
   const contextPct = session?.context?.fraction != null ? Math.min(100, Math.round(session.context.fraction * 100)) : 0;
   const isRunning = seat.runtime === 'running';
   const displayedModel = pendingSeatModels[seat.id] ?? seat.model;
@@ -259,7 +261,7 @@ export function SeatDrawer() {
               )}
               <SheetDescription className="mt-0.5 flex items-center gap-1.5 text-xs">
                 <span aria-hidden="true" className={`size-1.5 rounded-full ${background ? 'bg-success' : rt.dotClass}`} />
-                {background ? backgroundLabel(background) : rt.text}
+                {compacting ? '正在压缩上下文' : background ? backgroundLabel(background) : rt.text}
               </SheetDescription>
             </div>
           </div>
@@ -349,7 +351,7 @@ export function SeatDrawer() {
                       type="button"
                       variant="destructive"
                       size="sm"
-                      disabled={isRunning || contextBusy !== null}
+                      disabled={isRunning || compacting || contextBusy !== null}
                       data-testid="seat-drawer-reset-confirm"
                       onClick={() => {
                         setConfirmingReset(false);
@@ -366,7 +368,7 @@ export function SeatDrawer() {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={isRunning || contextBusy !== null}
+                    disabled={isRunning || compacting || contextBusy !== null}
                     data-testid="seat-drawer-reset-btn"
                     onClick={() => setConfirmingReset(true)}
                     className="text-muted-foreground hover:text-foreground"
@@ -374,17 +376,13 @@ export function SeatDrawer() {
                     {contextBusy === 'reset' && <Loader2 className="size-3 animate-spin" />}
                     重置
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
+                  <CompactButton
+                    seatId={seat.id}
+                    requesting={contextBusy === 'compact'}
                     disabled={isRunning || contextBusy !== null}
-                    data-testid="seat-drawer-compact-btn"
+                    testId="seat-drawer-compact-btn"
                     onClick={() => void runContextAction('compact')}
-                  >
-                    {contextBusy === 'compact' && <Loader2 className="size-3 animate-spin" />}
-                    压缩
-                  </Button>
+                  />
                 </div>
               )}
               {contextError && (

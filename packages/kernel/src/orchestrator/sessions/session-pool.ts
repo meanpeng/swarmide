@@ -66,7 +66,7 @@ export interface SessionPoolDeps {
   readonly maxCrashRestarts: number;
   readonly steer: SteerRequests;
   checkStall(taskId: TaskId): void;
-  backgroundChanged(taskId: TaskId): void;
+  liveActivityChanged(taskId: TaskId): void;
 }
 
 export class SessionPool {
@@ -144,6 +144,9 @@ export class SessionPool {
   }
   observedBackgroundTasks(id: EngineSessionId): number | null {
     return this.sessions.observedBackgroundTasks(id);
+  }
+  compactingSince(id: EngineSessionId): number | null {
+    return this.sessions.compactions.since(id);
   }
   isTurnActive(id: EngineSessionId): boolean {
     return this.sessions.isTurnActive(id);

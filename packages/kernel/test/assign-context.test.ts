@@ -157,20 +157,26 @@ test('an invalid assign with context=reset leaves the session untouched', async 
   );
 });
 
-test('compact on a session without a live handle (as after a restart) relays to a new session instead of resuming it', async (t) => {
+test('compact on a session without a live handle (as after a restart) resumes it and compacts before the brief', async (t) => {
   const s = await setup(t);
   await s.finishFirst();
   s.useContext(55);
   const old = s.sessionId();
+  const native = s.k.store.runtime.getSession(old)?.nativeId;
   // A restart keeps the seat's session pointer but has no live handle until the session is resumed.
   (s.k.orchestrator.sessions as unknown as { sessions: { handles: Map<string, unknown> } }).sessions.handles.delete(old);
+  const compacted: string[] = [];
+  s.adapters.codex.compact = (async (h: { sessionId: EngineSessionId; nativeId: string }) => {
+    compacted.push(h.nativeId);
+    const base = { sessionId: h.sessionId, backend: 'codex' as const, turnId: null, at: 1 };
+    s.adapters.codex.emitNorm({ ...base, type: 'compacted', preTokens: 55_000, postTokens: 5_000, native: true });
+  }) as never;
   const sentBefore = s.adapters.codex.sent.length;
   const res = await s.assign({ title: '相关新活', brief: '继续', context: 'compact' });
   assert.equal(res.contextAction, 'compact');
+  assert.deepEqual(compacted, [native]);
   await waitFor(() => s.adapters.codex.sent.length > sentBefore, 'brief delivered');
-  const now = s.sessionId();
-  assert.notEqual(now, old);
-  assert.equal(s.k.store.runtime.getSession(now)?.successionReason, 'summary_relay');
+  assert.equal(s.k.store.runtime.getSession(s.sessionId())?.nativeId, native);
 });
 
 test('a summary-relay compaction survives losing the in-memory flag (restart before delivery)', async (t) => {
@@ -181,6 +187,7 @@ test('a summary-relay compaction survives losing the in-memory flag (restart bef
     s.k.orchestrator.sessions as unknown as { sessions: { handles: Map<string, unknown>; summaryRelayPending: Set<string> } }
   ).sessions;
   lifecycle.handles.delete(old);
+  s.adapters.codex.compactMode = () => 'summary_relay';
   const lead = { taskId: s.task.id, seatId: s.task.leadSeatId, role: 'lead' as const };
   const r = (await s.k.orchestrator.handleMcpTool(lead, 'seat_context', { action: 'compact', seatHandle: '检索' })) as { mode: string };
   assert.equal(r.mode, 'summary_relay');
@@ -207,7 +214,7 @@ test('a task archived while the session action runs gets no assignment', async (
   assert.equal(s.k.store.workflow.assignmentsOf(s.task.id, s.seat.id).length, 1);
 });
 
-test('a UI compaction without a live handle is recorded too, so a restart before the next turn still relays', async (t) => {
+test('a UI summary-relay compaction is recorded too, so a restart before the next turn still relays', async (t) => {
   const s = await setup(t);
   await s.finishFirst();
   const old = s.sessionId();
@@ -215,13 +222,15 @@ test('a UI compaction without a live handle is recorded too, so a restart before
     s.k.orchestrator.sessions as unknown as { sessions: { handles: Map<string, unknown>; summaryRelayPending: Set<string> } }
   ).sessions;
   lifecycle.handles.delete(old);
+  s.adapters.codex.compactMode = () => 'summary_relay';
   const r = await s.k.orchestrator.compactSession(s.task.id, s.seat.id);
   assert.equal(r.mode, 'summary_relay');
   const fact = s.k.store.board
     .eventsAfter(s.task.id, 0, 1000)
     .map((e) => e.payload as { type?: string; previousSessionId?: string | null } | null)
     .find((p) => p?.type === 'context_compact_requested');
-  assert.equal(fact?.previousSessionId, old);
+  const native = s.k.store.runtime.getSession(fact?.previousSessionId as EngineSessionId)?.nativeId;
+  assert.ok(native, 'the resumable session is the one recorded');
   lifecycle.summaryRelayPending.clear();
   s.k.orchestrator.sendMessage({ taskId: s.task.id, clientMessageId: 'after-compact', text: '继续', mentions: [], focusSeatId: s.seat.id });
   await waitFor(() => s.k.store.tasks.getSeat(s.task.id, s.seat.id)?.currentSessionId != null, 'new session opened');

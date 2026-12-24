@@ -78,11 +78,12 @@ function ordinary(ev: BoardEventMeta) {
   return presentationOf(ev.kind, ev.payload)?.severity === 'info';
 }
 
-function receipt(ev: BoardEventMeta) {
+function receipt(ev: BoardEventMeta, lead: SeatId) {
   if (ev.kind !== 'system') return false;
   const p = ev.payload;
   return (
     p?.type === 'context_compact_requested' ||
+    (p?.type === 'context_compacted' && p.seatId !== lead) ||
     (p?.type === 'staffing_decision' && p.decision === 'approve') ||
     (p?.type === 'integration_check_result' && p.results.length > 0 && p.results.every((r) => r.status === 'passed'))
   );
@@ -174,7 +175,8 @@ export function requestActivity(
         ? processOnly(item, byTurn.get(item.kernelTurnId ?? ''))
         : item.type === 'collab'
           ? item.events.every((ev) => ordinary(ev) || (ev.kind === 'gate' && ev.payload?.type === 'dispute' && closed.has(ev.seq)))
-          : receipt(item.ev) || (item.ev.kind === 'system' && item.ev.payload?.type === 'arbitration_pending' && closed.has(item.ev.seq));
+          : receipt(item.ev, lead) ||
+            (item.ev.kind === 'system' && item.ev.payload?.type === 'arbitration_pending' && closed.has(item.ev.seq));
     if (fold) pending.push(item);
     else {
       flush();

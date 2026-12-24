@@ -44,6 +44,8 @@ export type NormEvent =
   | (Base & { type: 'usage'; context: ContextUsage; turnTotals: TokenTotals | null; sessionTotals?: TokenTotals; modelId?: string })
   | (Base & { type: 'quota'; snapshot: QuotaSnapshot })
   | (Base & { type: 'title'; title: string })
+  | (Base & { type: 'compacting' })
+  | (Base & { type: 'compact_failed'; message: string | null })
   | (Base & { type: 'compacted'; preTokens: number | null; postTokens: number | null; native: boolean })
   | (Base & { type: 'steer_accepted'; text: string })
   | (Base & { type: 'turn_end'; stopReason: StopReason; totals: TokenTotals | null; durationMs: number | null })

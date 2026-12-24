@@ -107,7 +107,7 @@ function createPerfClient(initialEvents: BoardEvent[]) {
     seatPlans: [],
     seatSessionHints: {},
     idleRosterSeatIds: [],
-    activity: { state: 'idle', waitingFor: [], background: {}, openAssignments: 0, leadStopReason: null },
+    activity: { state: 'idle', waitingFor: [], background: {}, compacting: {}, openAssignments: 0, leadStopReason: null },
     worktrees: [],
     headSeq: (events.at(-1)?.seq ?? null) as BoardSeq | null,
   };

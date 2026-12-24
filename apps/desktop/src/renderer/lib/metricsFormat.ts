@@ -38,7 +38,7 @@ export interface TaskStatusInfo {
   dotClass: string;
 }
 export interface SeatStatusLine {
-  kind: 'running' | 'background' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle';
+  kind: 'running' | 'compacting' | 'background' | 'queued' | 'awaiting' | 'quota' | 'failed' | 'interrupted' | 'idle';
   text: string;
   toneClass: string;
 }
@@ -286,8 +286,11 @@ export function describeTaskActivity(
   activity: TaskActivityView,
   lead: { id: SeatId; busy: boolean },
   handleOf: (id: SeatId) => string | undefined,
+  now: number = Date.now(),
 ): string | null {
   const parts: string[] = [];
+  const compactingSince = activity.compacting[lead.id];
+  if (compactingSince) parts.push(`主控${compactingLabel(compactingSince, now)}`);
   const background = activity.background[lead.id];
   if (background && !lead.busy) parts.push(`主控${backgroundLabel(background)}`);
   const waits = activity.waitingFor.flatMap((w) => {
@@ -309,6 +312,9 @@ const STATIC_SEAT_STATUS: Record<'awaiting_approval' | 'failed' | 'interrupted' 
   idle: { kind: 'idle', text: '空闲', toneClass: 'text-muted-foreground' },
 };
 
+/** 引擎不上报压缩百分比，只能给已用时长。 */
+export const compactingLabel = (since: number, now: number): string => `正在压缩上下文 · ${formatElapsed(now - since)}`;
+
 export function deriveSeatStatusLine(input: {
   runtime: 'idle' | 'queued' | 'running' | 'awaiting_approval' | 'quota_blocked' | 'interrupted' | 'failed';
   statusReason?: string | null;
@@ -317,8 +323,12 @@ export function deriveSeatStatusLine(input: {
   quotaResetsAt?: number | null;
   /** 回合结束后仍在运行的后台命令数；null 表示该后端不上报。 */
   background?: number | null;
+  /** 正在压缩上下文时的开始时间。 */
+  compactingSince?: number | null;
 }): SeatStatusLine {
   const now = input.now ?? Date.now();
+  if (input.compactingSince)
+    return { kind: 'compacting', text: `压缩中 · ${formatElapsed(now - input.compactingSince)}`, toneClass: 'text-info-subtle-foreground' };
   if (input.runtime === 'running') {
     return {
       kind: 'running',

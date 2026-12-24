@@ -57,7 +57,7 @@ describe('TeamStatusBarView', () => {
       seat('d', '构建', 'idle'),
       seat('l', '主控', 'running', 'lead'),
     ];
-    const working = seats.filter((s) => isTeamStatusSeat(s, { ['d' as SeatId]: 1 }));
+    const working = seats.filter((s) => isTeamStatusSeat(s, { background: { ['d' as SeatId]: 1 }, compacting: {} }));
     expect(working.map((s) => s.handle)).toEqual(['实现', '评审', '构建']);
     const activityBySeatId = { a: '正在运行 $ npm test', b: '待审批', d: '后台运行 1 项' };
     render(<TeamStatusBarView line="等待 @实现 实现" seats={working} activityBySeatId={activityBySeatId} onOpenSeat={onOpen} />);

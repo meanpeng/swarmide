@@ -410,5 +410,5 @@ export const fixtureSnapshot: TaskSnapshot = {
   seatPlans: [],
   seatSessionHints: {},
   idleRosterSeatIds: [],
-  activity: { state: 'idle', waitingFor: [], background: {}, openAssignments: 0, leadStopReason: null },
+  activity: { state: 'idle', waitingFor: [], background: {}, compacting: {}, openAssignments: 0, leadStopReason: null },
 };

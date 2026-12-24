@@ -52,6 +52,7 @@ export { DEFAULT_MAX_GLOBAL_CONCURRENT, DEFAULT_MAX_PER_BACKEND_CONCURRENT, reso
 interface MailboxSessionPort {
   steerTarget(turn: ActiveTurnState): { adapter: KernelAdapter; handle: SessionHandle } | null;
   isTurnActive(id: EngineSessionId): boolean;
+  compactingSince(id: EngineSessionId): number | null;
   hasActiveContextAction(seatId: SeatId): boolean;
   hasBackgroundTasks(id: EngineSessionId): boolean;
   interruptHandle(sessionId: EngineSessionId): Promise<boolean>;
@@ -503,10 +504,11 @@ export class MailboxScheduler {
         if (unknownSeqs.length) this.pendingUnknownNotice.set(seat.id, unknownSeqs);
       };
 
-      if (this.deps.sessions.hasActiveContextAction(seat.id)) {
+      const compacting = seat.currentSessionId !== null && this.deps.sessions.compactingSince(seat.currentSessionId) !== null;
+      if (this.deps.sessions.hasActiveContextAction(seat.id) || (compacting && !this.deps.turns.has(seat.id))) {
         if (!this.deps.turns.has(seat.id) && seat.runtime !== 'awaiting_approval') {
           wakeFromHostInterrupt();
-          this.markQueued(seat, '等待会话切换完成');
+          this.markQueued(seat, compacting ? '等待上下文压缩完成' : '等待会话切换完成');
         }
         continue;
       }

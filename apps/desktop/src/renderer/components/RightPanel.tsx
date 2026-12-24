@@ -31,6 +31,7 @@ import { MarkdownContent } from './MarkdownContent';
 import { WrapUpReceiptCard } from './WrapUpReceiptCard';
 import { IdleSeatsGroup } from './IdleSeatsGroup';
 import { partitionMemberSeats } from './taskWrapUp';
+import { CompactButton, useCompactingSince } from './CompactButton';
 import { useIntervalNow } from './shared';
 import { EphemeralTag } from './EphemeralTag';
 import { StageTrack } from './StageTrack';
@@ -63,7 +64,8 @@ function SessionMetrics({ session, running }: { session: EngineSession | null; r
 function SeatStatusText({ seat, quotaResetsAt }: { seat: Seat; quotaResetsAt: number | null }) {
   const runningSince = useSwarmSelector((s) => s.liveStreams[seat.id]?.startedAt ?? null);
   const background = useSwarmSelector((s) => s.snapshot?.activity.background[seat.id]);
-  const now = useIntervalNow(seat.runtime === 'running' && runningSince !== null);
+  const compactingSince = useCompactingSince(seat.id);
+  const now = useIntervalNow(compactingSince !== null || (seat.runtime === 'running' && runningSince !== null));
   const line = deriveSeatStatusLine({
     runtime: seat.runtime,
     statusReason: seat.statusReason,
@@ -71,6 +73,7 @@ function SeatStatusText({ seat, quotaResetsAt }: { seat: Seat; quotaResetsAt: nu
     now,
     quotaResetsAt,
     background,
+    compactingSince,
   });
   const hint =
     seat.runtime !== 'idle' ? seat.statusReason : background === null ? '该后端不上报后台命令，无法确认是否还有命令在运行' : null;
@@ -307,12 +310,12 @@ export function RightPanel() {
       <section className="border-t border-border px-4 pt-3 pb-1 space-y-2">
         <div className="flex items-center justify-between">
           <SectionLabel as="span">上下文</SectionLabel>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
+          <CompactButton
+            seatId={activeSeat?.id ?? null}
+            requesting={compacting}
+            testId="right-panel-compact-btn"
             onClick={async () => {
-              if (!activeSeat || compacting) return;
+              if (!activeSeat) return;
               setCompacting(true);
               try {
                 await compactSeat(activeSeat.id);
@@ -320,12 +323,16 @@ export function RightPanel() {
                 setCompacting(false);
               }
             }}
-            disabled={!activeSeat || compacting || !activeSession?.context}
-            title={!activeSession?.context ? COMPACT_DISABLED_HINT : '把较早的对话压缩成摘要，腾出上下文空间'}
+            disabled={!activeSession?.context || activeSeat?.runtime === 'running'}
+            title={
+              !activeSession?.context
+                ? COMPACT_DISABLED_HINT
+                : activeSeat?.runtime === 'running'
+                  ? '本轮结束后才能压缩'
+                  : '把较早的对话压缩成摘要，腾出上下文空间'
+            }
             className="h-6 px-2 text-xs"
-          >
-            {compacting ? '压缩中…' : '压缩'}
-          </Button>
+          />
         </div>
         <div className="flex items-baseline justify-between gap-2">
           <span

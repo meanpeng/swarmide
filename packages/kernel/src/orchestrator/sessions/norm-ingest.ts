@@ -98,7 +98,9 @@ export class NormIngest {
     } else if (ev.type === 'session_closed') {
       this.deps.turns.closeOpenItemsForSession(ref.seatId, ev.sessionId, ev.at);
     }
-    if (isEngineEvent(ev)) {
+    // A native compaction runs as an engine turn the kernel never opened; nothing would close its live stream.
+    const unownedStart = ev.type === 'turn_started' && !this.deps.turns.has(ref.seatId);
+    if (isEngineEvent(ev) && !unownedStart) {
       this.ctx.emit('engine/event', { taskId: ref.taskId, seatId: ref.seatId, event: ev });
     }
     const rate = this.sessions.updateRate(ev);
@@ -192,11 +194,22 @@ export class NormIngest {
         if (matchesActive) this.deps.ledger.onApprovalRequest(turn, ev.toolCallId);
         this.deps.approvals.handleRequest(ref.taskId, ref.seatId, ev, matchesActive ? turn : undefined);
         break;
+      case 'compacting':
+        this.sessions.compactions.start(ev.sessionId, ref, 'auto');
+        break;
+      case 'compacted':
+        this.sessions.compactions.completed(ev.sessionId, ref, ev);
+        break;
+      case 'compact_failed':
+        this.sessions.compactions.failed(ev.sessionId, ev.message ?? '引擎没有说明原因');
+        break;
       case 'turn_end':
+        this.sessions.compactions.turnEnded(ev.sessionId, ev.stopReason);
         this.runner.handleTurnEnd(ref.taskId, ref.seatId, contentBlocked ? { ...ev, stopReason: 'error' } : ev, rate);
         break;
       case 'session_closed': {
         const hadBackground = this.sessions.backgroundTasks(ev.sessionId) > 0;
+        this.sessions.compactions.failed(ev.sessionId, '会话已退出');
         this.sessions.markExited(ev);
         this.runner.handleSessionExit(ref.taskId, ref.seatId, ev);
         // Background commands held the stall check back; without a turn nothing else would run it now.

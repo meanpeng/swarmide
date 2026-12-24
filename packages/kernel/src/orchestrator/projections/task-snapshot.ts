@@ -16,7 +16,7 @@ export interface SnapshotSources {
   readonly rosterService: Pick<RosterService, 'idleRosterSeatIds'>;
   readonly turns: Pick<TurnStream, 'snapshots'>;
   readonly seatPlans: Pick<SeatPlans, 'forTask'>;
-  readonly sessions: Pick<SessionPool, 'observedBackgroundTasks'>;
+  readonly sessions: Pick<SessionPool, 'observedBackgroundTasks' | 'compactingSince'>;
 }
 
 export function taskSnapshot(
@@ -50,6 +50,6 @@ export function taskSnapshot(
     turnSummaries: store.turnSummaries.recent(taskId, RECENT_TURN_SUMMARIES),
     assignments,
     attention,
-    activity: buildTaskActivity(store, taskId, summary.activityState, backgroundOf, active, rows),
+    activity: buildTaskActivity(store, taskId, summary.activityState, pool, active, rows),
   };
 }

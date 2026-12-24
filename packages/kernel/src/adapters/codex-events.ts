@@ -260,6 +260,7 @@ export abstract class CodexEventMapper extends AdapterBase {
         if (!completed) {
           s.compacting = true;
           s.compactPre = s.lastUsed;
+          this.emitEv(sid, turnId, { type: 'compacting' });
         } else {
           s.compacting = false;
           s.estimateNextUsage = true;

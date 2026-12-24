@@ -136,8 +136,8 @@ export class ProjectionPublisher {
     return this.deps.store.tasks.listTaskSummaries(opts, this.backgroundOf);
   }
 
-  /** A session's background commands started, ended or were dropped with it. */
-  backgroundChanged(taskId: TaskId): void {
+  /** A session's background commands or context compaction started, ended or were dropped with it. */
+  liveActivityChanged(taskId: TaskId): void {
     if (!this.deps.isClosed()) this.markDirty(taskId, { activity: true });
   }
 
@@ -330,7 +330,7 @@ export class ProjectionPublisher {
           this.deps.emitProjection('taskSummary/updated', { taskId, summary });
         }
         if (flags.activity && summary && !archived) {
-          const activity = buildTaskActivity(this.deps.store, taskId, summary.activityState, this.backgroundOf);
+          const activity = buildTaskActivity(this.deps.store, taskId, summary.activityState, this.deps.sessions);
           const view = JSON.stringify(activity);
           if (entry.activity !== view) {
             entry.activity = view;

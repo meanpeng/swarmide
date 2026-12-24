@@ -2,7 +2,7 @@
  * Contract v5 · task activity projection (push `activity/updated`): what a task is doing now, whom the lead is waiting
  * for, and why it stopped. Derived from seat runtime, assignments and engine reports, never from message text.
  */
-import type { AssignmentId, SeatId } from '../core';
+import type { AssignmentId, EpochMs, SeatId } from '../core';
 import type { StopReason } from '../norm-event';
 
 /**
@@ -48,6 +48,8 @@ export interface TaskActivityView {
    * runs on a backend that does not report them.
    */
   background: Record<SeatId, number | null>;
+  /** Seats whose engine is compacting its context right now, with the start time. Engines report no percentage. */
+  compacting: Record<SeatId, EpochMs>;
   /** Open assignments of active members. */
   openAssignments: number;
   /** How the lead's latest finished turn ended; null before the first one. */

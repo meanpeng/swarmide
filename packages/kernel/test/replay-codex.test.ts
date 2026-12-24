@@ -285,6 +285,7 @@ test('codex-compact: thread/compact/start completes via contextCompaction item; 
   await transport.idle();
   const c = ofType(evs, 'compacted')[0]!;
   assert.deepEqual([c.preTokens, c.postTokens, c.native], [23874, null, true]);
+  assert.equal(ofType(evs, 'compacting').length, 1);
   const during = ofType(evs, 'usage').find((u) => u.context.usedTokens === 27504)!;
   assert.equal(during.context.usedProvenance, 'estimated', 'S0 D4: anomalous reading during compaction');
   assert.equal(ofType(evs, 'turn_end')[1]!.totals, null);

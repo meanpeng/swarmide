@@ -169,7 +169,7 @@ function createTwoTaskClient(opts: {
       seatPlans: [],
       seatSessionHints: {},
       idleRosterSeatIds: [],
-      activity: { state: 'idle', waitingFor: [], background: {}, openAssignments: 0, leadStopReason: null },
+      activity: { state: 'idle', waitingFor: [], background: {}, compacting: {}, openAssignments: 0, leadStopReason: null },
       worktrees: [],
       headSeq: (evs.at(-1)?.seq ?? null) as BoardSeq | null,
     };

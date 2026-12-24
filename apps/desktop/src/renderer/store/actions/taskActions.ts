@@ -200,7 +200,8 @@ export function createTaskActions(p: StoreParts) {
     compactSeat: (seatId) =>
       withActiveTask(async (c, tid) => {
         const res = await c.call('session/compact', { taskId: tid, seatId });
-        notices.push('info', res.mode === 'native' ? '已触发原生上下文压缩' : '已触发摘要接力压缩', tid);
+        // A native compaction shows its own progress and result.
+        if (res.mode === 'summary_relay') notices.push('info', '原会话无法压缩，已换新会话：下一条消息只带近期进展摘要', tid);
       }),
     resetSeatSession: (seatId) =>
       withActiveTask(async (c, tid) => {

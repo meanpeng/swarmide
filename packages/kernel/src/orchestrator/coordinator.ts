@@ -207,7 +207,7 @@ export class Coordinator {
         maxCrashRestarts: opts.maxCrashRestarts ?? 3,
         steer: this.steer,
         checkStall: (tid) => this.mailbox.checkStall(tid),
-        backgroundChanged: (tid) => this.projections.backgroundChanged(tid),
+        liveActivityChanged: (tid) => this.projections.liveActivityChanged(tid),
       },
       mcpServer,
     );

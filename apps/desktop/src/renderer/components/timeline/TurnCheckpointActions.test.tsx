@@ -73,7 +73,7 @@ function makeSnapshot(seatHandles: Array<{ id: string; handle: string }>): TaskS
     seatPlans: [],
     seatSessionHints: {},
     idleRosterSeatIds: [],
-    activity: { state: 'idle', waitingFor: [], background: {}, openAssignments: 0, leadStopReason: null },
+    activity: { state: 'idle', waitingFor: [], background: {}, compacting: {}, openAssignments: 0, leadStopReason: null },
     worktrees: [],
     headSeq: null,
   };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { bootStandardApp } from '../test/componentTestHelpers';
 import type { SeatId, TaskActivityState, TaskActivityView } from '@swarmide/shared';
 import {
@@ -10,6 +10,11 @@ import {
   formatRelativeTime,
   formatTokenRateForRuntime,
 } from '../lib/metricsFormat';
+
+interface CompactionsPort {
+  start(id: string, ref: { taskId: string; seatId: string }, trigger: 'manual'): void;
+  completed(id: string, ref: { taskId: string; seatId: string }, result: { preTokens: number; postTokens: number }): void;
+}
 
 describe('status helpers', () => {
   it('formats relative time and elapsed in plain Chinese', () => {
@@ -36,6 +41,8 @@ describe('status helpers', () => {
       [{ runtime: 'idle', now, background: 2 }, '后台运行 2 项'],
       [{ runtime: 'idle', now, background: null }, '空闲'],
       [{ runtime: 'running', runningSince: null, now, background: 2 }, '运行中'],
+      [{ runtime: 'idle', now, compactingSince: now - 12_000 }, '压缩中 · 12 秒'],
+      [{ runtime: 'running', runningSince: now - 192_000, now, compactingSince: now - 5_000 }, '压缩中 · 5 秒'],
       [{ runtime: 'failed', now }, '出错'],
       [{ runtime: 'quota_blocked', now, quotaResetsAt: resets }, '额度受阻（预计 14:40 恢复）'],
       [{ runtime: 'quota_blocked', now, quotaResetsAt: null }, '额度受阻'],
@@ -69,7 +76,7 @@ describe('status helpers', () => {
     const handles: Record<string, string> = { a: '作者', b: '审查' };
     const line = (over: Partial<TaskActivityView>, busy = false) =>
       describeTaskActivity(
-        { state: 'running', waitingFor: [], background: {}, openAssignments: 0, leadStopReason: 'end_turn', ...over },
+        { state: 'running', waitingFor: [], background: {}, compacting: {}, openAssignments: 0, leadStopReason: 'end_turn', ...over },
         { ...lead, busy },
         (id) => handles[id],
       );
@@ -103,6 +110,29 @@ describe('status helpers', () => {
 });
 
 describe('status clarity UI', () => {
+  it('shows a running compaction with its elapsed time everywhere, without a stuck reply, and then its result', async () => {
+    const { h, seed } = await bootStandardApp({
+      onSeed: ({ h, seed }) => {
+        h.store.tasks.updateSeat(seed.taskUiId, seed.leadId, { runtime: 'idle' });
+      },
+    });
+    const button = await screen.findByTestId('right-panel-compact-btn');
+    await waitFor(() => expect(button).toBeEnabled());
+    const sessionId = h.store.tasks.getSeat(seed.taskUiId, seed.leadId)!.currentSessionId!;
+    const { compactions } = (h.orch.sessions as unknown as { sessions: { compactions: CompactionsPort } }).sessions;
+    const ref = { taskId: seed.taskUiId, seatId: seed.leadId };
+
+    act(() => compactions.start(sessionId, ref, 'manual'));
+    await waitFor(() => expect(button).toHaveTextContent(/压缩中 \d+ 秒/));
+    expect(button).toBeDisabled();
+    expect(screen.getByTestId('task-activity-line')).toHaveTextContent(/主控正在压缩上下文 · \d+ 秒/);
+
+    act(() => compactions.completed(sessionId, ref, { preTokens: 160_000, postTokens: 12_000 }));
+    await waitFor(() => expect(button).toHaveTextContent(/^压缩$/));
+    expect(button).toBeEnabled();
+    expect(await screen.findByText(/的上下文：160k → 12k。/)).toBeInTheDocument();
+  });
+
   it('shows sidebar status dot and relative time, and drops the "N 个职位" text', async () => {
     const { seed } = await bootStandardApp();
     const row = await screen.findByTestId(`sidebar-task-${seed.taskUiId}`);

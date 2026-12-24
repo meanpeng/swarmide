@@ -514,6 +514,8 @@ export const TIMELINE_RENDERERS = {
   'system:environment_ready': renderSystemEvent,
   'system:foreign_commit': renderSystemEvent,
   'system:context_compact_requested': renderSystemEvent,
+  'system:context_compacted': renderSystemEvent,
+  'system:context_compact_failed': renderSystemEvent,
   'system:quota_retry_failed': renderSystemEvent,
   'system:workspace_member_dismissed': renderSystemEvent,
   'system:seat_resumed': renderSystemEvent,

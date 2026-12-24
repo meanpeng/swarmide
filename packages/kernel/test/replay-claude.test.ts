@@ -172,6 +172,9 @@ test('claude-compact: /compact -> compact_boundary pre/post tokens, context rese
   await transport.idle();
   const c = ofType(evs, 'compacted')[0]!;
   assert.deepEqual([c.preTokens, c.postTokens, c.native], [28956, 9373, true]);
+  assert.equal(ofType(evs, 'compacting').length, 1);
+  assert.ok(evs.findIndex((e) => e.type === 'compacting') < evs.indexOf(c));
+  assert.equal(ofType(evs, 'compact_failed').length, 0);
   const afterCompact = ofType(evs, 'usage').at(-1)!;
   assert.equal(afterCompact.context.usedTokens, 9373);
   const compactEnd = ofType(evs, 'turn_end')[1]!;

@@ -192,6 +192,20 @@ export type SystemPayload =
       TaskA,
       { seatId: SeatId; mode: 'native' | 'summary_relay'; hadSession: boolean; previousSessionId: string | null }
     > // session-pool.ts
+  | Sys<
+      'context_compacted',
+      TaskA,
+      {
+        seatId: SeatId;
+        trigger: 'manual' | 'auto';
+        /** False when the engine ended the compaction without saying whether it worked. */
+        confirmed: boolean;
+        preTokens: number | null;
+        postTokens: number | null;
+        durationMs: number | null;
+      }
+    > // compactions.ts
+  | Sys<'context_compact_failed', TaskA, { seatId: SeatId; trigger: 'manual' | 'auto'; reason: string }> // compactions.ts
   | Sys<'quota_retry_failed', GateA, { gateSeq: BoardSeq; seatId: SeatId; error: string }> // gates.ts
   | Sys<'workspace_member_dismissed', TaskA, { seatId: SeatId; handle: string; sourceTaskId: TaskId; reason: string }> // workspace-roster-sync.ts
   | Sys<

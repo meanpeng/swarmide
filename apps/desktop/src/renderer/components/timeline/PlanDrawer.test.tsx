@@ -190,6 +190,7 @@ describe('TeamStatusBar container', () => {
     state: 'running',
     waitingFor: [],
     background: {},
+    compacting: {},
     openAssignments: 0,
     leadStopReason: null,
   };

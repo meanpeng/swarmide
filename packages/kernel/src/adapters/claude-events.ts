@@ -21,6 +21,8 @@ interface ClaudeTurn {
   startedAt: number;
   interrupted: boolean;
   compact: boolean;
+  /** The CLI already reported how this turn's compaction ended. */
+  compactSettled: boolean;
   selfStarted: boolean;
 }
 
@@ -62,7 +64,14 @@ export abstract class ClaudeEventMapper extends AdapterBase {
 
   protected startTurn(s: ClaudeSession, kind: 'user' | 'compact' | 'self'): TurnId {
     const id = this.nextTurnId(s.nativeId, ++s.turnSeq);
-    s.turn = { id, startedAt: this.deps.now(), interrupted: false, compact: kind === 'compact', selfStarted: kind === 'self' };
+    s.turn = {
+      id,
+      startedAt: this.deps.now(),
+      interrupted: false,
+      compact: kind === 'compact',
+      compactSettled: false,
+      selfStarted: kind === 'self',
+    };
     if (kind === 'self') this.control.emit({ type: 'self_turn', sessionId: s.handle.sessionId, turnId: id });
     this.emitEv(s.handle.sessionId, id, { type: 'turn_started' });
     return id;
@@ -155,6 +164,7 @@ export abstract class ClaudeEventMapper extends AdapterBase {
         return;
       }
       case 'compact_boundary': {
+        if (s.turn) s.turn.compactSettled = true;
         const meta = asRecord(m.compact_metadata);
         const post = num(meta.post_tokens);
         this.emitEv(sid, turnId, { type: 'compacted', preTokens: num(meta.pre_tokens), postTokens: post, native: true });
@@ -200,6 +210,13 @@ export abstract class ClaudeEventMapper extends AdapterBase {
           });
         return;
       case 'status':
+        if (m.parent_tool_use_id) return;
+        if (m.status === 'compacting') this.emitEv(sid, turnId, { type: 'compacting' });
+        else if (typeof m.compact_result === 'string' && m.compact_result !== 'success') {
+          if (s.turn) s.turn.compactSettled = true;
+          this.emitEv(sid, turnId, { type: 'compact_failed', message: strOrNull(m.compact_error) });
+        }
+        return;
       case 'thinking_tokens':
       case 'hook_started':
       case 'hook_response':
@@ -313,6 +330,9 @@ export abstract class ClaudeEventMapper extends AdapterBase {
       this.emitEv(sid, turnId, { type: 'error', kind: 'quota', message: text || 'Claude Code usage limit reached', retryable: true });
     else if (stop === 'error')
       this.emitEv(sid, turnId, { type: 'error', kind: 'backend', message: text || String(m.subtype), retryable: true });
+    // `/compact` with nothing to compact ends normally, with only a text reply.
+    if (turn?.compact && !turn.compactSettled && stop === 'end_turn')
+      this.emitEv(sid, turnId, { type: 'compact_failed', message: text || null });
     s.turn = null;
     s.turnsCompleted++;
     s.pendingApprovals.clear();

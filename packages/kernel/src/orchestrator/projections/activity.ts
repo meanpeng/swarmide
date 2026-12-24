@@ -1,4 +1,4 @@
-import type { Assignment, EngineSessionId, SeatId, TaskActivityState, TaskActivityView, TaskId, TaskWait } from '@swarmide/shared';
+import type { Assignment, EngineSessionId, EpochMs, SeatId, TaskActivityState, TaskActivityView, TaskId, TaskWait } from '@swarmide/shared';
 import type { Store } from '../../db/store';
 import type { ActivitySeat } from '../../db/task-seat-repo';
 import { isLiveRuntime } from '../../util/task-activity';
@@ -30,20 +30,30 @@ function waitsOf(store: Store, a: Assignment): TaskWait[] {
   }
 }
 
+/** Session facts that live only in memory. */
+export interface LiveSessionActivity {
+  observedBackgroundTasks(id: EngineSessionId): number | null;
+  compactingSince(id: EngineSessionId): EpochMs | null;
+}
+
 /** Task activity (contract v5): `state` is the task summary's, the rest comes from active seats and open assignments. */
 export function buildTaskActivity(
   store: Store,
   taskId: TaskId,
   state: TaskActivityState,
-  backgroundOf: (id: EngineSessionId) => number | null,
+  live: LiveSessionActivity,
   seats: readonly ActivitySeat[] = store.tasks.activitySeats(taskId),
   assignments: readonly Assignment[] = store.workflow.assignmentsOf(taskId),
 ): TaskActivityView {
   const seatById = new Map(seats.map((s) => [s.id, s]));
   const background: TaskActivityView['background'] = {};
+  const compacting: TaskActivityView['compacting'] = {};
   for (const s of seats) {
-    const count = s.currentSessionId ? backgroundOf(s.currentSessionId) : 0;
+    if (!s.currentSessionId) continue;
+    const count = live.observedBackgroundTasks(s.currentSessionId);
     if (count !== 0) background[s.id] = count;
+    const since = live.compactingSince(s.currentSessionId);
+    if (since !== null) compacting[s.id] = since;
   }
   const busy = (s: ActivitySeat | undefined): boolean => s !== undefined && (isLiveRuntime(s.runtime) || (background[s.id] ?? 0) > 0);
 
@@ -61,6 +71,7 @@ export function buildTaskActivity(
     state,
     waitingFor,
     background,
+    compacting,
     openAssignments: open.length,
     leadStopReason: lead ? store.turnSummaries.lastStopReason(taskId, lead.id) : null,
   };

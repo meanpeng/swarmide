@@ -101,6 +101,8 @@ export const PRESENTATION = {
   'system:environment_ready': p('process', 'task'),
   'system:foreign_commit': p('process', 'turn', 'warn'),
   'system:context_compact_requested': p('process', 'task'),
+  'system:context_compacted': p('process', 'task'),
+  'system:context_compact_failed': p('process', 'task', 'warn'),
   'system:quota_retry_failed': p('process', 'gate', 'error'),
   'system:workspace_member_dismissed': p('process', 'task'),
   'system:seat_resumed': p('process', 'task'),
