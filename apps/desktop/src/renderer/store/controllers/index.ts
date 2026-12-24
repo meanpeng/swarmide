@@ -14,6 +14,8 @@ export function createControllers(ctx: SyncContext) {
     settings: {
       getConcurrency: rpc('concurrencySettings/get'),
       setConcurrency: rpc('concurrencySettings/set'),
+      getRecoverySettings: rpc('recoverySettings/get'),
+      setRecoverySettings: rpc('recoverySettings/set'),
       getPermissionSettings: rpc('permissionSettings/get'),
       setPermissionSettings: rpc('permissionSettings/set'),
       testPermissionAi: rpc('permissionSettings/testAi'),
@@ -50,6 +52,8 @@ export function createControllers(ctx: SyncContext) {
       status: rpc('git/status'),
       commit: rpc('git/commit'),
       revert: rpc('git/revert'),
+      initPreview: rpc('git/initPreview'),
+      initApply: rpc('git/initApply'),
       branches: rpc('git/branches'),
       switchBranch: rpc('git/switchBranch'),
       createBranch: rpc('git/createBranch'),

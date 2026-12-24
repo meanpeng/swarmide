@@ -2,6 +2,7 @@ import type { KernelClient, TaskId, TaskSummary } from '@swarmide/shared';
 import { TASK_LIST_COALESCE_MS, type SyncContext } from '../sync/context';
 import { applyTaskSummaryUpdate } from '../taskState';
 import type { ApprovalSlice } from './approvals';
+import type { TaskSeenSlice } from './taskSeen';
 
 /**
  * Task list synchronization: incremental updates arrive via `taskSummary/updated` (in-place upsert
@@ -22,6 +23,7 @@ export class TaskListSlice {
   constructor(
     private readonly ctx: SyncContext,
     private readonly approvals: ApprovalSlice,
+    private readonly taskSeen?: TaskSeenSlice,
   ) {}
 
   teardown(): void {
@@ -155,6 +157,7 @@ export class TaskListSlice {
           this.appliedSeq = reqSeq;
           const merged = this.foldOverlay(list, overlay);
           ctx.setState({ tasks: merged });
+          this.taskSeen?.onFullTaskList(merged);
           void this.approvals.hydrateBackground(c, merged);
         },
         () => {

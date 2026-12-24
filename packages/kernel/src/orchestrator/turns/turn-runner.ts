@@ -24,6 +24,7 @@ import {
   type SeatWorktreeSummary,
 } from '../context';
 import { classifyFailure, permanentFailureReason, transientReason } from './failures';
+import { recordHostInterruptBarrier } from '../sessions/host-interrupt-barriers';
 import type { DecisionGates } from '../gates';
 import { contractUpdate, formatMailboxBatch } from '../prompts';
 import type { SessionLifecycle } from '../sessions/session-lifecycle';
@@ -50,6 +51,8 @@ export class TurnRunner {
   private readonly turnFinishes = new Map<SeatId, Promise<void>>();
   /** 被取消但 adapter.send 尚未确认/中断收口的回合：收口前该岗位不得重用同一会话开新回合。 */
   private readonly cancelledLaunches = new Map<SeatId, { turn: ActiveTurnState; ended: boolean; onEnded?: () => void }>();
+  /** Seats explicitly stopped by the user (`session/interrupt`); prevents an immediate shutdown from marking them `host_shutdown`. */
+  private readonly userInterrupted = new Set<SeatId>();
   private readonly pendingRecalls = new WeakMap<ActiveTurnState, RecallTurnResult>();
   private readonly turnFiles: TurnFileObserver;
 
@@ -93,13 +96,19 @@ export class TurnRunner {
     return true;
   }
 
+  markUserInterrupted(seatId: SeatId): void {
+    this.userInterrupted.add(seatId);
+  }
+
   markHostShutdown(turn: ActiveTurnState): void {
     const { store } = this.ctx;
     const { taskId, seatId, deliveredSeqs } = turn;
     this.pendingRecalls.delete(turn);
+    const stoppedByUser = this.userInterrupted.delete(seatId);
     store.tx(() => {
       store.board.setDeliveryState(taskId, seatId, deliveredSeqs, 'unknown_outcome', this.ctx.now());
-      store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: 'host_shutdown' });
+      store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: stoppedByUser ? null : 'host_shutdown' });
+      if (!stoppedByUser) recordHostInterruptBarrier(store, taskId, seatId);
     });
     emitSeat(this.ctx, taskId, seatId);
   }
@@ -161,7 +170,12 @@ export class TurnRunner {
 
   async executeTurn(seat: Seat, turnState: ActiveTurnState): Promise<void> {
     const { store } = this.ctx;
+    this.userInterrupted.delete(seat.id);
     try {
+      if (this.deps.wtFlow.needsLeadWorktree(seat) && seat.currentSessionId) {
+        await this.sessions.dropSeatSession(seat, turnState);
+        if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState)) return;
+      }
       const ready = this.deps.wtFlow.needsPreparation(seat) ? await this.deps.wtFlow.prepareSeat(seat) : seat;
       if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState)) return;
       let { handle, relayContext } = await this.sessions.ensureHandle(ready, turnState);
@@ -191,8 +205,14 @@ export class TurnRunner {
       if (this.ctx.isClosed() || !this.deps.turns.isCurrent(seat.id, turnState)) return;
       const update = contractUpdate(handle, store.tasks.getTask(seat.taskId)?.contract ?? null);
       if (update) turnState.contractUpdate = update;
+      const worktreeNotice = this.deps.wtFlow.leadWorktreeNotice(ready);
       const environment = this.deps.wtFlow.environments.notice(ready);
-      const turnText = [relayContext, update?.text, environment?.text, batch.text, recall?.text].filter(Boolean).join('\n\n');
+      const interruptedNotice = turnState.interruptedUnknownSeqs?.length
+        ? `[上次中断提示] 此前消息（${turnState.interruptedUnknownSeqs.map((s) => `#${s}`).join('、')}）因应用重启中断、执行结果未知，本次不会自动重跑；请先按需核对当前状态，再处理下方新消息。`
+        : null;
+      const turnText = [relayContext, update?.text, worktreeNotice?.text, environment?.text, interruptedNotice, batch.text, recall?.text]
+        .filter(Boolean)
+        .join('\n\n');
       if (recall) this.pendingRecalls.set(turnState, recall);
       turnState.launchState = 'sending';
       const turnId = await this.ctx.adapters[seat.model.backend].send(handle, {
@@ -201,6 +221,7 @@ export class TurnRunner {
       });
       turnState.launchState = 'sent';
       turnState.turnId = turnId;
+      worktreeNotice?.delivered();
       environment?.delivered();
       // 发送期间回合被取消（用户关闭提问暂停任务）：确认启动后补发中断，避免模型在暂停状态继续执行。
       if (turnState.cancelled) {
@@ -375,6 +396,7 @@ export class TurnRunner {
     allowDuringShutdown = false,
     files: TurnFiles = NO_FILES,
   ): void {
+    this.userInterrupted.delete(seatId);
     finalizeTurnEndAtomic(
       {
         ctx: this.ctx,

@@ -26,6 +26,7 @@ import {
 import { Alert, AlertDescription, Badge, Button, Textarea } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector } from '../../store/SwarmContext';
+import { requestTimelineScrollToBottom } from '../../lib/timelineScrollBus';
 import { MarkdownContent } from '../MarkdownContent';
 import { errorMessage, useIntervalNow } from '../shared';
 
@@ -531,6 +532,7 @@ export function AskUserPanel() {
         askerHandle={fromSnapshot?.handle ?? payload.askerHandle}
         onPauseTimeout={() => pauseAskUserTimeout(taskId, id)}
         onSubmit={async (answers) => {
+          requestTimelineScrollToBottom(taskId);
           await answerAskUser(taskId, id, answers);
           markDone();
         }}

@@ -34,6 +34,7 @@ const summary = (id: TaskId, overrides: Partial<TaskSummary> = {}): TaskSummary 
   failedSeatCount: 0,
   activityState: 'idle',
   backgroundTaskCount: 0,
+  lastResultAt: null,
   updatedAt: 1000,
   ...overrides,
 });

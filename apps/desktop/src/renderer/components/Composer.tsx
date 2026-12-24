@@ -22,6 +22,7 @@ import { getActiveSeat, getSeatSession, useSwarmSelector, useSwarmActions } from
 import { useShallowSwarm } from './useShallowSelector';
 import { extractDraftFromDoc, type TipTapNodeLike } from '../lib/composerUtils';
 import { formatContextUsage } from '../lib/metricsFormat';
+import { leadWorkingDir } from '../lib/workspaceRoots';
 import { AttachmentStrip } from './AttachmentStrip';
 import { ModelPicker } from './ModelPicker';
 import { SeatAvatar } from '../lib/avatars';
@@ -98,7 +99,7 @@ function TaskComposer({ initialDoc }: ComposerProps) {
   const stagedModel = activeSeat ? pendingSeatModels[activeSeat.id] : undefined;
   const effectiveModel: ModelRef = stagedModel ?? (activeSeat ? activeSeat.model : draftConfig.model);
   const effectivePermission: PermissionProfile = activeSeat ? activeSeat.permission : draftConfig.permission;
-  const effectiveProjectDir = task ? task.projectDir : draftConfig.projectDir;
+  const effectiveProjectDir = task ? leadWorkingDir(snapshot) : draftConfig.projectDir;
 
   const modEnter = useModEnter();
   const modEnterRef = useRef(modEnter);

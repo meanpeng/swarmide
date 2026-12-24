@@ -14,6 +14,7 @@ import { SeatPlanSlice } from './slices/seatPlans';
 import { StreamSlice } from './slices/streams';
 import { SystemNotificationSlice } from './slices/systemNotifications';
 import { TaskListSlice } from './slices/taskList';
+import { TaskSeenSlice } from './slices/taskSeen';
 import type { SwarmActions, SwarmContextValue, SwarmState } from './swarmTypes';
 import { bindClientSubscriptions } from './sync/bindings';
 import { bootstrapClient } from './sync/bootstrap';
@@ -51,6 +52,7 @@ export class SwarmStore {
     const mentions = new DraftMentionSlice(ctx);
     const experience = new ExperienceSlice(ctx);
     const seatPlans = new SeatPlanSlice(ctx);
+    const taskSeen = new TaskSeenSlice(ctx);
     this.ctx = ctx;
     this.parts = {
       ctx,
@@ -61,7 +63,8 @@ export class SwarmStore {
       experience,
       seatPlans,
       systemNotifications,
-      taskList: new TaskListSlice(ctx, approvals),
+      taskSeen,
+      taskList: new TaskListSlice(ctx, approvals, taskSeen),
       notices,
       activeTask: new ActiveTaskSlice(ctx, approvals, board, streams, seatPlans, systemNotifications, notices),
       connect: () => this.connect(),
@@ -70,6 +73,7 @@ export class SwarmStore {
     ctx.onCommitEffects = (draftDir) => {
       mentions.maybeSync(draftDir);
       experience.maybeSyncWorkspace();
+      taskSeen.syncActiveVisible();
     };
     this.actions = {
       ...createUiActions(this.parts),
@@ -87,6 +91,7 @@ export class SwarmStore {
   start(): void {
     const { ctx } = this;
     ctx.disposed = false;
+    this.parts.taskSeen.start();
     const desktopApi = typeof window !== 'undefined' ? window.swarmDesktop : undefined;
     if (desktopApi && !this.injectedClient) {
       this.unsubDesktopStatus = desktopApi.onKernelStatus((info) => {
@@ -140,6 +145,7 @@ export class SwarmStore {
     this.unsubNotificationClick?.();
     this.unsubNotificationClick = null;
     this.teardownClient();
+    this.parts.taskSeen.dispose();
     this.parts.notices.dispose();
   }
 

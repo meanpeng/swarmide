@@ -19,6 +19,7 @@ export const TASK_RPC_SCHEMAS = {
     projectDir: absPathSchema.nullable(),
     lead: modelRefSchema,
     permission: permissionSchema,
+    isolatedWorktree: z.boolean().optional(),
   }),
   'attention/batch': z.object({ taskIds: z.array(taskIdSchema).min(1).max(ATTENTION_BATCH_LIMIT) }),
   'task/get': z.object({

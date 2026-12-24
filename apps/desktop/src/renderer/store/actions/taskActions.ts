@@ -3,7 +3,14 @@ import type { KernelClient, TaskId } from '@swarmide/shared';
 import type { SwarmActions } from '../swarmTypes';
 import { EMPTY_ACTIVE_TASK_PATCH, SKIP, TASK_NOT_CONNECTED_ERR, isSameModelRef } from '../sync/context';
 import type { StoreParts } from '../sync/parts';
-import { activeSnapshot, omitKey, saveDraftConfig, saveTimelineActivityModes, type DraftTaskConfig } from '../taskState';
+import {
+  activeSnapshot,
+  omitKey,
+  saveDraftConfig,
+  saveIsolatedWorktreePref,
+  saveTimelineActivityModes,
+  type DraftTaskConfig,
+} from '../taskState';
 
 /** Connection, task lifecycle, approvals, gate decisions, seat management and quota actions. */
 export function createTaskActions(p: StoreParts) {
@@ -50,8 +57,15 @@ export function createTaskActions(p: StoreParts) {
       if (!c) return null;
       const snap = await c.call('task/create', opts);
       if (ctx.state.client !== c) return null;
-      const draftConfig: DraftTaskConfig = { projectDir: opts.projectDir, model: { ...opts.lead }, permission: opts.permission };
+      const isolatedWorktree = Boolean(opts.projectDir && opts.isolatedWorktree);
+      const draftConfig: DraftTaskConfig = {
+        projectDir: opts.projectDir,
+        model: { ...opts.lead },
+        permission: opts.permission,
+        isolatedWorktree,
+      };
       saveDraftConfig(draftConfig);
+      if (opts.projectDir) saveIsolatedWorktreePref(opts.projectDir, isolatedWorktree);
       ctx.recordSeatHandles(snap.task.id, snap.seats);
       ctx.setState(
         {

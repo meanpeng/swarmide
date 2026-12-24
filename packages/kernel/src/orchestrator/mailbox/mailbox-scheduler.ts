@@ -35,6 +35,12 @@ import {
   resolveConcurrencyLimit,
 } from './concurrency-settings';
 import { type ActiveTurnState, emitSeat, requireTask, type OrchestratorContext } from '../context';
+import {
+  checkHostInterruptWake,
+  consumeHostInterruptOnWake,
+  dropStaleSeatResumes,
+  releaseQueuedFromHostInterruptBarrier,
+} from '../sessions/host-interrupt-barriers';
 import { resolveRoute } from './router';
 import { checkStall } from './stall-check';
 import { steerIntoActiveTurn, type SteerDeliveryDeps } from './steer-delivery';
@@ -64,6 +70,7 @@ export interface MailboxSchedulerDeps {
   readonly rewinding: ReadonlySet<TaskId>;
   readonly steer: SteerRequests;
   readonly checks: BackgroundChecks;
+  readonly pendingAutoResumeSeq?: (seatId: SeatId) => number | undefined;
 }
 
 type FollowUpPlan = { kind: 'board' } | { kind: 'steer'; turn: ActiveTurnState } | { kind: 'queue'; reason: QueueReason };
@@ -74,6 +81,8 @@ export class MailboxScheduler {
   private draining = false;
   private drainPending = false;
   private drainMicrotaskQueued = false;
+  private startupHold = false;
+  private readonly pendingUnknownNotice = new Map<SeatId, number[]>();
 
   constructor(
     private readonly ctx: OrchestratorContext,
@@ -258,7 +267,10 @@ export class MailboxScheduler {
     if (turn && strategy === 'steer' && !steerable) throw new KernelError('conflict', '目标成员当前回合暂时无法插话，请等待排队投递');
 
     const promoted: QueuedMessage = { ...item, sendNowAt: item.sendNowAt ?? this.ctx.now(), updatedAt: this.ctx.now() };
-    store.board.updateQueued(promoted);
+    store.tx(() => {
+      store.board.updateQueued(promoted);
+      releaseQueuedFromHostInterruptBarrier(store, item.seatId, item.id);
+    });
     this.emitQueue(taskId);
 
     if (!turn) {
@@ -389,14 +401,19 @@ export class MailboxScheduler {
     };
   }
 
+  setStartupHold(hold: boolean): void {
+    this.startupHold = hold;
+    if (!hold && this.drainPending && !this.ctx.isClosed()) this.scheduleDrain();
+  }
+
   scheduleDrain(): void {
     if (this.ctx.isClosed()) return;
     this.drainPending = true;
-    if (this.draining || this.drainMicrotaskQueued) return;
+    if (this.startupHold || this.draining || this.drainMicrotaskQueued) return;
     this.drainMicrotaskQueued = true;
     queueMicrotask(() => {
       this.drainMicrotaskQueued = false;
-      if (this.drainPending && !this.ctx.isClosed()) this.drainNow();
+      if (!this.startupHold && this.drainPending && !this.ctx.isClosed()) this.drainNow();
     });
   }
 
@@ -406,6 +423,10 @@ export class MailboxScheduler {
 
   private drainNow(): void {
     if (this.ctx.isClosed()) return;
+    if (this.startupHold) {
+      this.drainPending = true;
+      return;
+    }
     if (this.draining) {
       this.drainPending = true;
       return;
@@ -472,8 +493,21 @@ export class MailboxScheduler {
         continue;
       const canContinueChat = task.status === 'completed' && seat.id === task.leadSeatId;
       if (task.status !== 'active' && !canContinueChat) continue;
+
+      const hostWake = checkHostInterruptWake(store, seat, pending, queue, this.deps.pendingAutoResumeSeq?.(seat.id));
+      if (hostWake === 'hold') continue;
+      const staleResumeCutoff = hostWake === 'pass' ? null : hostWake.staleResumeCutoff;
+      const wakeFromHostInterrupt = () => {
+        if (hostWake === 'pass') return;
+        const unknownSeqs = consumeHostInterruptOnWake(store, seat);
+        if (unknownSeqs.length) this.pendingUnknownNotice.set(seat.id, unknownSeqs);
+      };
+
       if (this.deps.sessions.hasActiveContextAction(seat.id)) {
-        if (!this.deps.turns.has(seat.id) && seat.runtime !== 'awaiting_approval') this.markQueued(seat, '等待会话切换完成');
+        if (!this.deps.turns.has(seat.id) && seat.runtime !== 'awaiting_approval') {
+          wakeFromHostInterrupt();
+          this.markQueued(seat, '等待会话切换完成');
+        }
         continue;
       }
 
@@ -485,27 +519,33 @@ export class MailboxScheduler {
 
       if (seat.runtime === 'awaiting_approval' || (seat.currentSessionId && this.deps.sessions.isTurnActive(seat.currentSessionId)))
         continue;
-      if (store.tasks.seatExt(seat.taskId, seat.id).frozenReason) {
-        this.markQueued(seat, '等待工作树写入解锁');
-        continue;
-      }
       const isLead = seat.role === 'lead';
-      if (isLead && (leadByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend) {
-        this.markQueued(seat, '等待同引擎的主控槽位');
-        continue;
-      }
-      if (!isLead && (memberByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend) {
-        this.markQueued(seat, '等待同引擎的成员槽位');
-        continue;
-      }
-      if (!isLead && memberTotal >= this.maxGlobal) {
-        this.markQueued(seat, '等待全局成员槽位');
+      const holdReason = store.tasks.seatExt(seat.taskId, seat.id).frozenReason
+        ? '等待工作树写入解锁'
+        : isLead
+          ? (leadByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend
+            ? '等待同引擎的主控槽位'
+            : null
+          : (memberByBackend.get(seat.model.backend) ?? 0) >= this.maxPerBackend
+            ? '等待同引擎的成员槽位'
+            : memberTotal >= this.maxGlobal
+              ? '等待全局成员槽位'
+              : null;
+      if (holdReason) {
+        wakeFromHostInterrupt();
+        this.markQueued(seat, holdReason);
         continue;
       }
 
-      let seqs = this.runnableSeqs(
-        task,
-        pending.map((d) => d.seq),
+      let seqs = dropStaleSeatResumes(
+        store,
+        seat,
+        this.runnableSeqs(
+          task,
+          pending.map((d) => d.seq),
+        ),
+        staleResumeCutoff,
+        this.ctx.now(),
       );
       if (queue.length && !this.hasPendingQueuedDelivery(seat.taskId, seat.id)) {
         for (const item of queue) if (this.deliverQueued(item, { deliveryMode: 'queued', queuedAt: item.createdAt })) break;
@@ -516,12 +556,18 @@ export class MailboxScheduler {
       }
       if (!seqs.length) continue;
 
+      wakeFromHostInterrupt();
       if (isLead) bump(leadByBackend, seat.model.backend);
       else {
         memberTotal++;
         bump(memberByBackend, seat.model.backend);
       }
       const turnState = this.deps.turns.begin(seat, seqs);
+      const unknownNotice = this.pendingUnknownNotice.get(seat.id);
+      if (unknownNotice) {
+        this.pendingUnknownNotice.delete(seat.id);
+        turnState.interruptedUnknownSeqs = unknownNotice;
+      }
       store.board.setDeliveryState(seat.taskId, seat.id, seqs, 'delivered', this.ctx.now());
       store.tasks.updateSeat(seat.taskId, seat.id, { runtime: 'running', statusReason: null });
       emitSeat(this.ctx, seat.taskId, seat.id);

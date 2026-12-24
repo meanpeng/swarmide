@@ -83,6 +83,7 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
     pids,
     now,
   });
+  orchestrator.setStartupHold(true);
   await orchestrator.reconcileOnStartup();
   let mcpServer: SwarmMcpServer | null = null;
   if (opts.startMcp !== false) {
@@ -94,6 +95,8 @@ export async function createKernel(opts: CreateKernelOptions = {}): Promise<Kern
     await mcpServer.start();
     orchestrator.attachMcpServer(mcpServer);
   }
+  orchestrator.startAutoResumeOnStartup();
+  orchestrator.setStartupHold(false);
   const rpc = new RpcDispatcher(orchestrator);
   let closing: Promise<void> | null = null;
   const close = (inflight?: Promise<unknown>): Promise<void> =>

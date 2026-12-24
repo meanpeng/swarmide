@@ -28,7 +28,7 @@ function bufferTaskId(payload: RpcEvents[BufferedEvent['kind']]) {
  * Returns the unsubscribe function.
  */
 export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen: number): () => void {
-  const { ctx, approvals, taskList, streams, notices, activeTask, mentions, experience, seatPlans, systemNotifications } = parts;
+  const { ctx, approvals, taskList, streams, notices, activeTask, mentions, experience, seatPlans, systemNotifications, taskSeen } = parts;
   let agyCatalogRefreshed = false;
 
   const onBuf = <K extends BufferedEvent['kind']>(kind: K, fn: (payload: RpcEvents[K], eventSeq: number) => void) =>
@@ -119,6 +119,7 @@ export function bindClientSubscriptions(parts: StoreParts, c: KernelClient, gen:
     }),
     c.on('taskSummary/updated', ({ taskId, summary }, eventSeq) => {
       if (taskList.applySummary(c, taskId, summary, eventSeq)) {
+        taskSeen.onTaskSummaryUpdated(taskId, summary);
         systemNotifications.onTaskSummaryUpdated(taskId, summary);
       }
     }),

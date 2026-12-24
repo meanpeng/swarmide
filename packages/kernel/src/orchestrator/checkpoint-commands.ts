@@ -1,13 +1,12 @@
+import fs from 'node:fs';
 import type { CommandParams, TaskId, TaskSnapshot } from '@swarmide/shared';
-import { KernelError } from '../errors';
-import { markEnvironmentPending } from '../worktree/environment-store';
+import { isTaskPostMergeCompleted, leadUsesIntegrationWorktree } from '../util/lead-worktree';
 import type { BackgroundChecks } from './checks/background-checks';
 import type { OrchestratorContext } from './context';
 import type { DecisionGates } from './gates';
 import type { RosterService } from './roster/roster-service';
 import type { SeatPlans } from './seat-plans';
 import type { SessionPool } from './sessions/session-pool';
-import { forkOrigin } from './turns/checkpoint-history';
 import type { TurnCheckpoints } from './turns/checkpoints';
 import type { WorktreeFlow } from './worktree-flow';
 
@@ -85,12 +84,11 @@ export class CheckpointCommands {
             preserveWorkspaceRoster: false,
           }),
         async () => {
-          const origin = forkOrigin(this.ctx.store, taskId);
-          if (!origin || origin.isolatedWorktree === false || this.ctx.store.runtime.worktree(taskId, null)) return;
-          const worktree = await this.ctx.worktrees.ensureIntegration(taskId);
-          if (!worktree) throw new KernelError('conflict', '分叉任务的独立工作树已不可用');
-          markEnvironmentPending(this.ctx.store, worktree);
-          this.ctx.emit('worktree/updated', { worktree });
+          if (!leadUsesIntegrationWorktree(this.ctx.store, taskId)) return;
+          const existing = this.ctx.store.runtime.worktree(taskId, null);
+          if (existing && fs.existsSync(existing.path) && existing.state !== 'merged') return;
+          const mode = isTaskPostMergeCompleted(this.ctx.store, taskId) ? 'after_merge' : 'recover_unmerged';
+          await this.deps.wtFlow.reopenLeadWorktree(taskId, mode, { startEnvironment: true });
         },
         (seatIds) => this.deps.seatPlans.clearTask(taskId, seatIds),
       );

@@ -25,6 +25,7 @@ import type { AskUserQuestionAnswer, AskUserResolvedBy } from '../ask-user';
 import type { EngineCapabilities, ApprovalDecision } from '../engine';
 import type { QuotaSnapshot, TaskMetrics } from '../metrics';
 import type { DeliveryDiffResult, DeliverySummary } from '../delivery';
+import type { GitInitApplyResult, GitInitPreviewResult } from '../git-init';
 import type {
   ExperienceCleanupParams,
   ExperienceCleanupResult,
@@ -147,7 +148,7 @@ export interface RpcCommands {
   };
   'task/list': { params: { query?: string; includeArchived?: boolean }; result: TaskSummary[] };
   'task/create': {
-    params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile };
+    params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile; isolatedWorktree?: boolean };
     result: CreatedTaskSnapshot;
   };
   'attention/batch': {
@@ -225,6 +226,11 @@ export interface RpcCommands {
     result: { sha: string; branch: string | null; summary: string };
   };
   'git/revert': { params: { projectDir: AbsPath; path: string; expectedFingerprint?: string }; result: { ok: true } };
+  'git/initPreview': { params: { projectDir: AbsPath }; result: GitInitPreviewResult };
+  'git/initApply': {
+    params: { projectDir: AbsPath; previewToken: string; includeLargeFiles?: string[] };
+    result: GitInitApplyResult;
+  };
   'slash/list': { params: { projectDir?: AbsPath | null; backend?: BackendKind }; result: SlashCommandItem[] };
   'quota/refresh': { params: { backend?: BackendKind }; result: QuotaSnapshot[] };
   'models/list': { params: { backend?: BackendKind }; result: BackendModelList[] };
@@ -241,6 +247,8 @@ export interface RpcCommands {
   'subscriptionTiers/set': { params: SubscriptionTierSettings; result: SubscriptionTierSettings };
   'concurrencySettings/get': { params: Record<string, never>; result: ConcurrencySettings };
   'concurrencySettings/set': { params: Partial<ConcurrencySettings>; result: ConcurrencySettings };
+  'recoverySettings/get': { params: Record<string, never>; result: RecoverySettings };
+  'recoverySettings/set': { params: Partial<RecoverySettings>; result: RecoverySettings };
   // ---- 项目环境：成员工作树的初始化命令与带入文件 ----
   'projectEnv/get': { params: { projectDir: AbsPath }; result: ProjectEnvironment };
   'projectEnv/set': { params: { projectDir: AbsPath; initCommand: string; files: string[] }; result: ProjectEnvironment };
@@ -425,6 +433,12 @@ export interface ConcurrencySettings {
   maxGlobalConcurrent: number;
   /** 单引擎同时运行的席位上限（成员与跨任务主控各自独立计数），1–20，默认 3。 */
   maxPerBackendConcurrent: number;
+}
+
+/** 重启后任务恢复设置（本机持久化，默认开启自动续跑）。 */
+export interface RecoverySettings {
+  /** 应用退出、崩溃或重装后重新打开时，自动继续中断的任务回合（默认 true）。 */
+  autoResumeOnRestart: boolean;
 }
 
 export interface ComposerDraft {

@@ -4,6 +4,7 @@ import { groupTasksByWorkspace } from '../components/Sidebar';
 import { getActiveSeat, useSwarmActions, useSwarmControllers, useSwarmStoreState } from '../store/SwarmContext';
 import { fetchAllBoardEvents, taskExportFilename, taskToMarkdown } from './exportTask';
 import type { CommandId } from './keybindings';
+import { pickNextPendingTask } from './taskSeen';
 
 function downloadText(filename: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
@@ -82,6 +83,20 @@ export function useAppCommands(): { run: (id: CommandId) => void; exportActiveTa
             actions.setPrimaryNav('task');
             if (task.id !== st.activeTaskId) void actions.selectTask(task.id);
           }
+          break;
+        }
+        case 'task.nextPending': {
+          const tasks = groupTasksByWorkspace(st.tasks).flatMap((g) => [...g.activeTasks, ...g.endedTasks]);
+          const target = pickNextPendingTask(tasks, st.activeTaskId, st.taskSeenById, {
+            includeCurrent: st.primaryNav !== 'task' || st.centerTab !== 'chat',
+          });
+          if (!target) {
+            actions.pushNotice('info', '没有待处理或未看的任务', null);
+            break;
+          }
+          actions.setPrimaryNav('task');
+          actions.setCenterTab('chat');
+          if (target.id !== st.activeTaskId) void actions.selectTask(target.id);
           break;
         }
         case 'task.new':

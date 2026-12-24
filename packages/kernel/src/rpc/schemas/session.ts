@@ -107,6 +107,13 @@ export const SESSION_RPC_SCHEMAS = {
     })
     .optional()
     .transform((v) => v ?? {}),
+  'recoverySettings/get': emptyParamsSchema,
+  'recoverySettings/set': z
+    .object({
+      autoResumeOnRestart: z.boolean().optional(),
+    })
+    .optional()
+    .transform((v) => v ?? {}),
   'slash/list': z
     .object({
       projectDir: absPathSchema.nullable().optional(),

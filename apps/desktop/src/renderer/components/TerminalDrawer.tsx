@@ -16,6 +16,7 @@ import { useShallowSwarm } from './useShallowSelector';
 import { terminalDrawer, unseenTerminalChunk, useTerminalDrawerOpen, type TerminalChunk } from '../lib/terminalDrawer';
 import { showFileContextMenu } from '../lib/localFileOpener';
 import { openWebLink } from '../lib/webLinkOpener';
+import { liveIntegrationWorktree } from '../lib/workspaceRoots';
 import { errorMessage } from './shared';
 
 /** Exited tabs kept per task; mirrors the kernel's retention so the two lists stay in step. */
@@ -58,6 +59,9 @@ export function TerminalDrawer() {
   const { client, snapshot } = useShallowSwarm((s) => ({ client: s.client, snapshot: s.snapshot }));
   const taskId = snapshot?.task.id ?? null;
   const hasProject = Boolean(snapshot?.task.projectDir);
+  const liveIntegration = useMemo(() => liveIntegrationWorktree(snapshot), [snapshot]);
+  const isIsolatedMissing = Boolean(snapshot?.task.isolatedWorktree && !liveIntegration && snapshot.task.status !== 'completed');
+  const defaultTerminalLabel = snapshot?.task.isolatedWorktree && liveIntegration ? '独立工作树' : '主工作区';
 
   const views = useRef(new Map<string, TermView>());
   const hosts = useRef(new Map<string, HTMLDivElement>());
@@ -366,7 +370,12 @@ export function TerminalDrawer() {
                   title={t.session.cwd}
                   className="cursor-pointer"
                 >
-                  {seat ? `${seat.handle}` : '主工作区'} #{i + 1}
+                  {seat
+                    ? `${seat.handle}`
+                    : liveIntegration && t.session.cwd === liveIntegration.path && snapshot?.task.isolatedWorktree
+                      ? '独立工作树'
+                      : '主工作区'}{' '}
+                  #{i + 1}
                   {t.session.exited ? '（已退出）' : ''}
                 </button>
                 <button
@@ -406,7 +415,7 @@ export function TerminalDrawer() {
             onChange={(e) => setSeatChoice(e.target.value)}
             className="h-7 cursor-pointer rounded-md border-0 bg-transparent px-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
-            <option value="">主工作区</option>
+            <option value="">{defaultTerminalLabel}</option>
             {seatOptions.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.handle} 的工作树
@@ -419,8 +428,8 @@ export function TerminalDrawer() {
           variant="ghost"
           size="sm"
           data-testid="terminal-new-btn"
-          disabled={!hasProject}
-          title={hasProject ? '新建终端' : '纯对话任务没有项目目录'}
+          disabled={!hasProject || (!seatChoice && isIsolatedMissing)}
+          title={!hasProject ? '纯对话任务没有项目目录' : !seatChoice && isIsolatedMissing ? '独立工作树当前不可用' : '新建终端'}
           onClick={() => void create()}
           className="h-7 px-2 text-xs"
         >

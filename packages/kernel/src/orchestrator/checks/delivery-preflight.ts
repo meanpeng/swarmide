@@ -10,7 +10,7 @@ import {
 import { KernelError } from '../../errors';
 import { isCheckFailure } from '../../util/check-failure';
 import type { OrchestratorContext } from '../context';
-import { CHECK_TIMEOUT_MS, reviewCheckCommand, runReviewCheck } from './review-check-runner';
+import { batchCheckTimeoutMs, PER_CHECK_TIMEOUT_MS, reviewCheckCommand, runReviewCheck } from './review-check-runner';
 import { gitExec } from '../../worktree/git';
 import { appendArbitrationPending } from '../assignments/arbitration';
 
@@ -70,9 +70,14 @@ export async function checkCandidate(
   scripts: readonly string[],
   depSources: string[],
   cancel?: AbortSignal,
+  opts?: { perCheckMs?: number; batchMs?: number; runCheck?: typeof runReviewCheck },
 ): Promise<import('@swarmide/shared').ReviewCheckResult[]> {
-  const deadline = AbortSignal.timeout(CHECK_TIMEOUT_MS);
-  const signal = cancel ? AbortSignal.any([cancel, deadline]) : deadline;
+  const perCheckMs = opts?.perCheckMs ?? PER_CHECK_TIMEOUT_MS;
+  const batchMs = opts?.batchMs ?? batchCheckTimeoutMs(scripts.length, perCheckMs);
+  const executeCheck = opts?.runCheck ?? runReviewCheck;
+  const batchSeconds = Math.max(1, Math.round(batchMs / 1_000));
+  const batchDeadline = AbortSignal.timeout(batchMs);
+  const signal = cancel ? AbortSignal.any([cancel, batchDeadline]) : batchDeadline;
   const [base, candidate] = await Promise.all([
     baseSha ? readCheckManifest(repoRoot, baseSha, 'package.json') : undefined,
     readCheckManifest(repoRoot, sha, 'package.json'),
@@ -82,8 +87,12 @@ export async function checkCandidate(
   const results: import('@swarmide/shared').ReviewCheckResult[] = [];
   for (const script of scripts) {
     const command = reviewCheckCommand(script, {});
-    if (signal.aborted) {
-      results.push({ command, status: 'timed_out', exitCode: null, output: '提审检查已到时间上限。' });
+    if (cancel?.aborted) {
+      results.push({ command, status: 'unavailable', exitCode: null, output: '检查已取消。' });
+      break;
+    }
+    if (batchDeadline.aborted) {
+      results.push({ command, status: 'timed_out', exitCode: null, output: `提审检查已到总时间上限（${batchSeconds} 秒）。` });
       continue;
     }
     if (typeof baselineScripts[script] !== 'string' || !baselineScripts[script].trim()) {
@@ -99,18 +108,25 @@ export async function checkCandidate(
       results.push({ command, status: 'failed', exitCode: null, output: '候选提交改写了检查入口，内核不运行改写后的检查。' });
       continue;
     }
-    const result = await runReviewCheck(
-      repoRoot,
-      sha,
-      script,
-      signal,
-      (source, target) => ctx.worktrees.cloneDependencies(source, target),
-      { depSources },
-    );
-    const timedOut = signal.aborted || result.status === 'timed_out';
-    const status = timedOut ? 'timed_out' : result.status;
-    results.push({ command, status, exitCode: result.exitCode, output: result.output });
-    if (status === 'failed') break;
+    const result = await executeCheck(repoRoot, sha, script, signal, (source, target) => ctx.worktrees.cloneDependencies(source, target), {
+      depSources,
+      timeoutMs: perCheckMs,
+    });
+    if (cancel?.aborted) {
+      results.push({ command, status: 'unavailable', exitCode: null, output: '检查已取消。' });
+      break;
+    }
+    if (batchDeadline.aborted) {
+      const cleaned = result.output.replace(/^检查已取消。\n?/, '');
+      const output =
+        result.status === 'timed_out'
+          ? result.output
+          : [`提审检查已到总时间上限（${batchSeconds} 秒）。`, cleaned].filter(Boolean).join('\n');
+      results.push({ command, status: 'timed_out', exitCode: null, output });
+      continue;
+    }
+    results.push({ command, status: result.status, exitCode: result.exitCode, output: result.output });
+    if (result.status === 'failed') break;
   }
   return results;
 }

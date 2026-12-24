@@ -8,7 +8,8 @@ import type {
   TaskId,
   UserMessagePayload,
 } from '@swarmide/shared';
-import { type ActiveTurnState, deriveTitle, type OrchestratorContext } from '../context';
+import { leadUsesIntegrationWorktree } from '../../util/lead-worktree';
+import { type ActiveTurnState, deriveTitle, emitSeat, type OrchestratorContext } from '../context';
 import { resolveRoute, type RouteResolution } from './router';
 
 /** Writing a user's composer message to the board: route resolution, delivery and mention rows, and task resume / first title. */
@@ -26,7 +27,8 @@ export function appendUserMessage(
   let created: BoardRecord | null = null,
     route: ComposerRoute | null = null,
     rejections: MentionRejection[] = [],
-    resumed: Task | null = null;
+    resumed: Task | null = null,
+    revivedSeatId: SeatId | null = null;
   store.tx(() => {
     const res = resolveRoute(store, draft);
     if (res.rejections.length > 0 || !res.route) {
@@ -63,13 +65,23 @@ export function appendUserMessage(
       clientMessageId: draft.clientMessageId,
       createdAt: now,
     });
-    store.board.insertDelivery(draft.taskId, ev.seq, recipientOf(res), res.route.mode);
+    const recipient = recipientOf(res);
+    store.board.insertDelivery(draft.taskId, ev.seq, recipient, res.route.mode);
     for (const m of res.mentions) store.board.insertMention(draft.taskId, ev.seq, m.seatId, m.start, m.end);
+    // Allow re-sending to a failed isolated lead (e.g. after fixing branch/repo conditions) to resume without requiring a separate retry click.
+    if (recipient === res.leadSeatId && leadUsesIntegrationWorktree(store, draft.taskId)) {
+      const lead = store.tasks.getSeat(draft.taskId, recipient);
+      if (lead?.runtime === 'failed') {
+        store.tasks.updateSeat(draft.taskId, recipient, { runtime: 'idle', statusReason: null });
+        revivedSeatId = recipient;
+      }
+    }
     resumed = applyUserInput(ctx, draft.taskId, now, ev.seq === 1 ? deriveTitle(body) : null);
     inTx?.();
     created = store.board.getEvent(draft.taskId, ev.seq)!;
   });
   if (rejections.length > 0 || !created || !route) return { ok: false, rejections };
+  if (revivedSeatId) emitSeat(ctx, draft.taskId, revivedSeatId);
   if (resumed) ctx.emit('task/updated', { task: resumed });
   ctx.emit('board/appended', { event: created });
   return { ok: true, event: created, route };

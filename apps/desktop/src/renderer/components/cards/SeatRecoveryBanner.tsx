@@ -1,6 +1,13 @@
 import { useRef, useState } from 'react';
 import { AlertCircle, ArrowLeftRight, Loader2, RotateCcw } from '@/lib/icons';
-import { type BackendModelList, type ModelRef, type Seat } from '@swarmide/shared';
+import {
+  hostResumeBlockReasonOf,
+  isHostInterruptedStatusReason,
+  type BackendModelList,
+  type HostResumeBlockReason,
+  type ModelRef,
+  type Seat,
+} from '@swarmide/shared';
 import { Alert, AlertDescription, Badge, Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { BackendIcon, SeatAvatar, formatModelShortName } from '../../lib/avatars';
@@ -10,8 +17,18 @@ import { errorMessage } from '../shared';
 
 const TRANSIENT_RE = /503|capacity|overload|rate\s*limit|temporarily|timeout|容量|繁忙|过载|限流|瞬时|超时|服务暂不可用/i;
 
+const BLOCK_REASON_TEXT: Record<HostResumeBlockReason, string> = {
+  loop: '上次自动续跑在正常结束前再次被中断，已停止自动续跑。请核对已完成的操作和当前状态后手动继续。',
+  task_paused: '任务已暂停，未自动续跑。点「继续」将恢复任务并先核对已完成的操作。',
+  awaiting_user: '正在等待用户回答或确认，未自动续跑。可先处理待办，或手动继续。',
+  awaiting_approval: '中断前正在等待用户审批，未自动续跑。请核对当前状态后手动继续。',
+  quota_exhausted: '当前引擎额度已用尽，未自动续跑。可切换模型或等待额度恢复后手动继续。',
+  expired: '中断时间已超过 24 小时，未自动续跑。请确认仍需继续后手动继续。',
+  backend_unavailable: '对应引擎当前不可用，未自动续跑。请检查本机工具或切换模型后手动继续。',
+};
+
 const interrupted = (seat: Seat) =>
-  seat.lifecycle === 'active' && seat.runtime === 'idle' && (seat.statusReason === 'host_crash' || seat.statusReason === 'host_shutdown');
+  seat.lifecycle === 'active' && seat.runtime === 'idle' && isHostInterruptedStatusReason(seat.statusReason);
 export const isRecoverableSeatFailure = (seat: Seat): boolean =>
   interrupted(seat) || seat.runtime === 'failed' || seat.runtime === 'quota_blocked' || seat.lifecycle === 'failed_provisioning';
 
@@ -35,13 +52,20 @@ export function SeatRecoveryBanner({ seat, compact = false, onRetry, onSwitchMod
   if (!isRecoverableSeatFailure(seat)) return null;
 
   const isQuotaBlocked = seat.runtime === 'quota_blocked';
-  const isTransient = !isQuotaBlocked && isTransientCapacityError(seat.statusReason);
-  const reasonText = interrupted(seat)
-    ? '继续后会先核对已完成的操作。'
-    : seat.statusReason?.trim() ||
-      (isQuotaBlocked ? '后端额度已耗尽，请切换模型或等待额度重置。' : '当前成员执行异常，请重试或切换模型恢复。');
+  const isHostInterrupted = interrupted(seat);
+  const blockReason = isHostInterrupted ? hostResumeBlockReasonOf(seat.statusReason) : null;
+  const isTransient = !isQuotaBlocked && !isHostInterrupted && isTransientCapacityError(seat.statusReason);
+  const reasonText = isHostInterrupted
+    ? blockReason
+      ? BLOCK_REASON_TEXT[blockReason]
+      : '继续后会先核对已完成的操作。'
+    : seat.lifecycle === 'failed_provisioning' && isHostInterruptedStatusReason(seat.statusReason)
+      ? '成员初始化期间应用重启，未自动续跑。可点击重试重新初始化。'
+      : seat.statusReason?.trim() ||
+        (isQuotaBlocked ? '后端额度已耗尽，请切换模型或等待额度重置。' : '当前成员执行异常，请重试或切换模型恢复。');
   const canInlineSwitch = Boolean(onSelectModel && modelLists?.length);
-  const showSwitchButton = !interrupted(seat) && (canInlineSwitch || Boolean(onSwitchModel));
+  const allowSwitchWhenInterrupted = blockReason === 'quota_exhausted' || blockReason === 'backend_unavailable' || blockReason === 'loop';
+  const showSwitchButton = (!isHostInterrupted || allowSwitchWhenInterrupted) && (canInlineSwitch || Boolean(onSwitchModel));
 
   const run = async (mode: 'retry' | 'switch', fallbackMsg: string, fn: () => Promise<void> | void) => {
     if (busyRef.current) return;

@@ -85,6 +85,8 @@ export interface ActiveTurnState {
   launchState: 'preparing' | 'sending' | 'sent';
   /** 启动阶段被取消（如用户关闭提问暂停任务）；send 返回后须补发中断。 */
   cancelled?: boolean;
+  /** Pre-interruption `unknown_outcome` seqs present when a new delivery woke a host-interrupted seat. */
+  interruptedUnknownSeqs?: number[];
   checkpoint?: StoredCheckpointMarker;
 }
 

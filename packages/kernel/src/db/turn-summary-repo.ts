@@ -71,7 +71,7 @@ export class TurnSummaryRepo {
       .reverse();
   }
 
-  /** Latest persisted turn activity of a seat (the later of start and end, so an unfinished turn still counts). */
+  /** Latest persisted turn activity of a seat (kernel-clock timestamps so fake adapter clocks never skew it). */
   lastActivityOfSeat(taskId: TaskId, seatId: SeatId): number | null {
     const r = this.db.get(
       'SELECT MAX(MAX(started_at, COALESCE(ended_at, 0))) AS at FROM turn_summaries WHERE task_id = ? AND seat_id = ?',
@@ -79,6 +79,46 @@ export class TurnSummaryRepo {
       seatId,
     );
     return r?.at ?? null;
+  }
+
+  /** Latest kernel-clock turn summary timestamp (`started_at` / `updated_at`), immune to adapter clock skew. */
+  lastKernelActivityOfSeat(taskId: TaskId, seatId: SeatId): number | null {
+    const r = this.db.get(
+      'SELECT MAX(MAX(started_at, updated_at)) AS at FROM turn_summaries WHERE task_id = ? AND seat_id = ?',
+      taskId,
+      seatId,
+    );
+    return r?.at ?? null;
+  }
+
+  /**
+   * True if the seat finished a turn with `stop_reason = 'end_turn'` at or after `sinceAt`.
+   * When `minTriggerSeq` is given, requires a turn triggered at or after that board seq (immune to clock ties and stale deliveries).
+   */
+  hasNormalTurnEndSince(taskId: TaskId, seatId: SeatId, sinceAt: number, minTriggerSeq?: BoardSeq): boolean {
+    if (minTriggerSeq !== undefined) {
+      return Boolean(
+        this.db.get(
+          `SELECT 1 FROM turn_summaries
+           WHERE task_id = ? AND seat_id = ? AND stop_reason = 'end_turn' AND ended_at IS NOT NULL
+             AND EXISTS (SELECT 1 FROM json_each(trigger_seqs_json) WHERE CAST(value AS INTEGER) >= ?)
+           LIMIT 1`,
+          taskId,
+          seatId,
+          minTriggerSeq,
+        ),
+      );
+    }
+    return Boolean(
+      this.db.get(
+        `SELECT 1 FROM turn_summaries
+         WHERE task_id = ? AND seat_id = ? AND stop_reason = 'end_turn' AND ended_at IS NOT NULL AND updated_at >= ?
+         LIMIT 1`,
+        taskId,
+        seatId,
+        sinceAt,
+      ),
+    );
   }
 
   /** How the seat's latest finished turn ended; null before the first one. */

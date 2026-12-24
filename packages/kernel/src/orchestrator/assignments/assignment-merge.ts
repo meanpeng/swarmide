@@ -1,12 +1,13 @@
 import type { Assignment, DeliveryPreflightResult, MergeApplyResult, Seat, TaskId } from '@swarmide/shared';
 import { KernelError } from '../../errors';
+import { leadUsesIntegrationWorktree } from '../../util/lead-worktree';
 import type { McpArgs } from '../../mcp/schemas';
 import { emitTask, type OrchestratorContext } from '../context';
 import type { IntegrationChecks } from '../checks/integration-checks';
 import type { DecisionGates } from '../gates';
 import { finalizeMergeInTx } from '../merge-intent';
 import type { WorktreeFlow } from '../worktree-flow';
-import { assertSeatNotFrozen } from './assignment-guards';
+import { assertSeatNotFrozen, commitSeatWorkAndEmit } from './assignment-guards';
 import { reconcileEscalations } from './assignment-review';
 import { hasApprovalQuorum } from './review';
 
@@ -59,6 +60,11 @@ export async function acceptAndMerge(
   const reviewedSha = assignment.deliverySha;
   if (reviewedSha === 'no-git-commit') return { status: 'accepted_no_worktree' };
   if (!store.runtime.worktree(taskId, targetSeat.id)) throw new KernelError('conflict', '交付的工作树不可用，无法合入已审查的提交');
+
+  // If the lead owns the integration worktree and has uncommitted edits there, commit them first so git merge succeeds without loss.
+  if (leadUsesIntegrationWorktree(store, taskId) && store.runtime.worktree(taskId, null)) {
+    await commitSeatWorkAndEmit(ctx, taskId, leadSeat, '合入成员交付前保存主控改动', null);
+  }
 
   const accepted = assignment;
   const res = await ctx.worktrees.integrateSeatBranch(taskId, targetSeat.id, {

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Archive, Check, ChevronDown, ChevronRight, Folder, MessageSquare, Pencil, Plus, Search, Settings, Users, X } from '@/lib/icons';
+import { Archive, ChevronDown, ChevronRight, Folder, MessageSquare, Plus, Search, Settings, Users } from '@/lib/icons';
 import type { TaskId, TaskSummary } from '@swarmide/shared';
-import { Badge, Button, Input, EmptyState } from '@/components/ui';
+import { Badge, Button, EmptyState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useSwarmActions, useSwarmSelector, type LiveSeatStream } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { shortenPath } from '../lib/avatars';
-import { deriveTaskStatus, formatRelativeTime } from '../lib/metricsFormat';
+import { isTaskUnread, type TaskSeenMap } from '../lib/taskSeen';
 import { isTaskBusy, taskTodoCount } from '../store/taskState';
+import { SidebarTaskRow } from './SidebarTaskRow';
 
 const COLLAPSED_GROUPS_KEY = 'swarmide:sidebarCollapsedGroups:v1';
 export const PURE_CHAT_GROUP_KEY = '__pure_chat__';
@@ -23,6 +24,7 @@ export interface WorkspaceGroup {
   endedTasks: TaskSummary[];
   anyRunning: boolean;
   pendingApprovals: number;
+  unreadCount: number;
   latestUpdatedAt: number;
 }
 
@@ -43,6 +45,7 @@ function loadCollapsedGroups(): Record<string, boolean> {
 export function groupTasksByWorkspace(
   tasks: TaskSummary[],
   liveStreamsByTask: Record<string, Record<string, LiveSeatStream>> = {},
+  taskSeenById: Readonly<TaskSeenMap> = {},
 ): WorkspaceGroup[] {
   const map = new Map<string, WorkspaceGroup>();
   for (const task of tasks) {
@@ -62,13 +65,16 @@ export function groupTasksByWorkspace(
         endedTasks: [],
         anyRunning: false,
         pendingApprovals: 0,
+        unreadCount: 0,
         latestUpdatedAt: task.updatedAt,
       };
       map.set(key, group);
     }
     (task.status === 'completed' ? group.endedTasks : group.activeTasks).push(task);
     if (isTaskBusy(task) || (liveStreamsByTask[task.id] && Object.keys(liveStreamsByTask[task.id]!).length > 0)) group.anyRunning = true;
-    group.pendingApprovals += taskTodoCount(task);
+    const todo = taskTodoCount(task);
+    group.pendingApprovals += todo;
+    if (todo === 0 && isTaskUnread(task, taskSeenById)) group.unreadCount += 1;
     if (task.updatedAt > group.latestUpdatedAt) group.latestUpdatedAt = task.updatedAt;
   }
   const labelCounts = new Map<string, number>();
@@ -95,10 +101,11 @@ export function Sidebar() {
     listArchivedTasks,
     pushNotice,
   } = useSwarmActions();
-  const { primaryNav, tasks, activeTaskId } = useShallowSwarm((s) => ({
+  const { primaryNav, tasks, activeTaskId, taskSeenById } = useShallowSwarm((s) => ({
     primaryNav: s.primaryNav,
     tasks: s.tasks,
     activeTaskId: s.activeTaskId,
+    taskSeenById: s.taskSeenById,
   }));
   const streamingTaskKey = useSwarmSelector((s) =>
     Object.entries(s.liveStreamsByTask)
@@ -168,7 +175,10 @@ export function Sidebar() {
     }
     return out;
   }, [streamingTaskKey]);
-  const workspaceGroups = useMemo(() => groupTasksByWorkspace(tasks, liveStreamPresence), [tasks, liveStreamPresence]);
+  const workspaceGroups = useMemo(
+    () => groupTasksByWorkspace(tasks, liveStreamPresence, taskSeenById),
+    [tasks, liveStreamPresence, taskSeenById],
+  );
 
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => {
@@ -196,151 +206,27 @@ export function Sidebar() {
         : 'text-sidebar-foreground border-transparent hover:bg-sidebar-accent',
     );
 
-  const renderTaskRow = (task: TaskSummary, isEnded = false) => {
-    const isSelected = primaryNav === 'task' && activeTaskId === task.id;
-    const isEditing = editingTaskId === task.id;
-    const hasError = task.failedSeatCount > 0;
-    const todoCount = taskTodoCount(task);
-    const status = deriveTaskStatus({
-      activityState: task.activityState,
-      backgroundTaskCount: task.backgroundTaskCount,
-      streaming: Boolean(liveStreamPresence[task.id]),
-      pendingCount: todoCount,
-      hasError,
-    });
-    const rowTitle = `${task.title} · 状态：${status.label} · 更新于 ${formatRelativeTime(task.updatedAt)} (${new Date(task.updatedAt).toLocaleString()})`;
-
-    return (
-      <div
-        key={task.id}
-        data-testid={`sidebar-task-${task.id}`}
-        title={isEditing ? undefined : rowTitle}
-        onClick={() => {
-          if (!isEditing) void selectTask(task.id);
-        }}
-        className={cn(
-          'group relative flex items-center justify-between gap-1 rounded-lg py-1.5 pr-2 pl-[42px] text-ui transition-colors select-none border border-transparent',
-          isSelected
-            ? 'bg-sidebar-selected text-foreground font-medium'
-            : isEnded
-              ? 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-              : 'text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground',
-        )}
-      >
-        {isEditing ? (
-          <div className="flex items-center gap-1 w-full" onClick={(e) => e.stopPropagation()}>
-            <Input
-              autoFocus
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter') void commitRename(task.id);
-                if (e.key === 'Escape') setEditingTaskId(null);
-              }}
-              className="h-6 px-1.5 py-0 text-xs"
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => void commitRename(task.id)}
-              className="size-6 text-success-subtle-foreground hover:bg-success-subtle"
-              title="保存名称"
-              aria-label="保存名称"
-            >
-              <Check className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setEditingTaskId(null)}
-              className="size-6 text-muted-foreground"
-              title="取消"
-              aria-label="取消重命名"
-            >
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void selectTask(task.id);
-              }}
-              aria-current={isSelected ? 'page' : undefined}
-              className="min-w-0 flex-1 flex items-center gap-1.5 rounded-sm px-0.5 text-left cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
-              <span className="min-w-0 flex-1 truncate leading-snug">{task.title}</span>
-              <span
-                data-testid={`sidebar-task-status-${task.id}`}
-                data-status={status.kind}
-                className={cn(
-                  'size-1.5 shrink-0 rounded-full',
-                  status.kind === 'idle' || status.kind === 'ended' ? 'opacity-0' : status.dotClass,
-                  todoCount > 0 && 'hidden',
-                )}
-                title={status.label}
-                aria-label={status.label}
-              />
-            </button>
-            <div className="relative flex items-center shrink-0">
-              {todoCount > 0 && (
-                <Badge
-                  data-testid={`sidebar-task-pending-${task.id}`}
-                  variant="warning"
-                  className="h-4 min-w-4 shrink-0 px-1 py-0 text-xs font-semibold tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0"
-                  title={`待你处理 ${todoCount} 项`}
-                  aria-label={`待你处理 ${todoCount} 项`}
-                >
-                  {todoCount}
-                </Badge>
-              )}
-              <div
-                className={cn(
-                  'absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-sm pl-1 transition-opacity opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto',
-                  isSelected ? 'bg-sidebar-selected' : 'bg-sidebar-accent',
-                )}
-              >
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setEditingTaskId(task.id);
-                    setEditTitle(task.title);
-                  }}
-                  className="size-6 rounded-sm text-muted-foreground hover:text-foreground"
-                  title="重命名任务"
-                  aria-label={`重命名任务 ${task.title}`}
-                >
-                  <Pencil className="size-3" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void changeArchive(task.id, task);
-                  }}
-                  className="size-6 rounded-sm text-muted-foreground hover:text-foreground"
-                  title="归档任务"
-                  aria-label={`归档任务 ${task.title}`}
-                >
-                  <Archive className="size-3" />
-                </Button>
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-    );
-  };
+  const renderTaskRow = (task: TaskSummary, isEnded = false) => (
+    <SidebarTaskRow
+      key={task.id}
+      task={task}
+      isEnded={isEnded}
+      isSelected={primaryNav === 'task' && activeTaskId === task.id}
+      isEditing={editingTaskId === task.id}
+      editTitle={editTitle}
+      streaming={Boolean(liveStreamPresence[task.id])}
+      unread={isTaskUnread(task, taskSeenById)}
+      onSelect={(id) => void selectTask(id)}
+      onStartEdit={(t) => {
+        setEditingTaskId(t.id);
+        setEditTitle(t.title);
+      }}
+      onChangeEditTitle={setEditTitle}
+      onCommitRename={(id) => void commitRename(id)}
+      onCancelEdit={() => setEditingTaskId(null)}
+      onArchive={(id, t) => void changeArchive(id, t)}
+    />
+  );
 
   return (
     <aside className="w-[240px] shrink-0 h-full bg-sidebar flex flex-col select-none">
@@ -409,7 +295,7 @@ export function Sidebar() {
                     )}
                   </button>
                   <div className="flex items-center gap-1 shrink-0">
-                    {group.pendingApprovals > 0 && isCollapsed && (
+                    {group.pendingApprovals > 0 && isCollapsed ? (
                       <Badge
                         data-testid="workspace-pending-badge"
                         variant="warning"
@@ -419,6 +305,19 @@ export function Sidebar() {
                       >
                         {group.pendingApprovals}
                       </Badge>
+                    ) : (
+                      group.unreadCount > 0 &&
+                      isCollapsed && (
+                        <Badge
+                          data-testid="workspace-unread-badge"
+                          variant="info"
+                          className="h-4 shrink-0 px-1.5 py-0 text-2xs font-medium tabular-nums"
+                          title={`有 ${group.unreadCount} 个任务未看`}
+                          aria-label={`有 ${group.unreadCount} 个任务未看`}
+                        >
+                          未看 {group.unreadCount}
+                        </Badge>
+                      )
                     )}
                     {isCollapsed && <span className="text-xs text-muted-foreground tabular-nums pr-0.5">{totalCount}</span>}
                     <Button

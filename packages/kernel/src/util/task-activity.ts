@@ -1,4 +1,4 @@
-import type { Seat, SeatRuntime, TaskActivityState, TaskStatus } from '@swarmide/shared';
+import { isHostInterruptedStatusReason, type Seat, type SeatRuntime, type TaskActivityState, type TaskStatus } from '@swarmide/shared';
 
 interface ActivitySeat {
   runtime: SeatRuntime;
@@ -16,8 +16,7 @@ interface TaskActivityFacts {
 }
 
 /** The app quit or crashed during this seat's turn, and nobody has resumed it yet. */
-const interruptedByHost = (s: ActivitySeat): boolean =>
-  s.runtime === 'idle' && (s.statusReason === 'host_crash' || s.statusReason === 'host_shutdown');
+const interruptedByHost = (s: ActivitySeat): boolean => s.runtime === 'idle' && isHostInterruptedStatusReason(s.statusReason);
 
 /** The single rule behind `TaskSummary.activityState` and `TaskActivityView.state`; order documented on `TaskActivityState`. */
 export function taskActivityState(f: TaskActivityFacts): TaskActivityState {

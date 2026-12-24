@@ -1,6 +1,8 @@
 import type { AbsPath, MergePreviewResult, TaskId, WorktreeInfo } from '@swarmide/shared';
 import { KernelError } from '../errors';
+import { deliveryStatus } from './delivery-paths';
 import { readDiffStats } from './diff-stats';
+import { localPathsOf } from './environment-store';
 import { dirtyFiles, GIT_ID, gitExec, resolveTargetBranch, revParse, touchedFiles, unmergedFiles } from './git';
 import { assertTaskNotFrozen, type WorktreeSyncDeps } from './integration';
 import type { MergeApplyOutcome } from './merge-apply';
@@ -53,6 +55,8 @@ export async function prepareMergeCheck(
     if (preview.targetHead !== targetHead || preview.candidateSha !== candidateSha)
       throw new KernelError('conflict', '目标或候选提交已变化，请刷新预览后重新检查');
     if (preview.diffStats.files === 0) throw new KernelError('conflict', '没有可检查的合入变更');
+    const pendingDelivery = (await deliveryStatus(integration.path, localPathsOf(deps.store, integration.path))).trim();
+    if (pendingDelivery.length > 0) throw new KernelError('conflict', '集成工作树有未提交改动，请先刷新预览后再检查');
     const anc = await gitExec(integration.path, ['merge-base', '--is-ancestor', targetHead, candidateSha]);
     if (anc.code === 0) return { repoRoot: integration.repoRoot, candidateSha };
     if (anc.code !== 1) throw new KernelError('conflict', '无法确认集成分支的提交关系');

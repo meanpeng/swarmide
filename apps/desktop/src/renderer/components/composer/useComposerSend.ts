@@ -22,6 +22,7 @@ import { useSwarmControllers, type DraftTaskConfig } from '../../store/SwarmCont
 import { isSameModelRef } from '../../store/SwarmStore';
 import type { QueuedMessageItem } from '../../store/timelineTypes';
 import { computeLocalRoute, describeRoute, extractDraftFromDoc, type TipTapNodeLike } from '../../lib/composerUtils';
+import { requestTimelineScrollToBottom } from '../../lib/timelineScrollBus';
 import { errorMessage } from '../shared';
 import { markInvalidMentionsInEditor, resolveComposerFollowUp, resolveTargetSeatForRoute } from './SeatMentionNode';
 
@@ -47,6 +48,7 @@ export interface UseComposerSendParams {
     projectDir: string | null;
     lead: ModelRef;
     permission: PermissionProfile;
+    isolatedWorktree?: boolean;
   }) => Promise<CreatedTaskSnapshot | null>;
   upsertQueuedMessage: (taskId: TaskId, item: QueuedMessageItem) => void;
 }
@@ -128,6 +130,7 @@ export function useComposerSend({
       mentions = draft,
       effectiveSnapshot: Pick<TaskSnapshot, 'task' | 'seats'> | null = snapshot;
     let sent = book.get(activeTaskId);
+    if (sentTaskId) requestTimelineScrollToBottom(sentTaskId);
     book.updateStatus(activeTaskId, { sending: true });
     setSendError(null);
     try {
@@ -136,9 +139,11 @@ export function useComposerSend({
           projectDir: draftConfig.projectDir,
           lead: draftConfig.model,
           permission: draftConfig.permission,
+          ...(draftConfig.projectDir && draftConfig.isolatedWorktree ? { isolatedWorktree: true } : {}),
         });
         if (!created) return;
         sentTaskId = created.task.id;
+        requestTimelineScrollToBottom(sentTaskId);
         effectiveSnapshot = created;
 
         const inheritedIds = created.inheritedSeatIds ?? {};

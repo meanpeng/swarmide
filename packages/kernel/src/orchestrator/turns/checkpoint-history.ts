@@ -23,7 +23,7 @@ export interface CheckpointRollbackReceipt {
   dismissalFailures?: SeatId[];
 }
 
-export function forkOrigin(store: Store, taskId: TaskId): CheckpointForkOrigin | null {
+function forkOrigin(store: Store, taskId: TaskId): CheckpointForkOrigin | null {
   return (store.board.lastSystemEvent(taskId, 'checkpoint_fork')?.payload as CheckpointForkOrigin | undefined) ?? null;
 }
 

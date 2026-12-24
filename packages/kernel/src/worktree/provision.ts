@@ -28,6 +28,52 @@ const slugifySeat = (handle: string, seatId: SeatId): string => {
   return ascii ? `${ascii}-${tail}` : `seat-${tail}`;
 };
 
+export async function createIsolatedIntegration(
+  deps: WorktreeProvisionDeps,
+  taskId: TaskId,
+  project: ProjectInspection,
+  register: (wt: WorktreeInfo) => void,
+): Promise<WorktreeInfo> {
+  const { repoRoot, repoHash, baseSha } = project;
+  if (!repoRoot || !repoHash) throw new KernelError('conflict', '当前目录不是 Git 仓库，无法创建独立工作树');
+  if (!baseSha) throw new KernelError('conflict', 'Git 仓库尚无任何提交（HEAD 不存在），请先做出初始提交后再使用独立工作树');
+  return deps.mutex.run(repoRoot, async () => {
+    const taskShort = shortOf(taskId, 8);
+    const branch = `swarm/${taskShort}/_integration`;
+    const wtPath = path.join(deps.rootDir(), repoHash, taskShort, '_integration');
+    let createdBranch = false;
+    try {
+      const res = await checkoutWorktree(deps, repoRoot, branch, wtPath, baseSha);
+      createdBranch = res.createdBranch;
+      const wt: WorktreeInfo = {
+        taskId,
+        seatId: null,
+        repoRoot,
+        path: wtPath,
+        branch,
+        baseSha,
+        headSha: res.headSha,
+        dirty: false,
+        clonedDeps: res.clonedDeps,
+        state: 'ready',
+        createdAt: deps.now(),
+      };
+      register(wt);
+      return wt;
+    } catch (err) {
+      await discardWorktreeCheckout(repoRoot, wtPath, branch, createdBranch);
+      await gitExec(repoRoot, ['worktree', 'prune']).catch(() => undefined);
+      try {
+        const taskDir = path.dirname(wtPath);
+        if (fs.existsSync(taskDir) && fs.readdirSync(taskDir).length === 0) fs.rmdirSync(taskDir);
+      } catch {
+        /* best-effort */
+      }
+      throw err;
+    }
+  });
+}
+
 export async function ensureIntegration(deps: WorktreeProvisionDeps, taskId: TaskId): Promise<WorktreeInfo | null> {
   const task = deps.store.tasks.getTask(taskId);
   if (!task) throw new KernelError('not_found', `task ${taskId} not found`);

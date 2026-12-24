@@ -16,6 +16,7 @@ import {
 import type { StoredTurnMessage } from '../../util/turn-message';
 import { KernelError } from '../../errors';
 import { newId } from '../../util/ids';
+import { leadIntegrationWorktree, leadUsesIntegrationWorktree } from '../../util/lead-worktree';
 import { checkpointRef, readCheckpoint, readCheckpointBaseline, type GitCheckpoint } from '../../worktree/checkpoints';
 import { gitExec, gitOrThrow } from '../../worktree/git';
 import type { TaskWorktreeRestore } from '../../worktree/manager';
@@ -29,7 +30,7 @@ import {
   type StoredCheckpointMarker,
   type TaskCheckpoint,
 } from '../context';
-import { forkOrigin, type CheckpointForkOrigin, type CheckpointRollbackReceipt } from './checkpoint-history';
+import type { CheckpointForkOrigin, CheckpointRollbackReceipt } from './checkpoint-history';
 import { commitTaskRollback } from './task-rollback';
 import { digestWorktreeState } from './worktree-digest';
 
@@ -45,7 +46,7 @@ export class TurnCheckpoints {
     const { store } = this.ctx;
     const wt = store.runtime.worktree(seat.taskId, seat.id);
     if (wt || seat.role !== 'lead') return wt;
-    return forkOrigin(store, seat.taskId) ? store.runtime.worktree(seat.taskId, null) : null;
+    return leadIntegrationWorktree(store, seat.taskId);
   }
 
   captureBefore(turn: ActiveTurnState, seat: Seat): Promise<void> | undefined {
@@ -292,12 +293,11 @@ export class TurnCheckpoints {
       active.some((seat) => retained.has(seat.id) && snapshot.members[seat.id] && !seat.worktree) ||
       Boolean(integration && !snapshot.integration && !snapshot.baseline);
     const identify = ({ id, handle }: Seat) => ({ id, handle });
-    const origin = forkOrigin(store, taskId);
     return {
       restoreMembers: restoreMembers.map(identify),
       dismissMembers: this.laterTaskHires(seats, snapshot).map(identify),
       restoreIntegration: Boolean(integration && (snapshot.integration || snapshot.baseline)),
-      leadUsesProjectDir: Boolean(store.tasks.getTask(taskId)?.projectDir && (!origin || origin.isolatedWorktree === false)),
+      leadUsesProjectDir: Boolean(store.tasks.getTask(taskId)?.projectDir && !leadUsesIntegrationWorktree(store, taskId)),
       mergedIntoTarget,
       restoreBlockedReason: mergedIntoTarget ? MERGED_MESSAGE : missing ? INCOMPLETE_MESSAGE : null,
     };

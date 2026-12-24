@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AbsPath, SeatId, TaskId, WorktreeCleanupReport, WorktreeInfo } from '@swarmide/shared';
 import type { Store } from '../db/store';
 import { shortOf } from '../util/ids';
+import { leadUsesIntegrationWorktree } from '../util/lead-worktree';
 import { gitExec } from './git';
 import type { GitExecFn } from './merge-apply';
 
@@ -140,6 +141,11 @@ export async function cleanupTaskWorktreesLocked(
         fail(`未移除：${(rm.stderr || rm.stdout).trim().slice(0, 200)}`);
         continue;
       }
+    } else if (wt.seatId === null && wt.state !== 'merged' && leadUsesIntegrationWorktree(store, taskId)) {
+      // Unmerged isolated worktree directory vanished externally before cleanup could verify it was clean:
+      // keep the worktree record (do not mark `removed`) and retain its branch so unarchive cannot treat it as cleanly cleared.
+      keep('独立工作树目录已缺失，未能确认无未合入改动，保留记录待确认');
+      continue;
     }
     store.runtime.updateWorktree(wt.path, { state: 'removed' });
     report.removed.push(wt.path);

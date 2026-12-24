@@ -15,6 +15,7 @@ export type CommandId =
   | 'turn.stop'
   | 'task.next'
   | 'task.prev'
+  | 'task.nextPending'
   | 'terminal.toggle'
   | 'nav.settings';
 
@@ -41,6 +42,7 @@ export const COMMAND_DEFS: readonly CommandDef[] = [
   { id: 'turn.stop', title: '停止当前回合', defaultCombo: 'Escape' },
   { id: 'task.next', title: '下一个任务', defaultCombo: 'Ctrl+Tab' },
   { id: 'task.prev', title: '上一个任务', defaultCombo: 'Ctrl+Shift+Tab' },
+  { id: 'task.nextPending', title: '跳到下一个待处理任务', defaultCombo: 'Mod+Shift+J' },
   { id: 'terminal.toggle', title: '显示/隐藏终端', defaultCombo: 'Ctrl+`' },
   { id: 'nav.settings', title: '打开设置', defaultCombo: 'Mod+,' },
 ];

@@ -1,12 +1,15 @@
-import type { AbsPath, EngineSessionId, Seat, SeatId, TaskId, WorktreeCleanupReport } from '@swarmide/shared';
+import fs from 'node:fs';
+import type { AbsPath, BoardRecord, BoardSeq, EngineSessionId, Seat, SeatId, TaskId, WorktreeCleanupReport } from '@swarmide/shared';
 import { KernelError } from '../errors';
-import type { SyncResult } from '../worktree/manager';
+import { isTaskPostMergeCompleted, leadUsesIntegrationWorktree } from '../util/lead-worktree';
+import type { IsolatedWorktreeRebuildMode, IsolatedWorktreeRebuildReason, SyncResult } from '../worktree/manager';
 import { emitSeat, emitTask, requireSeat, type OrchestratorContext } from './context';
 import type { WorktreeEnvironments } from './worktree-environments';
 
 export class WorktreeFlow {
   private readonly inflight = new Map<string, Promise<Seat>>();
   private readonly running = new Map<TaskId, Set<Promise<unknown>>>();
+  private readonly deliveredRebuildNoticeSeq = new Map<TaskId, BoardSeq>();
 
   constructor(
     private readonly ctx: OrchestratorContext,
@@ -20,15 +23,137 @@ export class WorktreeFlow {
     );
   }
 
-  /** Whether a turn of this seat must first create its worktree or wait for its initialization. */
+  /** Whether an isolated/forked task's lead needs its integration worktree rebuilt or recovered before a turn starts. */
+  needsLeadWorktree(seat: Seat): boolean {
+    if (seat.role !== 'lead') return false;
+    const { store } = this.ctx;
+    if (!leadUsesIntegrationWorktree(store, seat.taskId)) return false;
+    const task = store.tasks.getTask(seat.taskId);
+    if (!task || task.status === 'archived') return false;
+    const wt = store.runtime.worktree(seat.taskId, null);
+    return !wt || !fs.existsSync(wt.path) || task.status === 'completed' || wt.state === 'merged';
+  }
+
+  /** Whether a turn of this seat must first create/rebuild its worktree or wait for its initialization. */
   needsPreparation(seat: Seat): boolean {
-    return this.needsWorktree(seat) || this.environments.isDue(seat);
+    return this.needsWorktree(seat) || this.needsLeadWorktree(seat) || this.environments.isDue(seat);
   }
 
   async prepareSeat(seat: Seat): Promise<Seat> {
-    const ready = this.needsWorktree(seat) ? await this.ensureSeatWorktree(seat.taskId, seat.id) : seat;
+    const ready = this.needsWorktree(seat)
+      ? await this.ensureSeatWorktree(seat.taskId, seat.id)
+      : this.needsLeadWorktree(seat)
+        ? await this.ensureLeadWorktree(seat.taskId, seat.id)
+        : seat;
     await this.environments.settle(ready);
     return ready;
+  }
+
+  ensureLeadWorktree(taskId: TaskId, seatId: SeatId): Promise<Seat> {
+    const key = `${taskId}/lead`;
+    const running = this.inflight.get(key);
+    if (running) return running;
+    const { store } = this.ctx;
+    const task = store.tasks.getTask(taskId);
+    const wt = store.runtime.worktree(taskId, null);
+    const mode: IsolatedWorktreeRebuildMode =
+      isTaskPostMergeCompleted(store, taskId) || task?.status === 'completed' || wt?.state === 'merged'
+        ? 'after_merge'
+        : 'recover_unmerged';
+    const p = this.track(taskId, async () => {
+      await this.reopenLeadWorktree(taskId, mode, { startEnvironment: false });
+      return requireSeat(store, taskId, seatId);
+    }).finally(() => this.inflight.delete(key));
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  /**
+   * Rebuilds or recovers an isolated/forked task's integration worktree, appends the timeline process row,
+   * updates task status to `active`, and optionally starts background environment initialization.
+   */
+  async reopenLeadWorktree(
+    taskId: TaskId,
+    mode: IsolatedWorktreeRebuildMode,
+    opts: { startEnvironment?: boolean; fromUnarchive?: boolean } = {},
+  ): Promise<void> {
+    const { ctx } = this;
+    await this.environments.stop(taskId, null);
+    let event: BoardRecord | null = null;
+    const result = await ctx.worktrees.rebuildIsolatedIntegration(taskId, mode, {
+      fromUnarchive: opts.fromUnarchive,
+      onCommitInTx: ({ worktree, reason, targetBranch, baseSha }) => {
+        const targetLabel = targetBranch ?? 'HEAD';
+        const body =
+          reason === 'branch_recovered'
+            ? `独立工作树目录缺失，已从任务分支 ${worktree.branch}（${baseSha.slice(0, 7)}）重新检出恢复；此前未提交到该分支的工作区改动可能已丢失。`
+            : reason === 'unarchive_rebuilt'
+              ? `任务已从归档恢复，已从目标分支 ${targetLabel} @ ${baseSha.slice(0, 7)} 重建独立工作树（分支 ${worktree.branch}）。`
+              : `上一轮改动已合入，已从目标分支 ${targetLabel} 最新提交 ${baseSha.slice(0, 7)} 重新切出独立工作树（分支 ${worktree.branch}）。`;
+        event = ctx.store.board.appendEvent({
+          taskId,
+          kind: 'system',
+          from: { kind: 'kernel' },
+          createdAt: ctx.now(),
+          body,
+          payload: {
+            type: 'isolated_worktree_rebuilt',
+            reason,
+            branch: worktree.branch,
+            targetBranch,
+            baseSha,
+          },
+        });
+      },
+    });
+    if (!result.rebuilt) return;
+    ctx.emit('worktree/updated', { worktree: result.worktree });
+    if (event) ctx.emit('board/appended', { event });
+    emitTask(ctx, taskId);
+    if (opts.startEnvironment) {
+      const task = ctx.store.tasks.getTask(taskId);
+      const leadSeat = task ? ctx.store.tasks.getSeat(taskId, task.leadSeatId) : null;
+      if (leadSeat) this.environments.begin(leadSeat);
+    }
+  }
+
+  /** One-shot notice prepended to the lead's first turn on a rebuilt/recovered isolated worktree. */
+  leadWorktreeNotice(seat: Seat): { text: string; delivered: () => void } | null {
+    if (seat.role !== 'lead') return null;
+    const { store } = this.ctx;
+    if (!leadUsesIntegrationWorktree(store, seat.taskId)) return null;
+    const rebuilt = store.board.lastSystemEvent(seat.taskId, 'isolated_worktree_rebuilt');
+    if (!rebuilt) return null;
+    if (this.deliveredRebuildNoticeSeq.get(seat.taskId) === rebuilt.seq) return null;
+    const alreadySeen = store.board
+      .eventsAfter(seat.taskId, rebuilt.seq, 50)
+      .some((ev) => ev.kind === 'agent_message' && ev.from.kind === 'seat' && ev.from.seatId === seat.id);
+    if (alreadySeen) {
+      this.deliveredRebuildNoticeSeq.set(seat.taskId, rebuilt.seq);
+      return null;
+    }
+    const wt = store.runtime.worktree(seat.taskId, null);
+    const payload = rebuilt.payload as {
+      reason?: IsolatedWorktreeRebuildReason;
+      branch?: string;
+      targetBranch?: string | null;
+      baseSha?: string;
+    } | null;
+    const sha = (payload?.baseSha ?? wt?.baseSha ?? '').slice(0, 7);
+    const target = payload?.targetBranch ?? 'HEAD';
+    const where = wt?.path ? `（${wt.path}）` : '';
+    const text =
+      payload?.reason === 'branch_recovered'
+        ? `[内核提示] 原独立工作树目录在外部缺失，已从任务分支 ${payload.branch ?? wt?.branch ?? ''}（${sha}）重新检出恢复${where}；此前未提交到该分支的工作区改动可能已丢失，请先核对当前文件状态再继续。`
+        : payload?.reason === 'unarchive_rebuilt'
+          ? `[内核提示] 任务已从归档恢复，独立工作树${where}已从目标分支 ${target} 最新提交 ${sha} 重新切出（干净状态，不含旧的未合入改动）。`
+          : `[内核提示] 上一轮改动已合入目标分支 ${target}，当前独立工作树${where}已从 ${target} 最新提交 ${sha} 重新切出（干净状态，旧的未合入改动已不存在）。后续改动将作为新一轮交付。`;
+    return {
+      text,
+      delivered: () => {
+        this.deliveredRebuildNoticeSeq.set(seat.taskId, rebuilt.seq);
+      },
+    };
   }
 
   ensureSeatWorktree(taskId: TaskId, seatId: SeatId): Promise<Seat> {

@@ -19,6 +19,10 @@ export interface Task {
   contract: TaskContract | null;
   integrationBranch: string | null;
   baseSha: string | null;
+  /** User branch the task's integration worktree targets for merge (null when non-Git or detached). */
+  targetBranch?: string | null;
+  /** True when the lead works inside the task's integration worktree instead of `projectDir`. */
+  isolatedWorktree?: boolean;
   leadSeatId: SeatId;
   createdAt: EpochMs;
   updatedAt: EpochMs;

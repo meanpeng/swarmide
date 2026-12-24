@@ -41,6 +41,7 @@ test('agy home profiles mirror the kernel: hard read-only, fixed member denials,
   assert.equal(ro.key, 'read-only');
   for (const rule of AGY_READ_ONLY_DENY) assert.ok(ro.deny.includes(rule), rule);
   assert.ok(ro.deny.includes('read_file(/Users/me/.ssh)'), 'credential folders are unreadable');
+  assert.ok(ro.deny.includes('read_file(/Users/me/.claude.json)'), '~/.claude.json is unreadable');
   const guardedRo = agyHomeProfile({ ...base, permission: 'read_only', protectedPaths: ['/data/kernel.sqlite', '/data/codex-home'] });
   assert.ok(
     guardedRo.deny.includes('read_file(/data/kernel.sqlite)') && guardedRo.deny.includes('read_file(/data/codex-home)'),
@@ -48,6 +49,7 @@ test('agy home profiles mirror the kernel: hard read-only, fixed member denials,
   );
   const sandboxed = agyHomeProfile({ ...base, permission: 'auto_edit', sandbox: true, protectedPaths: ['/data/kernel.sqlite'] });
   assert.ok(sandboxed.deny.includes('read_file(/data/kernel.sqlite)'));
+  assert.ok(sandboxed.deny.includes('read_file(/Users/me/.claude.json)'));
   assert.equal(ro.userMcp, false);
 
   assert.deepEqual(agyHomeProfile({ ...base, permission: 'ask' }).deny, [AGY_DENY_COMMIT]);

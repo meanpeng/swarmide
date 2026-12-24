@@ -14,6 +14,7 @@ import {
 import { isTaskBusy } from './store/taskState';
 import { Sidebar } from './components/Sidebar';
 import { AvatarSlotsProvider } from './lib/avatars';
+import { leadWorkingDir } from './lib/workspaceRoots';
 import { TopBar } from './components/TopBar';
 import { TimelineView } from './components/TimelineView';
 import { ActionDock } from './components/ActionDock';
@@ -61,7 +62,7 @@ function SwarmShell() {
   // Avatar slots of the task in view; the sidebar re-scopes them per project group.
   const avatarSlots = useSwarmSelector((st) => st.tasks.find((t) => t.id === st.activeTaskId)?.avatarSlots ?? null);
   const { retryConnection, setCenterTab, dismissNotice, pauseNoticeDismiss, resumeNoticeDismiss } = useSwarmActions();
-  const projectDir = useSwarmSelector((s) => s.snapshot?.task.projectDir ?? null);
+  const projectDir = useSwarmSelector((s) => leadWorkingDir(s.snapshot));
   const loading = useSwarmSelector((s) => s.loading);
   const connectionError = useSwarmSelector((s) => s.connectionError);
   const primaryNav = useSwarmSelector((s) => s.primaryNav);

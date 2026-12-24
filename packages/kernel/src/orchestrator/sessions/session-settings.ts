@@ -4,6 +4,7 @@ import type {
   PermissionProfile,
   PermissionSettings,
   PermissionSettingsPatch,
+  RecoverySettings,
   Seat,
   SeatId,
   SubscriptionTierSettings,
@@ -26,6 +27,7 @@ import {
   toPublicAiAutoApproval,
 } from '../permission-settings';
 import { KernelError } from '../../errors';
+import { readStoredRecoverySettings, writeStoredRecoverySettings } from './host-resume';
 import type { SessionLifecycle } from './session-lifecycle';
 import type { TurnStream } from '../turns/turn-stream';
 
@@ -110,6 +112,14 @@ export class SessionSettings {
 
   setSubscriptionTiers(settings: SubscriptionTierSettings): SubscriptionTierSettings {
     return writeStoredSubscriptionTiers(this.ctx.store, settings);
+  }
+
+  getRecoverySettings(): RecoverySettings {
+    return readStoredRecoverySettings(this.ctx.store);
+  }
+
+  setRecoverySettings(patch: Partial<RecoverySettings>): RecoverySettings {
+    return writeStoredRecoverySettings(this.ctx.store, patch);
   }
 
   async setSeatPermission(taskId: TaskId, seatId: SeatId, permission: PermissionProfile, confirmFullAccess?: boolean): Promise<Seat> {

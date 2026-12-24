@@ -24,6 +24,7 @@ import {
 } from '@swarmide/shared';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
+import { leadIntegrationWorktree } from '../util/lead-worktree';
 import type { PidRegistry } from '../util/proc';
 import { redactSecrets } from '../util/redact';
 import { listWorktree } from '../worktree/delivery-paths';
@@ -41,7 +42,6 @@ import { suggestEnvironmentCommands } from '../worktree/environment-suggestions'
 import { copyLocalFiles, inspectLocalFiles, localFileCandidates, localFileValues, normalizeLocalPath } from '../worktree/local-files';
 import { notifyLeadSystem, requireSeat, type OrchestratorContext } from './context';
 import { runEnvironmentCommand, type Confine } from './environment-runner';
-import { forkOrigin } from './turns/checkpoint-history';
 
 const ENVIRONMENT_TIMEOUT_MS = 10 * 60_000;
 const LOG_CHARS = 4_000;
@@ -164,8 +164,7 @@ export class WorktreeEnvironments {
   private worktreeOf(taskId: TaskId, seat: Seat): WorktreeInfo | null {
     const { store } = this.ctx;
     if (seat.role === 'member') return seat.access === 'write' ? store.runtime.worktree(taskId, seat.id) : null;
-    const origin = forkOrigin(store, taskId);
-    return origin && origin.isolatedWorktree !== false ? store.runtime.worktree(taskId, null) : null;
+    return leadIntegrationWorktree(store, taskId);
   }
 
   worktree(taskId: TaskId, seatId: SeatId): WorktreeEnvironment {
@@ -243,7 +242,7 @@ export class WorktreeEnvironments {
   }
 
   /** Kills the matching runs and waits for them. They stay due, so a seat that lives on initializes again. */
-  async stop(taskId: TaskId, seatId?: SeatId): Promise<void> {
+  async stop(taskId: TaskId, seatId?: SeatId | null): Promise<void> {
     await this.interrupt((run) => run.taskId === taskId && (seatId === undefined || run.seatId === seatId));
   }
 

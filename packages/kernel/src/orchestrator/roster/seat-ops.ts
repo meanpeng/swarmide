@@ -1,6 +1,15 @@
-import { newId } from '../../util/ids';
-import { appendUserMessage } from '../mailbox/user-input';
-import type { AbsPath, BoardRecord, BoardSeq, ClearIdleRosterResult, Seat, SeatId, Task, TaskId } from '@swarmide/shared';
+import {
+  isHostInterruptedStatusReason,
+  type AbsPath,
+  type BoardRecord,
+  type BoardSeq,
+  type ClearIdleRosterResult,
+  type Seat,
+  type SeatId,
+  type Task,
+  type TaskId,
+} from '@swarmide/shared';
+import { leadUsesIntegrationWorktree } from '../../util/lead-worktree';
 import { KernelError } from '../../errors';
 import type { McpArgs } from '../../mcp/schemas';
 import { resolveRepoKey } from '../../experience/repo-key';
@@ -16,7 +25,15 @@ import {
   stuckMailOfSeat,
 } from '../context';
 import { IDLE_ROSTER_CLEARED, OPEN_ASSIGNMENT_STATES, type RosterServiceDeps, type RosterState } from './roster-shared';
+import { clearHostInterruptBarrier } from '../sessions/host-interrupt-barriers';
+import { recoverNonGitTasks } from './git-recovery';
 import type { WorkspaceRosterSyncPort } from './workspace-roster-sync';
+
+export interface RetrySeatOptions {
+  mode?: 'manual' | 'auto';
+  alsoResumingHandles?: string[];
+  drain?: boolean;
+}
 
 export class SeatOps {
   constructor(
@@ -320,6 +337,7 @@ export class SeatOps {
       statusReason,
       currentSessionId: null,
     });
+    clearHostInterruptBarrier(store, seatId);
     if (store.tasks.nonGitWriter(taskId) === seatId) store.tasks.clearNonGitWriter(taskId);
     if (suppressRosterRefill && seat?.memberId) store.tasks.setSuppressRosterRefill(taskId, seatId, true);
     return relinked;
@@ -429,15 +447,21 @@ export class SeatOps {
     return this.outstandingWorkReason(taskId, seatId);
   }
 
-  async retrySeat(taskId: TaskId, seatId: SeatId): Promise<{ seat: Seat; requeued: BoardSeq[] }> {
+  async retrySeat(taskId: TaskId, seatId: SeatId, opts: RetrySeatOptions = {}): Promise<{ seat: Seat; requeued: BoardSeq[] }> {
     const { store } = this.ctx;
+    const mode = opts.mode ?? 'manual';
     let seat = requireSeat(store, taskId, seatId, `seat ${seatId} not found in task ${taskId}`);
     const task = store.tasks.getTask(taskId)!;
-    if (task.status === 'archived' || task.status === 'completed')
+    if (
+      task.status === 'archived' ||
+      (task.status === 'completed' && !(seatId === task.leadSeatId && leadUsesIntegrationWorktree(store, taskId)))
+    )
       throw new KernelError('conflict', `任务已${task.status === 'archived' ? '归档' : '完成'}，无法重试成员`);
+    if (mode === 'auto' && task.status !== 'active') throw new KernelError('conflict', '任务未处于进行中，无法自动续跑');
     if (this.deps.turns.has(seatId)) throw new KernelError('conflict', `成员 @${seat.handle} 仍有回合在运行`);
-    const interrupted = seat.runtime === 'idle' && (seat.statusReason === 'host_crash' || seat.statusReason === 'host_shutdown');
-    const reprovision = seat.lifecycle === 'failed_provisioning';
+    const interrupted = seat.runtime === 'idle' && isHostInterruptedStatusReason(seat.statusReason);
+    const previousReason = isHostInterruptedStatusReason(seat.statusReason) ? seat.statusReason : null;
+    const reprovision = mode === 'manual' && seat.lifecycle === 'failed_provisioning';
     if (reprovision) {
       store.tasks.updateSeat(taskId, seatId, { lifecycle: 'active', runtime: 'idle', statusReason: null });
       seat = await this.deps.wtFlow.ensureSeatWorktree(taskId, seatId);
@@ -451,28 +475,61 @@ export class SeatOps {
     ) {
       throw new KernelError('conflict', `成员 @${seat.handle} 当前状态为 ${seat.runtime}，没有需要重试的消息`);
     }
+    let resumedTask: Task | null = null;
+    let resumeEvent: BoardRecord | null = null;
     const requeued = store.tx(() => {
-      const r = requeueStuckMail(store, taskId, seatId, this.ctx.now());
-      store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: null });
+      const now = this.ctx.now();
+      let r: BoardSeq[];
       if (interrupted) {
-        const sent = appendUserMessage(
-          this.ctx,
-          {
-            taskId,
-            focusSeatId: seatId,
-            mentions: [],
-            clientMessageId: newId('continue'),
-            text: '上次运行被中断。请先核对已完成的操作和当前状态，不要盲目重做，只继续未完成的部分。',
-          },
-          {},
+        const stuck = stuckMailOfSeat(store, taskId, seatId);
+        const pendingSeqs = store.board.deliveriesFor(taskId, seatId, ['pending']).map((d) => d.seq);
+        const priorResumeSeqs = new Set(
+          store.board
+            .eventsBySeqs(taskId, [...new Set([...stuck, ...pendingSeqs])])
+            .filter((e) => e.kind === 'system' && (e.payload as { type?: string } | null)?.type === 'seat_resumed')
+            .map((e) => e.seq),
         );
-        if (!sent.ok) throw new KernelError('conflict', '无法继续该成员的会话');
+        if (priorResumeSeqs.size > 0) store.board.setDeliveryState(taskId, seatId, [...priorResumeSeqs], 'failed', now);
+        r = stuck.filter((seq) => !priorResumeSeqs.has(seq));
+        store.tasks.updateSeatExt(taskId, seatId, { crashCount: 0 });
+        if (r.length > 0) store.board.setDeliveryState(taskId, seatId, r, 'pending', now);
+      } else {
+        r = requeueStuckMail(store, taskId, seatId, now);
+      }
+      store.tasks.updateSeat(taskId, seatId, { runtime: 'idle', statusReason: null });
+      clearHostInterruptBarrier(store, seatId);
+      if (mode === 'manual' && task.status === 'paused') {
+        store.tasks.updateTaskExt(taskId, { pauseReason: null });
+        store.tasks.updateTask(taskId, { status: 'active' }, now);
+        resumedTask = store.tasks.getTask(taskId);
+      }
+      if (interrupted) {
+        const alsoResumingHandles = opts.alsoResumingHandles?.length ? opts.alsoResumingHandles : undefined;
+        const body = mode === 'auto' ? `应用重启后已自动继续 @${seat.handle}` : `已手动继续 @${seat.handle}（上次运行被中断）`;
+        resumeEvent = store.board.appendEvent({
+          taskId,
+          kind: 'system',
+          from: { kind: 'kernel' },
+          body,
+          payload: {
+            type: 'seat_resumed',
+            seatId,
+            mode,
+            previousReason: previousReason ?? 'host_crash',
+            ...(alsoResumingHandles ? { alsoResumingHandles } : {}),
+          },
+          createdAt: now,
+        });
+        store.board.insertDelivery(taskId, resumeEvent.seq, seatId, seat.role === 'lead' ? 'lead' : 'direct');
+        if (!resumedTask) store.tasks.touchTask(taskId, now);
       }
       return r;
     });
+    if (resumedTask) this.ctx.emit('task/updated', { task: resumedTask });
+    if (resumeEvent) this.ctx.emit('board/appended', { event: store.board.getEvent(taskId, (resumeEvent as BoardRecord).seq)! });
     this.ctx.emit('seat/updated', { seat: store.tasks.getSeat(taskId, seatId)! });
     this.deps.gates.resolveQuotaGatesOfSeat(taskId, seatId, 'superseded');
-    this.ctx.drainQueue();
+    if (opts.drain !== false) this.ctx.drainQueue();
     return { seat: store.tasks.getSeat(taskId, seatId)!, requeued };
   }
 
@@ -514,30 +571,7 @@ export class SeatOps {
     await this.retryPendingWorktreeCleanups();
     for (const task of store.tasks.listTasks(false)) {
       this.deps.gates.reconcileStale(task.id, (id) => this.deps.assignments.reconcileEscalations(id));
-      if ((task.status !== 'active' && task.status !== 'paused') || !task.projectDir || !task.projectId) continue;
-      if (!store.tasks.taskExt(task.id).nonGit || !store.tasks.project(task.projectId)?.repoHash) continue;
-      const probe = await this.ctx.worktrees.inspectProject(task.projectDir).catch(() => null);
-      if (!probe?.isGit || !probe.repoRoot || probe.dirty) continue;
-      const healed: Seat[] = [];
-      store.tx(() => {
-        store.tasks.updateTaskExt(task.id, {
-          nonGit: false,
-          repoRoot: probe.repoRoot,
-          targetBranch: probe.targetBranch ?? 'HEAD',
-          mainDirtyAtStart: false,
-        });
-        store.tasks.clearNonGitWriter(task.id);
-        for (const s of store.tasks.listSeats(task.id)) {
-          if (
-            s.lifecycle === 'failed_provisioning' &&
-            ((s.statusReason ?? '').includes('不是 Git 仓库') || (s.statusReason ?? '').includes('历史单写岗锁模式'))
-          ) {
-            store.tasks.updateSeat(task.id, s.id, { lifecycle: 'active', runtime: 'idle', statusReason: null });
-            healed.push(store.tasks.getSeat(task.id, s.id)!);
-          }
-        }
-      });
-      for (const s of healed) this.ctx.emit('seat/updated', { seat: s });
     }
+    await recoverNonGitTasks(this.ctx, { requireClean: true });
   }
 }

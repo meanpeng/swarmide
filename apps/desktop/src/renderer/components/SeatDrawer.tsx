@@ -24,6 +24,7 @@ import {
   formatRuntimeLabel,
 } from '../lib/avatars';
 import { backgroundLabel, formatContextUsage } from '../lib/metricsFormat';
+import { liveIntegrationWorktree } from '../lib/workspaceRoots';
 import { MarkdownContent } from './MarkdownContent';
 import { ModelPicker } from './ModelPicker';
 import { SeatRecoveryBanner, isRecoverableSeatFailure } from './cards/SeatRecoveryBanner';
@@ -105,6 +106,8 @@ export function SeatDrawer() {
   const contextPct = session?.context?.fraction != null ? Math.min(100, Math.round(session.context.fraction * 100)) : 0;
   const isRunning = seat.runtime === 'running';
   const displayedModel = pendingSeatModels[seat.id] ?? seat.model;
+  const seatWorktree =
+    seat.worktree ?? (seat.role === 'lead' && snapshot?.task.isolatedWorktree ? liveIntegrationWorktree(snapshot) : null);
 
   const runContextAction = async (kind: 'compact' | 'reset') => {
     if (contextBusy) return;
@@ -390,21 +393,21 @@ export function SeatDrawer() {
                 </p>
               )}
             </div>
-            {seat.worktree && (
+            {seatWorktree && (
               <div data-testid="seat-drawer-worktree" className="space-y-1 px-3.5 py-3">
                 <div className="flex items-center justify-between gap-3">
                   <span className="shrink-0 text-muted-foreground">分支</span>
-                  <span className="truncate" title={`${seat.worktree.branch}\n${seat.worktree.path}`}>
-                    {seat.worktree.branch}
+                  <span className="truncate" title={`${seatWorktree.branch}\n${seatWorktree.path}`}>
+                    {seatWorktree.branch}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                  <span className={seat.worktree.dirty ? 'text-warning-subtle-foreground' : undefined}>
-                    {seat.worktree.dirty ? '有未提交的改动' : '没有未提交的改动'}
+                  <span className={seatWorktree.dirty ? 'text-warning-subtle-foreground' : undefined}>
+                    {seatWorktree.dirty ? '有未提交的改动' : '没有未提交的改动'}
                   </span>
                   <span className="font-mono">
-                    {seat.worktree.baseSha.slice(0, 7)}
-                    {seat.worktree.headSha && seat.worktree.headSha !== seat.worktree.baseSha && ` → ${seat.worktree.headSha.slice(0, 7)}`}
+                    {seatWorktree.baseSha.slice(0, 7)}
+                    {seatWorktree.headSha && seatWorktree.headSha !== seatWorktree.baseSha && ` → ${seatWorktree.headSha.slice(0, 7)}`}
                   </span>
                 </div>
               </div>

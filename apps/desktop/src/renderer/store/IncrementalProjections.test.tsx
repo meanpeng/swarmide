@@ -89,6 +89,7 @@ describe('Wave 3C narrow incremental projections & authoritative GateView consum
       failedSeatCount: 0,
       activityState: 'idle',
       backgroundTaskCount: 0,
+      lastResultAt: null,
       updatedAt: baseUi.updatedAt + 10_000,
     };
     emit('taskSummary/updated', { taskId: freshId, summary: freshSummary }, 901);

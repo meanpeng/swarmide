@@ -10,6 +10,8 @@ type WorkspaceCommands =
   | 'git/status'
   | 'git/commit'
   | 'git/revert'
+  | 'git/initPreview'
+  | 'git/initApply'
   | 'terminal/open'
   | 'terminal/list'
   | 'terminal/history'
@@ -34,6 +36,8 @@ export function createWorkspaceHandlers(o: Coordinator): DomainHandlers<Workspac
     'git/status': (p) => getGitWorkspaceStatus(p.projectDir),
     'git/commit': (p) => commitWorkspace(p.projectDir, p.message, p.paths),
     'git/revert': (p) => revertWorkspaceFile(p.projectDir, p.path, p.expectedFingerprint),
+    'git/initPreview': (p) => o.previewGitInit(p.projectDir),
+    'git/initApply': (p) => o.applyGitInit(p),
     'terminal/open': (p) => o.openTerminal(p),
     'terminal/list': (p) => o.terminals.list((p ?? {}).taskId),
     'terminal/history': (p) => o.terminals.history(p.terminalId),

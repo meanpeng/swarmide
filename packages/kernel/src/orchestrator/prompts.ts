@@ -105,6 +105,35 @@ export function formatMailboxBatch(
     if (e.kind === 'review_request' && ref && deliverySha && deliverySha !== 'no-git-commit') {
       line += '\n[待审代码] 用上述参数加 diffPath="*" 调 read_review_candidate 查看差异；读固定提交源码时改用 readPath（仓库相对路径）。';
     }
+    if (e.kind === 'system' && rawPayload?.type === 'seat_resumed') {
+      line += '\n[续跑指引] 上次运行被中断。请先核对已完成的操作和当前状态，不要盲目重做，只继续未完成的部分。';
+      if (includeMentionMeta) {
+        const resuming = Array.isArray(rawPayload.alsoResumingHandles)
+          ? rawPayload.alsoResumingHandles.filter((h): h is string => typeof h === 'string' && h.length > 0)
+          : [];
+        const activeSeats = new Map(
+          store.tasks
+            .listSeats(taskId)
+            .filter((s) => s.lifecycle === 'active')
+            .map((s) => [s.id, s]),
+        );
+        const open = store.workflow
+          .assignmentsOf(taskId)
+          .filter((a) => activeSeats.has(a.seatId) && a.state !== 'accepted' && a.state !== 'cancelled');
+        if (resuming.length || open.length) {
+          const parts: string[] = [];
+          if (resuming.length) parts.push(`成员 ${resuming.map((h) => `@${h}`).join('、')} 正在同步自动续跑`);
+          if (open.length) {
+            const list = open
+              .slice(0, 6)
+              .map((a) => `${a.id}（@${activeSeats.get(a.seatId)!.handle}，${a.state}，${a.title}）`)
+              .join('、');
+            parts.push(`在途派工单：${list}${open.length > 6 ? ` 等 ${open.length} 项` : ''}`);
+          }
+          line += `\n[避免重复派活] ${parts.join('；')}。请先核对现状（可用 check_resources / board_read），不要对已有在途工作的成员重复派活；若只需等待成员交付，请直接回复 [SILENT]。`;
+        }
+      }
+    }
     const isRejectedForAuthor =
       !includeMentionMeta &&
       ((e.kind === 'review_verdict' && rawPayload?.verdict === 'changes_requested') ||
@@ -199,9 +228,19 @@ export function contractUpdate(handle: SessionHandle, contract: Task['contract']
   return { version, text: '[任务约定更新，以此为准]\n' + (version || '原约定已清除'), commit: () => knownContracts.set(handle, version) };
 }
 
-export function buildSystemPrompt(task: Task, seat: Seat, experienceSection?: string | null): string {
+export function buildSystemPrompt(
+  task: Task,
+  seat: Seat,
+  experienceSection?: string | null,
+  isolatedLeadWorktreePath?: string | null,
+): string {
   const parts: string[] = [];
   parts.push(`你是 SwarmIDE 任务「${task.title}」中的成员「${seat.handle}」（role=${seat.role}，access=${seat.access}）。`);
+  if (seat.role === 'lead' && isolatedLeadWorktreePath) {
+    parts.push(
+      `当前任务运行在独立 Git 工作树（${isolatedLeadWorktreePath}，目标分支 ${task.targetBranch ?? 'HEAD'}），改动落在此工作树，不影响主目录${task.projectDir ? ` ${task.projectDir}` : ''}；完成后由用户在界面合入目标分支。`,
+    );
+  }
   if (seat.charter.responsibility) parts.push(`职责：${seat.charter.responsibility}`);
   if (seat.charter.deliverables.length) parts.push(`交付物：${seat.charter.deliverables.join('、')}`);
   if (seat.charter.ownedPaths.length) parts.push(`负责目录/文件：${seat.charter.ownedPaths.join('、')}`);

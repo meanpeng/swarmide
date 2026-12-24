@@ -31,6 +31,7 @@ export interface RosterServiceDeps {
   readonly steer: SteerRequests;
   readonly terminals: Pick<TerminalManager, 'closeTask' | 'closeSeat'>;
   readonly experience: Pick<ExperienceService, 'publishMemberRename'>;
+  readonly rewinding: Set<TaskId>;
 }
 
 export const IDLE_ROSTER_CLEARED = 'idle_roster_cleared';

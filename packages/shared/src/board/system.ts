@@ -4,6 +4,7 @@
  * Field shapes mirror what the kernel writes today; the six body-only writes and `seat_plan` are resolved as noted.
  */
 import type { AssignmentId, BoardSeq, SeatId, TaskId } from '../core';
+import type { HostInterruptedStatusReason, HostInterruptOrigin, HostResumeBlockReason } from '../host-recovery';
 import type { AssignmentState, ReviewBlocker } from '../assignment';
 import type { AutoApprovalSummaryPayload } from '../approval';
 import type { ExperienceRecalledEventPayload, ExperienceSystemEventPayload } from '../experience';
@@ -113,6 +114,17 @@ export type SystemPayload =
         isolatedWorktree?: boolean;
       }
     >
+  | Sys<'isolated_worktree', TaskA, { branch: string; targetBranch: string | null; baseSha: string }>
+  | Sys<
+      'isolated_worktree_rebuilt',
+      TaskA,
+      {
+        reason: 'after_merge' | 'branch_recovered' | 'unarchive_rebuilt';
+        branch: string;
+        targetBranch: string | null;
+        baseSha: string;
+      }
+    >
   | Sys<'seat_renamed', TaskA, { seatId: SeatId; oldHandle: string; newHandle: string; renamedSeatIds: SeatId[] }>
   | Sys<'context_reset', TaskA, { seatId: SeatId; requestedBy: 'lead' | 'user'; previousSessionId: string | null }>
   | Sys<
@@ -181,7 +193,26 @@ export type SystemPayload =
       { seatId: SeatId; mode: 'native' | 'summary_relay'; hadSession: boolean; previousSessionId: string | null }
     > // session-pool.ts
   | Sys<'quota_retry_failed', GateA, { gateSeq: BoardSeq; seatId: SeatId; error: string }> // gates.ts
-  | Sys<'workspace_member_dismissed', TaskA, { seatId: SeatId; handle: string; sourceTaskId: TaskId; reason: string }>; // workspace-roster-sync.ts
+  | Sys<'workspace_member_dismissed', TaskA, { seatId: SeatId; handle: string; sourceTaskId: TaskId; reason: string }> // workspace-roster-sync.ts
+  | Sys<
+      'seat_resumed',
+      TaskA,
+      {
+        seatId: SeatId;
+        mode: 'auto' | 'manual';
+        previousReason: HostInterruptedStatusReason;
+        alsoResumingHandles?: string[];
+      }
+    >
+  | Sys<
+      'seat_resume_blocked',
+      TaskA,
+      {
+        seatId: SeatId;
+        reason: HostResumeBlockReason;
+        previousReason: HostInterruptOrigin;
+      }
+    >;
 // `seat_plan` is no longer a board event in v5: plans live in the `seat_plans` table (SeatPlanView projection).
 
 export type SystemPayloadType = SystemPayload['type'];

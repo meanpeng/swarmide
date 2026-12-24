@@ -1,4 +1,4 @@
-import { DECISION_GATE_KINDS, type EngineSessionId, type TaskId } from '@swarmide/shared';
+import { DECISION_GATE_KINDS, isHostInterruptedStatusReason, type EngineSessionId, type TaskId } from '@swarmide/shared';
 import type { OrchestratorContext } from '../context';
 
 export interface StallCheckDeps {
@@ -16,6 +16,8 @@ export function checkStall(ctx: OrchestratorContext, deps: StallCheckDeps, taskI
   const task = store.tasks.getTask(taskId);
   if (!task || task.status !== 'active' || deps.checks.hasPreflight(taskId)) return;
   const seats = store.tasks.listSeats(taskId).filter((s) => s.lifecycle === 'active');
+  const lead = seats.find((s) => s.id === task.leadSeatId);
+  if (lead && isHostInterruptedStatusReason(lead.statusReason)) return;
   if (
     seats.some(
       (s) =>

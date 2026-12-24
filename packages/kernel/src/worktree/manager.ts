@@ -40,10 +40,19 @@ import {
 import { executeMergeApplyLocked, type MergeFinalizer } from './merge-apply';
 import { mergePreview as mergePreviewOp, prepareMergeCheck as prepareMergeCheckOp, reintegrateTarget } from './merge-check';
 import {
+  rebuildIsolatedIntegration as rebuildIsolatedIntegrationOp,
+  type IsolatedWorktreeRebuildMode,
+  type IsolatedWorktreeRebuildResult,
+  type RebuildIsolatedOptions,
+} from './isolated-rebuild';
+import {
+  createIsolatedIntegration as createIsolatedIntegrationOp,
   createSeatWorktree as createSeatWorktreeOp,
   ensureIntegration as ensureIntegrationOp,
   type WorktreeProvisionDeps,
 } from './provision';
+import { deliveryStatus } from './delivery-paths';
+import { localPathsOf } from './environment-store';
 import {
   assertRemovableWorktree as assertRemovableWorktreeOp,
   cleanupTaskWorktrees as cleanupTaskWorktreesOp,
@@ -70,6 +79,7 @@ export type {
 } from './worktree-types';
 export type { MergePreviewResult } from '@swarmide/shared';
 export type { CleanupOptions } from './removal';
+export type { IsolatedWorktreeRebuildMode, IsolatedWorktreeRebuildReason } from './isolated-rebuild';
 export type { TaskWorktreeRestore } from './checkpoint-restore';
 
 const FORBIDDEN_CLONE = new Set(['.venv', 'venv', 'env', '.conda', '__pycache__']);
@@ -110,6 +120,19 @@ export class WorktreeManager {
     return 100 + (parseInt(sha256(seatId).slice(0, 6), 16) % 900);
   }
 
+  invalidateProjectCache(projectDir: AbsPath): void {
+    this.repoMetaCache.delete(projectDir);
+    try {
+      const real = fs.realpathSync(projectDir);
+      this.repoMetaCache.delete(real);
+      for (const [key, meta] of this.repoMetaCache) {
+        if (meta.repoRoot === real) this.repoMetaCache.delete(key);
+      }
+    } catch {
+      /* directory may no longer exist */
+    }
+  }
+
   async inspectProject(projectDir: AbsPath): Promise<ProjectInspection> {
     if (!fs.existsSync(projectDir)) throw new KernelError('bad_request', `projectDir does not exist: ${projectDir}`);
     let meta = this.repoMetaCache.get(projectDir);
@@ -141,6 +164,18 @@ export class WorktreeManager {
       baseSha: headRes.code === 0 ? headRes.stdout.trim() : null,
       dirty: statusRes.code === 0 && statusRes.stdout.trim().length > 0,
     };
+  }
+
+  async createIsolatedIntegration(taskId: TaskId, project: ProjectInspection, register: (wt: WorktreeInfo) => void): Promise<WorktreeInfo> {
+    return createIsolatedIntegrationOp(this.provisionDeps(), taskId, project, register);
+  }
+
+  async rebuildIsolatedIntegration(
+    taskId: TaskId,
+    mode: IsolatedWorktreeRebuildMode,
+    opts?: RebuildIsolatedOptions,
+  ): Promise<IsolatedWorktreeRebuildResult> {
+    return rebuildIsolatedIntegrationOp(this.provisionDeps(), taskId, mode, opts);
   }
 
   async ensureIntegration(taskId: TaskId, _requester: SeatId | null = null): Promise<WorktreeInfo | null> {
@@ -324,6 +359,13 @@ export class WorktreeManager {
     if (!fs.existsSync(wtPath)) return false;
     const files = await dirtyFiles(wtPath);
     return files === null || files.size > 0;
+  }
+
+  /** Whether a managed worktree has deliverable uncommitted changes (excluding kernel-copied local paths). */
+  async hasUncommittedDelivery(wtPath: AbsPath): Promise<boolean> {
+    if (!fs.existsSync(wtPath)) return false;
+    const status = await deliveryStatus(wtPath, localPathsOf(this.store, wtPath));
+    return status.trim().length > 0;
   }
 
   /** Throwaway detached checkout of the project's current commit, for a trial run of the environment settings. */

@@ -84,6 +84,7 @@ function initialState(client: KernelClient | null): SwarmState {
     modelLists: [],
     quotas: [],
     tasks: [],
+    taskSeenById: {},
     activeTaskId: null,
     snapshot: null,
     boardEvents: [],

@@ -3,7 +3,7 @@ import { useDraftBook } from './composer/drafts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from '@/lib/icons';
 import type { DeliveryDiffResult, GitStatusFile, GitWorkspaceStatus, ReviewBlocker } from '@swarmide/shared';
-import { Alert, AlertDescription, EmptyState, SegmentedControl } from '@/components/ui';
+import { Alert, AlertDescription, Button, EmptyState, SegmentedControl } from '@/components/ui';
 import { useSwarmActions, useSwarmControllers } from '../store/SwarmContext';
 import { attentionGates } from '../store/taskState';
 import { useShallowSwarm } from './useShallowSelector';
@@ -11,6 +11,7 @@ import { MergePreviewCard } from './cards/MergePreviewCard';
 import type { DiffLineNote } from './CodeDiffViewer';
 import { buildLineCommentMessage } from '../lib/lineComment';
 import { blockerAuthor, groupDeliveries, openBlockerCount, useDeliveries, type DeliveryEntry } from '../lib/deliveryView';
+import { liveIntegrationWorktree } from '../lib/workspaceRoots';
 import { errorMessage, isRpcConflict } from './shared';
 import {
   DIFF_LAYOUTS,
@@ -24,6 +25,7 @@ import { DiffSidebar } from './diff/DiffSidebar';
 import { DeliveryHeader } from './diff/DeliveryHeader';
 import { WorkspaceHeader } from './diff/WorkspaceHeader';
 import { DiffFileList } from './diff/DiffFileList';
+import { EnableGitDialog } from './diff/EnableGitDialog';
 import { FilePatchPane } from './diff/FilePatchPane';
 
 /**
@@ -43,7 +45,12 @@ export function DiffView() {
   }));
   const { deliveries, unlisted, loaded: deliveriesLoaded, listError, refresh: refreshDeliveries } = useDeliveries();
   const taskId = snapshot?.task.id ?? null;
-  const projectDir = snapshot?.task.projectDir ?? null;
+  const liveIntegration = useMemo(() => liveIntegrationWorktree(snapshot), [snapshot]);
+  const isIsolatedTask = Boolean(snapshot?.task.isolatedWorktree);
+  const isIsolatedLive = Boolean(isIsolatedTask && liveIntegration);
+  const projectDir = isIsolatedTask
+    ? (liveIntegration?.path ?? (snapshot?.task.status === 'completed' ? (snapshot.task.projectDir ?? null) : null))
+    : (snapshot?.task.projectDir ?? null);
 
   // git/status results are tagged with the (task, projectDir) scope they were fetched for and are
   // only rendered while that scope is still current.
@@ -52,6 +59,7 @@ export function DiffView() {
   const [gitStatusEntry, setGitStatusEntry] = useState<{ scopeKey: string; status: GitWorkspaceStatus } | null>(null);
   const gitStatus = gitStatusEntry && gitStatusEntry.scopeKey === scopeKey ? gitStatusEntry.status : null;
   const [refreshing, setRefreshing] = useState(false);
+  const [enableGitOpen, setEnableGitOpen] = useState(false);
   const [diffStyle, setDiffStyle] = useState<DiffLayout>('unified');
   const [selection, setSelection] = useWorkspaceValue<DiffSelection | null>('selection:' + taskId, null);
   const [selectedPath, setSelectedPath] = useWorkspaceValue<string | null>('path:' + taskId, null);
@@ -352,19 +360,22 @@ export function DiffView() {
   // Accepted entries without a reliable list answer count toward neither 待合入 nor 已合入, nor drive merge controls.
   const mergeUnknownCount = deliveries.filter((d) => d.status === 'merge_unknown').length;
   const worktreeHeadKey = snapshot.worktrees
-    .map((w) => `${w.seatId ?? '_integration'}:${w.headSha ?? ''}:${w.dirty ? 1 : 0}`)
+    .map((w) => `${w.seatId ?? '_integration'}:${w.state}:${w.baseSha}:${w.headSha ?? ''}:${w.dirty ? 1 : 0}`)
     .sort()
     .join('|');
 
   const layoutControl = <SegmentedControl label="代码差异布局" value={diffStyle} options={DIFF_LAYOUTS} onChange={setDiffStyle} />;
-  const showMerge = acceptedCount > 0 || mergedCount > 0 || snapshot.worktrees.length > 0;
+  const showMerge = acceptedCount > 0 || mergedCount > 0 || snapshot.worktrees.length > 0 || isIsolatedTask;
   const isMerge = effectiveSelection?.kind === 'merge';
+  const needsGitInit = Boolean(projectDir && gitStatus && (!gitStatus.isGitRepo || !gitStatus.headSha));
+  const isUnbornRepo = Boolean(gitStatus?.isGitRepo && !gitStatus.headSha);
 
   return (
     <div className="@container flex flex-1 overflow-hidden bg-background">
       <DiffSidebar
         branch={gitStatus?.branch ?? snapshot.task.integrationBranch ?? '未绑定 Git 仓库'}
         headSha={gitStatus?.headSha ?? null}
+        workspaceLabel={isIsolatedLive ? '独立工作树' : '主工作区'}
         summary={`交付 ${deliveries.length} · 工作树 ${snapshot.worktrees.length}`}
         refreshing={refreshing}
         canRefresh={Boolean(projectDir)}
@@ -418,7 +429,7 @@ export function DiffView() {
                 taskId={snapshot.task.id}
                 autoRefresh={deliveriesLoaded}
                 refreshKey={`${refreshId}:${acceptedCount}:${mergedCount}:${worktreeHeadKey}:${(snapshot?.task.contract?.deliveryChecks ?? []).join(',')}`}
-                hideWhenEmpty={acceptedCount === 0 && mergedCount === 0}
+                hideWhenEmpty={acceptedCount === 0 && mergedCount === 0 && !isIsolatedTask}
               />
             </div>
           </div>
@@ -441,6 +452,7 @@ export function DiffView() {
             projectDir={projectDir}
             branch={gitStatus?.branch ?? null}
             isGitRepo={Boolean(gitStatus?.isGitRepo)}
+            isolatedTargetBranch={isIsolatedLive ? (snapshot.task.targetBranch ?? 'HEAD') : null}
             fileCount={workspaceFiles.length}
             gitFileCount={gitFileCount}
             visible={visiblePaths.length}
@@ -496,7 +508,35 @@ export function DiffView() {
         {activeDelivery && currentDiff?.result?.ok && !currentDiff.result.files.length && (
           <EmptyState>这项交付相对基线没有文件变化。</EmptyState>
         )}
-        {isWorkspace && !files.length && (
+        {isWorkspace && needsGitInit && files.length > 0 && (
+          <div
+            data-testid="enable-git-banner"
+            className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted px-3.5 py-2.5 text-xs"
+          >
+            <span className="text-foreground-secondary">
+              {isUnbornRepo
+                ? '当前目录已初始化 Git，但尚无提交。建立初始提交后即可使用成员工作树隔离、Diff 和回退。'
+                : '当前项目目录尚未启用 Git。启用并建立初始提交后即可使用成员工作树隔离、Diff 和回退。'}
+            </span>
+            <Button type="button" size="sm" data-testid="enable-git-open-btn" onClick={() => setEnableGitOpen(true)}>
+              {isUnbornRepo ? '建立初始提交' : '启用 Git'}
+            </Button>
+          </div>
+        )}
+        {isWorkspace && !files.length && needsGitInit && (
+          <EmptyState variant="framed" data-testid="non-git-empty-state" className="m-4 flex flex-col items-center gap-3 py-14">
+            <div className="text-sm font-medium text-foreground">
+              {isUnbornRepo ? '当前目录已初始化 Git，但尚无任何提交' : '当前项目目录尚未启用 Git'}
+            </div>
+            <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+              启用 Git 并建立初始提交后，即可使用成员工作树隔离、代码 Diff 与回合回退能力，无需重启应用或新建任务。
+            </p>
+            <Button type="button" data-testid="enable-git-open-btn" onClick={() => setEnableGitOpen(true)}>
+              {isUnbornRepo ? '建立初始提交' : '启用 Git'}
+            </Button>
+          </EmptyState>
+        )}
+        {isWorkspace && !files.length && !needsGitInit && (
           <EmptyState variant="framed" className="m-4 py-14">
             当前工作区干净，尚无未提交或已捕获的代码变更 Diff
           </EmptyState>
@@ -517,6 +557,19 @@ export function DiffView() {
           />
         )}
       </section>
+      {projectDir && (
+        <EnableGitDialog
+          open={enableGitOpen}
+          onOpenChange={setEnableGitOpen}
+          projectDir={projectDir}
+          taskId={taskId}
+          isUnbornRepo={isUnbornRepo}
+          onEnabled={async () => {
+            await loadGitStatus(scopeKey);
+            await refreshDeliveries();
+          }}
+        />
+      )}
     </div>
   );
 }

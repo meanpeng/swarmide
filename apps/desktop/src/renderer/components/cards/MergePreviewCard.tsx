@@ -88,6 +88,18 @@ export function MergePreviewCard({
     }
   };
 
+  useEffect(() => {
+    if (!initialPayload && snapshot?.task.id === currentTaskId && snapshot.task.status === 'active' && status === 'merged') {
+      statusRef.current = 'ready';
+      setStatus('ready');
+      setMergedSha(null);
+      setRetained([]);
+      setError(null);
+      setSoftNote(null);
+      if (autoRefresh && client && !applyingRef.current) void autoLoadRef.current(true);
+    }
+  }, [initialPayload, snapshot?.task.id, snapshot?.task.status, currentTaskId, status, autoRefresh, client]);
+
   const autoLoadRef = useRef(loadPreview);
   autoLoadRef.current = loadPreview;
   useEffect(() => {

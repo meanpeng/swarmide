@@ -13,6 +13,7 @@ import type {
   PermissionSettings,
   PermissionSettingsPatch,
   QuotaSnapshot,
+  RecoverySettings,
   Seat,
   SeatId,
   SessionHandle,
@@ -43,6 +44,7 @@ import {
 import { EngineCatalog } from './engine-catalog';
 import type { DecisionGates } from '../gates';
 import { filterHiringModels, formatHiringModelDisabledError, isHiringModelDisabled } from './hiring-models';
+import { clearHostInterruptBarrier, recordHostInterruptBarrier } from './host-interrupt-barriers';
 import { compactCheckResourcesBackend, compactCheckResourcesSeat, compactCheckResourcesWorkspaceMember } from '../mcp-compact';
 import { NormIngest } from './norm-ingest';
 import type { SeatPlans } from '../seat-plans';
@@ -69,6 +71,7 @@ export interface SessionPoolDeps {
 
 export class SessionPool {
   private readonly contextActions = new Set<SeatId>();
+  private readonly awaitingApprovalInterrupted = new Set<SeatId>();
   private readonly subscriptions = new DisposableStore();
   private readonly catalog: EngineCatalog;
   private readonly sessions: SessionLifecycle;
@@ -180,12 +183,23 @@ export class SessionPool {
   setSubscriptionTiers(settings: SubscriptionTierSettings): SubscriptionTierSettings {
     return this.settings.setSubscriptionTiers(settings);
   }
+  getRecoverySettings(): RecoverySettings {
+    return this.settings.getRecoverySettings();
+  }
+  setRecoverySettings(patch: Partial<RecoverySettings>): RecoverySettings {
+    return this.settings.setRecoverySettings(patch);
+  }
+  wasAwaitingApprovalInterrupted(seatId: SeatId): boolean {
+    return this.awaitingApprovalInterrupted.has(seatId);
+  }
   setSeatPermission(taskId: TaskId, seatId: SeatId, permission: PermissionProfile, confirmFullAccess?: boolean): Promise<Seat> {
     return this.settings.setSeatPermission(taskId, seatId, permission, confirmFullAccess);
   }
 
-  interruptSession(taskId: TaskId, seatId: SeatId): Promise<{ ok: boolean }> {
-    return this.sessions.interruptSession(taskId, seatId);
+  async interruptSession(taskId: TaskId, seatId: SeatId): Promise<{ ok: boolean }> {
+    const res = await this.sessions.interruptSession(taskId, seatId);
+    if (res.ok) this.runner.markUserInterrupted(seatId);
+    return res;
   }
   interruptHandle(sessionId: EngineSessionId): Promise<boolean> {
     return this.sessions.interruptHandle(sessionId);
@@ -241,14 +255,17 @@ export class SessionPool {
       }
       for (const seat of store.tasks.seatsWithInFlightState()) {
         if (seat.currentSessionId && this.sessions.hasHandle(seat.currentSessionId)) continue;
+        if (seat.runtime === 'awaiting_approval') this.awaitingApprovalInterrupted.add(seat.id);
         const interrupted = seat.runtime === 'running' || seat.runtime === 'queued' || seat.runtime === 'awaiting_approval';
         const provisioning = seat.lifecycle === 'provisioning';
-        if (interrupted || provisioning)
+        if (interrupted || provisioning) {
           store.tasks.updateSeat(seat.taskId, seat.id, {
             ...(interrupted ? { runtime: 'idle' } : {}),
             ...(provisioning ? { lifecycle: 'failed_provisioning' } : {}),
             statusReason: 'host_crash',
           });
+          if (interrupted && !provisioning) recordHostInterruptBarrier(store, seat.taskId, seat.id);
+        }
         store.board.markDeliveredUnknown(seat.taskId, seat.id);
       }
     });
@@ -284,6 +301,7 @@ export class SessionPool {
         runtime: wasBlocked || sessionClosed ? 'idle' : latest.runtime,
         statusReason: wasBlocked ? null : latest.statusReason,
       });
+      if (wasBlocked) clearHostInterruptBarrier(store, seatId);
     });
     const updated = store.tasks.getSeat(taskId, seatId)!;
     this.ctx.emit('seat/updated', { seat: updated });

@@ -74,6 +74,11 @@ export interface TaskSummary {
   activityState: TaskActivityState;
   /** Background commands reported by the task's live sessions. */
   backgroundTaskCount: number;
+  /**
+   * Latest user-facing result timestamp: lead finished a turn with a user-visible reply (or stopped failed),
+   * or a pending user approval / user-owned decision gate is waiting. Null before any such result exists.
+   */
+  lastResultAt: EpochMs | null;
   updatedAt: EpochMs;
 }
 

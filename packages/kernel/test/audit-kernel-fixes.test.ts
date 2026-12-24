@@ -151,6 +151,7 @@ test('recovery reopens a database with stranded seats and retains uncertain deli
   const dbPath = path.join(dataDir, 'kernel.sqlite');
   const opts = { dataDir, dbPath, startMcp: false, adapters: makeFakeAdapters() };
   const first = await createKernel(opts);
+  first.orchestrator.sessions.setRecoverySettings({ autoResumeOnRestart: false });
   const { task } = await first.orchestrator.createTask({
     projectDir: null,
     lead: { backend: 'codex', modelId: 'm', effort: null },
@@ -376,6 +377,7 @@ for (const statusReason of ['host_shutdown', 'host_crash'])
     const opts = { dataDir, dbPath: path.join(dataDir, 'kernel.sqlite'), startMcp: false };
     const original = makeFakeAdapters(false);
     const first = await createKernel({ ...opts, adapters: original });
+    first.orchestrator.sessions.setRecoverySettings({ autoResumeOnRestart: false });
     const { task } = await first.orchestrator.createTask({
       projectDir: null,
       lead: { backend: 'codex', modelId: 'm', effort: null },

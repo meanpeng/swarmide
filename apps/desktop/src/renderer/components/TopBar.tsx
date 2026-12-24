@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Ellipsis, FolderOpen, PanelRight, ShieldAlert, SquareTerminal, Terminal, type IconType } from '@/lib/icons';
+import { Ellipsis, FolderOpen, GitFork, PanelRight, ShieldAlert, SquareTerminal, Terminal, type IconType } from '@/lib/icons';
 import {
   Badge,
   Button,
@@ -20,6 +20,7 @@ import { useShallowSwarm } from './useShallowSelector';
 import { SeatAvatar } from '../lib/avatars';
 import { taskTodoCount } from '../store/taskState';
 import { terminalDrawer, useTerminalDrawerOpen } from '../lib/terminalDrawer';
+import { liveIntegrationWorktree } from '../lib/workspaceRoots';
 
 const MAX_VISIBLE_CAPSULES = 3;
 const VIEW_TABS: { id: CenterTab; label: string }[] = [
@@ -76,25 +77,42 @@ function TopBarIconBtn({
 
 export function TopBar() {
   const { setFocusSeatId, setRightPanelOpen, setApprovalTrayOpen, renameTask } = useSwarmActions();
-  const { primaryNav, task, seats, activeTaskSummary, activeTaskId, draftConfig, focusSeatId, rightPanelOpen, globalPendingCount } =
-    useShallowSwarm((s) => ({
-      primaryNav: s.primaryNav,
-      task: s.snapshot?.task,
-      seats: s.snapshot?.seats,
-      activeTaskSummary: s.tasks.find((t) => t.id === s.activeTaskId),
-      activeTaskId: s.activeTaskId,
-      draftConfig: s.draftConfig,
-      focusSeatId: s.focusSeatId,
-      rightPanelOpen: s.rightPanelOpen,
-      globalPendingCount: s.globalPendingCount,
-    }));
+  const {
+    primaryNav,
+    task,
+    seats,
+    worktrees,
+    activeTaskSummary,
+    activeTaskId,
+    draftConfig,
+    focusSeatId,
+    rightPanelOpen,
+    globalPendingCount,
+  } = useShallowSwarm((s) => ({
+    primaryNav: s.primaryNav,
+    task: s.snapshot?.task,
+    seats: s.snapshot?.seats,
+    worktrees: s.snapshot?.worktrees,
+    activeTaskSummary: s.tasks.find((t) => t.id === s.activeTaskId),
+    activeTaskId: s.activeTaskId,
+    draftConfig: s.draftConfig,
+    focusSeatId: s.focusSeatId,
+    rightPanelOpen: s.rightPanelOpen,
+    globalPendingCount: s.globalPendingCount,
+  }));
 
   const terminalOpen = useTerminalDrawerOpen();
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
 
   const displayTitle = !activeTaskId ? '新任务' : (task?.title ?? activeTaskSummary?.title ?? 'Tutti');
+  const liveIntegration = activeTaskId && worktrees ? liveIntegrationWorktree({ worktrees }) : null;
   const effectiveProjectDir = !activeTaskId ? draftConfig.projectDir : (task?.projectDir ?? null);
+  const effectiveWorkDir = !activeTaskId
+    ? draftConfig.projectDir
+    : task?.isolatedWorktree
+      ? (liveIntegration?.path ?? (task.status === 'completed' ? task.projectDir : null))
+      : (task?.projectDir ?? null);
   const activeMembers = (seats ?? []).filter((s) => s.role === 'member' && s.lifecycle === 'active');
 
   const currentTaskPending = primaryNav === 'task' && activeTaskId && activeTaskSummary ? taskTodoCount(activeTaskSummary) : 0;
@@ -131,19 +149,33 @@ export function TopBar() {
             className="h-7 w-[220px] max-w-[320px] px-2 text-sm font-semibold"
           />
         ) : activeTaskId ? (
-          <h1 className="min-w-[96px] max-w-[min(40vw,480px)] shrink">
-            <button
-              type="button"
-              onClick={() => {
-                setTitleDraft(displayTitle);
-                setEditingTitle(true);
-              }}
-              title="点击重命名任务"
-              className="block w-[calc(100%+0.75rem)] truncate rounded-md px-1.5 -mx-1.5 py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-accent cursor-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
-              {displayTitle}
-            </button>
-          </h1>
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="min-w-[96px] max-w-[min(40vw,480px)] shrink">
+              <button
+                type="button"
+                onClick={() => {
+                  setTitleDraft(displayTitle);
+                  setEditingTitle(true);
+                }}
+                title="点击重命名任务"
+                className="block w-[calc(100%+0.75rem)] truncate rounded-md px-1.5 -mx-1.5 py-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-accent cursor-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              >
+                {displayTitle}
+              </button>
+            </h1>
+            {task?.isolatedWorktree && (
+              <Badge
+                variant="info"
+                data-testid="topbar-isolated-badge"
+                title={`独立工作树${task.integrationBranch ? `（${task.integrationBranch}）` : ''}，合入目标分支：${task.targetBranch ?? 'HEAD'}`}
+                className="shrink-0"
+              >
+                <GitFork className="size-3" />
+                <span>独立工作树</span>
+                <span className="font-mono">→ {task.targetBranch ?? 'HEAD'}</span>
+              </Badge>
+            )}
+          </div>
         ) : (
           <h1 className="text-sm font-medium truncate min-w-[96px] max-w-[min(40vw,480px)] shrink rounded-md px-1.5 -mx-1.5 py-0.5 text-muted-foreground">
             {displayTitle}
@@ -239,7 +271,7 @@ export function TopBar() {
               tip="内置终端（⌃`）"
             />
           )}
-          {effectiveProjectDir && (
+          {effectiveWorkDir && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -253,15 +285,21 @@ export function TopBar() {
                   <Ellipsis className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52">
-                <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInFinder(effectiveProjectDir)}>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInFinder(effectiveWorkDir)}>
                   <FolderOpen className="text-muted-foreground" />
-                  <span>在 Finder 中打开</span>
+                  <span>{effectiveWorkDir !== effectiveProjectDir ? '在 Finder 中打开独立工作树' : '在 Finder 中打开'}</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInTerminal(effectiveProjectDir)}>
+                <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInTerminal(effectiveWorkDir)}>
                   <Terminal className="text-muted-foreground" />
-                  <span>在系统终端中打开</span>
+                  <span>{effectiveWorkDir !== effectiveProjectDir ? '在系统终端中打开独立工作树' : '在系统终端中打开'}</span>
                 </DropdownMenuItem>
+                {effectiveProjectDir && effectiveWorkDir !== effectiveProjectDir && (
+                  <DropdownMenuItem onSelect={() => void window.swarmDesktop?.openInFinder(effectiveProjectDir)}>
+                    <FolderOpen className="text-muted-foreground" />
+                    <span>在 Finder 中打开主目录</span>
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           )}

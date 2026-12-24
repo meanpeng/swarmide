@@ -16,6 +16,7 @@ export function WorkspaceHeader({
   projectDir,
   branch,
   isGitRepo,
+  isolatedTargetBranch,
   fileCount,
   gitFileCount,
   visible,
@@ -28,6 +29,7 @@ export function WorkspaceHeader({
   projectDir: AbsPath | null;
   branch: string | null;
   isGitRepo: boolean;
+  isolatedTargetBranch?: string | null;
   fileCount: number;
   gitFileCount: number;
   visible: number;
@@ -104,8 +106,14 @@ export function WorkspaceHeader({
           </Button>
         </div>
       )}
-      {isGitRepo && projectDir && (
-        <GitRemoteBar projectDir={projectDir} taskId={taskId} branch={branch} onChanged={() => void onChanged()} />
+      {isolatedTargetBranch ? (
+        <div data-testid="workspace-isolated-hint" className="px-5 pb-2.5 text-xs text-muted-foreground">
+          当前查看独立工作树（目标分支 <code className="font-mono text-foreground">{isolatedTargetBranch}</code>
+          ），确认改动后通过左下角「合入预览」合入目标分支。
+        </div>
+      ) : (
+        isGitRepo &&
+        projectDir && <GitRemoteBar projectDir={projectDir} taskId={taskId} branch={branch} onChanged={() => void onChanged()} />
       )}
     </div>
   );

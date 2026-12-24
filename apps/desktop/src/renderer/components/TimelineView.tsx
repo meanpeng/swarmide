@@ -1,15 +1,16 @@
-import { useReadingPosition } from '../lib/useReadingPosition';
+import { hasSavedReadingPosition, useReadingPosition } from '../lib/useReadingPosition';
 import { requestActivity, resolvedArbitrations } from './timeline/requestActivity';
 import { RequestProgress } from './timeline/RequestProgress';
 import { attentionGates } from '../store/taskState';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useStickToBottom } from 'use-stick-to-bottom';
-import { ArrowDown } from '@/lib/icons';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BoardEvent, BoardSeq, SeatId } from '@swarmide/shared';
 import { timelineGateRows } from './timeline/gateRows';
 import { TimelineSourceControls } from './timeline/TimelineSourceControls';
 import { Button } from '@/components/ui';
-import { cn } from '@/lib/utils';
+import { ScrollToBottomButton, useDetachedUnreadCount } from './timeline/ScrollToBottomButton';
+import { TimelineEmptyState, TimelineLoadError, TimelineLoadingSkeleton } from './timeline/TimelineEmptyStates';
+import { prefersReducedMotion } from './timeline/timelineFollow';
+import { useTimelineFollow } from './timeline/useTimelineFollow';
 import { useSwarmActions, useSwarmControllers, useSwarmSelector } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { SeatAvatar } from '../lib/avatars';
@@ -95,20 +96,29 @@ export function TimelineView() {
     taskId: null,
     value: 'all',
   });
-  const toggleRun = useCallback((key: number) => {
-    setExpandedRuns((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-        setAnchorRequest((cur) => ({ key: `run-${key}`, nonce: (cur?.nonce ?? 0) + 1 }));
-      }
-      return next;
-    });
-  }, []);
+  const virtualTotalHeightRef = useRef(0);
+  const follow = useTimelineFollow({
+    taskId: task?.id ?? null,
+    initialFollowing: highlightedSeq === null && !hasSavedReadingPosition(task?.id),
+    virtualTotalHeightRef,
+  });
 
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({ resize: 'instant', initial: 'instant' });
+  const toggleRun = useCallback(
+    (key: number) => {
+      setExpandedRuns((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) {
+          next.delete(key);
+        } else {
+          next.add(key);
+          follow.detachFollow();
+          setAnchorRequest((cur) => ({ key: `run-${key}`, nonce: (cur?.nonce ?? 0) + 1 }));
+        }
+        return next;
+      });
+    },
+    [follow.detachFollow],
+  );
 
   const turnTriggers = useMemo(() => computeTurnTriggers(boardEvents), [boardEvents]);
   const jumpInChat = useCallback(
@@ -266,7 +276,7 @@ export function TimelineView() {
 
   const virtual = useTimelineVirtualWindow({
     taskKey: task?.id ?? null,
-    scrollRef: scrollRef,
+    scrollRef: follow.scrollRef,
     keys: rowKeys,
     // Seq plus the row holding it: when a jump first lands on a folded run and the run then expands into
     // its own rows, the target moves to a new row and the virtual window must scroll a second time.
@@ -277,10 +287,30 @@ export function TimelineView() {
     highlightedIndex,
     anchorRequest,
     pinnedIndices: pinnedRowIndices,
-    isAtBottom,
+    following: follow.following,
+    followingRef: follow.followingRef,
+    virtualTotalHeightRef,
+    runProgrammaticScroll: follow.runProgrammaticScroll,
+    detachFollow: follow.detachFollow,
   });
 
-  useReadingPosition(task?.id, scrollRef, rowKeys, effectiveHighlightedSeq, stopScroll, virtual.slice.virtualized, virtual.scrollToIndex);
+  useReadingPosition(
+    task?.id,
+    follow.scrollRef,
+    rowKeys,
+    effectiveHighlightedSeq,
+    follow.detachFollow,
+    virtual.slice.virtualized,
+    virtual.scrollToIndex,
+    follow.runProgrammaticScroll,
+  );
+
+  const unreadCount = useDetachedUnreadCount(task?.id, follow.following, visibleEvents);
+
+  useLayoutEffect(() => {
+    if (!virtual.slice.virtualized) follow.pinToBottomIfFollowing();
+  }, [flatRows.length, hasActiveStreams, bottomBarMode, virtual.slice.virtualized, follow.pinToBottomIfFollowing]);
+
   const markRowDirty = useCallback((target: EventTarget | null) => {
     const el = target instanceof Element ? target.closest('[data-virtual-key]') : null;
     const key = el?.getAttribute('data-virtual-key');
@@ -289,37 +319,16 @@ export function TimelineView() {
   }, []);
 
   useEffect(() => {
-    if (effectiveHighlightedSeq !== null)
-      document.getElementById(`board-seq-${effectiveHighlightedSeq}`)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-  }, [effectiveHighlightedSeq, expandedRuns, focusSeatId, sourceFilterState]);
-  if (!task && activeTaskId && !switchingTask)
-    return (
-      <div role="alert" className="flex flex-1 items-center justify-center gap-3 text-ui">
-        暂时无法加载任务
-        <button className="text-info underline" onClick={() => void selectTask(activeTaskId)}>
-          重新加载
-        </button>
-      </div>
-    );
-  if (!task && activeTaskId) {
-    return (
-      <div data-testid="timeline-loading" aria-busy="true" aria-label="正在载入任务" className="flex-1 overflow-hidden px-6 py-6">
-        <div className="mx-auto w-full max-w-[780px] space-y-6 animate-pulse">
-          <div className="ml-auto h-9 w-2/5 rounded-2xl bg-secondary" />
-          <div className="space-y-2.5">
-            <div className="h-3 w-11/12 rounded bg-secondary" />
-            <div className="h-3 w-4/5 rounded bg-secondary" />
-            <div className="h-3 w-3/5 rounded bg-secondary" />
-          </div>
-          <div className="h-3 w-1/3 rounded bg-muted" />
-          <div className="space-y-2.5">
-            <div className="h-3 w-10/12 rounded bg-secondary" />
-            <div className="h-3 w-2/3 rounded bg-secondary" />
-          </div>
-        </div>
-      </div>
-    );
-  }
+    if (effectiveHighlightedSeq === null) return;
+    follow.detachFollow();
+    const target = document.getElementById(`board-seq-${effectiveHighlightedSeq}`);
+    if (!target) return;
+    follow.runProgrammaticScroll(() => {
+      target.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+    });
+  }, [effectiveHighlightedSeq, expandedRuns, focusSeatId, sourceFilterState, follow.detachFollow, follow.runProgrammaticScroll]);
+  if (!task && activeTaskId && !switchingTask) return <TimelineLoadError onRetry={() => void selectTask(activeTaskId)} />;
+  if (!task && activeTaskId) return <TimelineLoadingSkeleton />;
 
   if (!task || !seats || !assignments) {
     return <DraftWelcome />;
@@ -353,6 +362,7 @@ export function TimelineView() {
   const minimapItems = minimapEntries(visibleEvents, focusSeatId ?? leadSeatId);
   const minimapCurrentHint = virtual.slice.virtualized ? currentRequest(minimapItems, flatRows, virtual.readingIndex) : null;
   const handleMinimapJump = (item: TurnMinimapItem) => {
+    follow.detachFollow();
     if (virtual.slice.virtualized && item.seq !== undefined) {
       const idx = findFlatRowIndexBySeq(flatRows, item.seq);
       if (idx !== null) {
@@ -360,7 +370,9 @@ export function TimelineView() {
         return;
       }
     }
-    document.getElementById(item.anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    follow.runProgrammaticScroll(() => {
+      document.getElementById(item.anchorId)?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
   };
 
   const pendingQuotaGateSeatIds = new Set<SeatId>();
@@ -463,8 +475,12 @@ export function TimelineView() {
           onOpen={focusedBrief.handoffSeq !== null ? () => void jumpToSeq(task.id, focusedBrief.handoffSeq, 'chat') : undefined}
         />
       )}
-      <div ref={scrollRef} data-testid="timeline-scroll-container" className="flex-1 overflow-y-auto px-6 py-4">
-        <div ref={contentRef} data-testid="timeline-content" className="mx-auto w-full max-w-[780px] overflow-x-clip space-y-4">
+      <div ref={follow.attachScrollRef} data-testid="timeline-scroll-container" className="flex-1 overflow-y-auto px-6 py-4">
+        <div
+          ref={follow.attachContentRef}
+          data-testid="timeline-content"
+          className="mx-auto w-full max-w-[780px] overflow-x-clip space-y-4"
+        >
           {showActivityModeSwitcher && (
             <TimelineSourceControls
               mode={timelineActivityMode}
@@ -475,16 +491,7 @@ export function TimelineView() {
             />
           )}
 
-          {visibleEvents.length === 0 && !hasActiveStreams && (
-            <div className="py-20 text-center space-y-2">
-              <div className="text-base font-semibold text-foreground">
-                {focusedSeat ? `开始与 @${focusedSeat.handle} 对话` : '开始你的新任务'}
-              </div>
-              <p className="text-ui text-muted-foreground max-w-[420px] mx-auto leading-relaxed">
-                可直接单聊处理编码任务；需要跨模型协同开发或交叉审查时，告诉主控即可按需发起招聘计划。
-              </p>
-            </div>
-          )}
+          {visibleEvents.length === 0 && !hasActiveStreams && <TimelineEmptyState focusedHandle={focusedSeat?.handle} />}
 
           {/* Unified container skeleton across virtualized (>300) and non-virtualized (<=300) modes so crossing the threshold never remounts existing rows or discards active edits. */}
           <div
@@ -566,23 +573,13 @@ export function TimelineView() {
           onOpenSeat={setDrawerSeatId}
         />
       )}
-      <TurnMinimap items={minimapItems} scrollRef={scrollRef} onJumpItem={handleMinimapJump} currentHint={minimapCurrentHint} />
-      {!isAtBottom && (
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          aria-label="回到底部"
-          title="回到底部"
-          onClick={() => void scrollToBottom()}
-          className={cn(
-            'absolute right-3 z-20 rounded-full bg-background/95 shadow-md',
-            !bottomBarMode ? 'bottom-3' : bottomBarMode === 'lead_plan_status' ? 'bottom-20' : 'bottom-12',
-          )}
-        >
-          <ArrowDown className="size-4" />
-        </Button>
-      )}
+      <TurnMinimap items={minimapItems} scrollRef={follow.scrollRef} onJumpItem={handleMinimapJump} currentHint={minimapCurrentHint} />
+      <ScrollToBottomButton
+        visible={follow.showScrollToBottom}
+        unreadCount={unreadCount}
+        bottomBarMode={bottomBarMode}
+        onClick={() => follow.scrollToBottom({ smooth: !virtual.slice.virtualized })}
+      />
     </div>
   );
 }

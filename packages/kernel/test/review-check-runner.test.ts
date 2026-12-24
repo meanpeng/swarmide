@@ -6,8 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
+  batchCheckTimeoutMs,
   hasMatchingDependencies,
   isSafeReviewCheckFilter,
+  MAX_BATCH_CHECK_TIMEOUT_MS,
+  PER_CHECK_TIMEOUT_MS,
   reviewCheckCommand,
   runReviewCheck,
 } from '../src/orchestrator/checks/review-check-runner';
@@ -455,4 +458,31 @@ test('spawn failure settles captured process without waiting for its timeout', {
   assert.match(result.startupError ?? '', /ENOENT/);
   assert.equal(result.exitCode, null);
   assert.equal(result.timedOut, false);
+});
+
+test('batchCheckTimeoutMs scales per-check timeout up to the batch cap', () => {
+  assert.equal(PER_CHECK_TIMEOUT_MS, 300_000);
+  assert.equal(MAX_BATCH_CHECK_TIMEOUT_MS, 900_000);
+  assert.equal(batchCheckTimeoutMs(1), 300_000);
+  assert.equal(batchCheckTimeoutMs(2), 600_000);
+  assert.equal(batchCheckTimeoutMs(3), 900_000);
+  assert.equal(batchCheckTimeoutMs(6), 900_000);
+});
+
+test('runReviewCheck reports dynamic timeout seconds instead of hardcoded 120s', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { repo } = fixture(t);
+  await gitOrThrow(repo, ['init', '-b', 'main']);
+  await gitOrThrow(repo, ['config', 'user.name', 'Test']);
+  await gitOrThrow(repo, ['config', 'user.email', 'test@example.invalid']);
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({ name: 'timeout-fixture', version: '1.0.0', scripts: { slow: 'node -e "setTimeout(() => {}, 10000)"' } }),
+  );
+  await gitOrThrow(repo, ['add', '.']);
+  await gitOrThrow(repo, ['commit', '-m', 'init']);
+  const sha = (await gitOrThrow(repo, ['rev-parse', 'HEAD'])).trim();
+  const res = await runReviewCheck(repo, sha, 'slow', new AbortController().signal, async () => [], { timeoutMs: 2_000 });
+  assert.equal(res.status, 'timed_out', res.output);
+  assert.match(res.output, /检查超时（2 秒）。/);
+  assert.doesNotMatch(res.output, /120 秒/);
 });

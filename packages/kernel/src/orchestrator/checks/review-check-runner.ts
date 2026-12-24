@@ -11,7 +11,15 @@ import { killGroup } from '../../util/transport';
 import { execCmd, gitOrThrow } from '../../worktree/git';
 
 const SANDBOX = '/usr/bin/sandbox-exec';
-export const CHECK_TIMEOUT_MS = 120_000;
+export const PER_CHECK_TIMEOUT_MS = 300_000;
+export const MAX_BATCH_CHECK_TIMEOUT_MS = 900_000;
+export function batchCheckTimeoutMs(
+  scriptCount: number,
+  perCheckMs = PER_CHECK_TIMEOUT_MS,
+  maxBatchMs = MAX_BATCH_CHECK_TIMEOUT_MS,
+): number {
+  return Math.min(Math.max(perCheckMs, scriptCount * perCheckMs), maxBatchMs);
+}
 const OUTPUT_BYTES = 8_000;
 const CLASSIFY_OUTPUT_BYTES = 256_000;
 const READY = 'swarmide-review-check-ready\n';
@@ -409,6 +417,7 @@ async function execute(
   npm: string,
   npmArgs: string[],
   signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<ExtendedReviewCheckResult> {
   const command = ['npm', ...npmArgs].join(' ');
   const { exitCode, logs, fullLogs, fullLogsTruncated, timedOut, ready, startupError } = await spawnCapturedProcess(
@@ -425,9 +434,12 @@ async function execute(
       npm,
       ...npmArgs,
     ],
-    { cwd, env, timeoutMs: CHECK_TIMEOUT_MS, outputBytes: OUTPUT_BYTES, classifyBytes: CLASSIFY_OUTPUT_BYTES, signal, readyMarker: READY },
+    { cwd, env, timeoutMs, outputBytes: OUTPUT_BYTES, classifyBytes: CLASSIFY_OUTPUT_BYTES, signal, readyMarker: READY },
   );
-  if (timedOut) return { command, status: 'timed_out', exitCode: null, output: ['检查超时（120 秒）。', logs].filter(Boolean).join('\n') };
+  if (timedOut) {
+    const seconds = Math.max(1, Math.round(timeoutMs / 1_000));
+    return { command, status: 'timed_out', exitCode: null, output: [`检查超时（${seconds} 秒）。`, logs].filter(Boolean).join('\n') };
+  }
   const dependencyOrCommandMissing = exitCode === 127 || (exitCode !== 0 && missingTool(logs));
   const networkDenied = exitCode !== 0 && exitCode !== null && !fullLogsTruncated && viteNetworkStartupFailure(fullLogs);
   if (!ready || signal.aborted || exitCode === null || exitCode === 126 || dependencyOrCommandMissing || networkDenied) {
@@ -470,6 +482,7 @@ interface ReviewCheckOptions {
   depSources?: readonly string[];
   workspace?: string;
   filter?: string;
+  timeoutMs?: number;
 }
 
 function reviewCheckArgs(script: string, { workspace, filter }: ReviewCheckOptions): string[] {
@@ -516,7 +529,7 @@ export async function runReviewCheck(
   cloneDependencies: (repo: string, snapshot: string) => Promise<string[]>,
   options: ReviewCheckOptions = {},
 ): Promise<ExtendedReviewCheckResult> {
-  const { depSources = [repo], workspace, filter } = options;
+  const { depSources = [repo], workspace, filter, timeoutMs = PER_CHECK_TIMEOUT_MS } = options;
   if (workspace !== undefined && !isSafeReviewCheckWorkspace(workspace)) {
     return { command: 'npm run ' + script, status: 'unavailable', exitCode: null, output: '无效的 workspace 参数。' };
   }
@@ -551,7 +564,7 @@ export async function runReviewCheck(
     await prepareSnapshot(root, cwd, repo, sha, env, node, cli, signal);
     const reuseNote = await reuseDependencies(depSources, cwd, cloneDependencies, signal);
     signal.throwIfAborted();
-    const result = await execute(root, cwd, env, node, cli, reviewCheckArgs(script, options), signal);
+    const result = await execute(root, cwd, env, node, cli, reviewCheckArgs(script, options), signal, timeoutMs);
     if (result.status !== 'passed' && reuseNote) result.output = [result.output, reuseNote].filter(Boolean).join('\n');
     return result;
   } catch (error) {

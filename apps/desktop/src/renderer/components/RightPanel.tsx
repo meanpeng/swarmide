@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Folder, GitBranch, UserMinus, X } from '@/lib/icons';
+import { Folder, GitBranch, GitFork, UserMinus, X } from '@/lib/icons';
 import type { AssignmentView, EngineSession, QuotaSnapshot, Seat } from '@swarmide/shared';
 import {
   Badge,
@@ -25,6 +25,7 @@ import {
 } from '../store/SwarmContext';
 import { useShallowSwarm } from './useShallowSelector';
 import { SeatAvatar, formatModelShortName, shortenPath } from '../lib/avatars';
+import { liveIntegrationWorktree } from '../lib/workspaceRoots';
 import { deriveSeatStatusLine, formatContextUsage, formatTokenRateForRuntime } from '../lib/metricsFormat';
 import { MarkdownContent } from './MarkdownContent';
 import { WrapUpReceiptCard } from './WrapUpReceiptCard';
@@ -203,7 +204,11 @@ export function RightPanel() {
   const ctx = formatContextUsage(activeSession?.context ?? null);
   const task = snapshot.task;
   const projectInfo = task.projectDir ? shortenPath(task.projectDir) : null;
-  const seatWorktree = activeSeat?.worktree ?? null;
+  const liveIntegration = liveIntegrationWorktree(snapshot);
+  const openTargetDir = task.isolatedWorktree
+    ? (liveIntegration?.path ?? (task.status === 'completed' ? task.projectDir : null))
+    : task.projectDir;
+  const seatWorktree = activeSeat?.worktree ?? (activeSeat?.role === 'lead' && task.isolatedWorktree ? liveIntegration : null);
   const memberSeats = seatGroups?.active ?? [];
   const idleSeats = seatGroups?.idle ?? [];
 
@@ -359,10 +364,10 @@ export function RightPanel() {
           <div className="space-y-2 text-ui text-foreground">
             <button
               type="button"
-              onClick={() => task.projectDir && void window.swarmDesktop?.openInFinder(task.projectDir)}
-              disabled={!projectInfo}
+              onClick={() => openTargetDir && void window.swarmDesktop?.openInFinder(openTargetDir)}
+              disabled={!openTargetDir}
               className="w-full flex items-center gap-2 text-left group disabled:cursor-default cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-              title={task.projectDir ?? '纯对话任务（未绑定目录）'}
+              title={openTargetDir ?? (task.isolatedWorktree ? '独立工作树当前不可用' : '纯对话任务（未绑定目录）')}
             >
               <Folder className="size-3.5 text-muted-foreground shrink-0" />
               {projectInfo ? (
@@ -378,13 +383,24 @@ export function RightPanel() {
               <div className="flex items-center gap-2 min-w-0 text-muted-foreground">
                 <GitBranch className="size-3.5 shrink-0" />
                 <span className="truncate font-mono text-xs text-foreground-secondary">
-                  {seatWorktree?.branch ?? task.integrationBranch ?? 'main'}
+                  {seatWorktree?.branch ?? task.integrationBranch ?? task.targetBranch ?? 'main'}
                 </span>
                 {seatWorktree?.dirty && (
                   <Badge variant="warning" className="ml-auto shrink-0 px-1.5 py-0 text-xs">
                     未提交
                   </Badge>
                 )}
+              </div>
+            )}
+            {task.isolatedWorktree && (
+              <div
+                data-testid="right-panel-isolated-worktree"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                title={liveIntegration?.path ?? undefined}
+              >
+                <GitFork className="size-3.5 shrink-0 text-info-subtle-foreground" />
+                <span>独立工作树</span>
+                <span className="ml-auto truncate font-mono text-foreground-secondary">→ {task.targetBranch ?? 'HEAD'}</span>
               </div>
             )}
           </div>

@@ -24,6 +24,7 @@ import { SendKeySetting } from './composer/SendKeySetting';
 import { PermissionNoiseSettings } from './PermissionNoiseSettings';
 import { AppearanceSettings, HiringModelsSettings, KeybindingsSettings, SubscriptionTierSettings } from './SettingsPanels';
 import { ConcurrencySettings } from './ConcurrencySettings';
+import { AutoResumeSettings } from './AutoResumeSettings';
 import { ProjectEnvironmentSettings } from './ProjectEnvironmentSettings';
 import { NotificationSettings } from './NotificationSettings';
 
@@ -49,9 +50,21 @@ const CATEGORIES: { id: CategoryId; label: string; icon: IconType; keywords: str
   { id: 'models', label: '招聘可用模型', icon: Cpu, keywords: ['招聘可用模型', '模型', 'Claude Code', 'Codex', 'Antigravity'] },
   {
     id: 'concurrency',
-    label: '成员并发',
+    label: '调度与恢复',
     icon: Gauge,
-    keywords: ['成员并发', '并发', '并发上限', '单引擎并发上限', '全局成员并发上限', '槽位', '调度'],
+    keywords: [
+      '成员并发',
+      '并发',
+      '并发上限',
+      '单引擎并发上限',
+      '全局成员并发上限',
+      '槽位',
+      '调度',
+      '重启后自动续跑',
+      '自动续跑',
+      '任务恢复',
+      '崩溃恢复',
+    ],
   },
   {
     id: 'environment',
@@ -235,7 +248,12 @@ export function SettingsView() {
               </>
             )}
             {current?.id === 'models' && <HiringModelsSettings />}
-            {current?.id === 'concurrency' && <ConcurrencySettings />}
+            {current?.id === 'concurrency' && (
+              <>
+                <ConcurrencySettings />
+                <AutoResumeSettings />
+              </>
+            )}
             {current?.id === 'environment' && <ProjectEnvironmentSettings />}
             {current?.id === 'permissions' && <PermissionNoiseSettings />}
             {current?.id === 'notifications' && <NotificationSettings />}

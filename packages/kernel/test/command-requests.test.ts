@@ -22,6 +22,7 @@ import {
   type CommandRun,
   type CommandRunRequest,
 } from '../src/orchestrator/command-runner';
+import { SANDBOX_DENY_READ } from '../src/util/deny-read';
 import { RpcDispatcher } from '../src/rpc/dispatcher';
 import { initExperienceRepo } from './helpers/experience';
 import { waitFor } from './helpers/adapters';
@@ -470,13 +471,14 @@ test('planCommand, redaction and the sandbox profile', () => {
 
   const profile = commandSandboxProfile({
     writable: ['/wt/seat', '/tmp/scratch'],
-    denyRead: ['~/.ssh', '/data/kernel.sqlite'],
+    denyRead: [...SANDBOX_DENY_READ, '/data/kernel.sqlite'],
     network: false,
     home: '/Users/me',
     checkout: { root: '/wt/seat', gitDirs: ['/repo/.git/worktrees/seat', '/repo/.git'] },
   });
   assert.match(profile, /\(deny network\*\)/);
   assert.match(profile, /\(deny file-read\* \(subpath "\/Users\/me\/\.ssh"\)\)/);
+  assert.match(profile, /\(deny file-read\* \(subpath "\/Users\/me\/\.claude\.json"\)\)/);
   assert.match(profile, /\(deny file-read\* \(subpath "\/data\/kernel\.sqlite"\)\)/);
   assert.match(profile, /\(require-not \(subpath "\/wt\/seat"\)\)/);
   for (const rule of [
@@ -507,12 +509,14 @@ test(
     fs.mkdirSync(secrets);
     fs.mkdirSync(outside);
     fs.writeFileSync(path.join(secrets, 'fake-token.txt'), 'not-a-real-credential\n');
+    const claudeConfig = path.join(root, '.claude.json');
+    fs.writeFileSync(claudeConfig, '{"oauthAccount":"secret-mcp-token"}\n');
     process.env.SWARMIDE_TEST_API_KEY = 'should-not-leak';
     t.after(() => {
       delete process.env.SWARMIDE_TEST_API_KEY;
     });
     const run = (argv: string[], network = false) =>
-      runSandboxedCommand({ argv, cwd: wt, network, denyRead: [secrets], signal: new AbortController().signal });
+      runSandboxedCommand({ argv, cwd: wt, network, denyRead: [secrets, claudeConfig], signal: new AbortController().signal });
 
     const pwd = await run(['pwd']);
     assert.equal(pwd.exitCode, 0);
@@ -540,6 +544,9 @@ test(
     const read = await run(['cat', path.join(secrets, 'fake-token.txt')]);
     assert.notEqual(read.exitCode, 0, 'denied paths are unreadable');
     assert.doesNotMatch(read.output, /not-a-real-credential/);
+    const readSingleFile = await run(['cat', claudeConfig]);
+    assert.notEqual(readSingleFile.exitCode, 0, 'denied single file (~/.claude.json) is unreadable');
+    assert.doesNotMatch(readSingleFile.output, /secret-mcp-token/);
     const env = await run(['/usr/bin/printenv']);
     assert.doesNotMatch(env.output, /SWARMIDE_TEST_API_KEY|should-not-leak/, 'no inherited secrets');
     assert.match(

@@ -37,7 +37,7 @@ import {
   type CheckedDelivery,
   type SubmissionDeps,
 } from './assignment-submission';
-import { forkOrigin } from '../turns/checkpoint-history';
+import { leadUsesIntegrationWorktree } from '../../util/lead-worktree';
 import { emitTask, fromSnapshotOf, openAssignmentsHint, type OrchestratorContext } from '../context';
 import type { BackgroundChecks } from '../checks/background-checks';
 import type { DeliveryReader } from './deliveries';
@@ -356,8 +356,7 @@ export class AssignmentFlow {
     if (linkedAssignment?.state === 'verifying') throw new KernelError('conflict', '交付正在检查，无法汇报完成');
     let committedSha: string | null = null,
       didAutoCommit = false;
-    const origin = fromSeat.role === 'lead' ? forkOrigin(store, taskId) : null;
-    const ownsIntegration = origin !== null && origin.isolatedWorktree !== false;
+    const ownsIntegration = fromSeat.role === 'lead' && leadUsesIntegrationWorktree(store, taskId);
     if (fromSeat.access === 'write' && (fromSeat.worktree || ownsIntegration)) {
       assertSeatNotFrozen(this.ctx, taskId, fromSeat.id, (r) => `工作树写锁已冻结（${r}），禁止代提交或汇报完成`);
       const autoCommit = await commitSeatWorkAndEmit(this.ctx, taskId, fromSeat, summary, ownsIntegration ? null : fromSeat.id);
@@ -410,7 +409,26 @@ export class AssignmentFlow {
     return acceptAndMergeOp(this.ctx, this.deps, taskId, leadSeat, args);
   }
 
+  private async commitLeadWorkIfNeeded(taskId: TaskId): Promise<void> {
+    const { store } = this.ctx;
+    if (!leadUsesIntegrationWorktree(store, taskId)) return;
+    const task = store.tasks.getTask(taskId);
+    if (!task || task.status === 'archived') return;
+    const lead = store.tasks.getSeat(taskId, task.leadSeatId);
+    if (!lead) return;
+    const integration = store.runtime.worktree(taskId, null);
+    if (!integration) return;
+    if (this.deps.turns.has(lead.id) || lead.runtime === 'running') {
+      if (await this.ctx.worktrees.hasUncommittedDelivery(integration.path)) {
+        throw new KernelError('conflict', '主控正在工作且独立工作树有未提交改动，请等本回合结束后再刷新合入预览');
+      }
+      return;
+    }
+    await commitSeatWorkAndEmit(this.ctx, taskId, lead, `主控在独立工作树的改动（${task.title}）`, null);
+  }
+
   async mergePreview(taskId: TaskId): Promise<MergePreviewResult> {
+    await this.commitLeadWorkIfNeeded(taskId);
     return this.deps.integrationChecks.preview(taskId, await this.ctx.worktrees.mergePreview(taskId));
   }
 

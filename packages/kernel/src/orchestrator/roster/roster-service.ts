@@ -13,11 +13,13 @@ import type {
   TaskId,
 } from '@swarmide/shared';
 import type { GitCheckpoint } from '../../worktree/checkpoints';
+import type { GitInitOptions } from '../../worktree/git-init';
 import type { CheckpointForkOrigin } from '../turns/checkpoint-history';
 import type { OrchestratorContext } from '../context';
 import type { RosterState, RosterServiceDeps } from './roster-shared';
 import type { McpArgs } from '../../mcp/schemas';
-import { SeatOps } from './seat-ops';
+import { applyEnableGit, GitInitDirGuard, previewEnableGit } from './git-recovery';
+import { SeatOps, type RetrySeatOptions } from './seat-ops';
 import { StaffingService } from './staffing';
 import { TaskLifecycle } from './task-lifecycle';
 import { WorkspaceRosterSync } from './workspace-roster-sync';
@@ -29,6 +31,7 @@ export class RosterService {
   private readonly seatOps: SeatOps;
   private readonly tasks: TaskLifecycle;
   private readonly staffing: StaffingService;
+  private readonly gitInitGuard = new GitInitDirGuard();
 
   constructor(
     private readonly ctx: OrchestratorContext,
@@ -47,7 +50,7 @@ export class RosterService {
   }
 
   createTask(
-    params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile },
+    params: { title?: string; projectDir: AbsPath | null; lead: ModelRef; permission: PermissionProfile; isolatedWorktree?: boolean },
     fork?: { checkpoint: GitCheckpoint | null; origin: CheckpointForkOrigin; repo: string | null },
   ) {
     return this.tasks.createTask(params, fork);
@@ -123,11 +126,27 @@ export class RosterService {
     return this.seatOps.governanceBusyReason(taskId, seatId);
   }
 
-  retrySeat(taskId: TaskId, seatId: SeatId): Promise<{ seat: Seat; requeued: BoardSeq[] }> {
-    return this.seatOps.retrySeat(taskId, seatId);
+  retrySeat(taskId: TaskId, seatId: SeatId, opts?: RetrySeatOptions): Promise<{ seat: Seat; requeued: BoardSeq[] }> {
+    return this.seatOps.retrySeat(taskId, seatId, opts);
   }
 
   reconcileOnStartup(): Promise<void> {
     return this.seatOps.reconcileOnStartup();
+  }
+
+  isGitInitBusy(projectDir: AbsPath): boolean {
+    return this.gitInitGuard.isBusy(projectDir);
+  }
+
+  trackTaskCreate<T>(projectDir: AbsPath | null, fn: () => Promise<T>): Promise<T> {
+    return this.gitInitGuard.trackCreate(projectDir, fn);
+  }
+
+  previewGitInit(projectDir: AbsPath, opts?: GitInitOptions) {
+    return previewEnableGit(this.ctx, this.deps, this.gitInitGuard, projectDir, opts);
+  }
+
+  applyGitInit(params: { projectDir: AbsPath; previewToken: string; includeLargeFiles?: string[] }, opts?: GitInitOptions) {
+    return applyEnableGit(this.ctx, this.deps, this.gitInitGuard, params, opts);
   }
 }

@@ -28,6 +28,14 @@ export const WORKSPACE_RPC_SCHEMAS = {
     path: z.string(),
     expectedFingerprint: z.string().optional(),
   }),
+  'git/initPreview': z.object({
+    projectDir: absPathSchema,
+  }),
+  'git/initApply': z.object({
+    projectDir: absPathSchema,
+    previewToken: z.string().min(1).max(256),
+    includeLargeFiles: z.array(z.string().min(1).max(4096)).max(500).optional(),
+  }),
   'terminal/open': z.object({
     taskId: taskIdSchema,
     seatId: seatIdSchema.nullable().optional(),

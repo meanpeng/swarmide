@@ -106,6 +106,8 @@ export interface SwarmState extends ExperienceSlice {
   modelLists: BackendModelList[];
   quotas: QuotaSnapshot[];
   tasks: TaskSummary[];
+  /** Local-only map of taskId -> latest seen `lastResultAt` timestamp (persisted in localStorage). */
+  taskSeenById: Record<string, number>;
   activeTaskId: TaskId | null;
   snapshot: ActiveSnapshot | null;
   boardEvents: BoardEvent[];
@@ -143,7 +145,7 @@ export interface SwarmActions {
   clearFileOpenRequest: () => void;
   requestPreview: (url: string) => void;
   clearPreviewRequest: () => void;
-  updateDraftConfig: (patch: Partial<DraftTaskConfig>) => void;
+  updateDraftConfig: (patch: Partial<DraftTaskConfig>, opts?: { rememberIsolated?: boolean }) => void;
   startDraftTask: (presetProjectDir?: string | null) => void;
   setApprovalTrayOpen: (open: boolean) => void;
   upsertQueuedMessage: (taskId: TaskId, item: QueuedMessageItem) => void;
@@ -178,6 +180,7 @@ export interface SwarmActions {
     projectDir: string | null;
     lead: ModelRef;
     permission: PermissionProfile;
+    isolatedWorktree?: boolean;
   }) => Promise<CreatedTaskSnapshot | null>;
   renameTask: (taskId: TaskId, title: string) => Promise<void>;
   listArchivedTasks: () => Promise<TaskSummary[]>;

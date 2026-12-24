@@ -1,4 +1,5 @@
 import type { SteerRequests } from '../mailbox/steer-requests';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { EngineSession, EngineSessionId, ModelRef, NormEvent, Seat, SeatId, SessionHandle, Task, TaskId } from '@swarmide/shared';
@@ -11,9 +12,10 @@ import { resolveSeatToolProfile, toolsForSeat } from '../../mcp/tools';
 import { contextUsage } from '../../metrics/context';
 import { TokenRateMeter } from '../../metrics/rate';
 import { newId } from '../../util/ids';
+import { leadUsesIntegrationWorktree } from '../../util/lead-worktree';
 import type { ApprovalDesk } from '../approvals';
 import type { AutoApprovalLedger } from '../auto-approval-ledger';
-import { checkpointRelay, forkOrigin } from '../turns/checkpoint-history';
+import { checkpointRelay } from '../turns/checkpoint-history';
 import {
   effectiveSeatPermission,
   emitSeat,
@@ -313,6 +315,13 @@ export class SessionLifecycle {
   async ensureHandle(seat: Seat, preparingTurn?: ActiveTurnState): Promise<{ handle: SessionHandle; relayContext: string | null }> {
     if (this.ctx.isClosed()) throw new KernelError('conflict', '内核正在关闭');
     const current = this.ctx.store.tasks.getSeat(seat.taskId, seat.id) ?? seat;
+    if (current.role === 'lead' && leadUsesIntegrationWorktree(this.ctx.store, current.taskId)) {
+      const wt = this.ctx.store.runtime.worktree(current.taskId, null);
+      if (!wt || !fs.existsSync(wt.path)) {
+        if (current.currentSessionId) await this.dropSeatSession(current, preparingTurn);
+        throw new KernelError('conflict', '任务的独立工作树已不可用');
+      }
+    }
     const existing = current.currentSessionId ? this.handles.get(current.currentSessionId) : undefined;
     if (existing) {
       if (this.sessionPermissionsMatch(current, existing.sessionId)) return { handle: existing, relayContext: null };
@@ -388,10 +397,9 @@ export class SessionLifecycle {
   private async openSeatSession(seat: Seat, delivered: readonly number[]): Promise<{ handle: SessionHandle; relayContext: string | null }> {
     const { store } = this.ctx;
     const task = store.tasks.getTask(seat.taskId)!;
-    const origin = forkOrigin(store, seat.taskId);
-    const isolated = origin !== null && origin.isolatedWorktree !== false;
+    const isolated = leadUsesIntegrationWorktree(store, seat.taskId);
     const integration = seat.role === 'member' || isolated ? store.runtime.worktree(seat.taskId, null) : null;
-    if (isolated && !integration) throw new KernelError('conflict', '分叉任务的独立工作树已不可用');
+    if (isolated && (!integration || !fs.existsSync(integration.path))) throw new KernelError('conflict', '任务的独立工作树已不可用');
     const cwd = seat.worktree?.path ?? integration?.path ?? task.projectDir ?? os.tmpdir();
     const prevs = store.runtime.sessionsOfSeat(seat.taskId, seat.id);
     const prev = prevs.at(-1) ?? null;
@@ -515,6 +523,7 @@ export class SessionLifecycle {
       const expPromptSection = this.deps.experience.buildPromptSection(task, seat);
       fingerprint = this.configFingerprint(seat, permissions);
       const readAddDirs = this.readAddDirsFor(seat);
+      const isolatedLeadPath = seat.role === 'lead' && leadUsesIntegrationWorktree(store, seat.taskId) ? cwd : null;
       handle = await adapter.open({
         sessionId,
         cwd,
@@ -522,7 +531,7 @@ export class SessionLifecycle {
         effort: seat.model.effort,
         sandbox,
         ...permissions,
-        systemAppend: buildSystemPrompt(task, seat, expPromptSection),
+        systemAppend: buildSystemPrompt(task, seat, expPromptSection, isolatedLeadPath),
         mcpServers,
         trimUserExtensions: seat.role === 'member',
         resumeNativeId,

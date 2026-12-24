@@ -20,6 +20,7 @@ import type { DeliveriesState } from '../../lib/deliveryView';
 export function DiffSidebar({
   branch,
   headSha,
+  workspaceLabel = '主工作区',
   summary,
   refreshing,
   canRefresh,
@@ -38,6 +39,7 @@ export function DiffSidebar({
 }: {
   branch: string;
   headSha: string | null;
+  workspaceLabel?: string;
   summary: string;
   refreshing: boolean;
   canRefresh: boolean;
@@ -94,7 +96,7 @@ export function DiffSidebar({
           >
             <div className="flex items-center gap-1.5 text-ui font-medium">
               <FolderGit2 className="size-3.5 text-muted-foreground" />
-              主工作区
+              {workspaceLabel}
               <span
                 data-testid="workspace-file-count"
                 data-count={workspaceFileCount}

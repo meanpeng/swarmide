@@ -33,6 +33,8 @@ export interface DraftTaskConfig {
   projectDir: string | null;
   model: ModelRef;
   permission: PermissionProfile;
+  /** Whether a newly created task runs its lead in an isolated worktree (default false, remembered per project). */
+  isolatedWorktree?: boolean;
 }
 export interface CapturedDiffFile {
   path: string;
@@ -63,6 +65,7 @@ export interface FoldedSnapshotBundle {
 
 export const NOTICE_AUTO_DISMISS_MS: Record<NoticeBanner['level'], number> = { info: 4000, warn: 7000, error: 10000 };
 const DRAFT_PREFS_KEY = 'swarmide:draftPrefs:v1';
+const ISOLATED_PREFS_KEY = 'swarmide:isolatedWorktreeByProject:v1';
 export const TIMELINE_ACTIVITY_MODE_KEY = 'swarmide:timelineActivityMode:v1';
 export const EMPTY_MENTIONS: MentionCandidate[] = [];
 export type SeatPlanMap = Record<string, SeatPlanView>;
@@ -72,6 +75,7 @@ const DEFAULT_DRAFT_CONFIG: DraftTaskConfig = {
   projectDir: null,
   model: { backend: 'claude-code', modelId: 'claude-opus-5-6', effort: 'high' },
   permission: 'auto_edit',
+  isolatedWorktree: false,
 };
 const VALID_PERMISSIONS = new Set<PermissionProfile>(['read_only', 'ask', 'auto_edit', 'full_access']);
 
@@ -169,17 +173,46 @@ function writeStorageJson(kind: 'localStorage' | 'sessionStorage', key: string, 
   }
 }
 
+const normalizeProjectKey = (dir: string | null | undefined): string | null => {
+  const trimmed = dir?.trim();
+  return !trimmed ? null : trimmed === '/' ? '/' : trimmed.replace(/\/+$/, '');
+};
+
+function readIsolatedPrefs(): Record<string, boolean> {
+  const parsed = readStorageJson('localStorage', ISOLATED_PREFS_KEY);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(parsed)) if (typeof v === 'boolean') out[k] = v;
+  return out;
+}
+
+export function loadIsolatedWorktreePref(projectDir: string | null | undefined): boolean {
+  const key = normalizeProjectKey(projectDir);
+  return key ? readIsolatedPrefs()[key] === true : false;
+}
+
+export function saveIsolatedWorktreePref(projectDir: string | null | undefined, enabled: boolean): void {
+  const key = normalizeProjectKey(projectDir);
+  if (!key) return;
+  const prefs = readIsolatedPrefs();
+  prefs[key] = enabled;
+  writeStorageJson('localStorage', ISOLATED_PREFS_KEY, prefs);
+}
+
 export function loadDraftConfig(): DraftTaskConfig {
   const p = readStorageJson('localStorage', DRAFT_PREFS_KEY) as Partial<DraftTaskConfig> | null;
   if (!p || typeof p !== 'object') return DEFAULT_DRAFT_CONFIG;
+  const projectDir = typeof p.projectDir === 'string' && p.projectDir.trim() ? p.projectDir : null;
   return {
-    projectDir: typeof p.projectDir === 'string' && p.projectDir.trim() ? p.projectDir : null,
+    projectDir,
     model: p.model && typeof p.model.backend === 'string' && typeof p.model.modelId === 'string' ? p.model : DEFAULT_DRAFT_CONFIG.model,
     permission: p.permission && VALID_PERMISSIONS.has(p.permission) ? p.permission : DEFAULT_DRAFT_CONFIG.permission,
+    isolatedWorktree: loadIsolatedWorktreePref(projectDir),
   };
 }
 
-export const saveDraftConfig = (cfg: DraftTaskConfig): void => writeStorageJson('localStorage', DRAFT_PREFS_KEY, cfg);
+export const saveDraftConfig = (cfg: DraftTaskConfig): void =>
+  writeStorageJson('localStorage', DRAFT_PREFS_KEY, { projectDir: cfg.projectDir, model: cfg.model, permission: cfg.permission });
 
 export function loadTimelineActivityModes(): Record<string, TimelineActivityMode> {
   const parsed = readStorageJson('sessionStorage', TIMELINE_ACTIVITY_MODE_KEY);

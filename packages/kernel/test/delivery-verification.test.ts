@@ -7,6 +7,8 @@ import type { Assignment, DeliveryPreflightResult, StaffingRow } from '@swarmide
 import { judgeSnapshot } from '../src/headless/run';
 import { emptyCharter } from '../src/db/store';
 import type { CheckedDelivery } from '../src/orchestrator/assignments/assignment-submission';
+import { checkCandidate } from '../src/orchestrator/checks/delivery-preflight';
+import { PER_CHECK_TIMEOUT_MS, reviewCheckCommand, spawnCapturedProcess } from '../src/orchestrator/checks/review-check-runner';
 import { gitOrThrow } from '../src/worktree/git';
 import { waitFor } from './helpers/adapters';
 import { makeEnv } from './helpers/flow';
@@ -183,7 +185,8 @@ test('missing or timed-out checks accompany the immutable candidate into review'
     ['test', 'timed_out'],
   ] as const) {
     const assignmentId = await assign(check);
-    if (status === 'timed_out') t.mock.method(AbortSignal, 'timeout', (ms: number) => (ms === 120_000 ? AbortSignal.abort() : timeout(ms)));
+    if (status === 'timed_out')
+      t.mock.method(AbortSignal, 'timeout', (ms: number) => (ms === PER_CHECK_TIMEOUT_MS ? AbortSignal.abort() : timeout(ms)));
     env.store.tasks.updateTask(taskId, { contract: { ...task.contract!, deliveryChecks: [check] } }, Date.now());
     assert.equal((await submit(assignmentId)).status, 'checking');
     await waitFor(() => env.store.board.reviewRoundEvents(taskId, assignmentId, 1).length > 0, 'unavailable check sent with evidence');
@@ -569,4 +572,102 @@ test('a candidate cannot be replaced once one of its reviewers has reported', as
   fs.writeFileSync(path.join(tree, 'feature.txt'), 'two');
   await assert.rejects(submit(assignmentId), /已有审查人给出结论/);
   assert.equal(env.store.workflow.getAssignment(taskId, assignmentId)?.deliverySha, first.deliverySha);
+});
+
+test('checkCandidate gives each script its own timeout while honoring batch timeout and external cancel', async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'swarmide-batch-check-'));
+  const env = makeEnv();
+  t.after(async () => {
+    await env.cleanup();
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+  await gitOrThrow(repo, ['init', '-b', 'main']);
+  await gitOrThrow(repo, ['config', 'user.name', 'T']);
+  await gitOrThrow(repo, ['config', 'user.email', 't@e.invalid']);
+  const scripts: Record<string, string> = {
+    fast1: 'setTimeout(() => console.log("ok1"), 120)',
+    fast2: 'setTimeout(() => console.log("ok2"), 120)',
+    slow: 'setTimeout(() => console.log("late"), 10000)',
+  };
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'batch-check', version: '1.0.0', scripts }));
+  await gitOrThrow(repo, ['add', '.']);
+  await gitOrThrow(repo, ['commit', '-m', 'init']);
+  const sha = (await gitOrThrow(repo, ['rev-parse', 'HEAD'])).trim();
+  const ctx = { worktrees: env.worktrees } as unknown as Parameters<typeof checkCandidate>[0];
+
+  // Runs real Node child processes via spawnCapturedProcess (avoids nested sandbox-exec inside sandboxed agents).
+  const runCheck: NonNullable<Parameters<typeof checkCandidate>[7]>['runCheck'] = async (
+    _repo,
+    _sha,
+    script,
+    signal,
+    _clone,
+    options = {},
+  ) => {
+    const timeoutMs = options.timeoutMs ?? PER_CHECK_TIMEOUT_MS;
+    const command = reviewCheckCommand(script, options);
+    const res = await spawnCapturedProcess(process.execPath, ['-e', scripts[script] ?? ''], {
+      cwd: repo,
+      env: process.env,
+      timeoutMs,
+      outputBytes: 4_096,
+      signal,
+    });
+    if (res.timedOut) {
+      const seconds = Math.max(1, Math.round(timeoutMs / 1_000));
+      return { command, status: 'timed_out', exitCode: null, output: [`检查超时（${seconds} 秒）。`, res.logs].filter(Boolean).join('\n') };
+    }
+    if (signal.aborted) return { command, status: 'unavailable', exitCode: null, output: '检查已取消。' };
+    return { command, status: res.exitCode === 0 ? 'passed' : 'failed', exitCode: res.exitCode, output: res.logs };
+  };
+
+  // 1. Two scripts share a batch budget while each gets its own per-check timeout.
+  const bothPass = await checkCandidate(ctx, repo, sha, sha, ['fast1', 'fast2'], [repo], undefined, {
+    perCheckMs: 1_500,
+    batchMs: 5_000,
+    runCheck,
+  });
+  assert.deepEqual(
+    bothPass.map((r) => r.status),
+    ['passed', 'passed'],
+  );
+
+  // 2. Single-script timeout does not silently pass and does not block subsequent scripts when batch budget remains.
+  const singleTimeout = await checkCandidate(ctx, repo, sha, sha, ['slow', 'fast1'], [repo], undefined, {
+    perCheckMs: 300,
+    batchMs: 5_000,
+    runCheck,
+  });
+  assert.deepEqual(
+    singleTimeout.map((r) => r.status),
+    ['timed_out', 'passed'],
+  );
+  assert.match(singleTimeout[0]!.output, /检查超时（1 秒）。/);
+  assert.doesNotMatch(singleTimeout[0]!.output, /120 秒/);
+
+  // 3. Batch total timeout caps the entire run and marks remaining scripts as timed_out with batch seconds.
+  const batchTimeout = await checkCandidate(ctx, repo, sha, sha, ['slow', 'fast1'], [repo], undefined, {
+    perCheckMs: 5_000,
+    batchMs: 300,
+    runCheck,
+  });
+  assert.deepEqual(
+    batchTimeout.map((r) => r.status),
+    ['timed_out', 'timed_out'],
+  );
+  assert.doesNotMatch(batchTimeout[0]!.output, /检查已取消/);
+  assert.match(batchTimeout[0]!.output, /提审检查已到总时间上限（1 秒）。/);
+  assert.match(batchTimeout[1]!.output, /提审检查已到总时间上限（1 秒）。/);
+
+  // 4. External cancel aborts immediately and stops running further scripts.
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 150);
+  const cancelled = await checkCandidate(ctx, repo, sha, sha, ['slow', 'fast1'], [repo], ac.signal, {
+    perCheckMs: 10_000,
+    batchMs: 20_000,
+    runCheck,
+  });
+  assert.equal(cancelled.length, 1);
+  assert.equal(cancelled[0]!.status, 'unavailable');
+  assert.match(cancelled[0]!.output, /检查已取消/);
 });

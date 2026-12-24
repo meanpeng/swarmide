@@ -22,7 +22,7 @@ export async function refreshModels(ctx: SyncContext, c: KernelClient, backend: 
  * `connectionGen` so a reconnect mid-bootstrap never applies stale data.
  */
 export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: number): Promise<void> {
-  const { ctx, approvals, taskList, activeTask, experience, systemNotifications } = parts;
+  const { ctx, approvals, taskList, activeTask, experience, systemNotifications, taskSeen } = parts;
   approvals.resetDecided();
 
   try {
@@ -42,6 +42,7 @@ export async function bootstrapClient(parts: StoreParts, c: KernelClient, gen: n
     if (ctx.connectionGen !== gen) return;
     const committedList = taskList.commitExternal(listSeq, taskListRes);
     ctx.setState({ tasks: committedList });
+    taskSeen.onFullTaskList(committedList);
     systemNotifications.seedInitialTasks(committedList);
 
     const pendingClick = systemNotifications.consumePendingClick();

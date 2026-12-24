@@ -3,7 +3,15 @@ import { j, placeholders, type KernelDatabase, type Row } from './database';
 import { getTaskSummary, listTaskSummaries, type BackgroundOf } from './task-list-query';
 import { insertModelSegment, retagOpenModelSegment, switchModelSegment } from './seat-model-segments';
 import { hasSeatBoardActivity, idleRosterCandidateIds, nonIdleRosterSeatIds, taskParticipantIds } from './seat-activity-query';
-import { toSeat, toTask, type SeatExt, type TaskExt } from './task-seat-rows';
+import {
+  leadUsesIntegrationWorktreeDb,
+  TASK_SELECT,
+  TASK_SELECT_PARAMS,
+  toSeat,
+  toTask,
+  type SeatExt,
+  type TaskExt,
+} from './task-seat-rows';
 import { WorkspaceMemberRepo, type WorkspaceMember, type WorkspaceMemberWrite } from './workspace-member-repo';
 import { roleCategoryOf } from '../util/role-category';
 import { canTransitionSeatRuntime } from '../util/seat-runtime-transitions';
@@ -57,8 +65,11 @@ export class TaskSeatRepo {
   }
 
   getTask(id: TaskId): Task | null {
-    const r = this.db.get('SELECT * FROM tasks WHERE id = ?', id);
+    const r = this.db.get(`${TASK_SELECT} WHERE tasks.id = ?`, ...TASK_SELECT_PARAMS, id);
     return r ? toTask(r) : null;
+  }
+  leadUsesIntegrationWorktree(taskId: TaskId): boolean {
+    return leadUsesIntegrationWorktreeDb(this.db, taskId);
   }
   /**
    * Members may only run as `read_only` (read access or a read-only row) or `auto_edit`. Rows written before that
@@ -66,7 +77,12 @@ export class TaskSeatRepo {
    * the lead keeps the profile the user chose. Returns the member seats and workspace members that changed.
    */
   listTasks(includeArchived: boolean): Task[] {
-    return this.db.all(`SELECT * FROM tasks ${includeArchived ? '' : "WHERE status <> 'archived'"} ORDER BY updated_at DESC`).map(toTask);
+    return this.db
+      .all(
+        `${TASK_SELECT} ${includeArchived ? '' : "WHERE tasks.status <> 'archived'"} ORDER BY tasks.updated_at DESC`,
+        ...TASK_SELECT_PARAMS,
+      )
+      .map(toTask);
   }
   listTaskSummaries(opts: { query?: string; includeArchived?: boolean }, backgroundOf: BackgroundOf): TaskSummary[] {
     return listTaskSummaries(this.db, opts, backgroundOf);
@@ -162,7 +178,11 @@ export class TaskSeatRepo {
   }
   liveWorkspaceTasks(projectDir: AbsPath): Task[] {
     return this.db
-      .all("SELECT * FROM tasks WHERE project_dir = ? AND status IN ('active','paused') ORDER BY created_at", projectDir)
+      .all(
+        `${TASK_SELECT} WHERE tasks.project_dir = ? AND tasks.status IN ('active','paused') ORDER BY tasks.created_at`,
+        ...TASK_SELECT_PARAMS,
+        projectDir,
+      )
       .map(toTask);
   }
 

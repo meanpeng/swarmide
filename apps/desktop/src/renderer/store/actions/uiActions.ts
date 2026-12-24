@@ -3,8 +3,10 @@ import type { SwarmActions } from '../swarmTypes';
 import { DRAFT_PANEL_KEY, EMPTY_ACTIVE_TASK_PATCH, SKIP, errorMsg } from '../sync/context';
 import type { StoreParts } from '../sync/parts';
 import {
+  loadIsolatedWorktreePref,
   removeQueuedMessageFromMap,
   saveDraftConfig,
+  saveIsolatedWorktreePref,
   saveTimelineActivityModes,
   upsertQueuedMessageInMap,
   type DraftTaskConfig,
@@ -64,10 +66,28 @@ export function createUiActions(p: StoreParts) {
         previewRequest: { url, nonce: ++previewNonce },
       }),
     clearPreviewRequest: () => ctx.setState({ previewRequest: null }, SKIP),
-    updateDraftConfig: (patch) => {
+    updateDraftConfig: (patch, opts) => {
       const prev = ctx.state.draftConfig;
-      const next: DraftTaskConfig = { ...prev, ...patch, model: patch.model ? { ...patch.model } : prev.model };
+      const nextProjectDir = 'projectDir' in patch ? (patch.projectDir ?? null) : prev.projectDir;
+      const projectChanged = nextProjectDir !== prev.projectDir;
+      const isolatedWorktree = !nextProjectDir
+        ? false
+        : 'isolatedWorktree' in patch
+          ? Boolean(patch.isolatedWorktree)
+          : projectChanged
+            ? loadIsolatedWorktreePref(nextProjectDir)
+            : Boolean(prev.isolatedWorktree);
+      const next: DraftTaskConfig = {
+        ...prev,
+        ...patch,
+        projectDir: nextProjectDir,
+        model: patch.model ? { ...patch.model } : prev.model,
+        isolatedWorktree,
+      };
       saveDraftConfig(next);
+      if ('isolatedWorktree' in patch && nextProjectDir && opts?.rememberIsolated !== false) {
+        saveIsolatedWorktreePref(nextProjectDir, isolatedWorktree);
+      }
       ctx.setState({ draftConfig: next });
     },
     startDraftTask: (presetProjectDir) => {
@@ -80,7 +100,7 @@ export function createUiActions(p: StoreParts) {
             ? state.snapshot.task.projectDir
             : undefined;
       if (dir !== undefined) {
-        draftConfig = { ...draftConfig, projectDir: dir };
+        draftConfig = { ...draftConfig, projectDir: dir, isolatedWorktree: loadIsolatedWorktreePref(dir) };
         saveDraftConfig(draftConfig);
       }
       ctx.setState({

@@ -14,6 +14,7 @@ import type {
 import type { ContextResetRow } from '../db/board-queue-repo';
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
+import { leadIntegrationWorktree } from '../util/lead-worktree';
 import { gitExec } from '../worktree/git';
 import type { OrchestratorContext } from './ports';
 
@@ -219,14 +220,20 @@ export interface SeatWorktreeSummary {
   summary: string;
 }
 
-export function hasSeatWorktreeDir(store: Store, taskId: TaskId, seatId: SeatId): boolean {
+function seatWorktreeOf(store: Store, taskId: TaskId, seatId: SeatId) {
   const wt = store.runtime.worktree(taskId, seatId);
+  if (wt) return wt;
+  return store.tasks.getTask(taskId)?.leadSeatId === seatId ? leadIntegrationWorktree(store, taskId) : null;
+}
+
+export function hasSeatWorktreeDir(store: Store, taskId: TaskId, seatId: SeatId): boolean {
+  const wt = seatWorktreeOf(store, taskId, seatId);
   return Boolean(wt?.path && fs.existsSync(wt.path));
 }
 
 /** 轻量异步读取写岗工作树的未提交改动摘要，供 quota_blocked 提示与 switch_model 跨模接力使用（失败静默返回 null）。 */
 export async function summarizeSeatWorktree(store: Store, taskId: TaskId, seatId: SeatId): Promise<SeatWorktreeSummary | null> {
-  const wt = store.runtime.worktree(taskId, seatId);
+  const wt = seatWorktreeOf(store, taskId, seatId);
   if (!wt?.path || !fs.existsSync(wt.path)) return null;
   try {
     const res = await gitExec(wt.path, ['status', '--porcelain'], 1_500);

@@ -88,6 +88,8 @@ export const PRESENTATION = {
   'system:merge_needs_reconcile': p('process', 'task', 'error'),
   'system:checkpoint_rollback': p('process', 'task'),
   'system:checkpoint_fork': p('process', 'task'),
+  'system:isolated_worktree': p('process', 'task'),
+  'system:isolated_worktree_rebuilt': p('process', 'task'),
   'system:seat_renamed': p('process', 'task'),
   'system:context_reset': p('process', 'task'),
   'system:member_stopped': p('process', 'task', 'warn'),
@@ -101,6 +103,8 @@ export const PRESENTATION = {
   'system:context_compact_requested': p('process', 'task'),
   'system:quota_retry_failed': p('process', 'gate', 'error'),
   'system:workspace_member_dismissed': p('process', 'task'),
+  'system:seat_resumed': p('process', 'task'),
+  'system:seat_resume_blocked': p('process', 'task', 'warn'),
 } as const satisfies Record<PresentationKey, Presentation>;
 
 /** Classifies the event using its kind and the payload tag. */

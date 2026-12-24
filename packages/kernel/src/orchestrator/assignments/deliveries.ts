@@ -43,8 +43,9 @@ export class DeliveryReader {
 
     const evidence = new Map<AssignmentId, DeliveryEvidence>();
     const target = this.store.tasks.taskExt(taskId).targetBranch;
+    const assignBases = this.assignBaseShas(taskId);
     for (const a of assignments) {
-      const resolved = await this.resolve(taskId, a, assignments);
+      const resolved = await this.resolve(taskId, a, assignments, false, assignBases);
       if (!resolved.ok) continue;
       const diffStats = await readDiffStats(resolved.repoRoot, resolved.baseSha, resolved.headSha);
       const mergeStatus = a.state === 'accepted' ? await this.targetStatus(resolved.repoRoot, resolved.headSha, target) : 'merge_unknown';
@@ -127,14 +128,38 @@ export class DeliveryReader {
     return this.resolve(assignment.taskId, { ...assignment, deliverySha }, this.store.workflow.assignmentsOf(assignment.taskId), true);
   }
 
-  async candidateContext(identity: DeliveryIdentity, deliverySha: string) {
+  async candidateContext(
+    identity: DeliveryIdentity,
+    deliverySha: string,
+  ): Promise<{ baseSha?: string; changedPaths?: { paths: string[]; total: number }; diffStat?: string }> {
     const range = await this.candidateRange(identity, deliverySha);
     if (!range.ok) return {};
     const { repoRoot, baseSha, headSha } = range;
-    const names = await gitExec(repoRoot, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', baseSha, headSha, '--'], 3_000, {
-      maxBuffer: 256 * 1024,
-    });
-    return { baseSha, ...(names.code === 0 ? { changedPaths: contextPaths(names.stdout.split('\0')) } : {}) };
+    const [names, stat] = await Promise.all([
+      gitExec(repoRoot, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', baseSha, headSha, '--'], 15_000, {
+        maxBuffer: 512 * 1024,
+      }),
+      gitExec(repoRoot, ['diff', '--no-color', '--no-ext-diff', '--stat', baseSha, headSha], 15_000, {
+        maxBuffer: 512 * 1024,
+      }),
+    ]);
+    return {
+      baseSha,
+      ...(names.code === 0 ? { changedPaths: contextPaths(names.stdout.split('\0')) } : {}),
+      ...(stat.code === 0 ? { diffStat: stat.stdout.trim() } : {}),
+    };
+  }
+
+  private assignBaseShas(taskId: TaskId): Map<AssignmentId, string> {
+    const map = new Map<AssignmentId, string>();
+    for (const event of this.store.execution.kernelEventsOfType(taskId, 'assign')) {
+      const id = event.payload.assignmentId;
+      const sha = event.payload.baseSha;
+      if (typeof id === 'string' && typeof sha === 'string' && SHA_RE.test(sha)) {
+        map.set(id as AssignmentId, sha);
+      }
+    }
+    return map;
   }
 
   private async resolve(
@@ -142,6 +167,7 @@ export class DeliveryReader {
     a: DeliveryIdentity & Pick<Assignment, 'deliverySha'>,
     all: Assignment[],
     allowEmptyRange = false,
+    assignBases?: ReadonlyMap<AssignmentId, string>,
   ): Promise<Resolved> {
     const ext = this.store.tasks.taskExt(taskId),
       task = this.store.tasks.getTask(taskId),
@@ -153,10 +179,21 @@ export class DeliveryReader {
     const headSha = a.deliverySha;
     if (!(await this.commitExists(repoRoot, headSha)))
       return { ok: false, reason: 'commit_missing', message: '交付提交已不在仓库中（分支被清理或仓库被重写），无法还原差异' };
+    const assignBaseSha = a.id ? (assignBases ?? this.assignBaseShas(taskId)).get(a.id) : undefined;
+    if (assignBaseSha && SHA_RE.test(assignBaseSha)) {
+      if (assignBaseSha === headSha) return { ok: true, repoRoot, baseSha: assignBaseSha, headSha };
+      if (
+        (await this.commitExists(repoRoot, assignBaseSha)) &&
+        (await gitExec(repoRoot, ['merge-base', '--is-ancestor', assignBaseSha, headSha])).code === 0
+      ) {
+        return { ok: true, repoRoot, baseSha: assignBaseSha, headSha };
+      }
+    }
     const prev = all
       .filter((x) => x.seatId === a.seatId && x.id !== a.id && x.createdAt <= a.createdAt && x.deliverySha && SHA_RE.test(x.deliverySha))
       .at(-1);
-    for (const c of [prev?.deliverySha, seatWt?.baseSha, task?.baseSha].filter((x): x is string => !!x && SHA_RE.test(x))) {
+    const candidates = [...new Set([prev?.deliverySha, seatWt?.baseSha, task?.baseSha].filter((x): x is string => !!x && SHA_RE.test(x)))];
+    for (const c of candidates) {
       if (c === headSha) {
         if (allowEmptyRange) return { ok: true, repoRoot, baseSha: c, headSha };
         continue;

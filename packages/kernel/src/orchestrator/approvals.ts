@@ -16,6 +16,7 @@ import type {
 import { ApprovalDeliveryError, isApprovalRaw, type ApprovalRaw } from '../adapters/approval-raw';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
+import { leadIntegrationWorktree, leadUsesIntegrationWorktree } from '../util/lead-worktree';
 import type { AutoApprovalLedger } from './auto-approval-ledger';
 import {
   effectiveSeatPermission,
@@ -99,7 +100,9 @@ export class ApprovalDesk {
     if (!seat || !task) return;
 
     const raw: ApprovalRaw | null = isApprovalRaw(ev.rawInput) ? ev.rawInput : null;
-    const writableRoot = seat.worktree?.path ?? task.projectDir ?? null;
+    const leadIsolated = seat.role === 'lead' && leadUsesIntegrationWorktree(ctx.store, taskId);
+    const writableRoot =
+      seat.worktree?.path ?? (leadIsolated ? (leadIntegrationWorktree(ctx.store, taskId)?.path ?? null) : (task.projectDir ?? null));
     const cwd = ctx.store.runtime.getSession(ev.sessionId)?.cwd ?? writableRoot;
     const base = {
       id: newId('apr') as ApprovalId,

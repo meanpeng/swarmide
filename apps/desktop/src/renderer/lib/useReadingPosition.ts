@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { FOLLOW_REARM_PX, distanceFromBottom, geometryOf } from '../components/timeline/timelineFollow';
 
 interface Position {
   top: number;
@@ -7,9 +8,17 @@ interface Position {
 }
 const positions = new Map<string, Position>();
 
+export function hasSavedReadingPosition(id: string | undefined | null): boolean {
+  return Boolean(id && positions.has(id));
+}
+
+export function clearReadingPosition(id: string | undefined | null): void {
+  if (id) positions.delete(id);
+}
+
 function remember(id: string, el: HTMLElement) {
   if (!el.clientHeight) return;
-  if (el.scrollHeight - el.clientHeight - el.scrollTop <= 32) {
+  if (distanceFromBottom(geometryOf(el)) <= FOLLOW_REARM_PX) {
     positions.delete(id);
     return;
   }
@@ -28,6 +37,7 @@ export function useReadingPosition(
   stop: () => void,
   virtualized: boolean,
   seek: (i: number, align: 'start') => void,
+  runProgrammaticScroll?: (fn: () => void) => void,
 ) {
   const restored = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -38,9 +48,13 @@ export function useReadingPosition(
     if (!pos || jump !== null) return;
     stop();
     const index = pos.key ? keys.indexOf(pos.key) : -1;
-    if (virtualized && index >= 0) seek(index, 'start');
-    else el.scrollTop = pos.top;
-  }, [id, scroll, keys, jump, stop, virtualized, seek]);
+    const apply = () => {
+      if (virtualized && index >= 0) seek(index, 'start');
+      else el.scrollTop = pos.top;
+    };
+    if (runProgrammaticScroll) runProgrammaticScroll(apply);
+    else apply();
+  }, [id, scroll, keys, jump, stop, virtualized, seek, runProgrammaticScroll]);
 
   useLayoutEffect(() => {
     const el = scroll.current;
@@ -50,7 +64,13 @@ export function useReadingPosition(
     if (pos && jump === null) {
       const align = () => {
         const row = Array.from(el.querySelectorAll<HTMLElement>('[data-virtual-key]')).find((n) => n.dataset.virtualKey === pos.key);
-        if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - pos.offset;
+        if (row) {
+          const adjust = () => {
+            el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - pos.offset;
+          };
+          if (runProgrammaticScroll) runProgrammaticScroll(adjust);
+          else adjust();
+        }
       };
       frame = requestAnimationFrame(align);
     }
@@ -58,5 +78,5 @@ export function useReadingPosition(
       cancelAnimationFrame(frame);
       remember(id, el);
     };
-  }, [id, scroll, jump]);
+  }, [id, scroll, jump, runProgrammaticScroll]);
 }

@@ -202,6 +202,7 @@ export const makeTaskSummary = (id: string, overrides: Partial<TaskSummary> = {}
     failedSeatCount: 0,
     activityState: 'idle',
     backgroundTaskCount: 0,
+    lastResultAt: null,
     ...overrides,
   }) as TaskSummary;
 

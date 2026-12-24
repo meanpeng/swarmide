@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CHECK_TIMEOUT_MS, removeDirTree, spawnCapturedProcess } from './checks/review-check-runner';
+import { removeDirTree, spawnCapturedProcess } from './checks/review-check-runner';
 import { gitDirsOf } from '../worktree/git';
 import { parseShellLine, unwrapShell } from './shell-safety';
 
@@ -13,6 +13,7 @@ import { parseShellLine, unwrapShell } from './shell-safety';
  * the command is refused, never run unconfined.
  */
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const COMMAND_TIMEOUT_MS = 120_000;
 const OUTPUT_BYTES = 8_000;
 
 /** Programs that would turn one approved command into an arbitrary one: shells, wrappers, privilege and launch tools. */
@@ -229,14 +230,15 @@ export const runSandboxedCommand: CommandRunner = async (req) => {
     const res = await spawnCapturedProcess(SANDBOX_EXEC, ['-p', profile, ...req.argv], {
       cwd: req.cwd,
       env,
-      timeoutMs: CHECK_TIMEOUT_MS,
+      timeoutMs: COMMAND_TIMEOUT_MS,
       outputBytes: OUTPUT_BYTES,
       signal: req.signal,
     });
     if (res.startupError) {
       return { exitCode: null, timedOut: false, output: '', refused: redactSecrets(res.startupError) };
     }
-    const raw = [res.timedOut ? '执行超时（120 秒）。' : null, req.signal.aborted ? '执行已取消。' : null, res.logs]
+    const timeoutSeconds = Math.max(1, Math.round(COMMAND_TIMEOUT_MS / 1_000));
+    const raw = [res.timedOut ? `执行超时（${timeoutSeconds} 秒）。` : null, req.signal.aborted ? '执行已取消。' : null, res.logs]
       .filter(Boolean)
       .join('\n');
     return { exitCode: res.exitCode, timedOut: res.timedOut, output: redactSecrets(raw) };

@@ -18,6 +18,7 @@ export const SANDBOX_DENY_READ: readonly string[] = [
   '~/Library/Keychains',
   '~/.codex/auth.json',
   '~/.claude/.credentials.json',
+  '~/.claude.json',
   '~/.docker/config.json',
   '~/.config/gcloud',
   '~/.azure',

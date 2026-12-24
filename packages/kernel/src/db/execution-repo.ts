@@ -207,4 +207,40 @@ export class ExecutionRepo {
       .all('SELECT created_at, segment_id FROM review_verdicts WHERE task_id = ? AND checker_seat_id = ?', taskId, checkerSeatId)
       .map((r) => ({ createdAt: Number(r.created_at), segmentId: r.segment_id ?? null }));
   }
+
+  latestSeatTurnStartAt(taskId: TaskId, seatId: SeatId): number | null {
+    const span = this.db.get('SELECT MAX(started_at) AS at FROM seat_turn_spans WHERE task_id = ? AND seat_id = ?', taskId, seatId);
+    const deliv = this.db.get(
+      'SELECT MAX(delivered_at) AS at FROM deliveries WHERE task_id = ? AND seat_id = ? AND delivered_at IS NOT NULL',
+      taskId,
+      seatId,
+    );
+    const times = [span?.at, deliv?.at].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    return times.length ? Math.max(...times) : null;
+  }
+
+  /** Latest kernel-clock (`ctx.now()`) activity timestamp recorded for this seat across spans, deliveries and board events. */
+  latestSeatActivityAt(taskId: TaskId, seatId: SeatId): number | null {
+    const span = this.db.get(
+      'SELECT MAX(COALESCE(ended_at, started_at)) AS at FROM seat_turn_spans WHERE task_id = ? AND seat_id = ?',
+      taskId,
+      seatId,
+    );
+    const deliv = this.db.get(
+      'SELECT MAX(delivered_at) AS at FROM deliveries WHERE task_id = ? AND seat_id = ? AND delivered_at IS NOT NULL',
+      taskId,
+      seatId,
+    );
+    const board = this.db.get(
+      `SELECT MAX(b.created_at) AS at FROM board_events b
+       WHERE b.task_id = ? AND (b.from_seat_id = ? OR EXISTS (
+         SELECT 1 FROM deliveries d WHERE d.task_id = b.task_id AND d.seq = b.seq AND d.seat_id = ?
+       ))`,
+      taskId,
+      seatId,
+      seatId,
+    );
+    const times = [span?.at, deliv?.at, board?.at].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    return times.length ? Math.max(...times) : null;
+  }
 }

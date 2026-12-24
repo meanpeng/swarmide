@@ -496,6 +496,8 @@ export const TIMELINE_RENDERERS = {
   'system:merge_needs_reconcile': renderSystemEvent,
   'system:checkpoint_rollback': renderSystemEvent,
   'system:checkpoint_fork': renderSystemEvent,
+  'system:isolated_worktree': renderSystemEvent,
+  'system:isolated_worktree_rebuilt': renderSystemEvent,
   'system:seat_renamed': renderSystemEvent,
   'system:context_reset': renderSystemEvent,
   'system:member_stopped': renderSystemEvent,
@@ -514,4 +516,6 @@ export const TIMELINE_RENDERERS = {
   'system:context_compact_requested': renderSystemEvent,
   'system:quota_retry_failed': renderSystemEvent,
   'system:workspace_member_dismissed': renderSystemEvent,
+  'system:seat_resumed': renderSystemEvent,
+  'system:seat_resume_blocked': renderSystemEvent,
 } satisfies Record<PresentationKey, TimelineEventRenderer>;

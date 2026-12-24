@@ -32,9 +32,11 @@ import type { McpCallerContext, SwarmMcpServer } from '../mcp/server';
 import { resolveSeatToolProfile, type SeatToolProfile } from '../mcp/tools';
 import { TerminalManager, type PtySpawner } from '../terminal/manager';
 import { Emitter } from '../util/emitter';
+import { resolveTaskTerminalCwd } from '../util/lead-worktree';
 import { listFiles } from '../util/list-files';
 import type { PidRegistry } from '../util/proc';
 import type { WorktreeManager } from '../worktree/manager';
+import type { GitInitOptions } from '../worktree/git-init';
 import { ApprovalDesk } from './approvals';
 import { kernelProtectedPaths, sandboxDenyRead } from '../util/deny-read';
 import { CommandRequestDesk } from './command-requests';
@@ -54,9 +56,12 @@ import { reconcileMergeIntentsOnStartup, resolveMergeReconcileIntent } from './m
 import { ProjectionPublisher } from './projections/publisher';
 import { ReviewChecks } from './checks/review-checks';
 import { RosterService } from './roster/roster-service';
+import type { RetrySeatOptions } from './roster/seat-ops';
 import { RosterState } from './roster/roster-shared';
 import { SteerRequests } from './mailbox/steer-requests';
 import { SeatPlans } from './seat-plans';
+import { autoResumeInterruptedSeats, collectAutoResumeCandidates } from './sessions/host-resume';
+import { syncHostInterruptBarriersOnStartup } from './sessions/host-interrupt-barriers';
 import { SessionPool } from './sessions/session-pool';
 import { TurnStream } from './turns/turn-stream';
 import type { Confine } from './environment-runner';
@@ -84,6 +89,10 @@ export interface OrchestratorOptions {
 export class Coordinator {
   private readonly eventBus = new Emitter<{ event: EventName; payload: KernelEvents[EventName] }>();
   private closed = false;
+  private readonly shutdownSignal: Promise<void>;
+  private resolveShutdownSignal!: () => void;
+  private autoResumeInFlight: Promise<void> | null = null;
+  private readonly pendingAutoResumeSeats = new Map<SeatId, number>();
   private readonly ctx: OrchestratorContext;
   private readonly steer = new SteerRequests();
   private readonly checks = new BackgroundChecks();
@@ -118,6 +127,9 @@ export class Coordinator {
     opts: OrchestratorOptions = {},
   ) {
     const now = opts.now ?? Date.now;
+    this.shutdownSignal = new Promise<void>((resolve) => {
+      this.resolveShutdownSignal = resolve;
+    });
     const ledger = new AutoApprovalLedger();
     const rosterState = new RosterState();
     this.ctx = {
@@ -226,6 +238,7 @@ export class Coordinator {
         steer: this.steer,
         terminals: this.terminals,
         experience: this.experience,
+        rewinding: this.rewinding,
       },
       rosterState,
     );
@@ -251,6 +264,7 @@ export class Coordinator {
         rewinding: this.rewinding,
         steer: this.steer,
         checks: this.checks,
+        pendingAutoResumeSeq: (seatId) => this.pendingAutoResumeSeats.get(seatId),
       },
       { maxGlobalConcurrent: opts.maxGlobalConcurrent, maxPerBackendConcurrent: opts.maxPerBackendConcurrent },
     );
@@ -285,15 +299,21 @@ export class Coordinator {
   }
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.resolveShutdownSignal();
     this.seatPlans.close();
     this.projections.close();
+    if (this.autoResumeInFlight) await this.autoResumeInFlight;
     await this.terminals.shutdown();
     this.gates.shutdown();
     this.commandRequests.shutdown();
     await Promise.all([this.sessions.shutdown(), this.checks.cancel(), this.environments.shutdown()]);
   }
+  setStartupHold(hold: boolean): void {
+    this.mailbox.setStartupHold(hold);
+  }
   async reconcileOnStartup(): Promise<void> {
     this.sessions.reconcileDeadSessions(this.ctx.now());
+    syncHostInterruptBarriersOnStartup(this.store);
     this.commandRequests.reconcileOnStartup();
     await this.environments.reconcileOnStartup();
     await reconcileMergeIntentsOnStartup(this.ctx, (tid) => this.wtFlow.cleanupTask(tid, (seat) => this.sessions.dropSeatSession(seat)));
@@ -306,6 +326,34 @@ export class Coordinator {
       this.gates.restoreQuotaRetries(task.id);
       this.gates.restoreAskTimeouts(task.id);
     }
+  }
+  startAutoResumeOnStartup(): void {
+    if (this.closed || this.autoResumeInFlight) return;
+    const candidates = collectAutoResumeCandidates(this.store);
+    if (candidates.length === 0) return;
+    for (const { task, seats } of candidates) {
+      const head = this.store.board.headSeq(task.id) ?? 0;
+      for (const { seat } of seats) this.pendingAutoResumeSeats.set(seat.id, head);
+    }
+    const run = autoResumeInterruptedSeats(
+      this.ctx,
+      {
+        probeBackends: () => this.sessions.probeBackends(),
+        onShutdown: this.shutdownSignal,
+        wasAwaitingApproval: (seatId) => this.sessions.wasAwaitingApprovalInterrupted(seatId),
+        retrySeat: (taskId, seatId, opts) => this.retrySeat(taskId, seatId, opts),
+      },
+      candidates,
+    )
+      .catch((err) => {
+        if (!this.closed) console.error('启动自动续跑异常', err);
+      })
+      .finally(() => {
+        this.pendingAutoResumeSeats.clear();
+        if (this.autoResumeInFlight === run) this.autoResumeInFlight = null;
+        if (!this.closed) this.mailbox.drainQueue();
+      });
+    this.autoResumeInFlight = run;
   }
   ensureSessionHandle(seat: Seat) {
     return this.sessions.ensureHandle(seat);
@@ -339,13 +387,19 @@ export class Coordinator {
     return this.projections.listTasks(opts);
   }
   async createTask(params: CommandParams<'task/create'>, fork?: Parameters<RosterService['createTask']>[1], eventSeq?: () => number) {
-    const { taskId, inheritedSeatIds } = await this.rosterService.createTask(params, fork);
+    const { taskId, inheritedSeatIds } = await this.rosterService.trackTaskCreate(params.projectDir, () =>
+      this.rosterService.createTask(params, fork),
+    );
     return { ...this.getTaskSnapshot(taskId), inheritedSeatIds, asOfEventSeq: eventSeq?.() ?? 0 };
   }
   renameTask(taskId: TaskId, title: string) {
     return this.rosterService.renameTask(taskId, title);
   }
   unarchiveTask(taskId: TaskId) {
+    const task = this.store.tasks.getTask(taskId);
+    if (task?.projectDir && this.rosterService.isGitInitBusy(task.projectDir)) {
+      throw new KernelError('conflict', '该目录正在启用 Git，请稍后再恢复归档任务');
+    }
     return this.rosterService.unarchiveTask(taskId);
   }
   archiveTask(taskId: TaskId) {
@@ -430,8 +484,8 @@ export class Coordinator {
   renameSeat(taskId: TaskId, seatId: SeatId, handle: string) {
     return this.trackTaskMutation(taskId, () => this.rosterService.renameSeat(taskId, seatId, handle));
   }
-  retrySeat(taskId: TaskId, seatId: SeatId) {
-    return this.trackTaskMutation(taskId, () => this.rosterService.retrySeat(taskId, seatId));
+  retrySeat(taskId: TaskId, seatId: SeatId, opts?: RetrySeatOptions) {
+    return this.trackTaskMutation(taskId, () => this.rosterService.retrySeat(taskId, seatId, opts));
   }
   setSeatModel(taskId: TaskId, seatId: SeatId, model: ModelRef) {
     return this.trackTaskMutation(taskId, async () => this.retryAfterModelChange(await this.sessions.setSeatModel(taskId, seatId, model)));
@@ -477,6 +531,7 @@ export class Coordinator {
     return this.trackTaskMutation(params.taskId, () => this.assignments.decideEscalation(params));
   }
   mergePreview(taskId: TaskId) {
+    this.assertNotRewinding(taskId);
     return this.assignments.mergePreview(taskId);
   }
   mergeCheck(taskId: TaskId, expectedTargetHead: string, expectedCandidateSha: string) {
@@ -498,11 +553,7 @@ export class Coordinator {
     if (task.status === 'archived') throw new KernelError('conflict', '任务已归档（只读），不能打开终端');
     const seatId = p.seatId ?? null;
     if (seatId && !this.store.tasks.getSeat(p.taskId, seatId)) throw new KernelError('not_found', `成员不存在：${seatId}`);
-    const cwd =
-      (seatId ? this.store.runtime.worktree(p.taskId, seatId)?.path : null) ??
-      this.store.runtime.worktree(p.taskId, null)?.path ??
-      task.projectDir;
-    if (!cwd) throw new KernelError('bad_request', '该任务没有绑定项目目录，无法打开终端');
+    const cwd = resolveTaskTerminalCwd(this.store, task, seatId);
     return this.terminals.open({ taskId: p.taskId, seatId, cwd, cols: p.cols, rows: p.rows });
   }
 
@@ -533,5 +584,13 @@ export class Coordinator {
   handleMcpTool(ctx: McpCallerContext, toolName: string, args: Record<string, unknown>): Promise<unknown> {
     const dispatch = () => dispatchRegisteredMcpTool(this.mcpServices(), ctx, toolName, args);
     return this.trackTaskMutation(ctx.taskId, () => this.turns.runInTurnScope(ctx.taskId, ctx.seatId, dispatch));
+  }
+
+  previewGitInit(projectDir: AbsPath, opts?: GitInitOptions) {
+    return this.rosterService.previewGitInit(projectDir, opts);
+  }
+
+  applyGitInit(params: { projectDir: AbsPath; previewToken: string; includeLargeFiles?: string[] }, opts?: GitInitOptions) {
+    return this.rosterService.applyGitInit(params, opts);
   }
 }

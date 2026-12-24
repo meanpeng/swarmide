@@ -2,6 +2,8 @@ import type { AbsPath, BoardRecord, Task, TaskId, WorktreeInfo } from '@swarmide
 import type { Store } from '../db/store';
 import { KernelError } from '../errors';
 import { newId } from '../util/ids';
+import { deliveryStatus } from './delivery-paths';
+import { localPathsOf } from './environment-store';
 import { gitExec, gitOrThrow } from './git';
 import {
   applyPrivateStash,
@@ -89,6 +91,10 @@ export async function executeMergeApplyLocked(
 
   const candidateSha = await helpers.revParse(integration.path);
   if (candidateSha !== expectedCandidateSha) return { status: 'stale', mergedSha: null };
+  // Never merge past uncommitted deliverable changes made in an isolated/forked integration worktree after preview.
+  if ((await deliveryStatus(integration.path, localPathsOf(store, integration.path))).trim().length > 0) {
+    return { status: 'stale', mergedSha: null };
+  }
   const { branch: targetBranch, ref: targetRef } = await helpers.resolveTargetBranch(repoRoot, storedTargetBranch);
   const currentTargetHead = await helpers.revParse(repoRoot, targetRef);
   if (currentTargetHead !== expectedTargetHead) return helpers.reintegrateTarget(integration, targetBranch, currentTargetHead);

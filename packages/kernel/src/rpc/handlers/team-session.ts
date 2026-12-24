@@ -25,6 +25,8 @@ type TeamSessionCommands =
   | 'subscriptionTiers/set'
   | 'concurrencySettings/get'
   | 'concurrencySettings/set'
+  | 'recoverySettings/get'
+  | 'recoverySettings/set'
   | 'slash/list'
   | 'quota/refresh'
   | 'models/list';
@@ -54,6 +56,8 @@ export function createTeamSessionHandlers(o: Coordinator): DomainHandlers<TeamSe
     'subscriptionTiers/set': (p) => o.sessions.setSubscriptionTiers(p ?? { tiers: {} }),
     'concurrencySettings/get': () => o.mailbox.getConcurrencySettings(),
     'concurrencySettings/set': (p) => o.mailbox.setConcurrencySettings(p ?? {}),
+    'recoverySettings/get': () => o.sessions.getRecoverySettings(),
+    'recoverySettings/set': (p) => o.sessions.setRecoverySettings(p ?? {}),
     'slash/list': (p) => o.sessions.listSlashCommands((p ?? {}).projectDir, (p ?? {}).backend),
     'quota/refresh': (p) => o.sessions.refreshQuota((p ?? {}).backend),
     'models/list': (p) => o.sessions.listModels((p ?? {}).backend),

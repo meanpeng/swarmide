@@ -58,10 +58,12 @@ test('buildClaudeArgs: auto_edit + sandbox gets a --settings JSON that confines 
     '~/Library/Keychains',
     '~/.codex/auth.json',
     '~/.claude/.credentials.json',
+    '~/.claude.json',
   ])
     assert.ok(listAt(s, 'sandbox', 'filesystem', 'denyRead').includes(p), p);
   assert.deepEqual(listAt(s, 'permissions', 'deny').slice(0, 2), ['Bash(git commit:*)', 'Bash(git push:*)']);
   assert.ok(listAt(s, 'permissions', 'deny').includes('Read(~/.ssh/**)'), 'the Read tool is denied the same paths as Bash');
+  assert.ok(listAt(s, 'permissions', 'deny').includes('Read(~/.claude.json)'), '~/.claude.json is denied for Read tool');
 });
 
 test('buildClaudeArgs: protected kernel paths reach both the sandbox and the Read deny rules; read-only gets Read rules only', () => {
@@ -73,6 +75,7 @@ test('buildClaudeArgs: protected kernel paths reach both the sandbox and the Rea
   const ro = expectRecord(settingsOf(buildClaudeArgs({ ...BASE_ARGS, permission: 'read_only', denyRead })), 'read-only settings');
   assert.equal(ro.sandbox, undefined);
   assert.ok(listAt(ro, 'permissions', 'deny').includes('Read(~/.ssh/**)'));
+  assert.ok(listAt(ro, 'permissions', 'deny').includes('Read(~/.claude.json)'));
   assert.ok(listAt(ro, 'permissions', 'deny').includes('Read(//data/codex-home/**)'));
 });
 
